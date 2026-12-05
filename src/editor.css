@@ -1,0 +1,128 @@
+@import "@blocknote/mantine/style.css";
+
+.one-editor {
+  position: relative;
+  min-inline-size: 0;
+  color: var(--foreground);
+}
+.one-toolbar, .one-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: calc(var(--spacing, .25rem) * 2);
+}
+.one-toolbar {
+  align-items: flex-start;
+  padding-block-end: calc(var(--spacing, .25rem) * 3);
+  border-block-end: 1px solid var(--border);
+}
+.one-body {
+  min-block-size: 14rem;
+  padding-block: calc(var(--spacing, .25rem) * 5);
+}
+.one-loading {
+  display: grid;
+  align-content: start;
+  gap: calc(var(--spacing, .25rem) * 2);
+}
+.one-loading span {
+  display: block;
+  height: var(--type-body-size, 1rem);
+  max-inline-size: 68%;
+  border-radius: var(--radius-sm);
+  background: var(--muted);
+}
+.one-loading span:last-child { max-inline-size: 42%; }
+
+.bn-root.one-note[data-color-scheme] {
+  --bn-colors-editor-background: var(--background);
+  --bn-colors-editor-text: var(--foreground);
+  --bn-colors-menu-background: var(--popover);
+  --bn-colors-menu-text: var(--popover-foreground);
+  --bn-colors-tooltip-background: var(--popover);
+  --bn-colors-tooltip-text: var(--popover-foreground);
+  --bn-colors-hovered-background: var(--muted);
+  --bn-colors-hovered-text: var(--foreground);
+  --bn-colors-selected-background: var(--secondary);
+  --bn-colors-selected-text: var(--secondary-foreground);
+  --bn-colors-border: var(--border);
+  --bn-colors-side-menu: var(--muted-foreground);
+  --bn-font-family: var(--font-sans);
+  --bn-border-radius: var(--radius-lg);
+}
+.one-note .bn-editor {
+  padding-inline: 0 calc(var(--spacing, .25rem) * 3);
+  font-family: var(--font-sans);
+  font-size: var(--type-body-size, 1rem);
+  line-height: var(--type-body-leading, 1.625);
+  overflow-wrap: anywhere;
+}
+.one-note .bn-block-content[data-content-type="heading"][data-level="2"] {
+  font-size: var(--type-h3-size, 1.5rem);
+}
+.one-note .bn-block-content[data-content-type="heading"][data-level="3"] {
+  font-size: var(--type-h4-size, 1.25rem);
+}
+.one-draft {
+  display: grid;
+  gap: calc(var(--spacing, .25rem) * 2);
+  margin-block-start: calc(var(--spacing, .25rem) * 2);
+}
+.one-draft textarea {
+  inline-size: min(100%, 28rem);
+  min-inline-size: 0;
+  resize: vertical;
+  padding: calc(var(--spacing, .25rem) * 3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+}
+.one-status {
+  position: fixed;
+  z-index: 2;
+  right: 1rem;
+  bottom: 1rem;
+  max-inline-size: min(26rem, calc(100vw - 2rem));
+  pointer-events: none;
+}
+.one-status:not(:empty) {
+  padding: calc(var(--spacing, .25rem) * 3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--elev-2);
+}
+.one-review {
+  position: fixed;
+  inset: 0;
+  box-sizing: border-box;
+  margin: auto;
+  inline-size: min(42rem, calc(100% - 2rem));
+  max-block-size: calc(100% - 2rem);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3xl);
+  background: var(--background);
+  color: var(--foreground);
+}
+.one-review[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.one-review::backdrop { background: var(--modal-scrim, rgb(0 0 0 / 40%)); }
+.one-review header, .one-review footer, .one-preview {
+  padding: calc(var(--spacing, .25rem) * 5);
+}
+.one-review h2 { margin: 0; font-size: var(--type-h4-size, 1.25rem); }
+.one-preview {
+  overflow: auto;
+  border-block: 1px solid var(--border);
+}
+.one-review footer { justify-content: flex-end; }
+.one-editor [data-slot="button"] { border-radius: var(--action-button-radius, var(--radius-xl)); }
+@media (pointer: coarse) {
+  .one-editor [data-slot="button"], .one-review [data-slot="button"] { min-block-size: 44px; }
+}

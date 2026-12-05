@@ -1,0 +1,21 @@
+body { min-block-size: 100vh; background: var(--background); font-family: var(--font-sans); }
+.demo { max-inline-size: 52rem; margin-inline: auto; padding-inline: clamp(1.25rem, 5vw, 3rem); }
+.demo-header, .demo-settings {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: calc(var(--spacing) * 2);
+  padding-block: calc(var(--spacing) * 3);
+}
+.demo-header { border-bottom: 1px solid var(--border); font-weight: 600; }
+.demo-settings { color: var(--muted-foreground); font-size: var(--type-caption-size, .75rem); }
+.demo-settings label { display: flex; gap: calc(var(--spacing) * 2); align-items: center; }
+.demo-note { padding-block: clamp(2rem, 8vw, 5rem); }
+.demo-note h1 {
+  margin: 0;
+  font-weight: var(--type-h1-weight, 650);
+  font-size: var(--type-h1-size, 2.25rem);
+  line-height: var(--type-h1-leading, 1.15);
+  letter-spacing: var(--type-h1-tracking, -.025em);
+}
