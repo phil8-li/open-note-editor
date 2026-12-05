@@ -138,3 +138,20 @@ test("a model cannot split an emoji or combining grapheme across blocks", () => 
     ] }] }, sources))
   }
 })
+
+test("transcripts append as literal text and undo independently", async () => {
+  const { createNoteTranscriptTransaction } = await import("../dist/transactions.js")
+  const original = sample()
+  let state = EditorState.create({ schema, doc: original, plugins: [history()] })
+  const dispatch = transaction => { state = state.apply(transaction) }
+  let sequence = 0
+  dispatch(createNoteTranscriptTransaction(state, "# Speak\n记录 🚀", () => `dictation-${++sequence}`))
+  dispatch(closeHistory(state.tr))
+  const group = state.doc.firstChild
+  assert.equal(group.child(group.childCount - 2).textContent, "# Speak")
+  assert.equal(group.lastChild.textContent, "记录 🚀")
+  assert.equal(group.lastChild.firstChild.type.name, "paragraph")
+  assert.ok(group.firstChild.eq(original.firstChild.firstChild))
+  assert.ok(undo(state, dispatch))
+  assert.ok(state.doc.eq(original))
+})

@@ -10,7 +10,9 @@ A React block editor with a shared formatting contract for people and AI agents.
 ## Install
 
 ```sh
-npm install git+https://github.com/phil8-li/open-note-editor.git#v0.1.0
+npm install git+https://github.com/phil8-li/open-note-editor.git#v0.2.0
+# Install these peers when using the standalone editor UI.
+npm install git+https://github.com/phil8-li/open-design-system.git#v0.1.0 git+https://github.com/phil8-li/open-icon-library.git#v0.1.0
 ```
 
 ```tsx
@@ -50,6 +52,7 @@ Use `onChange` to receive `{ blocks, markdown }`. Pass `editable={false}` for a 
 | `@phil8-li/open-note-editor/core` | Use `noteFormatSources`, `proposeNoteFormat`, `readNoteFormatPlan` and `createNoteFormatTransaction` with a compatible BlockNote document. |
 | [Server example](examples/format-handler.mjs) | Connect an OpenAI model server-side. Pass the model name explicitly and keep the API key in the host server. |
 | `@phil8-li/open-note-editor/browser-speech` | Call `browserDictation({ language: "zh-CN", processing: "on-device" })`. An unsupported browser returns no provider. The browser may require an installed language pack. |
+| `@phil8-li/open-note-editor/react` | Mount the shared editor surface with the host’s native BlockNote schema, extensions and portals. Use `useDictationDraft` for a custom toolbar. |
 | `dictation` prop | Supply a provider that emits the full transcript so far and supports stop and abort. |
 
 [Integration guide](INTEGRATION.md) covers agent permissions, revision checks and the Command Space migration. The Web Speech processing modes are specified by the [Web Speech API](https://webaudio.github.io/web-speech-api/). The server adapter follows the [OpenAI chat completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
@@ -58,4 +61,4 @@ Use `onChange` to receive `{ blocks, markdown }`. Pass `editable={false}` for a 
 
 Use Node 24. Run `npm ci`, then `npm test` and `npm run demo`. Open `http://localhost:8094`. The demo uses a deterministic formatter and a sample transcript. A browser with on-device speech support can also use live dictation.
 
-[MIT license](LICENSE) for this repository's code. The package imports BlockNote from its upstream packages. Its MPL-2.0 terms apply to those dependencies. Open Design System and Open Icon Library are pinned dependencies and carry their own notices.
+[MIT license](LICENSE) for this repository's code. The package imports BlockNote from its upstream packages. Its MPL-2.0 terms apply to those dependencies. The standalone UI uses Open Design System and Open Icon Library as peers. The hosted React and core entry points work without those peers.

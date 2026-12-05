@@ -1,6 +1,6 @@
 {
   "name": "@phil8-li/open-note-editor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "license": "MIT",
   "repository": "git+https://github.com/phil8-li/open-note-editor.git",
@@ -27,33 +27,47 @@
       "default": "./dist/browser-speech.js"
     },
     "./style.css": "./src/editor.css",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
+    }
   },
   "dependencies": {
     "@blocknote/core": "0.54.0",
     "@blocknote/react": "0.54.0",
     "@blocknote/mantine": "0.54.0",
-    "@tiptap/pm": "3.31.3",
-    "@phil8-li/open-design-system": "https://codeload.github.com/phil8-li/open-design-system/tar.gz/2df08945d1d14632938b8d922e0687664d390f23",
-    "@phil8-li/open-icon-library": "https://codeload.github.com/phil8-li/open-icon-library/tar.gz/42d85a1459f5d6f10b91d79453cbcdf37d754e18"
+    "@tiptap/pm": "3.31.3"
   },
   "peerDependencies": {
+    "@phil8-li/open-design-system": "^0.1.0",
+    "@phil8-li/open-icon-library": "^0.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "react": "19.2.4",
-    "react-dom": "19.2.4",
-    "esbuild": "0.28.1",
-    "typescript": "5.9.3",
+    "@phil8-li/open-design-system": "https://codeload.github.com/phil8-li/open-design-system/tar.gz/2df08945d1d14632938b8d922e0687664d390f23",
+    "@phil8-li/open-icon-library": "https://codeload.github.com/phil8-li/open-icon-library/tar.gz/42d85a1459f5d6f10b91d79453cbcdf37d754e18",
+    "@types/node": "20.19.43",
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",
-    "@types/node": "20.19.43"
+    "esbuild": "0.28.1",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "typescript": "5.9.3"
   },
   "scripts": {
     "build": "tsc",
     "test": "npm run build && node --test test/*.test.mjs",
     "build:demo": "node scripts/build-demo.mjs",
     "demo": "npm run build:demo && python3 -m http.server 8094 --bind 127.0.0.1 --directory .demo"
+  },
+  "peerDependenciesMeta": {
+    "@phil8-li/open-design-system": {
+      "optional": true
+    },
+    "@phil8-li/open-icon-library": {
+      "optional": true
+    }
   }
 }

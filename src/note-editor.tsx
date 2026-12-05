@@ -1,15 +1,14 @@
 "use client"
 
 import { BlockNoteEditor, docToBlocks, type Block, type PartialBlock } from "@blocknote/core"
-import { BlockNoteView } from "@blocknote/mantine"
-import { useCreateBlockNote } from "@blocknote/react"
+import { NoteEditorSurface, useCreateNoteEditor } from "./surface.ts"
 import { Button } from "@phil8-li/open-design-system/react"
 import { SparklesIcon } from "@phil8-li/open-icon-library/react"
 import { closeHistory } from "@tiptap/pm/history"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { noteFormatSources, readNoteFormatPlan, readNoteFormatSources, type NoteFormatPlan, type NoteFormatSource } from "./auto-format.ts"
-import { createNoteFormatTransaction } from "./transactions.ts"
+import { createNoteFormatTransaction, createNoteTranscriptTransaction } from "./transactions.ts"
 import type { DictationProvider } from "./voice.ts"
 import { VoiceDraft } from "./voice-draft.tsx"
 
@@ -58,7 +57,7 @@ function EditorSession({
 }: NoteEditorProps) {
   const [seed] = useState(() => initialMarkdown === undefined ? initialBlocks
     : BlockNoteEditor.create().tryParseMarkdownToBlocks(initialMarkdown))
-  const editor = useCreateBlockNote({
+  const editor = useCreateNoteEditor({
     initialContent: seed?.length ? seed : undefined,
     domAttributes: { editor: { "aria-label": label + " body" } },
   })
@@ -149,13 +148,11 @@ function EditorSession({
 
   const insert = (text: string) => {
     if (!editable || !editor.isEditable) return
-    const last = editor.document.at(-1)
-    if (!last) return
-    editor.transact(transaction => {
-      closeHistory(transaction)
-      editor.insertBlocks(text.trim().split(/\r?\n/).map(line => ({ type: "paragraph", content: line })), last, "after")
-    })
-    editor.transact(transaction => { closeHistory(transaction) })
+    const view = editor.prosemirrorView
+    const transaction = createNoteTranscriptTransaction(view.state, text)
+    if (!transaction) return
+    view.dispatch(transaction)
+    view.dispatch(closeHistory(view.state.tr))
     editor.focus()
   }
 
@@ -174,7 +171,7 @@ function EditorSession({
       </div>}
     </div>}
     <div className="one-body">
-      <BlockNoteView editor={editor} editable={editable} theme={theme} className="one-note"
+      <NoteEditorSurface editor={editor} editable={editable} theme={theme} className="one-note"
         onChange={onChange && (() => onChange({ blocks: editor.document, markdown: editor.blocksToMarkdownLossy() }))} />
     </div>
     {phase.kind === "review" && editable && requestFormat &&
@@ -186,14 +183,14 @@ function EditorSession({
 function FormatReview({ blocks, theme, onApply, onDismiss }: {
   blocks: Block[]; theme: "light" | "dark"; onApply: () => void; onDismiss: () => void
 }) {
-  const editor = useCreateBlockNote({ initialContent: blocks })
+  const editor = useCreateNoteEditor({ initialContent: blocks })
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => { dialog.current?.showModal() }, [])
   return <dialog ref={dialog} className="one-review" aria-label="Review format"
     onCancel={event => { event.preventDefault(); onDismiss() }}>
     <header><h2>Review format</h2></header>
     <div className="one-preview">
-      <BlockNoteView editor={editor} editable={false} theme={theme} className="one-note"
+      <NoteEditorSurface editor={editor} editable={false} theme={theme} className="one-note"
         formattingToolbar={false} slashMenu={false} sideMenu={false} />
     </div>
     <footer className="one-actions">
