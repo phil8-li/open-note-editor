@@ -1,14 +1,13 @@
 "use client";
 import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
 import { BlockNoteEditor, docToBlocks } from "@blocknote/core";
-import { BlockNoteView } from "@blocknote/mantine";
-import { useCreateBlockNote } from "@blocknote/react";
+import { NoteEditorSurface, useCreateNoteEditor } from "./surface.js";
 import { Button } from "@phil8-li/open-design-system/react";
 import { SparklesIcon } from "@phil8-li/open-icon-library/react";
 import { closeHistory } from "@tiptap/pm/history";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { noteFormatSources, readNoteFormatPlan, readNoteFormatSources } from "./auto-format.js";
-import { createNoteFormatTransaction } from "./transactions.js";
+import { createNoteFormatTransaction, createNoteTranscriptTransaction } from "./transactions.js";
 import { VoiceDraft } from "./voice-draft.js";
 const subscribe = () => () => { };
 const clientSnapshot = () => true;
@@ -20,7 +19,7 @@ export function NoteEditor(props) {
 function EditorSession({ label = "Note", initialBlocks, initialMarkdown, editable = true, theme = "light", onChange, requestFormat, dictation, }) {
     const [seed] = useState(() => initialMarkdown === undefined ? initialBlocks
         : BlockNoteEditor.create().tryParseMarkdownToBlocks(initialMarkdown));
-    const editor = useCreateBlockNote({
+    const editor = useCreateNoteEditor({
         initialContent: seed?.length ? seed : undefined,
         domAttributes: { editor: { "aria-label": label + " body" } },
     });
@@ -119,25 +118,23 @@ function EditorSession({ label = "Note", initialBlocks, initialMarkdown, editabl
     const insert = (text) => {
         if (!editable || !editor.isEditable)
             return;
-        const last = editor.document.at(-1);
-        if (!last)
+        const view = editor.prosemirrorView;
+        const transaction = createNoteTranscriptTransaction(view.state, text);
+        if (!transaction)
             return;
-        editor.transact(transaction => {
-            closeHistory(transaction);
-            editor.insertBlocks(text.trim().split(/\r?\n/).map(line => ({ type: "paragraph", content: line })), last, "after");
-        });
-        editor.transact(transaction => { closeHistory(transaction); });
+        view.dispatch(transaction);
+        view.dispatch(closeHistory(view.state.tr));
         editor.focus();
     };
     return _jsxs(_Fragment, { children: [editable && (requestFormat || dictation) && _jsxs("div", { className: "one-toolbar", children: [dictation && _jsx(VoiceDraft, { capture: dictation, onInsert: insert, announce: announce }), requestFormat && _jsxs("div", { className: "one-actions", "data-format-phase": phase.kind, children: [_jsxs(Button, { type: "button", ref: formatButton, variant: "secondary", onClick: () => { void request(); }, disabled: phase.kind !== "idle", "aria-busy": phase.kind === "requesting", children: [_jsx(SparklesIcon, { size: 16 }), "Format with AI"] }), phase.kind === "requesting" && _jsx(Button, { type: "button", variant: "ghost", onClick: () => {
                                     dismiss();
                                     announce("Formatting cancelled.");
-                                }, children: "Cancel" })] })] }), _jsx("div", { className: "one-body", children: _jsx(BlockNoteView, { editor: editor, editable: editable, theme: theme, className: "one-note", onChange: onChange && (() => onChange({ blocks: editor.document, markdown: editor.blocksToMarkdownLossy() })) }) }), phase.kind === "review" && editable && requestFormat &&
+                                }, children: "Cancel" })] })] }), _jsx("div", { className: "one-body", children: _jsx(NoteEditorSurface, { editor: editor, editable: editable, theme: theme, className: "one-note", onChange: onChange && (() => onChange({ blocks: editor.document, markdown: editor.blocksToMarkdownLossy() })) }) }), phase.kind === "review" && editable && requestFormat &&
                 _jsx(FormatReview, { blocks: phase.preview, theme: theme, onApply: apply, onDismiss: dismiss }), _jsx("output", { className: "one-status", role: "status", children: notice })] });
 }
 function FormatReview({ blocks, theme, onApply, onDismiss }) {
-    const editor = useCreateBlockNote({ initialContent: blocks });
+    const editor = useCreateNoteEditor({ initialContent: blocks });
     const dialog = useRef(null);
     useEffect(() => { dialog.current?.showModal(); }, []);
-    return _jsxs("dialog", { ref: dialog, className: "one-review", "aria-label": "Review format", onCancel: event => { event.preventDefault(); onDismiss(); }, children: [_jsx("header", { children: _jsx("h2", { children: "Review format" }) }), _jsx("div", { className: "one-preview", children: _jsx(BlockNoteView, { editor: editor, editable: false, theme: theme, className: "one-note", formattingToolbar: false, slashMenu: false, sideMenu: false }) }), _jsxs("footer", { className: "one-actions", children: [_jsx(Button, { type: "button", variant: "ghost", onClick: onDismiss, autoFocus: true, children: "Cancel" }), _jsx(Button, { type: "button", onClick: onApply, children: "Apply format" })] })] });
+    return _jsxs("dialog", { ref: dialog, className: "one-review", "aria-label": "Review format", onCancel: event => { event.preventDefault(); onDismiss(); }, children: [_jsx("header", { children: _jsx("h2", { children: "Review format" }) }), _jsx("div", { className: "one-preview", children: _jsx(NoteEditorSurface, { editor: editor, editable: false, theme: theme, className: "one-note", formattingToolbar: false, slashMenu: false, sideMenu: false }) }), _jsxs("footer", { className: "one-actions", children: [_jsx(Button, { type: "button", variant: "ghost", onClick: onDismiss, autoFocus: true, children: "Cancel" }), _jsx(Button, { type: "button", onClick: onApply, children: "Apply format" })] })] });
 }
