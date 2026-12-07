@@ -10,7 +10,7 @@ A React block editor with a shared formatting contract for people and AI agents.
 ## Install
 
 ```sh
-npm install git+https://github.com/phil8-li/open-note-editor.git#v0.2.0
+npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/e8bed72ae444e68d7a8f83a8b7157c3fb1ab71c0
 # Install these peers when using the standalone editor UI.
 npm install git+https://github.com/phil8-li/open-design-system.git#v0.1.0 git+https://github.com/phil8-li/open-icon-library.git#v0.1.0
 ```
