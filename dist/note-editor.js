@@ -23,6 +23,16 @@ function EditorSession({ label = "Note", initialBlocks, initialMarkdown, editabl
         initialContent: seed?.length ? seed : undefined,
         domAttributes: { editor: { "aria-label": label + " body" } },
     });
+    const lastDocument = useRef(editor.prosemirrorState.doc);
+    const reportChange = () => {
+        // Tiptap also emits updates when the host changes edit permissions.
+        const document = editor.prosemirrorState.doc;
+        const previous = lastDocument.current;
+        lastDocument.current = document;
+        if (editable && editor.isEditable && onChange && !document.eq(previous)) {
+            onChange({ blocks: editor.document, markdown: editor.blocksToMarkdownLossy() });
+        }
+    };
     const [phase, setPhase] = useState({ kind: "idle" });
     const [notice, setNotice] = useState("");
     const noticeTimer = useRef(undefined);
@@ -129,7 +139,7 @@ function EditorSession({ label = "Note", initialBlocks, initialMarkdown, editabl
     return _jsxs(_Fragment, { children: [editable && (requestFormat || dictation) && _jsxs("div", { className: "one-toolbar", children: [dictation && _jsx(VoiceDraft, { capture: dictation, onInsert: insert, announce: announce }), requestFormat && _jsxs("div", { className: "one-actions", "data-format-phase": phase.kind, children: [_jsxs(Button, { type: "button", ref: formatButton, variant: "secondary", onClick: () => { void request(); }, disabled: phase.kind !== "idle", "aria-busy": phase.kind === "requesting", children: [_jsx(SparklesIcon, { size: 16 }), "Format with AI"] }), phase.kind === "requesting" && _jsx(Button, { type: "button", variant: "ghost", onClick: () => {
                                     dismiss();
                                     announce("Formatting cancelled.");
-                                }, children: "Cancel" })] })] }), _jsx("div", { className: "one-body", children: _jsx(NoteEditorSurface, { editor: editor, editable: editable, theme: theme, className: "one-note", onChange: onChange && (() => onChange({ blocks: editor.document, markdown: editor.blocksToMarkdownLossy() })) }) }), phase.kind === "review" && editable && requestFormat &&
+                                }, children: "Cancel" })] })] }), _jsx("div", { className: "one-body", children: _jsx(NoteEditorSurface, { editor: editor, editable: editable, theme: theme, className: "one-note", onChange: reportChange }) }), phase.kind === "review" && editable && requestFormat &&
                 _jsx(FormatReview, { blocks: phase.preview, theme: theme, onApply: apply, onDismiss: dismiss }), _jsx("output", { className: "one-status", role: "status", children: notice })] });
 }
 function FormatReview({ blocks, theme, onApply, onDismiss }) {

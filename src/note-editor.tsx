@@ -61,6 +61,16 @@ function EditorSession({
     initialContent: seed?.length ? seed : undefined,
     domAttributes: { editor: { "aria-label": label + " body" } },
   })
+  const lastDocument = useRef(editor.prosemirrorState.doc)
+  const reportChange = () => {
+    // Tiptap also emits updates when the host changes edit permissions.
+    const document = editor.prosemirrorState.doc
+    const previous = lastDocument.current
+    lastDocument.current = document
+    if (editable && editor.isEditable && onChange && !document.eq(previous)) {
+      onChange({ blocks: editor.document, markdown: editor.blocksToMarkdownLossy() })
+    }
+  }
   const [phase, setPhase] = useState<FormatPhase>({ kind: "idle" })
   const [notice, setNotice] = useState("")
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -172,7 +182,7 @@ function EditorSession({
     </div>}
     <div className="one-body">
       <NoteEditorSurface editor={editor} editable={editable} theme={theme} className="one-note"
-        onChange={onChange && (() => onChange({ blocks: editor.document, markdown: editor.blocksToMarkdownLossy() }))} />
+        onChange={reportChange} />
     </div>
     {phase.kind === "review" && editable && requestFormat &&
       <FormatReview blocks={phase.preview} theme={theme} onApply={apply} onDismiss={dismiss} />}
