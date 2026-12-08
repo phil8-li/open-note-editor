@@ -12,10 +12,14 @@ const uiPeers = ["@phil8-li/open-design-system", "@phil8-li/open-icon-library"]
 
 test("the standalone demo uses the documented asset and design releases", async () => {
   const readme = await readFile(resolve(root, "README.md"), "utf8")
+  const install = readme.split(/^## Install\r?$/m)[1]?.split(/^## /m)[0]
+  assert.ok(install, "README must have an Install section")
   const lock = JSON.parse(await readFile(resolve(root, "package-lock.json"), "utf8"))
   for (const peer of uiPeers) {
     const repo = peer.split("/")[1]
-    const archive = readme.match(new RegExp(`https://codeload\\.github\\.com/phil8-li/${repo}/tar\\.gz/[0-9a-f]{40}`))?.[0]
+    const archive = install.match(
+      new RegExp(`https://codeload\\.github\\.com/phil8-li/${repo}/tar\\.gz/[0-9a-f]{40}(?=\\s|$)`),
+    )?.[0]
     assert.ok(archive, `README must document an immutable ${peer} archive`)
     assert.equal(manifest.devDependencies[peer], archive, peer)
     assert.equal(lock.packages[`node_modules/${peer}`].resolved, archive, peer)
