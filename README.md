@@ -10,7 +10,7 @@ A React block editor with a shared formatting contract for people and AI agents.
 ## Install
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/e8bed72ae444e68d7a8f83a8b7157c3fb1ab71c0
+npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/dd80a95084d26b29319f0d0d38b3388ad30e3658
 # Install these peers when using the standalone editor UI.
 npm install git+https://github.com/phil8-li/open-design-system.git#v0.1.0 git+https://github.com/phil8-li/open-icon-library.git#v0.1.0
 ```
@@ -42,6 +42,8 @@ export function Notes() {
   )
 }
 ```
+
+Import the package stylesheet once. Its `url()` import keeps BlockNote's relative styles in the upstream package when Tailwind processes the host CSS. The host CSS bundler then resolves those imports. Keep that URL form when editing `src/editor.css`.
 
 Use `onChange` to receive `{ blocks, markdown }`. Pass `editable={false}` for a reader. Use the canonical note identity as `noteId` so document switches reset pending format and voice work. Initial content seeds the editor on mount. Use a new identity or remount explicitly when the host replaces the whole document.
 
