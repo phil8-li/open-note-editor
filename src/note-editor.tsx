@@ -33,6 +33,8 @@ type FormatPhase = { kind: "idle" }
   | { kind: "requesting" }
   | { kind: "review"; original: ProseMirrorNode; plan: NoteFormatPlan; preview: Block[] }
 
+type EditorNotice = { source: "format" | "dictation"; message: string }
+
 const subscribe = () => () => {}
 const clientSnapshot = () => true
 const serverSnapshot = () => false
@@ -72,7 +74,7 @@ function EditorSession({
     }
   }
   const [phase, setPhase] = useState<FormatPhase>({ kind: "idle" })
-  const [notice, setNotice] = useState("")
+  const [notice, setNotice] = useState<EditorNotice | null>(null)
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const pending = useRef<AbortController | null>(null)
   const formatButton = useRef<HTMLButtonElement>(null)
@@ -87,12 +89,13 @@ function EditorSession({
     pending.current?.abort()
     pending.current = null
     setPhase({ kind: "idle" })
+    setNotice(current => current?.source === "format" ? null : current)
   }, [editable, requestFormat])
 
-  const announce = (message: string) => {
+  const announce = (message: string, source: EditorNotice["source"] = "format") => {
     clearTimeout(noticeTimer.current)
-    setNotice(message)
-    noticeTimer.current = setTimeout(() => setNotice(""), 4500)
+    setNotice({ source, message })
+    noticeTimer.current = setTimeout(() => setNotice(null), 4500)
   }
 
   const request = async () => {
@@ -168,7 +171,7 @@ function EditorSession({
 
   return <>
     {editable && (requestFormat || dictation) && <div className="one-toolbar">
-      {dictation && <VoiceDraft capture={dictation} onInsert={insert} announce={announce} />}
+      {dictation && <VoiceDraft capture={dictation} onInsert={insert} announce={message => announce(message, "dictation")} />}
       {requestFormat && <div className="one-actions" data-format-phase={phase.kind}>
         <Button type="button" ref={formatButton} variant="secondary" onClick={() => { void request() }}
           disabled={phase.kind !== "idle"} aria-busy={phase.kind === "requesting"}>
@@ -186,7 +189,7 @@ function EditorSession({
     </div>
     {phase.kind === "review" && editable && requestFormat &&
       <FormatReview blocks={phase.preview} theme={theme} onApply={apply} onDismiss={dismiss} />}
-    <output className="one-status" role="status">{notice}</output>
+    <output className="one-status" role="status">{notice?.message}</output>
   </>
 }
 
