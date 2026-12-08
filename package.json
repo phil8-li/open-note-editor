@@ -46,8 +46,8 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "@phil8-li/open-design-system": "https://codeload.github.com/phil8-li/open-design-system/tar.gz/2df08945d1d14632938b8d922e0687664d390f23",
-    "@phil8-li/open-icon-library": "https://codeload.github.com/phil8-li/open-icon-library/tar.gz/42d85a1459f5d6f10b91d79453cbcdf37d754e18",
+    "@phil8-li/open-design-system": "https://codeload.github.com/phil8-li/open-design-system/tar.gz/36762a7c54f5110339369ff8755e227009a12ee2",
+    "@phil8-li/open-icon-library": "https://codeload.github.com/phil8-li/open-icon-library/tar.gz/07d136d712383e7906f7e9004ca4657173cbf777",
     "@tailwindcss/postcss": "4.3.2",
     "@types/node": "20.19.43",
     "@types/react": "19.2.17",
