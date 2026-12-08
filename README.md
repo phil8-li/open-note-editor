@@ -13,7 +13,7 @@ Use Node.js 24 or later. For the standalone editor in a React 19 app, install th
 
 ```sh
 npm install \
-  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/47472d44181a49e4046130139132c7c26db98026 \
+  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/fca69b4530f6e4f8a901b3365b9d2a4c1a8f7e01 \
   https://codeload.github.com/phil8-li/open-design-system/tar.gz/36762a7c54f5110339369ff8755e227009a12ee2 \
   https://codeload.github.com/phil8-li/open-icon-library/tar.gz/07d136d712383e7906f7e9004ca4657173cbf777
 ```
@@ -21,7 +21,7 @@ npm install \
 For headless formatting, install only the editor and import `@phil8-li/open-note-editor/core`.
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/47472d44181a49e4046130139132c7c26db98026
+npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/fca69b4530f6e4f8a901b3365b9d2a4c1a8f7e01
 ```
 
 In the standalone editor, import the compiled design system CSS and the editor stylesheet. If you bundle with esbuild, include `"style"` in its `conditions` option so it can resolve BlockNote’s stylesheet.
