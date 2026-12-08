@@ -1,4 +1,4 @@
-@import "@blocknote/mantine/style.css";
+@import url("@blocknote/mantine/style.css");
 
 .one-editor {
   position: relative;

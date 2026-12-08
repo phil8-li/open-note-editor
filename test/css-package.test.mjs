@@ -1,0 +1,57 @@
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdtemp, readFile, rm, symlink } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import test from "node:test"
+import { build } from "esbuild"
+import postcss from "postcss"
+import tailwind from "@tailwindcss/postcss"
+
+const root = fileURLToPath(new URL("../", import.meta.url))
+
+test("the packed stylesheet survives Tailwind before the host resolves BlockNote imports", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "open-note-css-"))
+  try {
+    const [pack] = JSON.parse(execFileSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", temporary], { cwd: root, encoding: "utf8" }))
+    execFileSync("tar", ["-xzf", join(temporary, pack.filename), "-C", temporary])
+    // Give the packed copy the same locked dependency installation as its host.
+    await symlink(join(root, "node_modules"), join(temporary, "node_modules"), "dir")
+    const packageRoot = join(temporary, "package")
+    const metadata = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"))
+    const cssPath = join(packageRoot, metadata.exports["./style.css"])
+    const css = await readFile(cssPath, "utf8")
+    assert.equal(css, await readFile(join(root, "src/editor.css"), "utf8"))
+    const process = async (value, from = cssPath) => (await postcss([tailwind({ base: root, optimize: false })]).process(value, { from })).css
+    const bundle = async contents => (await build({
+      stdin: { contents, loader: "css", resolveDir: dirname(cssPath) },
+      nodePaths: [join(root, "node_modules")],
+      conditions: ["style"], bundle: true, write: false, logLevel: "silent",
+    })).outputFiles[0].text
+
+    // The old form makes Tailwind hoist BlockNote's relative URL imports into
+    // this package. Its sibling CSS files do not exist here, so hosts fail.
+    const oldForm = css.replace('@import url("@blocknote/mantine/style.css");', '@import "@blocknote/mantine/style.css";')
+    assert.notEqual(oldForm, css)
+    const broken = await process(oldForm, join(dirname(cssPath), "broken-editor.css"))
+    assert.match(broken, /@import url\(["']\.\/mantineStyles\.css["']\)/)
+    await assert.rejects(bundle(broken), /Could not resolve ["']\.\/mantineStyles\.css["']/)
+
+    const processed = await process(css)
+    assert.match(processed, /@import url\(["']@blocknote\/mantine\/style\.css["']\)/)
+    const compiled = await bundle(processed)
+    assert.doesNotMatch(compiled, /@import\s/)
+    for (const selector of [".bn-mantine", ".bn-editor", ".one-editor", ".one-note .bn-editor"]) {
+      assert.ok(compiled.includes(selector), `Missing stylesheet family: ${selector}`)
+    }
+    const withoutComments = value => {
+      const parsed = postcss.parse(value)
+      parsed.walkComments(comment => comment.remove())
+      return parsed.toString().trim()
+    }
+    assert.equal(withoutComments(compiled), withoutComments(await bundle(css)))
+  } finally {
+    await rm(temporary, { recursive: true, force: true })
+  }
+})
