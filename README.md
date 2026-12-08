@@ -56,6 +56,8 @@ export function Notes() {
 
 Import the package stylesheet once. Its `url()` import keeps BlockNote's relative styles in the upstream package when Tailwind processes the host CSS. The host CSS bundler then resolves those imports. Keep that URL form when editing `src/editor.css`.
 
+In dark mode, put the `dark` class on the host document element and pass `theme="dark"` to `NoteEditor`. The class sets the design system colors for the toolbar and dialogs. The prop sets the BlockNote theme.
+
 Use `onChange` to receive `{ blocks, markdown }`. Pass `editable={false}` for a reader. Use the canonical note identity as `noteId` so document switches reset pending format and voice work. Initial content seeds the editor on mount. Use a new identity or remount explicitly when the host replaces the whole document.
 
 ## Model and voice adapters

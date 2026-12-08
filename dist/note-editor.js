@@ -34,7 +34,7 @@ function EditorSession({ label = "Note", initialBlocks, initialMarkdown, editabl
         }
     };
     const [phase, setPhase] = useState({ kind: "idle" });
-    const [notice, setNotice] = useState("");
+    const [notice, setNotice] = useState(null);
     const noticeTimer = useRef(undefined);
     const pending = useRef(null);
     const formatButton = useRef(null);
@@ -49,11 +49,12 @@ function EditorSession({ label = "Note", initialBlocks, initialMarkdown, editabl
         pending.current?.abort();
         pending.current = null;
         setPhase({ kind: "idle" });
+        setNotice(current => current?.source === "format" ? null : current);
     }, [editable, requestFormat]);
-    const announce = (message) => {
+    const announce = (message, source = "format") => {
         clearTimeout(noticeTimer.current);
-        setNotice(message);
-        noticeTimer.current = setTimeout(() => setNotice(""), 4500);
+        setNotice({ source, message });
+        noticeTimer.current = setTimeout(() => setNotice(null), 4500);
     };
     const request = async () => {
         if (!editable || !editor.isEditable || !requestFormat || pending.current)
@@ -136,11 +137,11 @@ function EditorSession({ label = "Note", initialBlocks, initialMarkdown, editabl
         view.dispatch(closeHistory(view.state.tr));
         editor.focus();
     };
-    return _jsxs(_Fragment, { children: [editable && (requestFormat || dictation) && _jsxs("div", { className: "one-toolbar", children: [dictation && _jsx(VoiceDraft, { capture: dictation, onInsert: insert, announce: announce }), requestFormat && _jsxs("div", { className: "one-actions", "data-format-phase": phase.kind, children: [_jsxs(Button, { type: "button", ref: formatButton, variant: "secondary", onClick: () => { void request(); }, disabled: phase.kind !== "idle", "aria-busy": phase.kind === "requesting", children: [_jsx(SparklesIcon, { size: 16 }), "Format with AI"] }), phase.kind === "requesting" && _jsx(Button, { type: "button", variant: "ghost", onClick: () => {
+    return _jsxs(_Fragment, { children: [editable && (requestFormat || dictation) && _jsxs("div", { className: "one-toolbar", children: [dictation && _jsx(VoiceDraft, { capture: dictation, onInsert: insert, announce: message => announce(message, "dictation") }), requestFormat && _jsxs("div", { className: "one-actions", "data-format-phase": phase.kind, children: [_jsxs(Button, { type: "button", ref: formatButton, variant: "secondary", onClick: () => { void request(); }, disabled: phase.kind !== "idle", "aria-busy": phase.kind === "requesting", children: [_jsx(SparklesIcon, { size: 16 }), "Format with AI"] }), phase.kind === "requesting" && _jsx(Button, { type: "button", variant: "ghost", onClick: () => {
                                     dismiss();
                                     announce("Formatting cancelled.");
                                 }, children: "Cancel" })] })] }), _jsx("div", { className: "one-body", children: _jsx(NoteEditorSurface, { editor: editor, editable: editable, theme: theme, className: "one-note", onChange: reportChange }) }), phase.kind === "review" && editable && requestFormat &&
-                _jsx(FormatReview, { blocks: phase.preview, theme: theme, onApply: apply, onDismiss: dismiss }), _jsx("output", { className: "one-status", role: "status", children: notice })] });
+                _jsx(FormatReview, { blocks: phase.preview, theme: theme, onApply: apply, onDismiss: dismiss }), _jsx("output", { className: "one-status", role: "status", children: notice?.message })] });
 }
 function FormatReview({ blocks, theme, onApply, onDismiss }) {
     const editor = useCreateNoteEditor({ initialContent: blocks });
