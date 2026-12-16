@@ -1,29 +1,66 @@
 @import url("@blocknote/mantine/style.css");
+@import url("./siri-wave-transition.css");
+@import url("./blueprint-transition.css");
+@import url("./siri-transition.css");
+@import url("./gemini-transition.css");
+@import url("./waves-transition.css");
+@import url("./fast-justify.css");
 
+/* Roles. Tier 3 Open Design System tokens first, then the compiled kit's semantic tokens, so the
+   editor resolves the same colors with `css/index.css` or with `compiled-tailwind.css` alone. */
 .one-editor {
+  --one-hairline: var(--hairline, var(--sem-border-hairline, var(--border)));
+  --one-record: var(--record, var(--sem-status-record, var(--destructive)));
+  --one-link: var(--link, var(--doc-link, var(--sem-text-icon-link, currentColor)));
+  --one-positive: var(--positive-text, var(--sem-text-icon-positive, var(--foreground)));
+  --one-warning: var(--warning-text, var(--sem-text-icon-warning, var(--foreground)));
+  --one-alert: var(--alert-text, var(--sem-text-icon-alert, var(--destructive)));
+  --one-track: var(--segmented-track, var(--modal-segmented-track, var(--muted)));
+  --one-track-selected: var(--segmented-selected, var(--modal-segmented-selected, var(--secondary)));
+  --one-rule: var(--doc-rule, var(--border));
+  --one-space-xs: var(--space-xs, calc(var(--spacing, .25rem) * 1));
+  --one-space-sm: var(--space-sm, calc(var(--spacing, .25rem) * 2));
+  --one-space-md: var(--space-md, calc(var(--spacing, .25rem) * 3));
+  --one-space-lg: var(--space-lg, calc(var(--spacing, .25rem) * 4));
+  --one-caption: var(--type-caption-size, .75rem);
+  --one-small: var(--type-body-sm-size, .875rem);
+  --one-ease-reveal: var(--ease-reveal, cubic-bezier(0.22, 1, 0.36, 1));
+  --one-ease-exit: var(--ease-exit, cubic-bezier(0.4, 0, 1, 1));
+  --one-control: 36px;
   position: relative;
   min-inline-size: 0;
   color: var(--foreground);
 }
+/* Blueprint ink follows the note's link role in both themes. Transitions are content-only: they
+   mount inside the format stage and move words, markers and rich elements, never the editor frame. */
+.one-editor,
+.one-editor .one-bp-stage,
+.one-editor .one-bp-layer {
+  --one-bp-ink: var(--one-link);
+}
+
 .one-toolbar, .one-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: calc(var(--spacing, .25rem) * 2);
+  gap: var(--one-space-sm);
 }
 .one-toolbar {
-  align-items: flex-start;
-  padding-block-end: calc(var(--spacing, .25rem) * 3);
+  align-items: center;
+  padding-block-end: var(--one-space-md);
   border-block-end: 1px solid var(--border);
 }
+.one-toolbar-end { margin-inline-start: auto; }
 .one-body {
+  position: relative;
   min-block-size: 14rem;
   padding-block: calc(var(--spacing, .25rem) * 5);
 }
+.one-body[hidden] { display: none; }
 .one-loading {
   display: grid;
   align-content: start;
-  gap: calc(var(--spacing, .25rem) * 2);
+  gap: var(--one-space-sm);
 }
 .one-loading span {
   display: block;
@@ -63,38 +100,69 @@
 .one-note .bn-block-content[data-content-type="heading"][data-level="3"] {
   font-size: var(--type-h4-size, 1.25rem);
 }
+.one-note [data-content-type="quote"] blockquote {
+  color: var(--muted-foreground);
+  border-inline-start-color: var(--one-rule);
+}
 .one-draft {
   display: grid;
-  gap: calc(var(--spacing, .25rem) * 2);
-  margin-block-start: calc(var(--spacing, .25rem) * 2);
+  gap: var(--one-space-sm);
+  margin-block-start: var(--one-space-sm);
 }
 .one-draft textarea {
   inline-size: min(100%, 28rem);
   min-inline-size: 0;
   resize: vertical;
-  padding: calc(var(--spacing, .25rem) * 3);
+  padding: var(--one-space-md);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--background);
   color: var(--foreground);
   font: inherit;
 }
-.one-status {
+
+/* ---- Notices --------------------------------------------------------------------------------- */
+
+.one-toast-stack {
   position: fixed;
-  z-index: 2;
+  z-index: 40;
   right: 1rem;
-  bottom: 1rem;
+  bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+  display: grid;
+  justify-items: end;
+  gap: var(--one-space-sm);
   max-inline-size: min(26rem, calc(100vw - 2rem));
   pointer-events: none;
 }
-.one-status:not(:empty) {
-  padding: calc(var(--spacing, .25rem) * 3);
+.one-status:not(:empty), .one-toast {
+  padding: var(--one-space-md);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--popover);
   color: var(--popover-foreground);
   box-shadow: var(--elev-2);
 }
+.one-toast {
+  display: flex;
+  align-items: center;
+  gap: var(--one-space-sm);
+  padding-block: var(--one-space-xs);
+  padding-inline: var(--one-space-md) var(--one-space-xs);
+  font-size: var(--one-small);
+  pointer-events: auto;
+}
+.one-toast > span { flex: 1 1 auto; }
+.one-sr-only {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- Format review dialog ----------------------------------------------------------------- */
+
 .one-review {
   position: fixed;
   inset: 0;
@@ -123,6 +191,729 @@
 }
 .one-review footer { justify-content: flex-end; }
 .one-editor [data-slot="button"] { border-radius: var(--action-button-radius, var(--radius-xl)); }
+
+/* ---- Voice mode panel ------------------------------------------------------------------- */
+
+.one-voice {
+  container-type: inline-size;
+  inline-size: 100%;
+  box-sizing: border-box;
+  margin-block-start: var(--one-space-md);
+  border: 1px solid var(--one-hairline);
+  border-radius: var(--radius-3xl);
+  background: var(--card, var(--background));
+  color: var(--foreground);
+}
+.one-voice [aria-disabled="true"] { opacity: .55; cursor: default; }
+.one-voice svg { flex: none; }
+
+.one-voice-bar, .one-voice-summary, .one-voice-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--one-space-sm);
+  padding-block: var(--one-space-sm);
+  padding-inline: var(--one-space-lg) var(--one-space-sm);
+}
+.one-voice-bar { border-block-end: 1px solid var(--border); min-block-size: calc(var(--one-control) + var(--one-space-sm) * 2); box-sizing: border-box; }
+.one-voice-bar-start, .one-voice-bar-end, .one-voice-utilities, .one-voice-footer-end, .one-voice-live-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--one-space-sm);
+  min-inline-size: 0;
+}
+.one-voice-bar-end { margin-inline-start: auto; gap: var(--one-space-xs); }
+.one-voice-bar { flex-wrap: nowrap; }
+.one-voice-bar-start { flex: 0 1 auto; }
+.one-voice-close { flex: none; }
+/* Narrow panels: close stays beside the tabs; settings take their own row. */
+@container (max-width: 640px) {
+  .one-voice-bar { flex-wrap: wrap; }
+  .one-voice-bar-start { flex: 1 1 auto; }
+  .one-voice-bar-end { order: 2; flex-basis: 100%; margin-inline-start: 0; }
+}
+@container (max-width: 360px) {
+  .one-voice .one-tabs > button { padding-inline: 8px; }
+}
+.one-voice-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--one-space-sm);
+  font-size: var(--one-small);
+  font-weight: 600;
+}
+.one-voice-state {
+  font-size: var(--one-caption);
+  color: var(--muted-foreground);
+}
+
+/* Live recording: one record dot with a calm halo, a 20-bar meter and a steady clock. */
+.one-live-dot {
+  position: relative;
+  display: inline-block;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--one-record);
+}
+.one-live-halo {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--one-record);
+  animation: one-live-ping 2s var(--ease-strong-out, cubic-bezier(0.16, 1, 0.3, 1)) infinite;
+}
+[data-voice-phase="finishing"] .one-live-halo { animation: none; opacity: 0; }
+@keyframes one-live-ping {
+  0% { transform: scale(1); opacity: .45; }
+  70%, 100% { transform: scale(2.4); opacity: 0; }
+}
+.one-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  inline-size: 97px;
+  block-size: 20px;
+}
+.one-meter span {
+  inline-size: 2px;
+  block-size: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 70%, transparent);
+  transform: scaleY(.12);
+  transform-origin: center;
+  transition: transform 60ms linear, background-color 150ms ease;
+}
+.one-meter span[data-peak] { background: var(--one-record); }
+.one-timer {
+  min-inline-size: 4.5ch;
+  font-size: var(--one-small);
+  color: var(--muted-foreground);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* Settings: language, engine, auto-format. */
+.one-voice-language { gap: var(--one-space-xs); font-size: var(--one-small); }
+.one-menu-option { display: grid; gap: 2px; }
+.one-menu-hint { font-size: var(--one-caption); color: var(--muted-foreground); }
+.one-engine, .one-switch, .one-voice-meta, .one-more, .one-tabs > button, .one-view-switch > button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--one-caption);
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.one-engine {
+  block-size: 28px;
+  padding-inline: var(--one-space-md);
+  border-radius: 999px;
+  background: var(--muted);
+  max-inline-size: 18rem;
+}
+.one-engine > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.one-engine-dot {
+  inline-size: 6px;
+  block-size: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--muted-foreground);
+}
+.one-engine[data-tone="ready"] .one-engine-dot { background: var(--one-positive); }
+.one-engine[data-tone="busy"] .one-engine-dot, .one-engine[data-tone="fallback"] .one-engine-dot { background: var(--one-warning); }
+.one-engine[data-tone="offline"] .one-engine-dot { background: var(--one-alert); }
+.one-switch {
+  block-size: var(--one-control);
+  padding-inline: var(--one-space-sm);
+  border-radius: var(--radius-lg);
+  color: var(--foreground);
+}
+.one-switch-track {
+  position: relative;
+  inline-size: 28px;
+  block-size: 16px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background-color 150ms ease;
+}
+.one-switch-thumb {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  inline-size: 12px;
+  block-size: 12px;
+  border-radius: 50%;
+  background: var(--background);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 12%, transparent);
+  transition: transform 150ms var(--one-ease-reveal);
+}
+.one-switch[aria-checked="true"] .one-switch-track { background: var(--foreground); }
+.one-switch[aria-checked="true"] .one-switch-thumb { transform: translateX(12px); }
+[dir="rtl"] .one-switch[aria-checked="true"] .one-switch-thumb { transform: translateX(-12px); }
+.one-voice-note {
+  margin: 0;
+  padding: var(--one-space-sm) var(--one-space-lg);
+  border-block-end: 1px solid var(--border);
+  font-size: var(--one-caption);
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+.one-voice-note strong { color: var(--foreground); font-weight: 600; }
+.one-voice-note[hidden], .one-polish[hidden] { display: none; }
+
+/* Review: Formatted | Raw | Split, kept at one weight in every state. */
+.one-tabs, .one-view-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--radius-xl);
+  background: var(--one-track);
+}
+.one-tabs > button, .one-view-switch > button {
+  min-block-size: 28px;
+  padding: 4px 12px;
+  border-radius: var(--radius-sm);
+  font-size: var(--one-small);
+  color: var(--muted-foreground);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.one-tabs > [aria-selected="true"], .one-view-switch > [aria-pressed="true"] {
+  background: var(--one-track-selected);
+  color: var(--foreground);
+}
+.one-view-count {
+  min-inline-size: 1.25em;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
+}
+.one-voice-summary { padding-block: var(--one-space-xs); border-block-end: 1px solid var(--border); }
+.one-voice-meta {
+  block-size: var(--one-control);
+  padding-inline: var(--one-space-xs);
+  border-radius: var(--radius-md);
+  font-size: var(--one-small);
+}
+.one-chevron { transition: transform 150ms var(--one-ease-reveal); }
+.one-voice-meta[aria-expanded="true"] .one-chevron { transform: rotate(180deg); }
+.one-voice-utilities { gap: 2px; }
+
+.one-polish {
+  display: grid;
+  gap: var(--one-space-md);
+  padding: var(--one-space-md) var(--one-space-lg);
+  border-block-end: 1px solid var(--border);
+  font-size: var(--one-small);
+}
+.one-polish p { margin: 0; }
+.one-polish-engine { color: var(--muted-foreground); }
+.one-polish-kind { display: grid; gap: var(--one-space-xs); }
+.one-polish-kind > p { font-weight: 600; }
+.one-polish-kind ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--one-space-xs) var(--one-space-md);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted-foreground);
+}
+.one-polish del { color: var(--muted-foreground); text-decoration-color: var(--one-alert); }
+.one-polish ins { color: var(--foreground); text-decoration: none; font-weight: 500; }
+.one-polish-removed { font-style: italic; }
+.one-more { block-size: 24px; padding: 0; justify-self: start; font-size: var(--one-small); }
+
+/* Stage: hosts the live transcript, the review views and the Blueprint layer. */
+.one-voice-stage {
+  position: relative;
+  min-block-size: 8.5rem;
+  padding: var(--one-space-lg);
+  outline-offset: -2px;
+}
+.one-voice-stage[data-bp-active] { overflow: visible; }
+.one-voice-hint, .one-voice-progress, .one-voice-error {
+  display: flex;
+  align-items: center;
+  gap: var(--one-space-sm);
+  margin: 0;
+  font-size: var(--one-small);
+  color: var(--muted-foreground);
+}
+.one-voice-error { color: var(--one-alert); align-items: flex-start; }
+.one-voice-error svg { margin-block-start: 3px; }
+.one-voice-inline-error { padding: var(--one-space-sm) var(--one-space-lg) 0; }
+.one-voice-ready { display: grid; gap: var(--one-space-md); }
+.one-voice-samples { display: flex; flex-wrap: wrap; align-items: center; gap: var(--one-space-sm); }
+.one-voice-samples > span { font-size: var(--one-caption); color: var(--muted-foreground); }
+.one-voice-live {
+  max-block-size: 18rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.one-voice-live p, .one-voice-pending-raw, .one-voice-raw-source, .one-voice-segments {
+  margin: 0;
+  font-size: var(--type-body-size, 1rem);
+  line-height: var(--type-body-leading, 1.625);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.one-voice-interim { color: var(--muted-foreground); }
+.one-voice-slow { margin-block-start: var(--one-space-sm); }
+.one-voice-transforming { display: grid; gap: var(--one-space-md); }
+.one-voice-pending-raw { color: var(--muted-foreground); }
+.one-spin { animation: one-spin 900ms linear infinite; }
+@keyframes one-spin { to { transform: rotate(1turn); } }
+
+/* Formatted preview: the same type scale and rhythm as `.one-note .bn-editor`. */
+.one-voice-doc {
+  font-family: var(--font-sans);
+  font-size: var(--type-body-size, 1rem);
+  line-height: var(--type-body-leading, 1.625);
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+}
+.one-voice-doc[hidden] { display: none; }
+.one-voice-doc > :first-child, .one-voice-doc > :first-child > li:first-child { padding-block-start: 0; }
+.one-voice-doc h2, .one-voice-doc h3, .one-voice-doc p, .one-voice-doc blockquote, .one-voice-doc ul, .one-voice-doc ol {
+  margin: 0;
+}
+.one-voice-doc p, .one-voice-doc li, .one-voice-doc blockquote { padding-block: 3px; }
+.one-voice-doc h2, .one-voice-doc h3 {
+  padding-block: 18px 3px;
+  font-weight: 700;
+  line-height: inherit;
+}
+.one-voice-doc h2 { font-size: var(--type-h3-size, 1.5rem); }
+.one-voice-doc h3 { font-size: var(--type-h4-size, 1.25rem); }
+.one-voice-doc blockquote {
+  padding-inline-start: 1em;
+  border-inline-start: 2px solid var(--one-rule);
+  color: var(--muted-foreground);
+}
+.one-voice-doc ul, .one-voice-doc ol { padding: 0; list-style: none; counter-reset: one-step; }
+.one-voice-doc li { position: relative; display: flex; }
+.one-voice-doc ul:not([data-list="check"]) > li::before, .one-voice-doc ol > li::before {
+  display: flex;
+  justify-content: center;
+  flex: none;
+  min-inline-size: 24px;
+  padding-inline-end: 4px;
+  box-sizing: content-box;
+}
+.one-voice-doc ul:not([data-list="check"]) > li::before { content: "•"; }
+.one-voice-doc ol > li { counter-increment: one-step; }
+.one-voice-doc ol > li::before { content: counter(one-step) "."; font-variant-numeric: tabular-nums; }
+.one-voice-doc [data-list="check"] label { display: flex; align-items: flex-start; cursor: pointer; }
+/* A token-drawn box, centred on the first text line in both themes. The native box ignores the
+   theme (white on dark) and sizes from the input's own 13.33px font, so it sat above the line. */
+.one-voice-doc [data-list="check"] input {
+  --one-check-size: 16px;
+  appearance: none;
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  inline-size: var(--one-check-size);
+  block-size: var(--one-check-size);
+  margin: 0 8px 0 4px;
+  margin-block-start: calc((1em * var(--type-body-leading, 1.625) - var(--one-check-size)) / 2);
+  margin-block-start: calc((1lh - var(--one-check-size)) / 2);
+  border: 1px solid var(--muted-foreground);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--background);
+  font: inherit;
+  line-height: inherit;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.one-voice-doc [data-list="check"] input::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 4px;
+  inset-block-start: 1.5px;
+  inline-size: 4px;
+  block-size: 8px;
+  border: solid var(--background);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  opacity: 0;
+}
+.one-voice-doc [data-list="check"] input:checked { border-color: var(--foreground); background: var(--foreground); }
+.one-voice-doc [data-list="check"] input:checked::after { opacity: 1; }
+.one-voice-doc [data-list="check"] input:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@media (forced-colors: active) {
+  .one-voice-doc [data-list="check"] input { appearance: auto; border: 0; background: none; }
+  .one-voice-doc [data-list="check"] input::after { content: none; }
+}
+.one-voice-doc [data-checked="true"] span { text-decoration: line-through; color: var(--muted-foreground); }
+
+/* Split: raw transcript beside the formatted note, paired by block number. */
+.one-voice-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--one-space-lg);
+}
+.one-voice-split > .one-voice-column + .one-voice-column {
+  padding-inline-start: var(--one-space-lg);
+  border-inline-start: 1px solid var(--border);
+}
+.one-voice-column { display: grid; align-content: start; gap: var(--one-space-sm); min-inline-size: 0; }
+.one-voice-label { font-size: var(--one-caption); font-weight: 500; color: var(--muted-foreground); }
+.one-voice-segments { font-size: var(--one-small); line-height: 1.6; }
+.one-voice-gap { color: var(--muted-foreground); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted-foreground) 60%, transparent); }
+.one-voice-segment { border-radius: 3px; transition: background-color 150ms ease; }
+.one-voice-segment::before {
+  content: attr(data-index);
+  margin-inline-end: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  vertical-align: super;
+  line-height: 0;
+  color: var(--one-link);
+  font-variant-numeric: tabular-nums;
+}
+.one-voice-doc[data-split] { padding-inline-start: 1.5rem; }
+.one-voice-doc[data-split] [data-index]::after {
+  content: attr(data-index);
+  position: absolute;
+  inset-inline-start: -1.5rem;
+  inset-block-start: 3px;
+  min-inline-size: 1rem;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: calc(1em * 2.6);
+  text-align: end;
+  color: var(--one-link);
+  font-variant-numeric: tabular-nums;
+}
+.one-voice-doc[data-split] [data-index] { position: relative; }
+.one-voice-doc[data-split] h2[data-index]::after, .one-voice-doc[data-split] h3[data-index]::after { inset-block-start: 18px; }
+.one-voice-segment[data-linked], .one-voice-doc [data-linked] {
+  background: color-mix(in srgb, var(--one-link) 10%, transparent);
+  border-radius: 3px;
+}
+/* Narrow: stack in source order (Raw, then Formatted), so the visual order is the reading order. */
+@container (max-width: 600px) {
+  .one-voice-split { grid-template-columns: minmax(0, 1fr); }
+  .one-voice-split > .one-voice-column + .one-voice-column {
+    padding-inline-start: 0;
+    padding-block-start: var(--one-space-lg);
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border);
+  }
+}
+
+/* Raw editing. */
+.one-voice-raw {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 8.5rem;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: var(--one-space-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--type-body-size, 1rem);
+  line-height: var(--type-body-leading, 1.625);
+  scrollbar-gutter: stable;
+}
+.one-voice-raw:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.one-voice-dirty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--one-space-sm);
+  font-size: var(--one-small);
+  color: var(--muted-foreground);
+}
+.one-voice-dirty > span { margin-inline-end: auto; }
+
+.one-voice-footer {
+  padding-inline: var(--one-space-sm);
+  border-block-start: 1px solid var(--border);
+}
+.one-voice-footer-end { margin-inline-start: auto; gap: var(--one-space-xs); }
+
+/* A label swap that never changes the button's width. */
+.one-swap { display: inline-grid; }
+.one-swap > span { grid-area: 1 / 1; text-align: center; }
+.one-swap > span:not([data-active]) { visibility: hidden; }
+
+/* ---- Saved raw transcripts ------------------------------------------------------------------ */
+
+.one-transcripts {
+  min-block-size: 14rem;
+  padding-block: calc(var(--spacing, .25rem) * 5);
+}
+.one-transcripts header { display: grid; gap: var(--one-space-xs); margin-block-end: var(--one-space-md); }
+.one-transcripts h2 { margin: 0; font-size: var(--type-h4-size, 1.25rem); font-weight: 600; outline-offset: 2px; }
+.one-transcripts header p, .one-transcripts-empty { margin: 0; font-size: var(--one-small); color: var(--muted-foreground); }
+.one-transcripts ol { margin: 0; padding: 0; list-style: none; }
+.one-transcripts li + li { border-block-start: 1px solid var(--border); }
+.one-transcripts article { display: grid; gap: var(--one-space-sm); padding-block: var(--one-space-md); }
+.one-transcript-meta {
+  margin: 0;
+  font-size: var(--one-caption);
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.one-transcript-raw {
+  margin: 0;
+  max-block-size: 14rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: var(--type-body-size, 1rem);
+  line-height: var(--type-body-leading, 1.625);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.one-transcript-original summary { font-size: var(--one-small); color: var(--muted-foreground); cursor: pointer; }
+.one-transcript-original .one-transcript-raw { margin-block-start: var(--one-space-xs); color: var(--muted-foreground); }
+.one-transcript-actions { display: flex; flex-wrap: wrap; gap: 2px; margin-inline-start: calc(var(--one-space-md) * -1); }
+
+/* ---- On-canvas format transition stage & landing overlay ------------------------------------ */
+
+.one-actions [aria-disabled="true"] {
+  opacity: .65;
+  cursor: default;
+}
+.one-note-live {
+  position: relative;
+}
+.one-format-stage {
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  padding-block: calc(var(--spacing, .25rem) * 5);
+  pointer-events: none;
+  overflow: visible;
+}
+.one-format-raw {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: calc(var(--spacing, .25rem) * 5);
+  pointer-events: none;
+}
+.one-format-formatted {
+  position: relative;
+  pointer-events: none;
+}
+.one-format-stage .bn-container,
+.one-format-stage .bn-editor {
+  background: transparent !important;
+  outline: none !important;
+}
+/* Scoped stage (floating pill or selection format): covers only the changed blocks' band. */
+.one-format-stage[data-scope="scoped"] {
+  inset-block: auto;
+  inset-inline: 0;
+  padding: 0;
+}
+.one-scope-wrap {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.one-landing {
+  position: absolute;
+  z-index: 3;
+  inset-inline: 0;
+  pointer-events: none;
+}
+.one-landing-root,
+.one-scope-root {
+  position: absolute !important;
+  inset: 0;
+  block-size: auto !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+}
+.one-landing-doc,
+.one-scope-doc {
+  position: absolute !important;
+  inset: 0;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+  outline: none !important;
+}
+/* The `.bn-block-group` that holds the clones fills its shell, so the clones' absolute boxes keep
+   the same containing block (and the same coordinates) as the shell itself. */
+.one-landing-group,
+.one-scope-group {
+  position: absolute !important;
+  inset: 0;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+/* ---- Floating Auto-format pills ---------------------------------------------------------------
+   One quiet pill per formatable block, in a non-flow overlay (zero layout shift). Seated in the
+   trailing gutter beside the block's first line on desktop, or at the column's end edge where no
+   glyph sits on narrow screens. The sparkle carries the AI accent; the label stays in ink. */
+
+.one-format-pills {
+  position: absolute;
+  z-index: 6;
+  inset: 0;
+  pointer-events: none;
+}
+.one-block-format-pill {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  box-sizing: border-box;
+  block-size: 28px;
+  padding-block: 0;
+  padding-inline: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  background: var(--popover, var(--background));
+  color: var(--foreground);
+  box-shadow: var(--elev-1);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  letter-spacing: 0;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 150ms ease, border-color 150ms ease, opacity 150ms ease, transform 120ms var(--one-ease-reveal);
+  animation: one-pill-in 150ms var(--one-ease-reveal) backwards;
+}
+.one-block-format-pill > svg {
+  flex: none;
+  color: var(--one-link);
+}
+/* Narrow columns: an icon-only circle at the end of a line, named by its aria-label. */
+.one-block-format-pill[data-compact] {
+  justify-content: center;
+  inline-size: 28px;
+  padding: 0;
+}
+.one-block-format-pill:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.one-block-format-pill:not([aria-disabled="true"]):active {
+  background: color-mix(in srgb, var(--foreground) 12%, var(--popover, var(--background)));
+  transform: scale(.97);
+}
+.one-block-format-pill[data-state="busy"] {
+  cursor: progress;
+}
+/* A selection over the block, or the selection toolbar, owns the spotlight. */
+.one-block-format-pill[data-state="muted"] {
+  opacity: 0;
+  pointer-events: none;
+}
+@keyframes one-pill-in {
+  from { opacity: 0; transform: translateY(2px); }
+}
+
+/* ---- Selection toolbar: hairline, then Auto-format -------------------------------------------- */
+
+.one-toolbar-sep {
+  align-self: stretch;
+  flex: none;
+  inline-size: 1px;
+  margin-block: 6px;
+  margin-inline: 2px;
+  background: var(--border);
+}
+.bn-toolbar .one-selection-format-btn {
+  gap: 6px;
+  padding-inline: 8px 10px;
+  color: var(--popover-foreground, var(--foreground));
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+}
+.bn-toolbar .one-selection-format-btn .mantine-Button-label {
+  gap: 6px;
+}
+.bn-toolbar .one-selection-format-btn svg {
+  flex: none;
+  color: var(--one-link);
+}
+.bn-toolbar .one-selection-format-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* ---- Interaction, touch and preferences ------------------------------------------------------ */
+
+.one-editor :is(.one-engine, .one-switch, .one-voice-meta, .one-more, .one-tabs > button, .one-view-switch > button):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.one-editor :is(.one-engine, .one-switch, .one-voice-meta, .one-more, .one-tabs > button, .one-view-switch > button):active {
+  color: var(--foreground);
+}
+@media (hover: hover) and (pointer: fine) {
+  .one-engine:hover, .one-voice-meta:hover, .one-more:hover, .one-tabs > button:hover, .one-view-switch > button:hover {
+    color: var(--foreground);
+  }
+  .one-switch:hover { background: var(--muted); }
+  .one-block-format-pill:not([aria-disabled="true"]):hover {
+    background: color-mix(in srgb, var(--foreground) 8%, var(--popover, var(--background)));
+    border-color: color-mix(in srgb, var(--foreground) 24%, var(--border));
+  }
+}
 @media (pointer: coarse) {
-  .one-editor [data-slot="button"], .one-review [data-slot="button"] { min-block-size: 44px; }
+  .one-editor [data-slot="button"], .one-review [data-slot="button"], .one-toast [data-slot="button"] { min-block-size: 44px; }
+  .one-editor { --one-control: 44px; }
+  .one-tabs > button, .one-view-switch > button { min-block-size: 44px; }
+  .one-engine::before {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block: -8px;
+  }
+  /* 44px touch target without growing the painted pill. */
+  .one-block-format-pill::before {
+    content: "";
+    position: absolute;
+    inset-block: -8px;
+    inset-inline: -4px;
+  }
+}
+@media (max-width: 767px) {
+  .one-voice-raw { font-size: max(16px, var(--type-body-size, 1rem)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .one-live-halo { animation: none; opacity: .35; }
+  .one-meter span, .one-switch-thumb, .one-switch-track, .one-chevron, .one-voice-segment { transition: none; }
+  .one-block-format-pill { animation: none; transition: opacity 150ms ease; }
+  .one-block-format-pill:not([aria-disabled="true"]):active { transform: none; }
+  .one-spin { animation-duration: 2.4s; }
+}
+@media (forced-colors: active) {
+  .one-voice, .one-engine, .one-tabs, .one-view-switch, .one-toast, .one-block-format-pill { border: 1px solid CanvasText; }
+  .one-block-format-pill > svg, .bn-toolbar .one-selection-format-btn svg { color: CanvasText; }
+  .one-toolbar-sep { background: CanvasText; }
+  .one-tabs > [aria-selected="true"], .one-view-switch > [aria-pressed="true"] { outline: 2px solid Highlight; }
+  .one-live-dot, .one-live-halo, .one-engine-dot, .one-meter span, .one-switch-thumb { forced-color-adjust: none; background: CanvasText; }
 }

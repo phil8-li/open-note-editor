@@ -1,0 +1,19 @@
+/* Siri (legacy alias of "siri-wave", src/siri-transition.ts).
+
+   `runSiriTransform` and `startSiriPondering` now run the content-only Siri Wave engine. All of
+   its styling lives in siri-wave-transition.css. The container effects of the old engine
+   (conic perimeter aura, aura edge and halo, luminous mist band) were removed and must not
+   come back: nothing in this file paints outside the words themselves.
+
+   `.one-siri-layer` stays as an alias hook on the content layer for hosts that target it.
+   It never hides the layer: the formatted content is transparent while the layer runs. */
+
+.one-siri-layer {
+  pointer-events: none;
+}
+
+@media (forced-colors: active) {
+  .one-siri-layer .one-sw-irid {
+    display: none !important;
+  }
+}

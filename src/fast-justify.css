@@ -1,0 +1,52 @@
+/* Fast-Justify (src/fast-justify.ts).
+   ProseMirror-safe inline-flow paragraph justification and bilingual CJK Kinsoku typography.
+   Live editor lines (.one-fj-line) stay strictly inline so contenteditable selection, IME
+   composition, marks, copy/paste, and arrow-key navigation remain 100% native. */
+
+/* Applied to live justified paragraph/quote nodes (.bn-editor) and read-only justified blocks.
+   Disables ligatures so measured glyph widths stay invariant under micro letter-spacing. */
+.one-fj-block {
+  font-variant-ligatures: none;
+  font-kerning: normal;
+  text-align: start;
+}
+
+/* Pure CJK paragraphs (R_CJK > 0.70): native inter-character justification with strict
+   Kinsoku (UAX #14) line breaking and CJK-Latin autospace. */
+.one-fj-cjk {
+  text-align: justify;
+  text-justify: inter-character;
+  line-break: strict;
+  text-autospace: normal;
+  text-spacing-trim: trim-start;
+}
+
+/* Native browser justification mode for direct side-by-side comparison. */
+.one-fj-native {
+  text-align: justify;
+}
+
+/* Live editor inline line decoration: NEVER display:block and NEVER alters user-select. */
+.one-fj-line {
+  font: inherit;
+  color: inherit;
+  text-decoration: inherit;
+}
+
+/* Optical hanging punctuation and opening quotes inside live inline flow. */
+.one-fj-hang-start,
+.one-fj-hang-end {
+  display: inline;
+}
+
+/* Read-only preview / formatted surface block lines ONLY (never emitted inside .bn-editor). */
+.one-fj-read-line {
+  display: block;
+  white-space: nowrap;
+}
+
+/* Ensure read-only mode never leaks block-line layout inside a contenteditable surface. */
+[contenteditable="true"] .one-fj-read-line {
+  display: inline;
+  white-space: normal;
+}

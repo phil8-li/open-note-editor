@@ -1,0 +1,44 @@
+/* Distortion Waves (legacy alias of "siri-wave", src/waves-transition.ts).
+
+   `runWavesTransform` and `startWavesAnticipation` now run the content-only Siri Wave engine.
+   All of its styling lives in siri-wave-transition.css. The container effects of the old
+   engine were removed and must not come back: no full-surface wave canvas, no perimeter rim,
+   no fallback band, no container blur or warp. Nothing in this file paints outside the words.
+
+   `.one-waves-layer` stays as an alias hook on the content layer for hosts that target it.
+   It never clips or hides the layer: the formatted content is transparent while it runs.
+
+   The tokens below are kept for hosts that read them; the engine itself does not. */
+
+:where(.one-editor, .one-voice, .one-waves-host, .one-waves-layer) {
+  --one-waves-surface: var(--background, #ffffff);
+  --one-waves-ink: var(--foreground, #0d0d0d);
+  --one-waves-ease-travel: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:where(.dark, [data-theme="dark"], [data-color-scheme="dark"])
+  :where(.one-editor, .one-voice, .one-waves-host, .one-waves-layer),
+:where(.one-editor, .one-voice, .one-waves-host, .one-waves-layer):where(
+  .dark,
+  [data-theme="dark"],
+  [data-color-scheme="dark"]
+) {
+  --one-waves-surface: var(--background, #131314);
+  --one-waves-ink: var(--foreground, #e6e6e6);
+}
+
+.one-waves-layer {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .one-waves-layer .one-sw-word {
+    filter: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .one-waves-layer .one-sw-irid {
+    display: none !important;
+  }
+}

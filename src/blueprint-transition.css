@@ -1,0 +1,225 @@
+/* Simplified, Calm, Content-Only Blueprint Transition (src/blueprint-transition.ts).
+   Strictly content-anchored: zero page washes, zero container grids, zero dot matrices,
+   zero corner registration crosses, zero scan curtains, zero telemetry bars, zero reticles.
+   Decorative and transient: aria-hidden, pointer-events: none, unmounts cleanly on end.
+   Hex values appear only as fallbacks inside var() for hosts without link/foreground roles. */
+
+:where(.one-editor, .one-bp-stage, .one-bp-layer) {
+  --one-bp-ink: var(--link, #1558d6);
+  --one-bp-wire: color-mix(in srgb, var(--one-bp-ink) 84%, transparent);
+  --one-bp-guide: color-mix(in srgb, var(--one-bp-ink) 46%, transparent);
+  --one-bp-tick: color-mix(in srgb, var(--one-bp-ink) 76%, transparent);
+  --one-bp-outline: color-mix(in srgb, var(--one-bp-ink) 50%, transparent);
+  --one-bp-font: var(--font-mono, ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace);
+  --one-bp-ease-draw: cubic-bezier(0.16, 1, 0.3, 1);
+  --one-bp-ease-morph: cubic-bezier(0.25, 0.9, 0.3, 1);
+  --one-bp-ease-reveal: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:where(.dark, [data-theme="dark"], [data-color-scheme="dark"]) :where(.one-editor, .one-bp-stage, .one-bp-layer),
+:where(.one-editor, .one-bp-stage, .one-bp-layer):where(.dark, [data-theme="dark"], [data-color-scheme="dark"]) {
+  --one-bp-ink: var(--link, #8ab4f8);
+  --one-bp-wire: color-mix(in srgb, var(--one-bp-ink) 88%, transparent);
+  --one-bp-guide: color-mix(in srgb, var(--one-bp-ink) 50%, transparent);
+  --one-bp-tick: color-mix(in srgb, var(--one-bp-ink) 82%, transparent);
+  --one-bp-outline: color-mix(in srgb, var(--one-bp-ink) 56%, transparent);
+}
+
+/* ---- Layer ---------------------------------------------------------------------------------- */
+
+.one-bp-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  overflow: visible;
+  pointer-events: none;
+  color: var(--foreground, inherit);
+}
+
+.one-bp-layer,
+.one-bp-layer * {
+  pointer-events: none !important;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.one-bp-ghost,
+.one-bp-rich-layer,
+.one-bp-markers,
+.one-bp-stamps {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+/* ---- Static fallback ghost lines (only mounted when rawEl is hidden, e.g. VoiceMode) -------- */
+
+.one-bp-ghost-line {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: pre;
+  color: var(--foreground, currentColor);
+  will-change: opacity;
+}
+
+/* ---- Content-anchored architectural SVG drafting marks -------------------------------------- */
+
+.one-bp-marks {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+/* Crisp 1.5px dotted wireframe drawn strictly over each measured text line's width & midpoint. */
+.one-bp-wire {
+  fill: none;
+  stroke: var(--one-bp-wire);
+  stroke-width: 1.5px;
+  stroke-dasharray: 0 4.8;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+/* Crisp dotted-stroke SVG <text> glyph outlines for newly promoted H2/H3 headings (Latin & CJK). */
+.one-bp-glyph-text {
+  fill: none;
+  stroke: var(--one-bp-ink);
+  stroke-width: 1.05px;
+  stroke-dasharray: 0 3.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  text-rendering: geometricPrecision;
+  white-space: pre;
+}
+
+/* Single 1px dotted baseline rule strictly matching a newly promoted heading's text width. */
+.one-bp-heading-rule {
+  fill: none;
+  stroke: var(--one-bp-ink);
+  stroke-width: 1px;
+  stroke-dasharray: 0 4;
+  stroke-linecap: round;
+}
+
+/* Single 1px dotted vertical indent guide hugging the left axis of newly formed lists. */
+.one-bp-indent-guide {
+  fill: none;
+  stroke: var(--one-bp-guide);
+  stroke-width: 1px;
+  stroke-dasharray: 0 4;
+  stroke-linecap: round;
+}
+
+/* Thin dotted outline tightly hugging a rich element's own visible media bounds (zero fill). */
+.one-bp-rich-outline {
+  fill: none;
+  stroke: var(--one-bp-outline);
+  stroke-width: 1px;
+  stroke-dasharray: 0 4;
+  stroke-linecap: round;
+}
+
+/* 4px architectural corner ticks tightly hugging a rich element's own visible media bounds. */
+.one-bp-rich-ticks {
+  fill: none;
+  stroke: var(--one-bp-tick);
+  stroke-width: 1px;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+  shape-rendering: crispEdges;
+}
+
+/* ---- Minimal list & quote marker ornaments -------------------------------------------------- */
+
+.one-bp-marker {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  color: var(--one-bp-ink);
+  will-change: transform, opacity;
+}
+
+.one-bp-marker-bullet {
+  border-radius: 9999px;
+  background: currentColor;
+}
+
+.one-bp-marker-number {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.one-bp-marker-checkbox {
+  box-sizing: border-box;
+  border: 1.25px solid currentColor;
+  border-radius: 3px;
+}
+
+.one-bp-marker-checkbox.is-checked {
+  background: var(--one-bp-ink);
+  border-color: var(--one-bp-ink);
+}
+
+.one-bp-marker-quote {
+  border-radius: 2px;
+  background: currentColor;
+}
+
+/* ---- Rich content sprites (images, figures, tables, code blocks) ---------------------------- */
+
+.one-bp-rich {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  overflow: hidden;
+  will-change: transform, opacity;
+}
+
+/* ---- Quiet, minimal borderless monospace structural stamps (H2, H3, •, 1.) ------------------ */
+
+.one-bp-stamp {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--one-bp-ink);
+  font: 500 10px/14px var(--one-bp-font);
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  will-change: opacity;
+}
+
+/* ---- Accessibility & print ------------------------------------------------------------------ */
+
+@media (prefers-reduced-motion: reduce) {
+  .one-bp-layer {
+    display: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .one-bp-layer {
+    --one-bp-ink: CanvasText;
+    --one-bp-wire: CanvasText;
+    --one-bp-guide: GrayText;
+    --one-bp-tick: CanvasText;
+    --one-bp-outline: GrayText;
+  }
+}
+
+@media print {
+  .one-bp-layer {
+    display: none !important;
+  }
+}

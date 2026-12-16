@@ -42,9 +42,23 @@ test("the packed stylesheet survives Tailwind before the host resolves BlockNote
     assert.match(processed, /@import url\(["']@blocknote\/mantine\/style\.css["']\)/)
     const compiled = await bundle(processed)
     assert.doesNotMatch(compiled, /@import\s/)
-    for (const selector of [".bn-mantine", ".bn-editor", ".one-editor", ".one-note .bn-editor"]) {
+    for (const selector of [
+      ".bn-mantine", ".bn-editor", ".one-editor", ".one-note .bn-editor",
+      ".one-sw-layer", ".one-sw-gl", ".one-sw-line", ".one-sw-word",
+      ".one-gem-layer", ".one-gem-source-glyph", ".one-gem-content-bar",
+      ".one-bp-layer", ".one-bp-wire", ".one-bp-glyph-text",
+      ".one-block-format-pill", ".one-format-pills", ".one-toolbar-sep", ".one-selection-format-btn",
+    ]) {
       assert.ok(compiled.includes(selector), `Missing stylesheet family: ${selector}`)
     }
+    // Transitions are content-only: no container-level aura or wave layer rules survive the build.
+    assert.doesNotMatch(compiled, /\.one-editor\s*>\s*\.one-(?:siri-aura|waves-layer)/)
+    assert.doesNotMatch(compiled, /\.one-siri-aura|\.one-waves-fallback-(?:rim|band)/)
+    // The Siri Wave stylesheet ships verbatim behind its own export.
+    assert.equal(
+      await readFile(join(packageRoot, metadata.exports["./siri-wave.css"]), "utf8"),
+      await readFile(join(root, "src/siri-wave-transition.css"), "utf8"),
+    )
     const withoutComments = value => {
       const parsed = postcss.parse(value)
       parsed.walkComments(comment => comment.remove())

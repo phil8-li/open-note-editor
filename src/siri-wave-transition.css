@@ -1,0 +1,188 @@
+/* Siri Wave: calm, content-only format transition (src/siri-wave-transition.ts).
+
+   Everything here styles nodes that live inside the transition stage: the transparent WebGL2
+   content canvas (Tier 1), or the in-place line, word, marker and rich sprites (Tier 2). Text
+   never flies sideways: lines dissolve and materialize where they are laid out. There is no
+   container aura, rim, wash, mist band or full-surface canvas, and the layer itself paints no
+   pixels (no background, border or shadow).
+
+   The engine writes its critical geometry inline, so it degrades gracefully without this sheet.
+   This sheet supplies the themed spectrum tokens, painting hints and accessibility guards. */
+
+.one-sw-layer {
+  /* Paper-safe light spectrum (every stop >= 4.3:1 on #fdfcfc), sRGB fallbacks first. */
+  --one-sw-c1: #555ac2;
+  --one-sw-c2: #7844bb;
+  --one-sw-c3: #9742a5;
+  --one-sw-c4: #b3417b;
+  --one-sw-c5: #c43e45;
+  --one-sw-c6: #b26417;
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  overflow: visible;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  contain: style;
+}
+
+@supports (color: oklch(0 0 0)) {
+  .one-sw-layer {
+    --one-sw-c1: oklch(0.52 0.16 277);
+    --one-sw-c2: oklch(0.51 0.18 300);
+    --one-sw-c3: oklch(0.53 0.17 322);
+    --one-sw-c4: oklch(0.55 0.16 352);
+    --one-sw-c5: oklch(0.56 0.17 22);
+    --one-sw-c6: oklch(0.58 0.13 58);
+  }
+}
+
+/* Apple Intelligence spectrum on dark surfaces (vivid orchid pastels). */
+.one-sw-layer[data-sw-theme="dark"],
+:where(.dark, [data-theme="dark"], [data-color-scheme="dark"]) .one-sw-layer:not([data-sw-theme="light"]) {
+  --one-sw-c1: #8d9fff;
+  --one-sw-c2: #aa6eee;
+  --one-sw-c3: #bc82f3;
+  --one-sw-c4: #f5b9ea;
+  --one-sw-c5: #ff6778;
+  --one-sw-c6: #ffba71;
+}
+
+/* Tier 1: the transparent content canvas. It covers the content column only and paints content
+   pixels only (the shader writes vec4(0) on every background pixel). */
+.one-sw-gl {
+  position: absolute;
+  display: block;
+  margin: 0;
+  pointer-events: none;
+  background: none;
+  border: 0;
+}
+
+/* Tier 2: one sprite per visual line. Opacity, softness and a <= 4px vertical settle only. */
+.one-sw-line {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  pointer-events: none;
+  will-change: opacity, filter;
+  backface-visibility: hidden;
+}
+
+.one-sw-word {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  white-space: pre;
+  font-kerning: normal;
+  user-select: none;
+}
+
+/* The iridescent twins of a line: same glyphs, spectrum clipped strictly inside the letterforms. */
+.one-sw-irid-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.one-sw-irid {
+  position: absolute;
+  margin: 0;
+  white-space: pre;
+  pointer-events: none;
+  background-size: 420px 100%;
+  background-repeat: repeat-x;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  text-shadow: none;
+}
+
+.one-sw-marker {
+  position: absolute;
+  margin: 0;
+  box-sizing: border-box;
+}
+.one-sw-marker[data-sw-kind="bullet"] {
+  border-radius: 50%;
+  background-color: currentColor;
+}
+.one-sw-marker[data-sw-kind="quote-rail"] {
+  border-radius: 2px;
+  background-color: currentColor;
+}
+.one-sw-marker[data-sw-kind="checkbox"] {
+  border: 1.5px solid currentColor;
+  border-radius: 4px;
+}
+.one-sw-marker[data-sw-kind="checkbox"][data-sw-checked="true"] {
+  background-color: currentColor;
+}
+.one-sw-marker[data-sw-kind="number"] {
+  white-space: pre;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Rich elements: the wrapper clips the clone and its sheen to the element's own silhouette. */
+.one-sw-rich {
+  position: absolute;
+  margin: 0;
+  overflow: hidden;
+  isolation: isolate;
+  pointer-events: none;
+  will-change: opacity, transform;
+}
+.one-sw-rich-sheen {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+  background-size: 100% 300%;
+  background-repeat: no-repeat;
+  mix-blend-mode: screen;
+  opacity: 0;
+}
+.one-sw-layer[data-sw-theme="light"] .one-sw-rich-sheen {
+  mix-blend-mode: soft-light;
+}
+
+/* The word glaze shown while the Format control is held: iridescence only, no ink, no motion. */
+.one-sw-word.is-glaze {
+  color: transparent;
+  text-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .one-sw-line,
+  .one-sw-word,
+  .one-sw-marker,
+  .one-sw-rich {
+    filter: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .one-sw-irid,
+  .one-sw-irid-layer,
+  .one-sw-rich-sheen,
+  .one-sw-layer.is-anticipation {
+    display: none !important;
+  }
+  .one-sw-line,
+  .one-sw-word,
+  .one-sw-marker {
+    filter: none !important;
+    text-shadow: none !important;
+  }
+}
+
+@media print {
+  .one-sw-layer {
+    display: none !important;
+  }
+}

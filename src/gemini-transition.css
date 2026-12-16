@@ -1,0 +1,308 @@
+/* Gemini Clean Content-Only Luminous Transition (src/gemini-transition.ts).
+   Calm, crisp, strictly content-level choreography (920ms forward / 640ms reverse / 160ms reduced):
+   - STRICTLY ZERO container effects: no tinted container wash, no full-width curtain ribbon,
+     no orbiting status pill box. Empty whitespace, toolbar, and outer borders stay untouched.
+   - Phase 1 (0–20%): Source text stays calmly in place, dimming to cool slate-periwinkle with
+     a smooth 105deg cool-blue/cyan shimmer clipped strictly to glyphs (background-clip: text).
+   - Phase 2 (15–52%): Clean content-fitted cool periwinkle shimmer lines sized tightly to actual
+     text line bounds (18px headings, 12px body lines, 6px bullets, 12px checkboxes, 2.5px quote
+     rails) and element-fitted rounded shimmer frames strictly matching rich media bounds.
+   - Phase 3 (44–80%): Top-to-bottom feathered vertical alpha reveal strictly over formatted
+     blocks in Cobalt Blue (#2865B9 light) / Ice-Blue (#8AB4F8 dark) with a calm 3px vertical
+     settle (zero horizontal word flying) plus an optional bare 14px 4-point Gemini sparkle.
+   - Phase 4 (74–100%): Crisp ink cool-down to host var(--foreground) with zero residual masks.
+   - Strictly COOL luminous palette only (azure, blue, cyan, periwinkle, lavender — zero warm coral). */
+
+:where(.one-editor, .one-gem-stage, .one-gem-layer) {
+  --one-gem-ink: var(--foreground, #1f1f1f);
+
+  /* Cool luminous Gemini Workspace spectrum (Light) */
+  --one-gem-azure: #147aff;
+  --one-gem-blue: #4285f4;
+  --one-gem-cyan: #7fcfff;
+  --one-gem-periwinkle: #6b8afd;
+  --one-gem-lavender: #9b72cb;
+
+  /* Measured light-mode Gmail values */
+  --one-gem-dim-ink: #8291a7;
+  --one-gem-arrive-ink: #2865b9;
+  --one-gem-bar-base: #d8e1fa;
+  --one-gem-bar-mid: #c6e1fb;
+  --one-gem-bar-crest: #f2f6fe;
+
+  /* Phase 1: 105deg cool blue/cyan shimmer clipped strictly inside source glyphs */
+  --one-gem-glyph-shimmer: linear-gradient(
+    105deg,
+    var(--one-gem-dim-ink) 0%,
+    var(--one-gem-dim-ink) 35%,
+    var(--one-gem-blue) 46%,
+    var(--one-gem-cyan) 50%,
+    var(--one-gem-periwinkle) 56%,
+    var(--one-gem-dim-ink) 66%,
+    var(--one-gem-dim-ink) 100%
+  );
+
+  /* Phase 2: 105deg cool periwinkle content-fitted shimmer wave */
+  --one-gem-bar-gradient: linear-gradient(
+    105deg,
+    var(--one-gem-bar-base) 0%,
+    var(--one-gem-bar-base) 26%,
+    var(--one-gem-bar-mid) 43%,
+    var(--one-gem-bar-crest) 50%,
+    var(--one-gem-bar-mid) 58%,
+    var(--one-gem-bar-base) 76%,
+    var(--one-gem-bar-base) 100%
+  );
+
+  --one-gem-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --one-gem-ease-snap: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:where(.dark, [data-theme="dark"], [data-color-scheme="dark"]) :where(.one-editor, .one-gem-stage, .one-gem-layer),
+:where(.one-editor, .one-gem-stage, .one-gem-layer):where(.dark, [data-theme="dark"], [data-color-scheme="dark"]),
+[data-gem-theme="dark"] .one-gem-layer,
+.one-gem-layer[data-gem-theme="dark"] {
+  --one-gem-ink: var(--foreground, #e6e6e6);
+
+  /* Cool luminous Gemini Workspace spectrum (Dark) */
+  --one-gem-azure: #4d9bff;
+  --one-gem-blue: #8ab4f8;
+  --one-gem-cyan: #7fcfff;
+  --one-gem-periwinkle: #8ea4ff;
+  --one-gem-lavender: #b689ff;
+
+  /* Measured dark-mode Luminous / Gmail values */
+  --one-gem-dim-ink: #6c7e98;
+  --one-gem-arrive-ink: #8ab4f8;
+  --one-gem-bar-base: rgb(138 180 248 / 0.14);
+  --one-gem-bar-mid: rgb(138 180 248 / 0.24);
+  --one-gem-bar-crest: rgb(138 180 248 / 0.34);
+
+  --one-gem-glyph-shimmer: linear-gradient(
+    105deg,
+    var(--one-gem-dim-ink) 0%,
+    var(--one-gem-dim-ink) 35%,
+    var(--one-gem-blue) 46%,
+    var(--one-gem-cyan) 50%,
+    var(--one-gem-periwinkle) 56%,
+    var(--one-gem-dim-ink) 66%,
+    var(--one-gem-dim-ink) 100%
+  );
+
+  --one-gem-bar-gradient: linear-gradient(
+    105deg,
+    var(--one-gem-bar-base) 0%,
+    var(--one-gem-bar-base) 26%,
+    var(--one-gem-bar-mid) 43%,
+    var(--one-gem-bar-crest) 50%,
+    var(--one-gem-bar-mid) 58%,
+    var(--one-gem-bar-base) 76%,
+    var(--one-gem-bar-base) 100%
+  );
+}
+
+/* Explicit light override when options.theme="light" runs inside a dark ancestor. */
+[data-gem-theme="light"] .one-gem-layer,
+.one-gem-layer[data-gem-theme="light"] {
+  --one-gem-ink: var(--foreground, #1f1f1f);
+  --one-gem-azure: #147aff;
+  --one-gem-blue: #4285f4;
+  --one-gem-cyan: #7fcfff;
+  --one-gem-periwinkle: #6b8afd;
+  --one-gem-lavender: #9b72cb;
+  --one-gem-dim-ink: #8291a7;
+  --one-gem-arrive-ink: #2865b9;
+  --one-gem-bar-base: #d8e1fa;
+  --one-gem-bar-mid: #c6e1fb;
+  --one-gem-bar-crest: #f2f6fe;
+
+  --one-gem-glyph-shimmer: linear-gradient(
+    105deg,
+    var(--one-gem-dim-ink) 0%,
+    var(--one-gem-dim-ink) 35%,
+    var(--one-gem-blue) 46%,
+    var(--one-gem-cyan) 50%,
+    var(--one-gem-periwinkle) 56%,
+    var(--one-gem-dim-ink) 66%,
+    var(--one-gem-dim-ink) 100%
+  );
+
+  --one-gem-bar-gradient: linear-gradient(
+    105deg,
+    var(--one-gem-bar-base) 0%,
+    var(--one-gem-bar-base) 26%,
+    var(--one-gem-bar-mid) 43%,
+    var(--one-gem-bar-crest) 50%,
+    var(--one-gem-bar-mid) 58%,
+    var(--one-gem-bar-base) 76%,
+    var(--one-gem-bar-base) 100%
+  );
+}
+
+/* ---- Transient Content-Only Layer (zero backdrop, zero frame, zero container effects) ------- */
+
+.one-gem-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  overflow: hidden;
+  background: transparent;
+  pointer-events: none;
+}
+
+.one-gem-layer,
+.one-gem-layer * {
+  pointer-events: none !important;
+  -webkit-user-select: none;
+  user-select: none;
+  box-sizing: border-box;
+}
+
+/* ---- Phase 1 (0–20%): In-Place Dimmed Source Glyphs with 105deg Cool Shimmer ---------------- */
+
+.one-gem-source-group {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+  will-change: opacity;
+}
+
+.one-gem-source-glyph {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  white-space: pre;
+  background: transparent;
+  color: var(--one-gem-ink);
+}
+
+.one-gem-source-glyph.is-shimmer {
+  background-image: var(--one-gem-glyph-shimmer);
+  background-size: 280% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+}
+
+.one-gem-source-rich {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  will-change: opacity;
+}
+
+/* ---- Phase 2 (15–52%): Clean Content-Fitted Cool Periwinkle Shimmer Lines ------------------- */
+
+.one-gem-content-lines {
+  position: absolute;
+  inset: 0;
+  background: transparent;
+}
+
+.one-gem-content-bar {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  height: 12px;
+  border-radius: 4px;
+  transform-origin: left center;
+  background-image: var(--one-gem-bar-gradient);
+  background-size: 280% 100%;
+  background-repeat: no-repeat;
+  animation: one-gem-shimmer 1400ms linear infinite;
+  will-change: transform, opacity;
+}
+
+.one-gem-content-bar.is-heading {
+  height: 18px;
+  border-radius: 6px;
+}
+
+.one-gem-content-bar.is-bullet {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  transform-origin: center;
+}
+
+.one-gem-content-bar.is-checkbox {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: transparent;
+  border: 1.5px solid var(--one-gem-blue);
+  opacity: 0.55;
+  animation: none;
+  transform-origin: center;
+}
+
+.one-gem-content-bar.is-quote-rail {
+  width: 2.5px;
+  border-radius: 9999px;
+  transform-origin: top center;
+}
+
+/* Rich non-text shimmer frame strictly matching media bounding box & border-radius */
+.one-gem-content-rich {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-image: var(--one-gem-bar-gradient);
+  background-size: 280% 100%;
+  background-repeat: no-repeat;
+  animation: one-gem-shimmer 1400ms linear infinite;
+  will-change: opacity;
+}
+
+/* ---- Phase 3–4 (44–100%): Scoped Cobalt / Ice-Blue Chromatic Ink Settle --------------------- */
+
+[data-gem-block-tint="active"],
+[data-gem-block-tint="active"] :where(h1, h2, h3, h4, p, li, span, blockquote, .bn-block-content, .bn-inline-content) {
+  color: var(--one-gem-block-ink) !important;
+}
+
+/* ---- Bare 14px Leading-Edge 4-Point Gemini Sparkle (zero pill box) -------------------------- */
+
+.one-gem-sparkle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  display: block;
+  overflow: visible;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+
+/* ---- Crisp 1400ms 105deg Linear Shimmer Wave ------------------------------------------------ */
+
+@keyframes one-gem-shimmer {
+  0% {
+    background-position: 100% 0%;
+  }
+  100% {
+    background-position: -180% 0%;
+  }
+}
+
+/* ---- Reduced Motion (160ms crossfade, zero overlays) & Forced Colors ------------------------ */
+
+@media (prefers-reduced-motion: reduce) {
+  .one-gem-layer {
+    display: none !important;
+  }
+  .one-gem-layer,
+  .one-gem-layer * {
+    animation: none !important;
+    transition-duration: 160ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .one-gem-layer {
+    display: none !important;
+  }
+}

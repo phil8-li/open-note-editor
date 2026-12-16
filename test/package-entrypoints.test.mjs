@@ -80,3 +80,47 @@ test("headless and hosted entries stay independent of the standalone UI peers", 
   const client = await readFile(resolve(root, manifest.exports["./react"].default), "utf8")
   assert.match(client, /^"use client";/)
 })
+
+async function exportedNames(entry) {
+  const result = await build({
+    entryPoints: [resolve(root, manifest.exports[entry].default)],
+    bundle: true,
+    packages: "external",
+    platform: "neutral",
+    format: "esm",
+    metafile: true,
+    write: false,
+  })
+  return new Set(Object.values(result.metafile.outputs).flatMap(output => output.exports))
+}
+
+test("v2 entry points ship the Siri Wave engine, the content-transform engine, and the format detector", async () => {
+  for (const [name, target] of [
+    ["./siri-wave", { types: "./dist/siri-wave-transition.d.ts", default: "./dist/siri-wave-transition.js" }],
+    ["./content-transform", { types: "./dist/content-transform.d.ts", default: "./dist/content-transform.js" }],
+    ["./format-detector", { types: "./dist/format-detector.d.ts", default: "./dist/format-detector.js" }],
+  ]) {
+    assert.deepEqual(manifest.exports[name], target, name)
+  }
+  assert.equal(manifest.exports["./siri-wave.css"], "./src/siri-wave-transition.css")
+  assert.ok(manifest.files.includes("src/siri-wave-transition.css"), "the packed tarball includes the Siri Wave stylesheet")
+
+  // The engines are pure TS: no React, BlockNote, design-system or icon imports at all.
+  for (const entry of ["./siri-wave", "./gemini", "./blueprint", "./content-transform", "./format-detector", "./transitions"]) {
+    assert.deepEqual(await externalImports(entry), [], `${entry} has zero runtime dependencies`)
+  }
+
+  const engine = ["runSiriWaveTransform", "startSiriWaveAnticipation", "SIRI_WAVE_DURATION_MS", "SIRI_WAVE_BANNED_SELECTORS"]
+  const content = ["extractContentUnits", "matchContentUnits", "createStyleLedger", "runReducedMotionCrossfade"]
+  const detector = ["detectFormatOpportunities", "detectSelectionFormatOpportunity"]
+  const dispatcher = ["runFormatTransition", "FORMAT_TRANSITION_STYLES", "normalizeFormatTransitionStyle", "startSiriWaveAnticipation"]
+  const surfaces = {
+    ".": [...engine, ...content, ...detector, ...dispatcher, "NoteEditor"],
+    "./react": [...engine, ...content, ...detector, ...dispatcher],
+    "./core": [...engine, ...content, ...detector, "createScopedNoteFormatTransaction", "createSelectionNoteFormatTransaction"],
+  }
+  for (const [entry, names] of Object.entries(surfaces)) {
+    const exported = await exportedNames(entry)
+    for (const name of names) assert.ok(exported.has(name), `${entry} must export ${name}`)
+  }
+})

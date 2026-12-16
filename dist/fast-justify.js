@@ -1,0 +1,2978 @@
+import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
+export const FAST_JUSTIFY_DEFAULTS = Object.freeze({
+    mode: "balanced",
+    stretch: 0.6,
+    shrink: 0.25,
+    letterSpacing: 0.3,
+    hangPunctuation: 1,
+    hangQuotes: 0.3,
+    lastLineFill: 0.33,
+    hyphenate: false,
+    minWordLength: 5,
+});
+export const FAST_JUSTIFY_PLUGIN_KEY = new PluginKey("one-fast-justify");
+/* -------------------------------------------------------------------------- */
+/* Exact Knuth–Plass & Bilingual Constants                                    */
+/* -------------------------------------------------------------------------- */
+const CBRT_2 = Math.cbrt(2);
+const RESIDUAL_EPS = 0.01;
+const COMPRESSION_PENALTY = 2;
+const ADJACENT_PENALTY = 100;
+const HYPHEN_PENALTY = 50;
+const EXPLICIT_HYPHEN_PENALTY = 20;
+const CONSECUTIVE_HYPHEN_PENALTY = 200;
+const FINAL_HYPHEN_PENALTY = 200;
+const EMERGENCY_STRETCH_RATIO = 0.15;
+const MAX_ENDING_COST = 10000;
+const MIXED_MAX_STRETCH = 0.45;
+const MIXED_MAX_LETTER_SPACING = 0.45;
+const CJK_LATIN_AUTOSPACE_EM = 0.25;
+const LIVE_WIDTH_CUSHION = 0.5;
+const ASCII_PRINTABLE_RE = /^[\x20-\x7E]*$/;
+const HAN_KANA_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}]/u;
+const CJK_COUNT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Bopomofo}\u3000-\u303F\uFF01-\uFF60\uFFE0-\uFFE6]/u;
+const VISIBLE_CHAR_RE = /[^\s\uFFFC\p{Default_Ignorable_Code_Point}]/u;
+const CURSIVE_OR_IGNORABLE_RE = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Nko}\p{Script=Mongolian}\p{Script=Mandaic}\p{Script=Phags_Pa}\p{Script=Hanifi_Rohingya}\p{Default_Ignorable_Code_Point}]/u;
+const KINSOKU_OPEN_RE = /^[（《「『【〈〔“‘]$/;
+const KINSOKU_CLOSE_RE = /^[，。、；：！？）》」』】〉〕”’]$/;
+const CJK_END_HANG_RE = /[，。、；：]+$/;
+const LATIN_END_HANG_RE = /[.,;:!?…’”'"»›«‹،؛؟]+$/;
+const START_QUOTE_RE = /^[“‘"'«‹»›„‚]/;
+const graphemeSegmenter = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+function isAsciiSpace(code) {
+    return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d;
+}
+/* -------------------------------------------------------------------------- */
+/* Script Classification & Grapheme Counting                                  */
+/* -------------------------------------------------------------------------- */
+/**
+ * 3-tier bilingual script classifier:
+ * - cjkRatio < 0.15  -> "latin" (includes Korean Hangul, which uses ASCII word spaces)
+ * - cjkRatio > 0.70  -> "cjk"   (pure Chinese/Japanese ideographic prose)
+ * - 0.15 .. 0.70     -> "mixed" (bilingual EN + 中文 / CJK + Latin prose)
+ */
+export function classifyParagraphScript(text) {
+    if (!text)
+        return { tier: "latin", cjkRatio: 0 };
+    if (ASCII_PRINTABLE_RE.test(text))
+        return { tier: "latin", cjkRatio: 0 };
+    let visible = 0;
+    let cjk = 0;
+    for (const ch of text) {
+        if (!VISIBLE_CHAR_RE.test(ch))
+            continue;
+        visible++;
+        if (CJK_COUNT_RE.test(ch))
+            cjk++;
+    }
+    if (visible === 0)
+        return { tier: "latin", cjkRatio: 0 };
+    const cjkRatio = cjk / visible;
+    const tier = cjkRatio < 0.15 ? "latin" : cjkRatio > 0.7 ? "cjk" : "mixed";
+    return { tier, cjkRatio };
+}
+/**
+ * Counts Chromium-accurate letter-spaceable grapheme clusters, excluding cursive
+ * joining scripts (Arabic, Syriac, NKo, Mongolian, Mandaic, Phags-Pa, Hanifi Rohingya)
+ * and Default_Ignorable_Code_Point characters (such as soft hyphens and ZWJ).
+ */
+export function countLetterSpaceableGraphemes(text) {
+    if (!text)
+        return 0;
+    if (ASCII_PRINTABLE_RE.test(text))
+        return text.length;
+    if (!graphemeSegmenter) {
+        let count = 0;
+        for (const ch of text) {
+            if (!CURSIVE_OR_IGNORABLE_RE.test(ch))
+                count++;
+        }
+        return count;
+    }
+    let count = 0;
+    for (const { segment } of graphemeSegmenter.segment(text)) {
+        if (!segment)
+            continue;
+        if (segment.length === 1 && segment.charCodeAt(0) >= 0x20 && segment.charCodeAt(0) <= 0x7e) {
+            count++;
+            continue;
+        }
+        if (CURSIVE_OR_IGNORABLE_RE.test(segment)) {
+            // Only exclude if every non-combining code point in the cluster is cursive/ignorable.
+            let hasSpaceable = false;
+            for (const cp of segment) {
+                if (!CURSIVE_OR_IGNORABLE_RE.test(cp)) {
+                    hasSpaceable = true;
+                    break;
+                }
+            }
+            if (!hasSpaceable)
+                continue;
+        }
+        count++;
+    }
+    return count;
+}
+// Compact curated TeX US-English Liang patterns (prefixes, suffixes, morphology, cluster rules).
+const LIANG_EN_PATTERNS = ".ach4 .ad4der .af1t .al3t .am5at .an5c .ang4 .ani5m .ant4 .an3te .anti5s .ar5s .ar4tie .ar4ty " +
+    ".as3c .as1p .as1s .aster5 .atom5 .au1d .av4i .awn4 .ba4g .ba5na .bas4e .ber4 .be5ra .be3sm " +
+    ".be5sto .bri2 .but4ti .cam4pe .can5c .capa5b .car5ol .ca4t .ce4la .ch4 .chill5i .ci2 .cit5r " +
+    ".co3e .co4r .cor5ner .de4moi .de3o .de3ra .de3ri5 .des4c .dictio5 .do4t .du4c .dumb5 .earth5 " +
+    ".eas3i .eb4 .eer4 .eg2 .el5d .el3em .enam3 .en3g .en3s .eq5ui5t .er4ri .es3 .eu3 .eye5 .fes3 " +
+    ".for5mer .ga2 .ge2 .gen3t4 .ge5og .gi5a .gi4b .go4r .hand5i .han5k .he2 .hero5i .hes3 .het3 " +
+    ".hi3b .hi3er .hon5ey .hon3o .hov5 .id4l .idol3 .im3m .im5pin .in1 .in3ci .ine2 .in2k .in3s " +
+    ".ir5r .is4i .ju3r .la4cy .la4m .lat5er .lath5 .le2 .leg5e .len4 .lep5 .lev1 .li4g .lig5a " +
+    ".li2n .li3o .li4t .mag5a5 .mal5o .man5a .mar5ti .me2 .mer3c .me5ter .mis1 .mist5i .mon3e " +
+    ".mo3ro .mu5ta .muta5b .ni4c .od2 .odd5 .of5te .or5ato .or3c .or1d .or3t .os3 .os4tl .oth3 " +
+    ".out3 .ped5al .pe5te .pe5tit .pi4e .pio5n .pi2t .pre3m .ra4c .ran4t .ratio5na .ree2 .re5mit " +
+    ".res2 .re5stat .ri4g .rit5u .ro4q .ros5t .row5d .ru4d .sci3e .self5 .sell5 .se2n .se5rie " +
+    ".sh2 .si2 .sing4 .st4 .sta5bl .sy2 .ta4 .te4 .ten5an .th2 .ti2 .til4 .tim5o5 .ting4 .tin5k " +
+    ".ton4a .to4p .top5i .tou5s .trib5ut .un1a .un3ce .under5 .un1e .un5k .un5o .un3u .up3 .ure3 " +
+    ".us5a .ven4de .ve5ra .wil5i .ye4 " +
+    // Common prefixes & compound boundaries
+    ".un3 .re3 .pre3 .dis3 .mis3 .non3 .sub3 .con3 .com3 .pro3 .ex3 .de3 .en3 .em3 .im3 .in3 " +
+    ".inter3 .trans3 .under3 .over3 .super3 .micro3 .multi3 .auto3 .anti3 .counter3 .hyper3 " +
+    ".para3 .hypo3 .meta3 .mono3 .poly3 .semi3 .tele3 .pseudo3 " +
+    // High-frequency suffixes
+    "3tion. 3sion. 3tions. 3sions. 3tious. 3cious. 3ment. 3ments. 3men3tal 3ness. 3able. 3ably. " +
+    "3ible. 3ibly. 3a3bil3i3ty. 3i3bil3i3ty. 3ful. 3less. 3ing. 3ings. 3ive. 3ively. 3ous. 3ously. " +
+    "3i3ty. 3i3ties. 3i3fy. 3ize. 3ise. 3ist. 3ism. 3al. 3ally. 3ic. 3ical. 3ics. 3er. 3ers. " +
+    "3or. 3ors. 3ly. 3ry. 3cy. 3gy. 3phy. 3gra3phy. 3lo3gy. 3me3try. 3no3my. 3sco3py. " +
+    "3ware. 3work. 3line. 3space. 3break. 3graph. 3graphs. 3gram. 3form. 3type. 3script. " +
+    "3ti3fi3ca3tion 3fi3ca3tion 3ca3tion 3la3tion 3na3tion 3ra3tion 3ta3tion 3va3tion " +
+    "3go3rithm 3rithm 3tec3ture 3tect 3for3mance 3man3ce 3ten3ce 3dan3ce 3gen3ce 3len3ce 3ren3ce " +
+    "3ple3men3ta3tion 3men3ta3tion 3i3za3tion 3a3tion 3i3tion 3u3tion 3o3tion " +
+    "3to3ri3al 3ri3al 3ti3al 3ci3al 3ni3al 3di3al 3vi3al 3si3al " +
+    "3spon3sive 3spon3si3ble 3si3ble 3ti3ble 3ci3ble 3di3ble " +
+    "3sis3tent 3sis3tence 3stan3tial 3sti3tute 3struc3ture 3duc3tion 3jec3tion 3pec3tion " +
+    "3spec3tive 3fec3tive 3lec3tive 3nec3tive 3tec3tive 3ver3sion 3mis3sion 3ces3sion 3gres3sion " +
+    "3pres3sion 3pas3sion 3ten3sion 3pen3sion 3ven3tion 3cep3tion 3scrip3tion 3sump3tion " +
+    "3cu3ment 3gu3ment 3nu3ment 3ru3ment 3tu3ment 3op3ti3mal 3min3i3mal 3max3i3mal 3nor3mal " +
+    "3hy3phen 3phen3a3tion 3jus3ti3fy 3jus3ti3fi 3ty3po 3po3gra 3al3go " +
+    // Core English VC-CV / V-CV syllable boundaries
+    "1ba 1be 1bi 1bo 1bu 1by 1ca 1ce 1ci 1co 1cu 1cy 1da 1de 1di 1do 1du 1dy " +
+    "1fa 1fe 1fi 1fo 1fu 1fy 1ga 1ge 1gi 1go 1gu 1gy 1ha 1he 1hi 1ho 1hu 1hy " +
+    "1ja 1je 1ji 1jo 1ju 1ka 1ke 1ki 1ko 1ku 1la 1le 1li 1lo 1lu 1ly " +
+    "1ma 1me 1mi 1mo 1mu 1my 1na 1ne 1ni 1no 1nu 1ny 1pa 1pe 1pi 1po 1pu 1py " +
+    "1ra 1re 1ri 1ro 1ru 1ry 1sa 1se 1si 1so 1su 1sy 1ta 1te 1ti 1to 1tu 1ty " +
+    "1va 1ve 1vi 1vo 1vu 1wa 1we 1wi 1wo 1wu 1xa 1xe 1xi 1xo 1za 1ze 1zi 1zo " +
+    // Double consonants split between them
+    "b1b c1c d1d f1f g1g l1l m1m n1n p1p r1r s1s t1t z1z " +
+    // Inseparable English digraphs & onset clusters (even numbers inhibit splitting)
+    "2ch 2sh 2th 2ph 2wh 2gh 2ck 2qu 2ng 2nk 2st 2sp 2sk 2sm 2sn 2sw 2sl 2sc " +
+    "2bl 2cl 2fl 2gl 2pl 2br 2cr 2dr 2fr 2gr 2pr 2tr 2wr 2kn 2gn " +
+    "2str 2spr 2scr 2spl 2thr 2shr " +
+    // Prevent breaking before silent trailing -e or consonant clusters at word end
+    "2e. 2es. 2ed. 2s. 2d. 2t. 2n. 2r. 2l. 2k. 2g. 2p. 2m. 2b. 2c. 2f. 2v. 2w. 2x. 2y. 2z. " +
+    "a2e a2i a2o a2u e2a e2e e2i e2o e2u i2e i2o o2a o2e o2i o2o o2u u2a u2e u2i u2o " +
+    "c2h s2h t2h p2h w2h g2h c2k q2u " +
+    "2b1l 2c1l 2f1l 2g1l 2p1l 2b1r 2c1r 2d1r 2f1r 2g1r 2p1r 2t1r " +
+    "a1b2l e1b2l i1b2l o1b2l u1b2l a1c2l i1c2l o1c2l " +
+    "1b2le. 1c2le. 1d2le. 1f2le. 1g2le. 1k2le. 1p2le. 1t2le. 1z2le. " +
+    "2n1t 2r1t 2l1t 2s1t 2n1d 2r1d 2l1d 2n1c 2r1c 2l1c 2n1s 2r1s 2l1s 2m1p 2m1b 2r1m 2r1n 2r1k 2r1p 2r1b 2r1g 2r1v 2l1m 2l1f 2l1v 2l1p 2l1k 2c1t 2p1t 2f1t 2x1t";
+let liangTrieRoot = null;
+function getLiangTrie() {
+    if (liangTrieRoot)
+        return liangTrieRoot;
+    const root = { children: new Map(), points: null };
+    for (const raw of LIANG_EN_PATTERNS.split(" ")) {
+        if (!raw)
+            continue;
+        let letters = "";
+        const pts = [];
+        let digit = 0;
+        for (let i = 0; i < raw.length; i++) {
+            const code = raw.charCodeAt(i);
+            if (code >= 48 && code <= 57) {
+                digit = code - 48;
+            }
+            else {
+                pts.push(digit);
+                digit = 0;
+                letters += raw[i];
+            }
+        }
+        pts.push(digit);
+        let node = root;
+        for (let i = 0; i < letters.length; i++) {
+            const ch = letters[i];
+            let child = node.children.get(ch);
+            if (!child) {
+                child = { children: new Map(), points: null };
+                node.children.set(ch, child);
+            }
+            node = child;
+        }
+        if (!node.points) {
+            node.points = pts;
+        }
+        else {
+            for (let i = 0; i < pts.length; i++) {
+                if (pts[i] > node.points[i])
+                    node.points[i] = pts[i];
+            }
+        }
+    }
+    liangTrieRoot = root;
+    return root;
+}
+const ASCII_ALPHA_RE = /[A-Za-z]/;
+/**
+ * Returns valid hyphenation split indices within an English word (minLeft=2, minRight=3).
+ * Preserves leading/trailing punctuation offsets, honors explicit soft hyphens (\u00AD),
+ * and skips short words, ALL-CAPS acronyms, URLs, and non-Latin tokens.
+ */
+export function hyphenateEnglishWord(word, minLength = FAST_JUSTIFY_DEFAULTS.minWordLength) {
+    if (!word || word.length < Math.max(5, minLength))
+        return [];
+    // Honor explicit soft hyphens directly if present.
+    if (word.includes("\u00AD")) {
+        const out = [];
+        for (let i = 2; i <= word.length - 3; i++) {
+            if (word.charCodeAt(i) === 0x00ad)
+                out.push(i);
+        }
+        return out;
+    }
+    // Strip surrounding punctuation so tokens like `"justification."` hyphenate properly.
+    let start = 0;
+    let end = word.length;
+    while (start < end && !ASCII_ALPHA_RE.test(word[start]))
+        start++;
+    while (end > start && !ASCII_ALPHA_RE.test(word[end - 1]))
+        end--;
+    const coreLen = end - start;
+    if (coreLen < Math.max(5, minLength))
+        return [];
+    const core = word.slice(start, end);
+    // Must be pure ASCII letters and not ALL CAPS (acronyms) or camelCase URLs.
+    let hasLower = false;
+    for (let i = 0; i < core.length; i++) {
+        const c = core.charCodeAt(i);
+        const isUpper = c >= 65 && c <= 90;
+        const isLower = c >= 97 && c <= 122;
+        if (!isUpper && !isLower)
+            return [];
+        if (isLower)
+            hasLower = true;
+    }
+    if (!hasLower)
+        return [];
+    const padded = `.${core.toLowerCase()}.`;
+    const points = new Uint8Array(padded.length + 1);
+    const trie = getLiangTrie();
+    for (let i = 0; i < padded.length; i++) {
+        let node = trie;
+        for (let j = i; j < padded.length; j++) {
+            node = node.children.get(padded[j]);
+            if (!node)
+                break;
+            if (node.points) {
+                const pts = node.points;
+                for (let k = 0; k < pts.length; k++) {
+                    const val = pts[k];
+                    if (val > points[i + k])
+                        points[i + k] = val;
+                }
+            }
+        }
+    }
+    const splits = [];
+    // padded index p corresponds to core index (p - 1).
+    // Enforce TeX English bounds: minLeft = 2, minRight = 3.
+    for (let coreIdx = 2; coreIdx <= coreLen - 3; coreIdx++) {
+        if ((points[coreIdx + 1] & 1) === 1) {
+            splits.push(start + coreIdx);
+        }
+    }
+    return splits;
+}
+function measureCached(cache, measure, text, style) {
+    let byStyle = cache.get(style);
+    if (!byStyle) {
+        byStyle = new Map();
+        cache.set(style, byStyle);
+    }
+    const hit = byStyle.get(text);
+    if (hit !== undefined)
+        return hit;
+    const raw = measure(text, style);
+    const val = Number.isFinite(raw) && raw >= 0 ? raw : 0;
+    byStyle.set(text, val);
+    return val;
+}
+function tokenizeLatinRuns(runs) {
+    const tokens = [];
+    let current = null;
+    let offset = 0;
+    const flush = (gapKind, gapStyle) => {
+        if (current) {
+            current.gapKindAfter = gapKind;
+            current.gapSpaceStyle = gapStyle;
+            tokens.push(current);
+            current = null;
+        }
+    };
+    for (const run of runs) {
+        const text = run.text;
+        const style = run.style ?? "";
+        const runStart = offset;
+        offset += text.length;
+        if (!text.length)
+            continue;
+        if (run.kind === "unbreakable") {
+            if (!current) {
+                current = { pieces: [], gapKindAfter: "none", gapSpaceStyle: style, unbreakable: true };
+            }
+            else {
+                current.unbreakable = true;
+            }
+            current.pieces.push({
+                text,
+                style,
+                startOffset: runStart,
+                endOffset: runStart + text.length,
+                startEdge: run.startEdge ?? 0,
+                endEdge: run.endEdge ?? 0,
+                unbreakable: true,
+            });
+            continue;
+        }
+        let i = 0;
+        while (i < text.length) {
+            if (isAsciiSpace(text.charCodeAt(i))) {
+                flush("space", style);
+                while (i < text.length && isAsciiSpace(text.charCodeAt(i)))
+                    i++;
+                continue;
+            }
+            const segStart = i;
+            while (i < text.length && !isAsciiSpace(text.charCodeAt(i)))
+                i++;
+            const slice = text.slice(segStart, i);
+            const absStart = runStart + segStart;
+            const absEnd = runStart + i;
+            if (!current) {
+                current = { pieces: [], gapKindAfter: "none", gapSpaceStyle: style, unbreakable: false };
+            }
+            current.pieces.push({
+                text: slice,
+                style,
+                startOffset: absStart,
+                endOffset: absEnd,
+                startEdge: segStart === 0 ? (run.startEdge ?? 0) : 0,
+                endEdge: i === text.length ? (run.endEdge ?? 0) : 0,
+                unbreakable: false,
+            });
+        }
+    }
+    flush("none", "");
+    return splitExplicitHyphens(tokens);
+}
+function classifyBilingualGrapheme(g) {
+    if (g.length === 1 && isAsciiSpace(g.charCodeAt(0)))
+        return "space";
+    if (KINSOKU_OPEN_RE.test(g))
+        return "open";
+    if (KINSOKU_CLOSE_RE.test(g))
+        return "close";
+    if (HAN_KANA_RE.test(g))
+        return "cjk";
+    return "latin";
+}
+/**
+ * Bilingual CJK-Aware Kinsoku Break Graph Tokenizer (UAX #14 / W3C clreq):
+ * - Han/Kana ideographs break individually with 0px glue.
+ * - KinsokuOpen [（《「『【〈〔“‘] glues to the following token (never ends a line).
+ * - KinsokuClose [，。、；：！？）》」』】〉〕”’] glues to the preceding token (never starts a line).
+ * - Latin words and unbreakable runs remain intact; CJK<->Latin boundaries without ASCII
+ *   whitespace receive a 0.25em virtual autospace credit.
+ */
+function tokenizeBilingualRuns(runs) {
+    const tokens = [];
+    let current = null;
+    let currentTailKind = null;
+    let offset = 0;
+    const appendToCurrent = (piece, tailKind) => {
+        if (!current) {
+            current = { pieces: [piece], gapKindAfter: "none", gapSpaceStyle: piece.style, unbreakable: piece.unbreakable };
+        }
+        else {
+            const last = current.pieces[current.pieces.length - 1];
+            if (last &&
+                last.style === piece.style &&
+                last.unbreakable === piece.unbreakable &&
+                last.endOffset === piece.startOffset &&
+                last.endEdge === 0 &&
+                piece.startEdge === 0) {
+                last.text += piece.text;
+                last.endOffset = piece.endOffset;
+            }
+            else {
+                current.pieces.push(piece);
+            }
+            if (piece.unbreakable)
+                current.unbreakable = true;
+        }
+        currentTailKind = tailKind;
+    };
+    const flush = (gapKind, gapStyle) => {
+        if (current) {
+            current.gapKindAfter = gapKind;
+            current.gapSpaceStyle = gapStyle;
+            tokens.push(current);
+            current = null;
+            currentTailKind = null;
+        }
+    };
+    for (const run of runs) {
+        const text = run.text;
+        const style = run.style ?? "";
+        const runStart = offset;
+        offset += text.length;
+        if (!text.length)
+            continue;
+        if (run.kind === "unbreakable") {
+            if (current && currentTailKind !== "open") {
+                flush(currentTailKind === "cjk" || currentTailKind === "close" ? "cjk-latin" : "cjk", style);
+            }
+            appendToCurrent({
+                text,
+                style,
+                startOffset: runStart,
+                endOffset: runStart + text.length,
+                startEdge: run.startEdge ?? 0,
+                endEdge: run.endEdge ?? 0,
+                unbreakable: true,
+            }, "latin");
+            continue;
+        }
+        const segments = graphemeSegmenter
+            ? Array.from(graphemeSegmenter.segment(text), (s) => ({ segment: s.segment, index: s.index }))
+            : Array.from(text, (ch, idx) => ({ segment: ch, index: idx }));
+        let lastWasSpace = false;
+        for (let s = 0; s < segments.length; s++) {
+            const { segment: g, index: relIdx } = segments[s];
+            const kind = classifyBilingualGrapheme(g);
+            if (kind === "space") {
+                if (!lastWasSpace)
+                    flush("space", style);
+                lastWasSpace = true;
+                continue;
+            }
+            lastWasSpace = false;
+            const absStart = runStart + relIdx;
+            const absEnd = absStart + g.length;
+            const piece = {
+                text: g,
+                style,
+                startOffset: absStart,
+                endOffset: absEnd,
+                startEdge: relIdx === 0 ? (run.startEdge ?? 0) : 0,
+                endEdge: relIdx + g.length === text.length ? (run.endEdge ?? 0) : 0,
+                unbreakable: false,
+            };
+            if (kind === "close") {
+                // Never start a new line: always glue to the preceding token.
+                appendToCurrent(piece, "close");
+            }
+            else if (kind === "open") {
+                // Never end a line: break BEFORE open (unless previous was also open), then glue next char.
+                // Full-width CJK open punctuation already carries leading half-em space, so use 0px glue.
+                if (current && currentTailKind !== "open") {
+                    flush("cjk", style);
+                }
+                appendToCurrent(piece, "open");
+            }
+            else if (kind === "cjk") {
+                if (current && currentTailKind !== "open") {
+                    flush(currentTailKind === "latin" ? "cjk-latin" : "cjk", style);
+                }
+                appendToCurrent(piece, "cjk");
+            }
+            else {
+                // "latin"
+                if (current && currentTailKind !== "latin" && currentTailKind !== "open") {
+                    // Only insert 0.25em autospace directly after a Han/Kana ideograph (not after full-width close punct).
+                    flush(currentTailKind === "cjk" ? "cjk-latin" : "cjk", style);
+                }
+                appendToCurrent(piece, "latin");
+            }
+        }
+    }
+    flush("none", "");
+    return splitExplicitHyphens(tokens);
+}
+/** Splits non-unbreakable compound tokens on internal explicit hyphens (- or \u2010). */
+function splitExplicitHyphens(tokens) {
+    const result = [];
+    for (const tok of tokens) {
+        if (tok.unbreakable || tok.pieces.length !== 1) {
+            result.push(tok);
+            continue;
+        }
+        const piece = tok.pieces[0];
+        const txt = piece.text;
+        if (txt.length < 5 || (!txt.includes("-") && !txt.includes("\u2010"))) {
+            result.push(tok);
+            continue;
+        }
+        const cutPoints = [];
+        for (let i = 2; i <= txt.length - 3; i++) {
+            const code = txt.charCodeAt(i);
+            if ((code === 0x2d || code === 0x2010) && txt.charCodeAt(i - 1) !== 0x2d && txt.charCodeAt(i + 1) !== 0x2d) {
+                cutPoints.push(i + 1);
+            }
+        }
+        if (cutPoints.length === 0) {
+            result.push(tok);
+            continue;
+        }
+        let prev = 0;
+        for (let c = 0; c <= cutPoints.length; c++) {
+            const next = c < cutPoints.length ? cutPoints[c] : txt.length;
+            const sub = txt.slice(prev, next);
+            const isLastSub = c === cutPoints.length;
+            result.push({
+                pieces: [
+                    {
+                        text: sub,
+                        style: piece.style,
+                        startOffset: piece.startOffset + prev,
+                        endOffset: piece.startOffset + next,
+                        startEdge: prev === 0 ? piece.startEdge : 0,
+                        endEdge: isLastSub ? piece.endEdge : 0,
+                        unbreakable: false,
+                    },
+                ],
+                gapKindAfter: isLastSub ? tok.gapKindAfter : "explicit-hyphen",
+                gapSpaceStyle: isLastSub ? tok.gapSpaceStyle : piece.style,
+                unbreakable: false,
+            });
+            prev = next;
+        }
+    }
+    return result;
+}
+function countInternalSpaces(text, unbreakable) {
+    let count = 0;
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code === 0x00a0 || (unbreakable && code === 0x20))
+            count++;
+    }
+    return count;
+}
+function buildHyphenDataForWords(words, measure, minWordLength) {
+    const cache = new Map();
+    const result = new Array(words.length).fill(null);
+    for (let w = 0; w < words.length; w++) {
+        const word = words[w];
+        if (word.unbreakable)
+            continue;
+        let splits = [];
+        let isSoft = [];
+        if (word.softHyphens.length > 0) {
+            splits = [...word.softHyphens];
+            isSoft = splits.map(() => true);
+        }
+        else if (word.text.length >= minWordLength) {
+            splits = hyphenateEnglishWord(word.text, minWordLength);
+            isSoft = splits.map(() => false);
+        }
+        if (splits.length === 0)
+            continue;
+        const style = word.style;
+        const hyphenWidth = measureCached(cache, measure, "-", style);
+        const boundaries = [0, ...splits, word.text.length];
+        const k = boundaries.length - 1;
+        const stride = k + 1;
+        const fragWidths = new Float64Array(stride * stride);
+        const fragHyphenWidths = new Float64Array(stride * stride);
+        const fragChars = new Float64Array(stride * stride);
+        const fragNbsp = new Float64Array(stride * stride);
+        for (let a = 0; a < k; a++) {
+            for (let b = a + 1; b <= k; b++) {
+                const rawSlice = word.text.slice(boundaries[a], boundaries[b]);
+                const cleanSlice = rawSlice.includes("\u00AD") ? rawSlice.replaceAll("\u00AD", "") : rawSlice;
+                const idx = a * stride + b;
+                fragWidths[idx] = measureCached(cache, measure, cleanSlice, style);
+                fragHyphenWidths[idx] =
+                    b < k ? measureCached(cache, measure, cleanSlice + "-", style) : fragWidths[idx];
+                fragChars[idx] = countLetterSpaceableGraphemes(cleanSlice);
+                fragNbsp[idx] = countInternalSpaces(cleanSlice, false);
+            }
+        }
+        result[w] = {
+            splits,
+            isSoft,
+            fragCount: k,
+            hyphenWidth,
+            fragWidths,
+            fragHyphenWidths,
+            fragChars,
+            fragNbsp,
+        };
+    }
+    return result;
+}
+/**
+ * Phase 1: Tokenizes, deduplicates width measurement, and computes flat Float64Array
+ * prefix sums for O(1) candidate line evaluation inside breakLines.
+ */
+export function prepareParagraph(input, measure, options) {
+    const runs = typeof input === "string" ? [{ text: input, style: "", kind: "text" }] : input;
+    let fullText = "";
+    for (let i = 0; i < runs.length; i++)
+        fullText += runs[i].text;
+    const { tier, cjkRatio } = classifyParagraphScript(fullText);
+    const measureCache = new Map();
+    const baseStyle = runs.length > 0 ? (runs[0].style ?? "") : "";
+    const rawSpace = measureCached(measureCache, measure, " ", baseStyle);
+    const spaceWidth = rawSpace > 0 ? rawSpace : 4;
+    const cjkEmWidth = tier !== "latin" ? Math.max(spaceWidth * 2, measureCached(measureCache, measure, "中", baseStyle)) : spaceWidth * 2;
+    const rawTokens = tier === "latin" ? tokenizeLatinRuns(runs) : tokenizeBilingualRuns(runs);
+    const wordCount = rawTokens.length;
+    const words = new Array(wordCount);
+    const prefixWordWidth = new Float64Array(wordCount + 1);
+    const prefixGapWidth = new Float64Array(wordCount + 1);
+    const prefixWordChars = new Float64Array(wordCount + 1);
+    const prefixGapChars = new Float64Array(wordCount + 1);
+    const prefixWordSpaces = new Float64Array(wordCount + 1);
+    const prefixGapSpaces = new Float64Array(wordCount + 1);
+    const rawStartHangs = new Float64Array(wordCount);
+    const rawEndHangs = new Float64Array(wordCount);
+    let maxStartHang = 0;
+    let maxEndHang = 0;
+    for (let w = 0; w < wordCount; w++) {
+        const tok = rawTokens[w];
+        let text = "";
+        let width = 0;
+        let characters = 0;
+        let nbsp = 0;
+        const firstPiece = tok.pieces[0];
+        const lastPiece = tok.pieces[tok.pieces.length - 1];
+        for (let p = 0; p < tok.pieces.length; p++) {
+            const piece = tok.pieces[p];
+            text += piece.text;
+            const cleanText = piece.text.includes("\u00AD") ? piece.text.replaceAll("\u00AD", "") : piece.text;
+            width += measureCached(measureCache, measure, cleanText, piece.style) + piece.startEdge + piece.endEdge;
+            characters += countLetterSpaceableGraphemes(cleanText);
+            nbsp += countInternalSpaces(cleanText, piece.unbreakable);
+        }
+        // Soft hyphen positions within this word.
+        const softHyphens = [];
+        if (!tok.unbreakable && text.includes("\u00AD")) {
+            for (let i = 1; i < text.length - 1; i++) {
+                if (text.charCodeAt(i) === 0x00ad)
+                    softHyphens.push(i);
+            }
+        }
+        // Optical opening quote protrusion.
+        let rawStartHang = 0;
+        let startHangLength = 0;
+        const startMatch = START_QUOTE_RE.exec(text);
+        if (startMatch) {
+            rawStartHang = measureCached(measureCache, measure, startMatch[0], firstPiece.style);
+            startHangLength = startMatch[0].length;
+            if (rawStartHang > maxStartHang)
+                maxStartHang = rawStartHang;
+        }
+        // Optical trailing punctuation / hyphen / CJK half-width punctuation protrusion.
+        let rawEndHang = 0;
+        let endHangLength = 0;
+        if (tok.gapKindAfter === "explicit-hyphen") {
+            rawEndHang = measureCached(measureCache, measure, text[text.length - 1], lastPiece.style);
+            endHangLength = 1;
+        }
+        else if (tier !== "latin" && CJK_END_HANG_RE.test(text)) {
+            const m = CJK_END_HANG_RE.exec(text);
+            // Full-width CJK punctuation carries trailing half-em whitespace (W3C clreq §3.1.6).
+            rawEndHang = measureCached(measureCache, measure, m[0], lastPiece.style) * 0.5;
+            endHangLength = m[0].length;
+        }
+        else {
+            const m = LATIN_END_HANG_RE.exec(text);
+            if (m) {
+                rawEndHang = measureCached(measureCache, measure, m[0], lastPiece.style);
+                endHangLength = m[0].length;
+            }
+        }
+        if (rawEndHang > maxEndHang)
+            maxEndHang = rawEndHang;
+        // Gap metrics following this word.
+        let gapAfterWidth = 0;
+        let gapAfterSpaces = 0;
+        let gapAfterChars = 0;
+        let breakAfterPenalty = 0;
+        let explicitHyphenAfter = false;
+        if (w < wordCount - 1) {
+            if (tok.gapKindAfter === "space") {
+                const sw = measureCached(measureCache, measure, " ", tok.gapSpaceStyle);
+                gapAfterWidth = sw > 0 ? sw : spaceWidth;
+                gapAfterSpaces = 1;
+                gapAfterChars = 1;
+            }
+            else if (tok.gapKindAfter === "cjk-latin") {
+                gapAfterWidth = cjkEmWidth * CJK_LATIN_AUTOSPACE_EM;
+                gapAfterSpaces = 0;
+                gapAfterChars = 0;
+            }
+            else if (tok.gapKindAfter === "explicit-hyphen") {
+                gapAfterWidth = 0;
+                gapAfterSpaces = 0;
+                gapAfterChars = 0;
+                breakAfterPenalty = EXPLICIT_HYPHEN_PENALTY;
+                explicitHyphenAfter = true;
+            }
+        }
+        const preparedWord = {
+            text,
+            style: firstPiece.style,
+            startOffset: firstPiece.startOffset,
+            endOffset: lastPiece.endOffset,
+            width,
+            characters,
+            noBreakSpaces: nbsp,
+            unbreakable: tok.unbreakable,
+            gapAfterWidth,
+            gapAfterSpaces,
+            gapAfterChars,
+            breakAfterPenalty,
+            explicitHyphenAfter,
+            rawStartHang,
+            startHangLength,
+            rawEndHang,
+            endHangLength,
+            softHyphens,
+        };
+        words[w] = preparedWord;
+        prefixWordWidth[w + 1] = prefixWordWidth[w] + width;
+        prefixGapWidth[w + 1] = prefixGapWidth[w] + gapAfterWidth;
+        prefixWordChars[w + 1] = prefixWordChars[w] + characters;
+        prefixGapChars[w + 1] = prefixGapChars[w] + gapAfterChars;
+        prefixWordSpaces[w + 1] = prefixWordSpaces[w] + nbsp;
+        prefixGapSpaces[w + 1] = prefixGapSpaces[w] + gapAfterSpaces;
+        rawStartHangs[w] = rawStartHang;
+        rawEndHangs[w] = rawEndHang;
+    }
+    const hyphenCache = new Map();
+    if (options?.hyphenate) {
+        const minLen = options.minWordLength ?? FAST_JUSTIFY_DEFAULTS.minWordLength;
+        hyphenCache.set(minLen, buildHyphenDataForWords(words, measure, minLen));
+    }
+    return {
+        text: fullText,
+        tier,
+        cjkRatio,
+        spaceWidth,
+        words,
+        prefixWordWidth,
+        prefixGapWidth,
+        prefixWordChars,
+        prefixGapChars,
+        prefixWordSpaces,
+        prefixGapSpaces,
+        rawStartHangs,
+        rawEndHangs,
+        maxStartHang,
+        maxEndHang,
+        _measure: measure,
+        _hyphenCache: hyphenCache,
+        _graphCache: new Map(),
+    };
+}
+const SCRATCH_FIT = {
+    naturalWidth: 0,
+    targetWidth: 0,
+    wordSpacing: 0,
+    letterSpacing: 0,
+    startHang: 0,
+    endHang: 0,
+    residual: 0,
+    spaces: 0,
+    characters: 0,
+    fitness: 1,
+    baseDemerits: 0,
+    feasible: false,
+};
+// Reusable flat DP workspace so warm breakLines calls perform zero typed-array allocations.
+let dpCap = 0;
+let dpCosts = new Float64Array(0);
+let dpPrevNode = new Int32Array(0);
+let dpPrevFit = new Int32Array(0);
+let dpReachable = new Uint8Array(0);
+let dpHasAny = new Uint8Array(0);
+let dpBestCost = new Float64Array(0);
+function ensureDpWorkspace(nodeCount) {
+    if (nodeCount <= dpCap)
+        return;
+    const nextCap = Math.max(64, nodeCount * 2);
+    const states = nextCap * 4;
+    dpCap = nextCap;
+    dpCosts = new Float64Array(states);
+    dpPrevNode = new Int32Array(states);
+    dpPrevFit = new Int32Array(states);
+    dpReachable = new Uint8Array(states);
+    dpHasAny = new Uint8Array(nextCap);
+    dpBestCost = new Float64Array(nextCap);
+}
+function resolveOptions(options, tier) {
+    const mode = options?.mode ?? FAST_JUSTIFY_DEFAULTS.mode;
+    const rawStretch = Math.max(0, options?.stretch ?? FAST_JUSTIFY_DEFAULTS.stretch);
+    const stretch = tier === "latin" ? rawStretch : Math.min(rawStretch, MIXED_MAX_STRETCH);
+    const shrink = Math.min(1, Math.max(0, options?.shrink ?? FAST_JUSTIFY_DEFAULTS.shrink));
+    const letterSpacing = options?.letterSpacing !== undefined
+        ? Math.max(0, options.letterSpacing)
+        : tier === "latin"
+            ? FAST_JUSTIFY_DEFAULTS.letterSpacing
+            : MIXED_MAX_LETTER_SPACING;
+    const hangPunctuation = Math.min(1, Math.max(0, options?.hangPunctuation ?? FAST_JUSTIFY_DEFAULTS.hangPunctuation));
+    const hangQuotes = Math.min(1, Math.max(0, options?.hangQuotes ?? FAST_JUSTIFY_DEFAULTS.hangQuotes));
+    const lastLineFill = Math.min(1, Math.max(0, options?.lastLineFill ?? FAST_JUSTIFY_DEFAULTS.lastLineFill));
+    const hyphenate = options?.hyphenate ?? FAST_JUSTIFY_DEFAULTS.hyphenate;
+    const minWordLength = Math.max(5, options?.minWordLength ?? FAST_JUSTIFY_DEFAULTS.minWordLength);
+    return {
+        mode,
+        stretch,
+        shrink,
+        letterSpacing,
+        hangPunctuation,
+        hangQuotes,
+        lastLineFill,
+        hyphenate,
+        minWordLength,
+        lineCount: options?.lineCount,
+    };
+}
+function buildBreakGraph(prepared, opts) {
+    const cacheKey = `${opts.hyphenate ? opts.minWordLength : 0}|${opts.letterSpacing}|${opts.shrink}`;
+    const cachedGraph = prepared._graphCache.get(cacheKey);
+    if (cachedGraph)
+        return cachedGraph;
+    const words = prepared.words;
+    const W = words.length;
+    const s = prepared.spaceWidth;
+    let hyphenData = null;
+    let hasInternalSplits = false;
+    if (opts.hyphenate) {
+        hyphenData = prepared._hyphenCache.get(opts.minWordLength) ?? null;
+        if (!hyphenData) {
+            hyphenData = buildHyphenDataForWords(words, prepared._measure, opts.minWordLength);
+            prepared._hyphenCache.set(opts.minWordLength, hyphenData);
+        }
+        for (let w = 0; w < W; w++) {
+            if (hyphenData[w]) {
+                hasInternalSplits = true;
+                break;
+            }
+        }
+    }
+    else {
+        // Soft hyphens (\u00AD) are always honored when present in the text.
+        let anySoft = false;
+        for (let w = 0; w < W; w++) {
+            if (words[w].softHyphens.length > 0) {
+                anySoft = true;
+                break;
+            }
+        }
+        if (anySoft) {
+            hyphenData = buildHyphenDataForWords(words, prepared._measure, 100000);
+            hasInternalSplits = true;
+        }
+    }
+    let hasMonotoneMinWidths = true;
+    for (let w = 0; w < W; w++) {
+        const wd = words[w];
+        const minW = wd.width - wd.characters * opts.letterSpacing - wd.noBreakSpaces * s * opts.shrink;
+        const minGap = wd.gapAfterWidth - wd.gapAfterChars * opts.letterSpacing - wd.gapAfterSpaces * s * opts.shrink;
+        if (minW < 0 || minGap < -0.5) {
+            hasMonotoneMinWidths = false;
+            break;
+        }
+    }
+    if (!hasInternalSplits) {
+        const count = W + 1;
+        const nodeWord = new Int32Array(count);
+        const nodeFrag = new Int32Array(count);
+        const nodePenalty = new Float64Array(count);
+        const nodeIsHyphen = new Uint8Array(count);
+        for (let w = 0; w <= W; w++) {
+            nodeWord[w] = w;
+            nodeFrag[w] = 0;
+            if (w > 0) {
+                const prev = words[w - 1];
+                nodePenalty[w] = prev.breakAfterPenalty;
+                nodeIsHyphen[w] = prev.explicitHyphenAfter ? 1 : 0;
+            }
+        }
+        const wholeGraph = {
+            count,
+            nodeWord,
+            nodeFrag,
+            nodePenalty,
+            nodeIsHyphen,
+            hyphenData: null,
+            wholeWordOnly: true,
+            hasMonotoneMinWidths,
+        };
+        prepared._graphCache.set(cacheKey, wholeGraph);
+        return wholeGraph;
+    }
+    // Count total break nodes including internal hyphenation points.
+    let total = 1;
+    for (let w = 0; w < W; w++) {
+        const hd = hyphenData[w];
+        total += hd ? hd.fragCount : 1;
+    }
+    const nodeWord = new Int32Array(total);
+    const nodeFrag = new Int32Array(total);
+    const nodePenalty = new Float64Array(total);
+    const nodeIsHyphen = new Uint8Array(total);
+    let b = 0;
+    nodeWord[b] = 0;
+    nodeFrag[b] = 0;
+    b++;
+    for (let w = 0; w < W; w++) {
+        const hd = hyphenData[w];
+        if (hd) {
+            for (let f = 1; f < hd.fragCount; f++) {
+                nodeWord[b] = w;
+                nodeFrag[b] = f;
+                nodePenalty[b] = hd.isSoft[f - 1] ? EXPLICIT_HYPHEN_PENALTY : HYPHEN_PENALTY;
+                nodeIsHyphen[b] = 1;
+                b++;
+            }
+        }
+        const prev = words[w];
+        nodeWord[b] = w + 1;
+        nodeFrag[b] = 0;
+        nodePenalty[b] = prev.breakAfterPenalty;
+        nodeIsHyphen[b] = prev.explicitHyphenAfter ? 1 : 0;
+        b++;
+    }
+    const hyphGraph = {
+        count: total,
+        nodeWord,
+        nodeFrag,
+        nodePenalty,
+        nodeIsHyphen,
+        hyphenData,
+        wholeWordOnly: false,
+        hasMonotoneMinWidths,
+    };
+    prepared._graphCache.set(cacheKey, hyphGraph);
+    return hyphGraph;
+}
+/**
+ * Evaluates a candidate line [startNode, endNode] in O(1) time into SCRATCH_FIT.
+ */
+function fitCandidateLine(prepared, graph, startNode, endNode, width, pass, opts, out) {
+    const lastBreak = graph.count - 1;
+    const isLast = endNode === lastBreak;
+    const s = prepared.spaceWidth;
+    let N;
+    let G;
+    let C;
+    let H_s;
+    let H_e;
+    if (graph.wholeWordOnly) {
+        const i = startNode;
+        const j = endNode;
+        N =
+            prepared.prefixWordWidth[j] -
+                prepared.prefixWordWidth[i] +
+                (prepared.prefixGapWidth[j - 1] - prepared.prefixGapWidth[i]);
+        G =
+            prepared.prefixWordSpaces[j] -
+                prepared.prefixWordSpaces[i] +
+                (prepared.prefixGapSpaces[j - 1] - prepared.prefixGapSpaces[i]);
+        C =
+            prepared.prefixWordChars[j] -
+                prepared.prefixWordChars[i] +
+                (prepared.prefixGapChars[j - 1] - prepared.prefixGapChars[i]);
+        H_s = prepared.rawStartHangs[i] * opts.hangQuotes;
+        H_e = prepared.rawEndHangs[j - 1] * opts.hangPunctuation;
+    }
+    else {
+        const sw = graph.nodeWord[startNode];
+        const sf = graph.nodeFrag[startNode];
+        const ew = graph.nodeWord[endNode];
+        const ef = graph.nodeFrag[endNode];
+        const hData = graph.hyphenData;
+        if (sw === ew && ef > sf) {
+            // Single-word mid-word fragment [sf, ef) inside word sw.
+            const hd = hData[sw];
+            const idx = sf * (hd.fragCount + 1) + ef;
+            N = hd.fragHyphenWidths[idx];
+            G = hd.fragNbsp[idx];
+            C = hd.fragChars[idx] + 1; // trailing '-'
+            H_s = sf === 0 ? prepared.rawStartHangs[sw] * opts.hangQuotes : 0;
+            H_e = hd.hyphenWidth * opts.hangPunctuation;
+        }
+        else {
+            const fullStart = sf > 0 ? sw + 1 : sw;
+            const fullEnd = ew;
+            N = 0;
+            G = 0;
+            C = 0;
+            if (sf > 0) {
+                const hd = hData[sw];
+                const idx = sf * (hd.fragCount + 1) + hd.fragCount;
+                N += hd.fragWidths[idx];
+                G += hd.fragNbsp[idx];
+                C += hd.fragChars[idx];
+                // Gap after word sw into fullStart (or ew).
+                const wd = prepared.words[sw];
+                N += wd.gapAfterWidth;
+                G += wd.gapAfterSpaces;
+                C += wd.gapAfterChars;
+            }
+            if (fullEnd > fullStart) {
+                N += prepared.prefixWordWidth[fullEnd] - prepared.prefixWordWidth[fullStart];
+                G += prepared.prefixWordSpaces[fullEnd] - prepared.prefixWordSpaces[fullStart];
+                C += prepared.prefixWordChars[fullEnd] - prepared.prefixWordChars[fullStart];
+                const gapEnd = ef > 0 ? fullEnd : fullEnd - 1;
+                if (gapEnd > fullStart) {
+                    N += prepared.prefixGapWidth[gapEnd] - prepared.prefixGapWidth[fullStart];
+                    G += prepared.prefixGapSpaces[gapEnd] - prepared.prefixGapSpaces[fullStart];
+                    C += prepared.prefixGapChars[gapEnd] - prepared.prefixGapChars[fullStart];
+                }
+            }
+            if (ef > 0) {
+                const hd = hData[ew];
+                const idx = ef; // 0 * stride + ef
+                N += hd.fragHyphenWidths[idx];
+                G += hd.fragNbsp[idx];
+                C += hd.fragChars[idx] + 1;
+            }
+            H_s = sf === 0 ? prepared.rawStartHangs[sw] * opts.hangQuotes : 0;
+            H_e =
+                ef > 0
+                    ? hData[ew].hyphenWidth * opts.hangPunctuation
+                    : prepared.rawEndHangs[ew - 1] * opts.hangPunctuation;
+        }
+    }
+    const T = width + H_e + H_s;
+    const delta = isLast && N <= T ? 0 : T - N;
+    const spaceBudget = G * s * (delta >= 0 ? opts.stretch : opts.shrink);
+    const letterBudget = C * opts.letterSpacing;
+    const K = spaceBudget + letterBudget;
+    const absDelta = Math.abs(delta);
+    const sign = delta >= 0 ? 1 : -1;
+    const r = K > 0 ? Math.min(1, absDelta / K) : 0;
+    let wordSpacing = G > 0 ? (sign * r * spaceBudget) / G : 0;
+    let letterSpacing = C > 0 ? sign * r * opts.letterSpacing : 0;
+    const residual0 = delta - sign * r * K;
+    let residual = residual0;
+    // Balanced-mode relaxation.
+    if (opts.mode === "balanced" && residual0 !== 0) {
+        if (prepared.tier === "latin") {
+            if (G > 0) {
+                const minWs = -s * opts.shrink;
+                const relaxedWs = wordSpacing + residual0 / G;
+                if (relaxedWs >= minWs) {
+                    wordSpacing = relaxedWs;
+                    residual = 0;
+                }
+                else {
+                    wordSpacing = minWs;
+                    residual = delta - (G * wordSpacing + C * letterSpacing);
+                }
+            }
+        }
+        else {
+            // Bilingual CJK/Mixed guardrail: cap ASCII wordSpacing at MIXED_MAX_STRETCH (0.45 * s)
+            // so English terms never create rivers; distribute positive slack smoothly across graphemes.
+            if (residual0 > 0) {
+                let rem = residual0;
+                if (G > 0) {
+                    const maxWs = s * Math.min(opts.stretch, MIXED_MAX_STRETCH);
+                    const room = Math.max(0, maxWs - wordSpacing);
+                    const addWs = Math.min(room, rem / G);
+                    wordSpacing += addWs;
+                    rem -= addWs * G;
+                }
+                if (rem > 0 && C > 1 && endNode - startNode > 1) {
+                    const maxExtraLs = pass === 0 ? opts.letterSpacing * 0.6 : Math.max(opts.letterSpacing * 3, s * 0.8);
+                    const addLs = Math.min(maxExtraLs, rem / C);
+                    letterSpacing += addLs;
+                    rem -= addLs * C;
+                }
+                residual = Math.abs(rem) < 1e-9 ? 0 : rem;
+            }
+            else if (G > 0) {
+                const minWs = -s * opts.shrink;
+                const relaxedWs = wordSpacing + residual0 / G;
+                if (relaxedWs >= minWs) {
+                    wordSpacing = relaxedWs;
+                    residual = 0;
+                }
+                else {
+                    wordSpacing = minWs;
+                    residual = delta - (G * wordSpacing + C * letterSpacing);
+                }
+            }
+        }
+    }
+    // Pass feasibility gates.
+    if (pass === 0) {
+        if (opts.mode === "balanced") {
+            if (delta > K * CBRT_2 + RESIDUAL_EPS || Math.abs(residual) > RESIDUAL_EPS) {
+                out.feasible = false;
+                return false;
+            }
+        }
+        else {
+            if (Math.abs(residual) > RESIDUAL_EPS) {
+                out.feasible = false;
+                return false;
+            }
+        }
+    }
+    else if (pass === 1) {
+        const emergencyRoom = Math.min(EMERGENCY_STRETCH_RATIO * width, Math.max(G * s, prepared.tier !== "latin" ? C * 0.75 : 0));
+        if (residual < -RESIDUAL_EPS) {
+            out.feasible = false;
+            return false;
+        }
+        if (delta > K + emergencyRoom + RESIDUAL_EPS) {
+            out.feasible = false;
+            return false;
+        }
+        if (opts.mode === "balanced" && Math.abs(residual) > RESIDUAL_EPS && !isLast) {
+            out.feasible = false;
+            return false;
+        }
+    }
+    // TeX fitness class (0..3).
+    const u = K > 0 ? delta / K : delta === 0 ? 0 : delta > 0 ? 10 : -10;
+    const fitness = u < -0.5 ? 0 : u <= 0.5 ? 1 : u <= 1.0 ? 2 : 3;
+    // Strain (cubic badness).
+    let strain;
+    if (pass === 1 && delta > 0) {
+        const emergencyDenom = Math.max(s, K + Math.min(EMERGENCY_STRETCH_RATIO * width, G * s));
+        const ratio = delta / emergencyDenom;
+        strain = 100 * ratio * ratio * ratio;
+    }
+    else if (opts.mode === "balanced") {
+        const denom = Math.max(K, G * s, s);
+        const eff = r + Math.abs(residual0) / denom;
+        strain = 100 * eff * eff * eff;
+    }
+    else {
+        strain = 100 * r * r * r;
+    }
+    const weightedStrain = delta < 0 ? strain * COMPRESSION_PENALTY : strain;
+    let overflowPenalty = 0;
+    if (Math.abs(residual) > RESIDUAL_EPS) {
+        if (opts.mode === "balanced" && residual < 0) {
+            overflowPenalty = 1e6 + 1e4 * residual * residual;
+        }
+        else {
+            overflowPenalty = 1e4 + 100 * residual * residual;
+        }
+    }
+    let endingCost = 0;
+    if (isLast && startNode > 0 && opts.lastLineFill > 0) {
+        const deficit = opts.lastLineFill * width - N;
+        if (deficit > 0) {
+            const denom = Math.max(s, G * s * opts.stretch + C * opts.letterSpacing);
+            const ratio = deficit / denom;
+            endingCost = Math.min(MAX_ENDING_COST, 100 * ratio * ratio * ratio);
+        }
+    }
+    out.naturalWidth = N;
+    out.targetWidth = T;
+    out.wordSpacing = wordSpacing;
+    out.letterSpacing = letterSpacing;
+    out.startHang = H_s;
+    out.endHang = isLast && N <= width ? 0 : H_e;
+    out.residual = residual;
+    out.spaces = G;
+    out.characters = C;
+    out.fitness = fitness;
+    out.baseDemerits = 1 + weightedStrain + overflowPenalty + endingCost + graph.nodePenalty[endNode];
+    out.feasible = true;
+    return true;
+}
+/** Computes a fast greedy upper bound for the current pass to prune suboptimal DP branches. */
+function computeGreedyUpperBound(prepared, graph, width, pass, opts) {
+    const lastBreak = graph.count - 1;
+    let start = 0;
+    let prevFitness = 1;
+    let total = 0;
+    while (start < lastBreak) {
+        let bestEnd = -1;
+        let bestLineDemerits = Infinity;
+        let bestFit = 1;
+        for (let end = start + 1; end <= lastBreak; end++) {
+            if (!fitCandidateLine(prepared, graph, start, end, width, pass, opts, SCRATCH_FIT)) {
+                if (bestEnd !== -1 && SCRATCH_FIT.naturalWidth > width + prepared.maxStartHang + prepared.maxEndHang) {
+                    break;
+                }
+                continue;
+            }
+            bestEnd = end;
+            let d = SCRATCH_FIT.baseDemerits;
+            if (start > 0 && Math.abs(SCRATCH_FIT.fitness - prevFitness) > 1)
+                d += ADJACENT_PENALTY;
+            if (graph.nodeIsHyphen[start] && graph.nodeIsHyphen[end])
+                d += CONSECUTIVE_HYPHEN_PENALTY;
+            if (end === lastBreak && graph.nodeIsHyphen[start])
+                d += FINAL_HYPHEN_PENALTY;
+            bestLineDemerits = d;
+            bestFit = SCRATCH_FIT.fitness;
+        }
+        if (bestEnd === -1)
+            return Infinity;
+        total += bestLineDemerits;
+        prevFitness = bestFit;
+        start = bestEnd;
+    }
+    return total * (1 + 1e-9);
+}
+function isOverflowForced(prepared, graph, width, opts) {
+    const s = prepared.spaceWidth;
+    if (graph.wholeWordOnly) {
+        const words = prepared.words;
+        for (let w = 0; w < words.length; w++) {
+            const wd = words[w];
+            const minW = wd.width - wd.characters * opts.letterSpacing - wd.noBreakSpaces * s * opts.shrink;
+            const maxH = wd.rawStartHang * opts.hangQuotes + wd.rawEndHang * opts.hangPunctuation;
+            if (minW > width + maxH + RESIDUAL_EPS)
+                return true;
+        }
+        return false;
+    }
+    for (let b = 0; b < graph.count - 1; b++) {
+        if (!fitCandidateLine(prepared, graph, b, b + 1, width, 1, opts, SCRATCH_FIT) && SCRATCH_FIT.residual < -RESIDUAL_EPS) {
+            return true;
+        }
+    }
+    return false;
+}
+function runDpPass(prepared, graph, width, pass, opts) {
+    const M = graph.count;
+    const lastBreak = M - 1;
+    ensureDpWorkspace(M);
+    const stateCount = M * 4;
+    dpCosts.fill(Infinity, 0, stateCount);
+    dpReachable.fill(0, 0, stateCount);
+    dpHasAny.fill(0, 0, M);
+    dpBestCost.fill(Infinity, 0, M);
+    dpCosts[1] = 0; // node 0 starts in fitness 1 (decent)
+    dpReachable[1] = 1;
+    dpPrevNode[1] = -1;
+    dpPrevFit[1] = -1;
+    dpHasAny[0] = 1;
+    dpBestCost[0] = 0;
+    const costBound = computeGreedyUpperBound(prepared, graph, width, pass, opts);
+    const s = prepared.spaceWidth;
+    const maxHangSum = prepared.maxStartHang * opts.hangQuotes + prepared.maxEndHang * opts.hangPunctuation;
+    const canPruneWhole = graph.wholeWordOnly && graph.hasMonotoneMinWidths && pass < 2;
+    const canPruneHyph = !graph.wholeWordOnly && graph.hasMonotoneMinWidths && pass < 2;
+    const pWordW = prepared.prefixWordWidth;
+    const pGapW = prepared.prefixGapWidth;
+    const pWordC = prepared.prefixWordChars;
+    const pGapC = prepared.prefixGapChars;
+    const pWordS = prepared.prefixWordSpaces;
+    const pGapS = prepared.prefixGapSpaces;
+    let minStart = 0;
+    for (let end = 1; end < M; end++) {
+        const isLast = end === lastBreak;
+        const endIsHyphen = graph.nodeIsHyphen[end] === 1;
+        if (canPruneWhole) {
+            while (minStart < end) {
+                const N = pWordW[end] - pWordW[minStart] + (pGapW[end - 1] - pGapW[minStart]);
+                const G = pWordS[end] - pWordS[minStart] + (pGapS[end - 1] - pGapS[minStart]);
+                const C = pWordC[end] - pWordC[minStart] + (pGapC[end - 1] - pGapC[minStart]);
+                const minNet = N - G * s * opts.shrink - C * opts.letterSpacing;
+                if (minNet > width + maxHangSum + RESIDUAL_EPS) {
+                    minStart++;
+                }
+                else {
+                    break;
+                }
+            }
+        }
+        else if (canPruneHyph) {
+            // Strictly admissible lower bound: full words strictly inside (startNode, endNode).
+            const ew = graph.nodeWord[end];
+            while (minStart < end) {
+                const sw = graph.nodeWord[minStart];
+                const fullStart = graph.nodeFrag[minStart] > 0 ? sw + 1 : sw;
+                if (ew <= fullStart)
+                    break;
+                const N = pWordW[ew] - pWordW[fullStart] + (pGapW[ew - 1] - pGapW[fullStart]);
+                const G = pWordS[ew] - pWordS[fullStart] + (pGapS[ew - 1] - pGapS[fullStart]);
+                const C = pWordC[ew] - pWordC[fullStart] + (pGapC[ew - 1] - pGapC[fullStart]);
+                const minNet = N - G * s * opts.shrink - C * opts.letterSpacing;
+                if (minNet > width + maxHangSum + RESIDUAL_EPS) {
+                    minStart++;
+                }
+                else {
+                    break;
+                }
+            }
+        }
+        let endBest = Infinity;
+        const scanStart = canPruneWhole || canPruneHyph ? minStart : 0;
+        for (let start = scanStart; start < end; start++) {
+            if (!dpHasAny[start])
+                continue;
+            if (dpBestCost[start] + 1 > costBound)
+                continue;
+            if (!fitCandidateLine(prepared, graph, start, end, width, pass, opts, SCRATCH_FIT)) {
+                // In Pass 0, once non-last line becomes provably too loose even with zero hang,
+                // every larger start > current start will be even shorter & looser.
+                if (canPruneWhole && pass === 0 && !isLast) {
+                    const N = SCRATCH_FIT.naturalWidth;
+                    const K = SCRATCH_FIT.spaces * s * opts.stretch + SCRATCH_FIT.characters * opts.letterSpacing;
+                    if (width - N > K * CBRT_2 + RESIDUAL_EPS)
+                        break;
+                }
+                continue;
+            }
+            const fit = SCRATCH_FIT.fitness;
+            const baseD = SCRATCH_FIT.baseDemerits;
+            const startIsHyphen = graph.nodeIsHyphen[start] === 1;
+            let hyphenExtra = 0;
+            if (startIsHyphen && endIsHyphen)
+                hyphenExtra += CONSECUTIVE_HYPHEN_PENALTY;
+            if (isLast && startIsHyphen)
+                hyphenExtra += FINAL_HYPHEN_PENALTY;
+            const dstIdx = end * 4 + fit;
+            const srcBase = start * 4;
+            let bestForFit = dpCosts[dstIdx];
+            let bestPrevFit = -1;
+            for (let pf = 0; pf < 4; pf++) {
+                if (!dpReachable[srcBase + pf])
+                    continue;
+                let cand = dpCosts[srcBase + pf] + baseD + hyphenExtra;
+                if (start > 0 && Math.abs(fit - pf) > 1)
+                    cand += ADJACENT_PENALTY;
+                if (cand < bestForFit && cand <= costBound) {
+                    bestForFit = cand;
+                    bestPrevFit = pf;
+                }
+            }
+            if (bestPrevFit !== -1) {
+                dpCosts[dstIdx] = bestForFit;
+                dpPrevNode[dstIdx] = start;
+                dpPrevFit[dstIdx] = bestPrevFit;
+                dpReachable[dstIdx] = 1;
+                dpHasAny[end] = 1;
+                if (bestForFit < endBest)
+                    endBest = bestForFit;
+            }
+        }
+        if (dpHasAny[end])
+            dpBestCost[end] = endBest;
+    }
+    if (!dpHasAny[lastBreak])
+        return null;
+    let bestFit = -1;
+    let bestCost = Infinity;
+    const lastBase = lastBreak * 4;
+    for (let f = 0; f < 4; f++) {
+        if (dpReachable[lastBase + f] && dpCosts[lastBase + f] < bestCost) {
+            bestCost = dpCosts[lastBase + f];
+            bestFit = f;
+        }
+    }
+    if (bestFit === -1)
+        return null;
+    const breaks = [];
+    let curNode = lastBreak;
+    let curFit = bestFit;
+    while (curNode > 0) {
+        breaks.push(curNode);
+        const idx = curNode * 4 + curFit;
+        curNode = dpPrevNode[idx];
+        curFit = dpPrevFit[idx];
+    }
+    breaks.push(0);
+    breaks.reverse();
+    return { breaks, totalDemerits: bestCost };
+}
+/** Exact line-count constrained DP when options.lineCount is set. */
+function runFixedLineCountDp(prepared, graph, width, targetLines, pass, opts) {
+    const M = graph.count;
+    const lastBreak = M - 1;
+    const L = Math.max(1, Math.min(targetLines, lastBreak));
+    const layerStride = M * 4;
+    const totalStates = (L + 1) * layerStride;
+    const costs = new Float64Array(totalStates).fill(Infinity);
+    const prevNode = new Int32Array(totalStates).fill(-1);
+    const prevFit = new Int32Array(totalStates).fill(-1);
+    costs[1] = 0; // line 0, node 0, fit 1
+    for (let line = 1; line <= L; line++) {
+        const srcLayer = (line - 1) * layerStride;
+        const dstLayer = line * layerStride;
+        const endMin = line === L ? lastBreak : line;
+        const endMax = line === L ? lastBreak : lastBreak - (L - line);
+        for (let end = endMin; end <= endMax; end++) {
+            const startMin = line === 1 ? 0 : line - 1;
+            const startMax = line === 1 ? 0 : end - 1;
+            const isLast = end === lastBreak;
+            const endIsHyphen = graph.nodeIsHyphen[end] === 1;
+            for (let start = startMin; start <= startMax; start++) {
+                let anySrc = false;
+                for (let pf = 0; pf < 4; pf++) {
+                    if (costs[srcLayer + start * 4 + pf] < Infinity) {
+                        anySrc = true;
+                        break;
+                    }
+                }
+                if (!anySrc)
+                    continue;
+                if (!fitCandidateLine(prepared, graph, start, end, width, pass, opts, SCRATCH_FIT))
+                    continue;
+                const fit = SCRATCH_FIT.fitness;
+                const baseD = SCRATCH_FIT.baseDemerits;
+                const startIsHyphen = graph.nodeIsHyphen[start] === 1;
+                let hyphenExtra = 0;
+                if (startIsHyphen && endIsHyphen)
+                    hyphenExtra += CONSECUTIVE_HYPHEN_PENALTY;
+                if (isLast && startIsHyphen)
+                    hyphenExtra += FINAL_HYPHEN_PENALTY;
+                const dstIdx = dstLayer + end * 4 + fit;
+                for (let pf = 0; pf < 4; pf++) {
+                    const prevC = costs[srcLayer + start * 4 + pf];
+                    if (prevC === Infinity)
+                        continue;
+                    let cand = prevC + baseD + hyphenExtra;
+                    if (start > 0 && Math.abs(fit - pf) > 1)
+                        cand += ADJACENT_PENALTY;
+                    if (cand < costs[dstIdx]) {
+                        costs[dstIdx] = cand;
+                        prevNode[dstIdx] = start;
+                        prevFit[dstIdx] = pf;
+                    }
+                }
+            }
+        }
+    }
+    const finalBase = L * layerStride + lastBreak * 4;
+    let bestFit = -1;
+    let bestCost = Infinity;
+    for (let f = 0; f < 4; f++) {
+        if (costs[finalBase + f] < bestCost) {
+            bestCost = costs[finalBase + f];
+            bestFit = f;
+        }
+    }
+    if (bestFit === -1)
+        return null;
+    const breaks = [];
+    let curLine = L;
+    let curNode = lastBreak;
+    let curFit = bestFit;
+    while (curLine > 0) {
+        breaks.push(curNode);
+        const idx = curLine * layerStride + curNode * 4 + curFit;
+        curNode = prevNode[idx];
+        curFit = prevFit[idx];
+        curLine--;
+    }
+    breaks.push(0);
+    breaks.reverse();
+    return { breaks, totalDemerits: bestCost };
+}
+function materializeLines(prepared, graph, breaks, width, pass, opts) {
+    const words = prepared.words;
+    const lines = [];
+    const lastBreak = graph.count - 1;
+    let prevFitness = 1;
+    for (let k = 0; k < breaks.length - 1; k++) {
+        const startNode = breaks[k];
+        const endNode = breaks[k + 1];
+        fitCandidateLine(prepared, graph, startNode, endNode, width, pass, opts, SCRATCH_FIT);
+        const sw = graph.nodeWord[startNode];
+        const sf = graph.nodeFrag[startNode];
+        const ew = graph.nodeWord[endNode];
+        const ef = graph.nodeFrag[endNode];
+        const startOffset = sf === 0 ? words[sw].startOffset : words[sw].startOffset + graph.hyphenData[sw].splits[sf - 1];
+        const endOffset = ef === 0 ? words[ew - 1].endOffset : words[ew].startOffset + graph.hyphenData[ew].splits[ef - 1];
+        const insertedHyphen = ef > 0;
+        const rawSlice = prepared.text.slice(startOffset, endOffset);
+        const cleanSlice = rawSlice.includes("\u00AD") ? rawSlice.replaceAll("\u00AD", "") : rawSlice;
+        const text = insertedHyphen ? cleanSlice + "-" : cleanSlice;
+        let startHangRange = null;
+        if (SCRATCH_FIT.startHang > 0 && sf === 0 && words[sw].startHangLength > 0) {
+            startHangRange = { start: startOffset, end: startOffset + words[sw].startHangLength };
+        }
+        let endHangRange = null;
+        if (SCRATCH_FIT.endHang > 0 && ef === 0 && words[ew - 1].endHangLength > 0) {
+            endHangRange = { start: endOffset - words[ew - 1].endHangLength, end: endOffset };
+        }
+        let demerits = SCRATCH_FIT.baseDemerits;
+        if (startNode > 0 && Math.abs(SCRATCH_FIT.fitness - prevFitness) > 1)
+            demerits += ADJACENT_PENALTY;
+        if (graph.nodeIsHyphen[startNode] && graph.nodeIsHyphen[endNode])
+            demerits += CONSECUTIVE_HYPHEN_PENALTY;
+        if (endNode === lastBreak && graph.nodeIsHyphen[startNode])
+            demerits += FINAL_HYPHEN_PENALTY;
+        prevFitness = SCRATCH_FIT.fitness;
+        const renderedWidth = SCRATCH_FIT.naturalWidth +
+            SCRATCH_FIT.spaces * SCRATCH_FIT.wordSpacing +
+            SCRATCH_FIT.characters * SCRATCH_FIT.letterSpacing;
+        lines.push({
+            start: startNode,
+            end: endNode,
+            startOffset,
+            endOffset,
+            text,
+            naturalWidth: SCRATCH_FIT.naturalWidth,
+            renderedWidth,
+            targetWidth: width,
+            wordSpacing: SCRATCH_FIT.wordSpacing,
+            letterSpacing: SCRATCH_FIT.letterSpacing,
+            startHang: SCRATCH_FIT.startHang,
+            endHang: SCRATCH_FIT.endHang,
+            startHangRange,
+            endHangRange,
+            residual: SCRATCH_FIT.residual,
+            spaces: SCRATCH_FIT.spaces,
+            characters: SCRATCH_FIT.characters,
+            isLast: endNode === lastBreak,
+            hyphenated: insertedHyphen,
+            fitness: SCRATCH_FIT.fitness,
+            demerits,
+        });
+    }
+    return lines;
+}
+/**
+ * Exact 3-pass Knuth–Plass DP line breaker (fit -> emergency +0.15W -> overflow).
+ */
+export function breakLines(prepared, width, options) {
+    if (prepared.words.length === 0 || !Number.isFinite(width) || width <= 0) {
+        return {
+            lines: [],
+            width: Number.isFinite(width) && width > 0 ? width : 0,
+            pass: "fit",
+            totalDemerits: 0,
+            tier: prepared.tier,
+            cjkRatio: prepared.cjkRatio,
+        };
+    }
+    const opts = resolveOptions(options, prepared.tier);
+    const graph = buildBreakGraph(prepared, opts);
+    let targetLines = null;
+    if (opts.lineCount === "ragged") {
+        targetLines = breakLinesGreedyNative(prepared, width).lines.length;
+    }
+    else if (typeof opts.lineCount === "number" && Number.isInteger(opts.lineCount) && opts.lineCount > 0) {
+        targetLines = opts.lineCount;
+    }
+    const passes = isOverflowForced(prepared, graph, width, opts) ? [2] : [0, 1, 2];
+    const passNames = ["fit", "emergency", "overflow"];
+    for (const pass of passes) {
+        const solved = targetLines !== null
+            ? runFixedLineCountDp(prepared, graph, width, targetLines, pass, opts)
+            : runDpPass(prepared, graph, width, pass, opts);
+        if (solved) {
+            const lines = materializeLines(prepared, graph, solved.breaks, width, pass, opts);
+            return {
+                lines,
+                width,
+                pass: passNames[pass],
+                totalDemerits: solved.totalDemerits,
+                tier: prepared.tier,
+                cjkRatio: prepared.cjkRatio,
+            };
+        }
+    }
+    // Fallback (unreachable unless fixed lineCount exceeds graph): run unconstrained overflow pass.
+    const fallback = runDpPass(prepared, graph, width, 2, opts);
+    return {
+        lines: materializeLines(prepared, graph, fallback.breaks, width, 2, opts),
+        width,
+        pass: "overflow",
+        totalDemerits: fallback.totalDemerits,
+        tier: prepared.tier,
+        cjkRatio: prepared.cjkRatio,
+    };
+}
+/**
+ * Exact browser-native greedy first-fit `text-align: justify` simulator on the same
+ * PreparedParagraph for objective side-by-side river / variance comparisons.
+ */
+export function breakLinesGreedyNative(prepared, width) {
+    const words = prepared.words;
+    const W = words.length;
+    if (W === 0 || !Number.isFinite(width) || width <= 0) {
+        return { lines: [], width: Math.max(0, width || 0), pass: "fit", totalDemerits: 0, tier: prepared.tier, cjkRatio: prepared.cjkRatio };
+    }
+    const lines = [];
+    let i = 0;
+    while (i < W) {
+        let j = i + 1;
+        while (j < W) {
+            const nextN = prepared.prefixWordWidth[j + 1] -
+                prepared.prefixWordWidth[i] +
+                (prepared.prefixGapWidth[j] - prepared.prefixGapWidth[i]);
+            if (nextN <= width)
+                j++;
+            else
+                break;
+        }
+        const isLast = j === W;
+        const N = prepared.prefixWordWidth[j] -
+            prepared.prefixWordWidth[i] +
+            (prepared.prefixGapWidth[j - 1] - prepared.prefixGapWidth[i]);
+        const G = prepared.prefixWordSpaces[j] -
+            prepared.prefixWordSpaces[i] +
+            (prepared.prefixGapSpaces[j - 1] - prepared.prefixGapSpaces[i]);
+        const C = prepared.prefixWordChars[j] -
+            prepared.prefixWordChars[i] +
+            (prepared.prefixGapChars[j - 1] - prepared.prefixGapChars[i]);
+        const delta = isLast ? 0 : width - N;
+        const wordSpacing = !isLast && G > 0 && delta > 0 ? delta / G : 0;
+        const residual = isLast ? Math.min(0, width - N) : delta - wordSpacing * G;
+        const startOffset = words[i].startOffset;
+        const endOffset = words[j - 1].endOffset;
+        lines.push({
+            start: i,
+            end: j,
+            startOffset,
+            endOffset,
+            text: prepared.text.slice(startOffset, endOffset),
+            naturalWidth: N,
+            renderedWidth: N + G * wordSpacing,
+            targetWidth: width,
+            wordSpacing,
+            letterSpacing: 0,
+            startHang: 0,
+            endHang: 0,
+            startHangRange: null,
+            endHangRange: null,
+            residual,
+            spaces: G,
+            characters: C,
+            isLast,
+            hyphenated: false,
+            fitness: 1,
+            demerits: 0,
+        });
+        i = j;
+    }
+    return {
+        lines,
+        width,
+        pass: "fit",
+        totalDemerits: 0,
+        tier: prepared.tier,
+        cjkRatio: prepared.cjkRatio,
+    };
+}
+/** Convenience pure entrypoint: prepares and breaks plain text in one call. */
+export function justifyParagraphText(text, width, measure, options) {
+    return breakLines(prepareParagraph(text, measure, options), width, options);
+}
+/** Convenience pure entrypoint: prepares runs/text and returns the justified lines array. */
+export function computeJustifiedLines(input, width, measure, options) {
+    return breakLines(prepareParagraph(input, measure, options), width, options).lines;
+}
+/**
+ * Computes objective typographic quality metrics for a layout:
+ * max/min word-space ratio, spacing standard deviation, right-edge error, river count, and last-line fill.
+ */
+export function measureJustificationQuality(layout, naturalSpaceWidth) {
+    const s = naturalSpaceWidth > 0 ? naturalSpaceWidth : 4;
+    const lines = layout.lines;
+    const nonLast = lines.filter((l) => !l.isLast);
+    if (nonLast.length === 0) {
+        const last = lines[lines.length - 1];
+        return {
+            lineCount: lines.length,
+            nonLastLineCount: 0,
+            maxWordSpaceRatio: 1,
+            minWordSpaceRatio: 1,
+            wordSpaceStdDev: 0,
+            letterSpacingStdDev: 0,
+            maxRightEdgeError: 0,
+            riverLineCount: 0,
+            lastLineFillRatio: last && layout.width > 0 ? Math.min(1, last.naturalWidth / layout.width) : 0,
+            totalDemerits: layout.totalDemerits,
+        };
+    }
+    let maxRatio = -Infinity;
+    let minRatio = Infinity;
+    let maxErr = 0;
+    let rivers = 0;
+    const gaps = [];
+    const lss = [];
+    for (const line of nonLast) {
+        const gapWidth = s + line.wordSpacing;
+        const ratio = line.spaces > 0 ? gapWidth / s : 1;
+        if (ratio > maxRatio)
+            maxRatio = ratio;
+        if (ratio < minRatio)
+            minRatio = ratio;
+        if (line.spaces > 0 && ratio > 2.0)
+            rivers++;
+        if (line.spaces > 0)
+            gaps.push(gapWidth);
+        lss.push(line.letterSpacing);
+        const err = Math.abs(line.residual);
+        if (err > maxErr)
+            maxErr = err;
+    }
+    const stdDev = (values) => {
+        if (values.length <= 1)
+            return 0;
+        let sum = 0;
+        for (let i = 0; i < values.length; i++)
+            sum += values[i];
+        const mean = sum / values.length;
+        let sq = 0;
+        for (let i = 0; i < values.length; i++) {
+            const d = values[i] - mean;
+            sq += d * d;
+        }
+        return Math.sqrt(sq / values.length);
+    };
+    const last = lines[lines.length - 1];
+    return {
+        lineCount: lines.length,
+        nonLastLineCount: nonLast.length,
+        maxWordSpaceRatio: maxRatio === -Infinity ? 1 : maxRatio,
+        minWordSpaceRatio: minRatio === Infinity ? 1 : minRatio,
+        wordSpaceStdDev: stdDev(gaps),
+        letterSpacingStdDev: stdDev(lss),
+        maxRightEdgeError: maxErr,
+        riverLineCount: rivers,
+        lastLineFillRatio: last && layout.width > 0 ? Math.min(1, last.naturalWidth / layout.width) : 0,
+        totalDemerits: layout.totalDemerits,
+    };
+}
+/* -------------------------------------------------------------------------- */
+/* DOM Batched Text Measurer                                                  */
+/* -------------------------------------------------------------------------- */
+function fmtPx(value) {
+    if (Math.abs(value) < 0.0005)
+        return "0";
+    return Number(value.toFixed(3)).toString();
+}
+function parsePx(value) {
+    if (!value)
+        return 0;
+    const n = Number.parseFloat(value);
+    return Number.isFinite(n) ? n : 0;
+}
+function estimateGlyphWidth(text, fontSize, styleKey) {
+    const isMono = styleKey.includes("code");
+    const isBold = styleKey.includes("bold");
+    const weightScale = isBold ? 1.05 : 1;
+    let total = 0;
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code === 0x00ad)
+            continue;
+        if (code === 0x20 || code === 0x00a0) {
+            total += fontSize * (isMono ? 0.6 : 0.28);
+        }
+        else if (isMono && code < 0x7f) {
+            total += fontSize * 0.6;
+        }
+        else if (code >= 0x2e80) {
+            total += fontSize * 1.0;
+        }
+        else if ("iljtI1.,;:'\"|!()[]{}".includes(text[i])) {
+            total += fontSize * 0.3 * weightScale;
+        }
+        else if ("MWmw@#%&".includes(text[i])) {
+            total += fontSize * 0.78 * weightScale;
+        }
+        else {
+            total += fontSize * 0.54 * weightScale;
+        }
+    }
+    return total;
+}
+function buildFontForStyle(base, styleKey) {
+    const fs = styleKey.includes("italic") ? "italic" : base.fontStyle || "normal";
+    const fw = styleKey.includes("bold") ? "700" : base.fontWeight || "400";
+    const sizeNum = parsePx(base.fontSize) || 16;
+    const fz = styleKey.includes("code") ? `${fmtPx(sizeNum * 0.875)}px` : base.fontSize || "16px";
+    const ff = styleKey.includes("code")
+        ? 'ui-monospace, "SF Mono", Menlo, Consolas, monospace'
+        : base.fontFamily || "sans-serif";
+    return `${fs} ${fw} ${fz} ${ff}`;
+}
+function readHostBaseFont(hostEl) {
+    const win = hostEl?.ownerDocument?.defaultView;
+    const cs = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(hostEl) : null;
+    const fontStyle = cs?.fontStyle || "normal";
+    const fontWeight = cs?.fontWeight || "400";
+    const fontSize = cs?.fontSize || "16px";
+    const fontFamily = cs?.fontFamily || "sans-serif";
+    return { fontStyle, fontWeight, fontSize, fontFamily, sizePx: parsePx(fontSize) || 16 };
+}
+/**
+ * Batched single-flush DOM probe text measurer with Canvas2D and proportional fallbacks.
+ * Disables ligatures and enables kerning to match rendered `.one-fj-block` geometry.
+ */
+export function createDomTextMeasurer(hostEl) {
+    const cache = new Map();
+    let canvasCtx;
+    const getCanvasCtx = () => {
+        if (canvasCtx !== undefined)
+            return canvasCtx;
+        try {
+            const doc = hostEl?.ownerDocument;
+            if (!doc || typeof doc.createElement !== "function") {
+                canvasCtx = null;
+                return null;
+            }
+            const canvas = doc.createElement("canvas");
+            const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+            canvasCtx = ctx && typeof ctx.measureText === "function" ? ctx : null;
+        }
+        catch {
+            canvasCtx = null;
+        }
+        return canvasCtx;
+    };
+    const getStyleMap = (style) => {
+        let m = cache.get(style);
+        if (!m) {
+            m = new Map();
+            cache.set(style, m);
+        }
+        return m;
+    };
+    const prime = (runs, fontCssForStyle) => {
+        const doc = hostEl?.ownerDocument;
+        if (!doc || typeof doc.createElement !== "function" || !hostEl.isConnected)
+            return;
+        const pending = [];
+        const seen = new Set();
+        const queue = (style, text) => {
+            if (!text)
+                return;
+            const byStyle = cache.get(style);
+            if (byStyle?.has(text))
+                return;
+            const key = `${style}\u0000${text}`;
+            if (seen.has(key))
+                return;
+            seen.add(key);
+            pending.push({ style, text });
+        };
+        const styles = new Set();
+        for (let i = 0; i < runs.length; i++) {
+            const st = runs[i].style ?? "";
+            styles.add(st);
+            queue(st, runs[i].text);
+        }
+        for (const st of styles) {
+            queue(st, " ");
+            queue(st, "-");
+        }
+        if (pending.length === 0)
+            return;
+        const base = readHostBaseFont(hostEl);
+        const probeHost = doc.createElement("div");
+        probeHost.setAttribute("aria-hidden", "true");
+        probeHost.style.cssText =
+            "position:absolute;visibility:hidden;pointer-events:none;top:-99999px;left:-99999px;" +
+                "white-space:pre;font-variant-ligatures:none;font-kerning:normal;contain:layout style;";
+        const spans = new Array(pending.length);
+        const frag = typeof doc.createDocumentFragment === "function" ? doc.createDocumentFragment() : probeHost;
+        for (let i = 0; i < pending.length; i++) {
+            const item = pending[i];
+            const span = doc.createElement("span");
+            span.style.cssText = `display:inline-block;white-space:pre;font:${fontCssForStyle ? fontCssForStyle(item.style) : buildFontForStyle(base, item.style)};font-variant-ligatures:none;font-kerning:normal;`;
+            span.textContent = item.text;
+            spans[i] = span;
+            frag.appendChild(span);
+        }
+        if (frag !== probeHost)
+            probeHost.appendChild(frag);
+        hostEl.appendChild(probeHost);
+        try {
+            // Single batched layout flush across all spans.
+            for (let i = 0; i < pending.length; i++) {
+                const rect = typeof spans[i].getBoundingClientRect === "function" ? spans[i].getBoundingClientRect() : null;
+                const w = rect?.width ?? 0;
+                if (w > 0) {
+                    getStyleMap(pending[i].style).set(pending[i].text, w);
+                }
+            }
+        }
+        finally {
+            if (probeHost.parentNode)
+                probeHost.parentNode.removeChild(probeHost);
+        }
+    };
+    const measure = (text, style = "") => {
+        if (!text)
+            return 0;
+        const byStyle = getStyleMap(style);
+        const hit = byStyle.get(text);
+        if (hit !== undefined)
+            return hit;
+        const base = readHostBaseFont(hostEl);
+        const ctx = getCanvasCtx();
+        if (ctx) {
+            ctx.font = buildFontForStyle(base, style);
+            const w = ctx.measureText(text).width;
+            if (Number.isFinite(w) && w > 0) {
+                byStyle.set(text, w);
+                return w;
+            }
+        }
+        const est = estimateGlyphWidth(text, base.sizePx, style);
+        byStyle.set(text, est);
+        return est;
+    };
+    const clear = () => {
+        cache.clear();
+    };
+    return { measure, prime, clear };
+}
+/* -------------------------------------------------------------------------- */
+/* Read-Only DOM Controller (applyFastJustify / applyFastJustifyToElement)    */
+/* -------------------------------------------------------------------------- */
+const SKIP_DOM_TAGS = new Set([
+    "H1",
+    "H2",
+    "H3",
+    "H4",
+    "H5",
+    "H6",
+    "PRE",
+    "CODE",
+    "TABLE",
+    "THEAD",
+    "TBODY",
+    "TFOOT",
+    "TR",
+    "TH",
+    "TD",
+    "SCRIPT",
+    "STYLE",
+    "SVG",
+    "CANVAS",
+    "BUTTON",
+    "INPUT",
+    "TEXTAREA",
+    "SELECT",
+]);
+function getElementContentWidth(el) {
+    const win = el.ownerDocument?.defaultView;
+    const cs = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(el) : null;
+    const padL = parsePx(cs?.paddingLeft);
+    const padR = parsePx(cs?.paddingRight);
+    const rectW = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect().width : 0;
+    const rawW = el.clientWidth > 0 ? el.clientWidth : rectW;
+    return Math.max(0, rawW - padL - padR);
+}
+function collectDomRunsFromNodes(nodes, wrappers, out, state) {
+    for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (node.nodeType === 3) {
+            // Text node
+            const text = node.nodeValue ?? "";
+            if (!text)
+                continue;
+            const start = state.offset;
+            state.offset += text.length;
+            out.push({
+                text,
+                style: state.style,
+                kind: state.inCode ? "unbreakable" : "text",
+                startEdge: 0,
+                endEdge: 0,
+                startOffset: start,
+                endOffset: state.offset,
+                wrappers: [...wrappers],
+            });
+        }
+        else if (node.nodeType === 1) {
+            const el = node;
+            const tag = el.tagName?.toUpperCase() ?? "";
+            if (tag === "BR") {
+                // Treat hard break as space boundary in simple read-only blocks.
+                const start = state.offset;
+                state.offset += 1;
+                out.push({
+                    text: " ",
+                    style: state.style,
+                    kind: "text",
+                    startEdge: 0,
+                    endEdge: 0,
+                    startOffset: start,
+                    endOffset: state.offset,
+                    wrappers: [...wrappers],
+                });
+                continue;
+            }
+            const nextInCode = state.inCode || tag === "CODE" || tag === "KBD";
+            const parts = state.style ? state.style.split("|") : [];
+            if ((tag === "STRONG" || tag === "B") && !parts.includes("bold"))
+                parts.push("bold");
+            if ((tag === "EM" || tag === "I") && !parts.includes("italic"))
+                parts.push("italic");
+            if (nextInCode && !parts.includes("code"))
+                parts.push("code");
+            const nextStyle = parts.sort().join("|");
+            const prevStyle = state.style;
+            const prevInCode = state.inCode;
+            state.style = nextStyle;
+            state.inCode = nextInCode;
+            wrappers.push(el);
+            collectDomRunsFromNodes(Array.from(el.childNodes), wrappers, out, state);
+            wrappers.pop();
+            state.style = prevStyle;
+            state.inCode = prevInCode;
+        }
+    }
+}
+function findEligibleDomBlocks(containerEl) {
+    const blocks = [];
+    const visit = (el) => {
+        const tag = el.tagName?.toUpperCase() ?? "";
+        if (SKIP_DOM_TAGS.has(tag))
+            return;
+        if (el.getAttribute?.("contenteditable") === "true")
+            return;
+        if (tag === "P" || tag === "BLOCKQUOTE") {
+            blocks.push(el);
+            return;
+        }
+        if (tag === "LI") {
+            // Only direct text list items without nested <p> blocks.
+            const hasNestedP = Array.from(el.children ?? []).some((c) => c.tagName?.toUpperCase() === "P");
+            if (!hasNestedP) {
+                blocks.push(el);
+                return;
+            }
+        }
+        const children = el.children ?? [];
+        for (let i = 0; i < children.length; i++) {
+            visit(children[i]);
+        }
+    };
+    visit(containerEl);
+    return blocks;
+}
+function snapshotElement(el) {
+    return {
+        el,
+        hadClass: el.hasAttribute("class"),
+        className: el.getAttribute("class") ?? "",
+        hadStyle: el.hasAttribute("style"),
+        styleCssText: el.getAttribute("style") ?? "",
+        hadTier: el.hasAttribute("data-fj-tier"),
+        tierAttr: el.getAttribute("data-fj-tier"),
+        hadMode: el.hasAttribute("data-fj-mode"),
+        modeAttr: el.getAttribute("data-fj-mode"),
+        originalChildren: Array.from(el.childNodes),
+    };
+}
+function restoreElementSnapshot(snap) {
+    const { el } = snap;
+    if (typeof el.replaceChildren === "function") {
+        el.replaceChildren(...snap.originalChildren);
+    }
+    else {
+        while (el.firstChild)
+            el.removeChild(el.firstChild);
+        for (const child of snap.originalChildren)
+            el.appendChild(child);
+    }
+    if (snap.hadClass)
+        el.setAttribute("class", snap.className);
+    else
+        el.removeAttribute("class");
+    if (snap.hadStyle)
+        el.setAttribute("style", snap.styleCssText);
+    else
+        el.removeAttribute("style");
+    if (snap.hadTier && snap.tierAttr !== null)
+        el.setAttribute("data-fj-tier", snap.tierAttr);
+    else
+        el.removeAttribute("data-fj-tier");
+    if (snap.hadMode && snap.modeAttr !== null)
+        el.setAttribute("data-fj-mode", snap.modeAttr);
+    else
+        el.removeAttribute("data-fj-mode");
+}
+function renderReadOnlyLineNode(doc, line, runs) {
+    const span = doc.createElement("span");
+    span.className = "one-fj-read-line";
+    const styles = [];
+    if (!line.isLast || Math.abs(line.wordSpacing) > 0.005) {
+        styles.push(`word-spacing:${fmtPx(line.wordSpacing)}px`);
+    }
+    if (!line.isLast || Math.abs(line.letterSpacing) > 0.005) {
+        styles.push(`letter-spacing:${fmtPx(line.letterSpacing)}px`);
+    }
+    if (line.startHang > 0.05) {
+        styles.push(`margin-inline-start:-${fmtPx(line.startHang)}px`);
+    }
+    if (styles.length > 0)
+        span.setAttribute("style", styles.join(";"));
+    let lastTextNode = null;
+    for (let i = 0; i < runs.length; i++) {
+        const run = runs[i];
+        if (run.endOffset <= line.startOffset || run.startOffset >= line.endOffset)
+            continue;
+        const sliceStart = Math.max(0, line.startOffset - run.startOffset);
+        const sliceEnd = Math.min(run.text.length, line.endOffset - run.startOffset);
+        const slice = run.text.slice(sliceStart, sliceEnd).replaceAll("\u00AD", "");
+        if (!slice)
+            continue;
+        const txtNode = doc.createTextNode(slice);
+        lastTextNode = txtNode;
+        let leaf = txtNode;
+        for (let w = run.wrappers.length - 1; w >= 0; w--) {
+            const clone = run.wrappers[w].cloneNode(false);
+            clone.appendChild(leaf);
+            leaf = clone;
+        }
+        span.appendChild(leaf);
+    }
+    if (line.hyphenated && lastTextNode) {
+        lastTextNode.nodeValue = (lastTextNode.nodeValue ?? "") + "-";
+    }
+    return span;
+}
+/**
+ * Applies fast-justify safely to read-only note preview containers (`.one-voice-doc`,
+ * `FormatReview`, exported prose). Tracks ResizeObserver changes and restores 100% of
+ * original DOM children, classes, attributes, and inline styles on `destroy()`.
+ */
+export function applyFastJustify(containerEl, options) {
+    let activeMode = options?.textMode ?? "fast-justify";
+    const minBlockChars = options?.minBlockChars ?? 60;
+    const snapshots = new Map();
+    const measurer = createDomTextMeasurer(containerEl);
+    let destroyed = false;
+    let rafId = null;
+    let lastWidth = -1;
+    const restoreAll = () => {
+        for (const snap of snapshots.values()) {
+            restoreElementSnapshot(snap);
+        }
+        snapshots.clear();
+    };
+    const render = () => {
+        if (destroyed)
+            return;
+        restoreAll();
+        if (activeMode === "left")
+            return;
+        const doc = containerEl.ownerDocument;
+        const blocks = findEligibleDomBlocks(containerEl);
+        if (blocks.length === 0)
+            return;
+        const fallbackWidth = getElementContentWidth(containerEl) || 480;
+        lastWidth = fallbackWidth;
+        const preparedEntries = [];
+        const primePieces = [];
+        for (const el of blocks) {
+            const text = (el.textContent ?? "").trim();
+            if (!text)
+                continue;
+            const isList = el.tagName?.toUpperCase() === "LI";
+            const charThreshold = isList ? Math.max(90, minBlockChars) : minBlockChars;
+            const blockW = getElementContentWidth(el) || fallbackWidth;
+            const { tier } = classifyParagraphScript(text);
+            // Skip short single-line blocks unless text likely wraps at this width.
+            if (text.length < charThreshold && measurer.measure(text, "") <= blockW)
+                continue;
+            const snap = snapshotElement(el);
+            snapshots.set(el, snap);
+            if (activeMode === "native-justify") {
+                el.classList.add("one-fj-native");
+                el.setAttribute("data-fj-mode", "native-justify");
+                continue;
+            }
+            if (tier === "cjk") {
+                el.classList.add("one-fj-cjk");
+                el.setAttribute("data-fj-tier", "cjk");
+                el.setAttribute("data-fj-mode", "fast-justify");
+                continue;
+            }
+            const runs = [];
+            collectDomRunsFromNodes(snap.originalChildren, [], runs, { offset: 0, style: "", inCode: false });
+            for (const r of runs) {
+                if (r.kind === "unbreakable") {
+                    if (r.text)
+                        primePieces.push({ text: r.text, style: r.style });
+                }
+                else {
+                    for (const word of r.text.split(/\s+/)) {
+                        if (word)
+                            primePieces.push({ text: word, style: r.style });
+                    }
+                }
+            }
+            preparedEntries.push({ el, snap, runs, text, tier, width: blockW });
+        }
+        if (preparedEntries.length === 0)
+            return;
+        measurer.prime(primePieces);
+        for (const entry of preparedEntries) {
+            const prepared = prepareParagraph(entry.runs, measurer.measure, options);
+            const layout = breakLines(prepared, entry.width, options);
+            if (layout.lines.length < 2) {
+                restoreElementSnapshot(entry.snap);
+                snapshots.delete(entry.el);
+                continue;
+            }
+            entry.el.classList.add("one-fj-block");
+            entry.el.setAttribute("data-fj-tier", layout.tier);
+            entry.el.setAttribute("data-fj-mode", "fast-justify");
+            const lineNodes = layout.lines.map((line) => renderReadOnlyLineNode(doc, line, entry.runs));
+            if (typeof entry.el.replaceChildren === "function") {
+                entry.el.replaceChildren(...lineNodes);
+            }
+            else {
+                while (entry.el.firstChild)
+                    entry.el.removeChild(entry.el.firstChild);
+                for (const ln of lineNodes)
+                    entry.el.appendChild(ln);
+            }
+        }
+    };
+    const win = containerEl?.ownerDocument?.defaultView;
+    const ResizeObs = win?.ResizeObserver ?? (typeof ResizeObserver !== "undefined" ? ResizeObserver : null);
+    let resizeObserver = null;
+    const scheduleRefresh = () => {
+        if (destroyed)
+            return;
+        const raf = win?.requestAnimationFrame ?? (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null);
+        if (raf) {
+            if (rafId !== null)
+                return;
+            rafId = raf(() => {
+                rafId = null;
+                render();
+            });
+        }
+        else {
+            render();
+        }
+    };
+    if (ResizeObs) {
+        resizeObserver = new ResizeObs(() => {
+            const w = getElementContentWidth(containerEl);
+            if (Math.abs(w - lastWidth) >= 0.5)
+                scheduleRefresh();
+        });
+        resizeObserver.observe(containerEl);
+    }
+    render();
+    return {
+        refresh: () => {
+            measurer.clear();
+            render();
+        },
+        setMode: (mode) => {
+            activeMode = mode;
+            render();
+        },
+        destroy: () => {
+            if (destroyed)
+                return;
+            destroyed = true;
+            if (rafId !== null) {
+                const caf = win?.cancelAnimationFrame ?? (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : null);
+                if (caf)
+                    caf(rafId);
+                rafId = null;
+            }
+            if (resizeObserver) {
+                resizeObserver.disconnect();
+                resizeObserver = null;
+            }
+            restoreAll();
+            measurer.clear();
+        },
+    };
+}
+/**
+ * Convenience read-only helper matching the architect's contract: applies justification to
+ * a non-editable container and returns an idempotent teardown callback.
+ */
+export function applyFastJustifyToElement(containerEl, mode, options) {
+    const controller = applyFastJustify(containerEl, { ...options, textMode: mode });
+    return controller.destroy;
+}
+const ELIGIBLE_BODY_TYPES = new Set([
+    "paragraph",
+    "quote",
+    "blockquote",
+    "bulletListItem",
+    "numberedListItem",
+    "checkListItem",
+]);
+const SKIP_BODY_TYPES = new Set([
+    "heading",
+    "codeBlock",
+    "code_block",
+    "table",
+    "image",
+    "file",
+    "video",
+    "audio",
+    "divider",
+]);
+function charOffsetToPmPos(posMap, offset, side) {
+    if (posMap.length === 0)
+        return null;
+    for (let i = 0; i < posMap.length; i++) {
+        const seg = posMap[i];
+        if (side === "start") {
+            if (offset >= seg.charStart && offset < seg.charEnd) {
+                return seg.isAtom ? seg.pmStart : seg.pmStart + (offset - seg.charStart);
+            }
+        }
+        else {
+            if (offset > seg.charStart && offset <= seg.charEnd) {
+                return seg.isAtom ? seg.pmEnd : seg.pmStart + (offset - seg.charStart);
+            }
+        }
+    }
+    const last = posMap[posMap.length - 1];
+    if (offset === last.charEnd)
+        return last.pmEnd;
+    return null;
+}
+function styleKeyFromMarks(marks) {
+    if (marks.length === 0)
+        return { style: "", isCode: false };
+    let bold = false;
+    let italic = false;
+    let isCode = false;
+    for (let i = 0; i < marks.length; i++) {
+        const name = marks[i].type.name;
+        if (name === "bold" || name === "strong")
+            bold = true;
+        else if (name === "italic" || name === "em")
+            italic = true;
+        else if (name === "code")
+            isCode = true;
+    }
+    const parts = [];
+    if (bold)
+        parts.push("bold");
+    if (isCode)
+        parts.push("code");
+    if (italic)
+        parts.push("italic");
+    return { style: parts.join("|"), isCode };
+}
+function measureInlineAtomWidth(view, pos) {
+    try {
+        const dom = typeof view.nodeDOM === "function" ? view.nodeDOM(pos) : null;
+        if (dom && dom.nodeType === 1) {
+            const rect = dom.getBoundingClientRect?.();
+            if (rect && rect.width > 0)
+                return rect.width;
+        }
+    }
+    catch {
+        // Fallback below.
+    }
+    return 24;
+}
+/**
+ * Walks a ProseMirror block node directly (zero DOM scraping), splitting cleanly around
+ * hardBreak nodes and preserving exact UTF-16 -> ProseMirror document positions across
+ * bold, italic, links, inline code (unbreakable), and inline atoms (\uFFFC).
+ */
+function extractBlockSegments(body, bodyPos, view, codeEdgePx) {
+    const segments = [];
+    let runs = [];
+    let posMap = [];
+    let text = "";
+    let charOffset = 0;
+    let hasAtoms = false;
+    const flush = () => {
+        if (runs.length > 0 && text.trim().length > 0) {
+            segments.push({ runs, text, posMap, hasAtoms });
+        }
+        runs = [];
+        posMap = [];
+        text = "";
+        charOffset = 0;
+        hasAtoms = false;
+    };
+    const contentStart = bodyPos + 1;
+    body.forEach((child, offset) => {
+        const pmStart = contentStart + offset;
+        const pmEnd = pmStart + child.nodeSize;
+        if (child.isText && child.text) {
+            const { style, isCode } = styleKeyFromMarks(child.marks);
+            const len = child.text.length;
+            runs.push({
+                text: child.text,
+                style,
+                kind: isCode ? "unbreakable" : "text",
+                startEdge: isCode ? codeEdgePx : 0,
+                endEdge: isCode ? codeEdgePx : 0,
+            });
+            posMap.push({ charStart: charOffset, charEnd: charOffset + len, pmStart, pmEnd, isAtom: false });
+            text += child.text;
+            charOffset += len;
+        }
+        else if (child.type.name === "hardBreak" || child.type.name === "hard_break") {
+            flush();
+        }
+        else if (child.isInline && child.isAtom) {
+            hasAtoms = true;
+            const atomWidth = measureInlineAtomWidth(view, pmStart);
+            runs.push({
+                text: "\uFFFC",
+                style: `atom:${Math.round(atomWidth * 10)}`,
+                kind: "unbreakable",
+            });
+            posMap.push({ charStart: charOffset, charEnd: charOffset + 1, pmStart, pmEnd, isAtom: true });
+            text += "\uFFFC";
+            charOffset += 1;
+        }
+    });
+    flush();
+    return segments;
+}
+function collectEligibleBlocks(doc) {
+    const blocks = [];
+    doc.descendants((node, pos) => {
+        const name = node.type.name;
+        if (name === "blockContainer") {
+            const body = node.firstChild;
+            if (!body)
+                return false;
+            const bodyName = body.type.name;
+            if (SKIP_BODY_TYPES.has(bodyName))
+                return true;
+            if (ELIGIBLE_BODY_TYPES.has(bodyName)) {
+                const align = body.attrs?.textAlignment;
+                if (!align || align === "left") {
+                    blocks.push({
+                        body,
+                        bodyPos: pos + 1,
+                        isListItem: bodyName.endsWith("ListItem"),
+                    });
+                }
+            }
+            // Continue descending so nested blockGroups inside blockContainer are visited too.
+            return true;
+        }
+        if (SKIP_BODY_TYPES.has(name))
+            return false;
+        // Support plain ProseMirror schemas without BlockNote blockContainer wrappers.
+        if (name === "paragraph" || name === "quote" || name === "blockquote") {
+            const parent = doc.resolve(pos).parent;
+            if (parent.type.name !== "blockContainer") {
+                const align = node.attrs?.textAlignment;
+                if (!align || align === "left") {
+                    blocks.push({ body: node, bodyPos: pos, isListItem: false });
+                }
+            }
+            return false;
+        }
+        return true;
+    });
+    return blocks;
+}
+function findBlockPosContainingSelection(blocks, selPos) {
+    for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (selPos >= b.bodyPos && selPos <= b.bodyPos + b.body.nodeSize) {
+            return b.bodyPos;
+        }
+    }
+    return null;
+}
+function resolveBlockWidth(view, bodyPos, fallbackWidth) {
+    try {
+        const dom = typeof view.nodeDOM === "function" ? view.nodeDOM(bodyPos) : null;
+        if (dom && dom.nodeType === 1) {
+            const w = getElementContentWidth(dom);
+            if (w > 20)
+                return w;
+        }
+    }
+    catch {
+        // Fallback to editor root content width.
+    }
+    return fallbackWidth;
+}
+function readFontSignature(dom) {
+    const b = readHostBaseFont(dom);
+    return `${b.fontStyle}|${b.fontWeight}|${b.fontSize}|${b.fontFamily}`;
+}
+/**
+ * Updates the active text justification mode via a metadata-only ProseMirror transaction
+ * (`addToHistory: false`). Never mutates `state.doc` or pollutes Undo/Redo history.
+ */
+export function setFastJustifyMode(view, mode) {
+    if (!view || !view.state)
+        return;
+    const tr = view.state.tr
+        .setMeta(FAST_JUSTIFY_PLUGIN_KEY, { type: "set-mode", mode })
+        .setMeta("addToHistory", false);
+    view.dispatch(tr);
+}
+/**
+ * Requests an immediate fast-justify decoration refresh (`addToHistory: false`).
+ */
+export function refreshFastJustify(view) {
+    if (!view || !view.state)
+        return;
+    const tr = view.state.tr
+        .setMeta(FAST_JUSTIFY_PLUGIN_KEY, { type: "refresh" })
+        .setMeta("addToHistory", false);
+    view.dispatch(tr);
+}
+/**
+ * Zero-corruption live ProseMirror plugin for BlockNote / TipTap editors:
+ * - Emits ONLY `Decoration.node` and `Decoration.inline` (zero `Decoration.widget`,
+ *   zero `display: block`, zero `state.doc` or history mutations).
+ * - Uses `WeakMap<ProseMirrorNode, ...>` for O(1) caching of unchanged paragraphs.
+ * - Hard-gates on `view.composing` for CJK/Japanese IME safety.
+ * - Debounces active-paragraph re-solve by 300ms while keeping all other paragraphs justified.
+ * - Automatically tracks `ResizeObserver` and `document.fonts` `loadingdone`.
+ */
+export function createFastJustifyPlugin(config) {
+    const initialMode = config?.initialMode ?? "left";
+    const justifyOpts = { ...config?.options, hyphenate: false };
+    const minBlockChars = config?.minBlockChars ?? 60;
+    const activeDebounceMs = config?.activeDebounceMs ?? 300;
+    return new Plugin({
+        key: FAST_JUSTIFY_PLUGIN_KEY,
+        state: {
+            init() {
+                return {
+                    mode: initialMode,
+                    decorations: DecorationSet.empty,
+                    version: 0,
+                };
+            },
+            apply(tr, prev) {
+                const meta = tr.getMeta(FAST_JUSTIFY_PLUGIN_KEY);
+                if (meta) {
+                    if (meta.type === "set-mode") {
+                        return {
+                            mode: meta.mode,
+                            decorations: meta.mode === "left" ? DecorationSet.empty : prev.decorations.map(tr.mapping, tr.doc),
+                            version: prev.version + 1,
+                        };
+                    }
+                    if (meta.type === "set-decorations") {
+                        return {
+                            mode: meta.mode ?? prev.mode,
+                            decorations: meta.decorations,
+                            version: prev.version,
+                        };
+                    }
+                    if (meta.type === "refresh") {
+                        return {
+                            mode: prev.mode,
+                            decorations: prev.decorations.map(tr.mapping, tr.doc),
+                            version: prev.version + 1,
+                        };
+                    }
+                }
+                if (prev.mode === "left") {
+                    return prev.decorations === DecorationSet.empty
+                        ? prev
+                        : { mode: "left", decorations: DecorationSet.empty, version: prev.version };
+                }
+                if (tr.docChanged) {
+                    return {
+                        mode: prev.mode,
+                        decorations: prev.decorations.map(tr.mapping, tr.doc),
+                        version: prev.version,
+                    };
+                }
+                return prev;
+            },
+        },
+        props: {
+            decorations(state) {
+                return FAST_JUSTIFY_PLUGIN_KEY.getState(state)?.decorations ?? DecorationSet.empty;
+            },
+        },
+        view(editorView) {
+            let destroyed = false;
+            let isDispatching = false;
+            let rafId = null;
+            let debounceTimer = null;
+            let deferredBlockPos = null;
+            let lastEditorWidth = -1;
+            let lastFontSig = "";
+            const preparedCache = new WeakMap();
+            const measurer = createDomTextMeasurer(editorView.dom);
+            const dispatchDecorations = (decorations, mode) => {
+                isDispatching = true;
+                try {
+                    editorView.dispatch(editorView.state.tr
+                        .setMeta(FAST_JUSTIFY_PLUGIN_KEY, {
+                        type: "set-decorations",
+                        decorations,
+                        mode,
+                    })
+                        .setMeta("addToHistory", false));
+                }
+                finally {
+                    isDispatching = false;
+                }
+            };
+            const measureWithAtoms = (text, style = "") => {
+                if (style.startsWith("atom:")) {
+                    const parsed = Number.parseFloat(style.slice(5));
+                    return Number.isFinite(parsed) && parsed > 0 ? parsed / 10 : 24;
+                }
+                return measurer.measure(text, style);
+            };
+            const clearDebounce = () => {
+                if (debounceTimer !== null) {
+                    clearTimeout(debounceTimer);
+                    debounceTimer = null;
+                }
+                deferredBlockPos = null;
+            };
+            const recompute = (skipBlockPos = null) => {
+                if (destroyed || isDispatching || editorView.composing)
+                    return;
+                const pluginState = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state);
+                if (!pluginState)
+                    return;
+                const mode = pluginState.mode;
+                if (mode === "left") {
+                    if (pluginState.decorations !== DecorationSet.empty) {
+                        dispatchDecorations(DecorationSet.empty, "left");
+                    }
+                    return;
+                }
+                const doc = editorView.state.doc;
+                const blocks = collectEligibleBlocks(doc);
+                const editorW = getElementContentWidth(editorView.dom) || 560;
+                lastEditorWidth = editorW;
+                const fontSig = readFontSignature(editorView.dom);
+                if (fontSig !== lastFontSig) {
+                    measurer.clear();
+                    lastFontSig = fontSig;
+                }
+                const decos = [];
+                // Preserve existing mapped decorations for a debounced active typing block so it never jitters.
+                const preserveSkippedBlock = (b) => {
+                    const existing = pluginState.decorations.find(b.bodyPos, b.bodyPos + b.body.nodeSize);
+                    for (let i = 0; i < existing.length; i++)
+                        decos.push(existing[i]);
+                };
+                if (mode === "native-justify") {
+                    for (let i = 0; i < blocks.length; i++) {
+                        const b = blocks[i];
+                        const txt = b.body.textContent.trim();
+                        if (!txt)
+                            continue;
+                        const threshold = b.isListItem ? Math.max(90, minBlockChars) : minBlockChars;
+                        const blockW = resolveBlockWidth(editorView, b.bodyPos, editorW);
+                        if (txt.length < threshold && measureWithAtoms(txt, "") <= blockW)
+                            continue;
+                        decos.push(Decoration.node(b.bodyPos, b.bodyPos + b.body.nodeSize, {
+                            class: "one-fj-native",
+                            "data-fj-mode": "native-justify",
+                        }));
+                    }
+                }
+                else {
+                    // Mode === "fast-justify": batch-prime uncached runs once before solving.
+                    const uncachedBlocks = [];
+                    const primePieces = [];
+                    for (let i = 0; i < blocks.length; i++) {
+                        const b = blocks[i];
+                        if (skipBlockPos !== null && b.bodyPos === skipBlockPos)
+                            continue;
+                        const txt = b.body.textContent.trim();
+                        if (!txt)
+                            continue;
+                        const { tier } = classifyParagraphScript(txt);
+                        if (tier === "cjk")
+                            continue;
+                        const cached = preparedCache.get(b.body);
+                        if (cached && cached.fontSig === fontSig)
+                            continue;
+                        const segs = extractBlockSegments(b.body, b.bodyPos, editorView, 4);
+                        uncachedBlocks.push({ block: b, segments: segs });
+                        for (const seg of segs) {
+                            for (const run of seg.runs) {
+                                if (run.style?.startsWith("atom:"))
+                                    continue;
+                                if (run.kind === "unbreakable") {
+                                    if (run.text)
+                                        primePieces.push({ text: run.text, style: run.style });
+                                }
+                                else {
+                                    for (const piece of run.text.split(/\s+/)) {
+                                        if (piece)
+                                            primePieces.push({ text: piece, style: run.style });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (primePieces.length > 0)
+                        measurer.prime(primePieces);
+                    for (const item of uncachedBlocks) {
+                        const preparedSegments = item.segments.map((seg) => ({
+                            seg,
+                            prepared: prepareParagraph(seg.runs, measureWithAtoms, justifyOpts),
+                        }));
+                        preparedCache.set(item.block.body, { fontSig, preparedSegments });
+                    }
+                    for (let i = 0; i < blocks.length; i++) {
+                        const b = blocks[i];
+                        if (skipBlockPos !== null && b.bodyPos === skipBlockPos) {
+                            preserveSkippedBlock(b);
+                            continue;
+                        }
+                        const txt = b.body.textContent.trim();
+                        if (!txt)
+                            continue;
+                        const threshold = b.isListItem ? Math.max(90, minBlockChars) : minBlockChars;
+                        const blockW = resolveBlockWidth(editorView, b.bodyPos, editorW);
+                        const targetW = Math.max(40, blockW - LIVE_WIDTH_CUSHION);
+                        const { tier } = classifyParagraphScript(txt);
+                        if (tier === "cjk") {
+                            if (txt.length < threshold && measureWithAtoms(txt, "") <= blockW)
+                                continue;
+                            decos.push(Decoration.node(b.bodyPos, b.bodyPos + b.body.nodeSize, {
+                                class: "one-fj-cjk",
+                                "data-fj-tier": "cjk",
+                                "data-fj-mode": "fast-justify",
+                            }));
+                            continue;
+                        }
+                        let entry = preparedCache.get(b.body);
+                        if (!entry || entry.fontSig !== fontSig) {
+                            const segs = extractBlockSegments(b.body, b.bodyPos, editorView, 4);
+                            entry = {
+                                fontSig,
+                                preparedSegments: segs.map((seg) => ({
+                                    seg,
+                                    prepared: prepareParagraph(seg.runs, measureWithAtoms, justifyOpts),
+                                })),
+                            };
+                            preparedCache.set(b.body, entry);
+                        }
+                        // Re-extract posMap offsets cleanly against current bodyPos (node may have shifted up/down).
+                        const currentSegs = extractBlockSegments(b.body, b.bodyPos, editorView, 4);
+                        let anyMultiLine = false;
+                        let firstLineStartHang = 0;
+                        let blockTier = tier;
+                        const blockInlineDecos = [];
+                        for (let sIdx = 0; sIdx < entry.preparedSegments.length; sIdx++) {
+                            const { prepared } = entry.preparedSegments[sIdx];
+                            const seg = currentSegs[sIdx];
+                            if (!seg)
+                                continue;
+                            const wCount = prepared.words.length;
+                            const fullNaturalW = wCount > 0 ? prepared.prefixWordWidth[wCount] + prepared.prefixGapWidth[wCount - 1] : 0;
+                            if (seg.text.length < threshold && fullNaturalW <= targetW) {
+                                continue;
+                            }
+                            const layout = breakLines(prepared, targetW, justifyOpts);
+                            if (layout.lines.length < 2)
+                                continue;
+                            anyMultiLine = true;
+                            blockTier = layout.tier;
+                            if (sIdx === 0 && layout.lines[0].startHang > 0.05) {
+                                firstLineStartHang = layout.lines[0].startHang;
+                            }
+                            for (let k = 0; k < layout.lines.length; k++) {
+                                const line = layout.lines[k];
+                                const pmFrom = charOffsetToPmPos(seg.posMap, line.startOffset, "start");
+                                const pmTo = charOffsetToPmPos(seg.posMap, line.endOffset, "end");
+                                if (pmFrom === null || pmTo === null || pmFrom >= pmTo)
+                                    continue;
+                                const styleParts = [];
+                                if (!line.isLast || Math.abs(line.wordSpacing) > 0.005 || Math.abs(line.letterSpacing) > 0.005) {
+                                    styleParts.push(`word-spacing:${fmtPx(line.wordSpacing)}px`);
+                                    styleParts.push(`letter-spacing:${fmtPx(line.letterSpacing)}px`);
+                                }
+                                // Edge case: single-word non-last line forces natural wrap with zero widgets/<br>.
+                                if (!line.isLast && line.spaces === 0 && line.residual > 0.5) {
+                                    styleParts.push(`margin-inline-end:${fmtPx(line.residual)}px`);
+                                }
+                                if (styleParts.length > 0) {
+                                    blockInlineDecos.push(Decoration.inline(pmFrom, pmTo, {
+                                        class: "one-fj-line",
+                                        "data-fj-line": String(k),
+                                        style: styleParts.join(";"),
+                                    }));
+                                }
+                                // Trailing optical punctuation hang (negative margin-inline-end).
+                                if (line.endHang > 0.05 && line.endHangRange) {
+                                    const hFrom = charOffsetToPmPos(seg.posMap, line.endHangRange.start, "start");
+                                    const hTo = charOffsetToPmPos(seg.posMap, line.endHangRange.end, "end");
+                                    if (hFrom !== null && hTo !== null && hFrom < hTo) {
+                                        blockInlineDecos.push(Decoration.inline(hFrom, hTo, {
+                                            class: "one-fj-hang-end",
+                                            style: `margin-inline-end:-${fmtPx(line.endHang)}px`,
+                                        }));
+                                    }
+                                }
+                                // Opening quote optical hang on lines k > 0 (line 0 uses node text-indent).
+                                if (k > 0 && line.startHang > 0.05 && line.startHangRange) {
+                                    const hFrom = charOffsetToPmPos(seg.posMap, line.startHangRange.start, "start");
+                                    const hTo = charOffsetToPmPos(seg.posMap, line.startHangRange.end, "end");
+                                    if (hFrom !== null && hTo !== null && hFrom < hTo) {
+                                        blockInlineDecos.push(Decoration.inline(hFrom, hTo, {
+                                            class: "one-fj-hang-start",
+                                            style: `margin-inline-start:-${fmtPx(line.startHang)}px`,
+                                        }));
+                                    }
+                                }
+                            }
+                        }
+                        if (anyMultiLine) {
+                            const nodeAttrs = {
+                                class: "one-fj-block",
+                                "data-fj-tier": blockTier,
+                                "data-fj-mode": "fast-justify",
+                            };
+                            if (firstLineStartHang > 0.05) {
+                                nodeAttrs.style = `text-indent:-${fmtPx(firstLineStartHang)}px`;
+                            }
+                            decos.push(Decoration.node(b.bodyPos, b.bodyPos + b.body.nodeSize, nodeAttrs));
+                            for (let d = 0; d < blockInlineDecos.length; d++)
+                                decos.push(blockInlineDecos[d]);
+                        }
+                    }
+                }
+                const nextSet = decos.length > 0 ? DecorationSet.create(doc, decos) : DecorationSet.empty;
+                dispatchDecorations(nextSet, mode);
+            };
+            const scheduleResizeRecompute = () => {
+                if (destroyed || editorView.composing)
+                    return;
+                const win = editorView.dom?.ownerDocument?.defaultView;
+                const raf = win?.requestAnimationFrame ?? (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null);
+                if (raf) {
+                    if (rafId !== null)
+                        return;
+                    rafId = raf(() => {
+                        rafId = null;
+                        recompute(null);
+                    });
+                }
+                else {
+                    recompute(null);
+                }
+            };
+            const onCompositionEnd = () => {
+                if (destroyed)
+                    return;
+                clearDebounce();
+                debounceTimer = setTimeout(() => {
+                    debounceTimer = null;
+                    deferredBlockPos = null;
+                    recompute(null);
+                }, activeDebounceMs);
+            };
+            const onFontsLoaded = () => {
+                if (destroyed)
+                    return;
+                measurer.clear();
+                scheduleResizeRecompute();
+            };
+            const dom = editorView.dom;
+            const doc = dom?.ownerDocument;
+            const win = doc?.defaultView;
+            dom?.addEventListener?.("compositionend", onCompositionEnd);
+            doc?.fonts?.addEventListener?.("loadingdone", onFontsLoaded);
+            const ResizeObs = win?.ResizeObserver ?? (typeof ResizeObserver !== "undefined" ? ResizeObserver : null);
+            let resizeObserver = null;
+            if (ResizeObs && dom) {
+                resizeObserver = new ResizeObs(() => {
+                    const w = getElementContentWidth(dom);
+                    if (Math.abs(w - lastEditorWidth) >= 0.5)
+                        scheduleResizeRecompute();
+                });
+                resizeObserver.observe(dom);
+            }
+            // Compute initial decorations if started in a non-"left" mode.
+            if (initialMode !== "left") {
+                recompute(null);
+            }
+            return {
+                update(view, prevState) {
+                    if (destroyed || isDispatching || view.composing)
+                        return;
+                    const curr = FAST_JUSTIFY_PLUGIN_KEY.getState(view.state);
+                    const prev = FAST_JUSTIFY_PLUGIN_KEY.getState(prevState);
+                    if (!curr || !prev)
+                        return;
+                    // Explicit mode switch or manual refresh always updates immediately.
+                    if (curr.version !== prev.version) {
+                        clearDebounce();
+                        if (curr.mode !== "left")
+                            recompute(null);
+                        return;
+                    }
+                    if (curr.mode === "left")
+                        return;
+                    const blocks = collectEligibleBlocks(view.state.doc);
+                    const activePos = findBlockPosContainingSelection(blocks, view.state.selection.from);
+                    if (view.state.doc !== prevState.doc) {
+                        // Re-solve all non-active blocks immediately (O(1) WeakMap hit),
+                        // and debounce the actively edited paragraph by activeDebounceMs (300ms).
+                        recompute(activePos);
+                        clearDebounce();
+                        deferredBlockPos = activePos;
+                        if (activeDebounceMs <= 0) {
+                            deferredBlockPos = null;
+                            recompute(null);
+                        }
+                        else {
+                            debounceTimer = setTimeout(() => {
+                                debounceTimer = null;
+                                deferredBlockPos = null;
+                                recompute(null);
+                            }, activeDebounceMs);
+                        }
+                        return;
+                    }
+                    // Caret left the actively debounced paragraph: flush it immediately.
+                    if (deferredBlockPos !== null && activePos !== deferredBlockPos) {
+                        clearDebounce();
+                        recompute(null);
+                    }
+                },
+                destroy() {
+                    destroyed = true;
+                    clearDebounce();
+                    if (rafId !== null) {
+                        const caf = win?.cancelAnimationFrame ?? (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : null);
+                        if (caf)
+                            caf(rafId);
+                        rafId = null;
+                    }
+                    if (resizeObserver) {
+                        resizeObserver.disconnect();
+                        resizeObserver = null;
+                    }
+                    dom?.removeEventListener?.("compositionend", onCompositionEnd);
+                    doc?.fonts?.removeEventListener?.("loadingdone", onFontsLoaded);
+                    measurer.clear();
+                },
+            };
+        },
+    });
+}

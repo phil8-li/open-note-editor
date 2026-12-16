@@ -10,6 +10,12 @@
   "files": [
     "dist",
     "src/editor.css",
+    "src/siri-wave-transition.css",
+    "src/blueprint-transition.css",
+    "src/siri-transition.css",
+    "src/gemini-transition.css",
+    "src/waves-transition.css",
+    "src/fast-justify.css",
     "INTEGRATION.md",
     "examples/format-handler.mjs"
   ],
@@ -26,7 +32,53 @@
       "types": "./dist/browser-speech.d.ts",
       "default": "./dist/browser-speech.js"
     },
+    "./local-voice": {
+      "types": "./dist/local-voice-provider.d.ts",
+      "default": "./dist/local-voice-provider.js"
+    },
+    "./content-transform": {
+      "types": "./dist/content-transform.d.ts",
+      "default": "./dist/content-transform.js"
+    },
+    "./format-detector": {
+      "types": "./dist/format-detector.d.ts",
+      "default": "./dist/format-detector.js"
+    },
+    "./siri-wave": {
+      "types": "./dist/siri-wave-transition.d.ts",
+      "default": "./dist/siri-wave-transition.js"
+    },
+    "./blueprint": {
+      "types": "./dist/blueprint-transition.d.ts",
+      "default": "./dist/blueprint-transition.js"
+    },
+    "./transitions": {
+      "types": "./dist/format-transition.d.ts",
+      "default": "./dist/format-transition.js"
+    },
+    "./siri": {
+      "types": "./dist/siri-transition.d.ts",
+      "default": "./dist/siri-transition.js"
+    },
+    "./gemini": {
+      "types": "./dist/gemini-transition.d.ts",
+      "default": "./dist/gemini-transition.js"
+    },
+    "./waves": {
+      "types": "./dist/waves-transition.d.ts",
+      "default": "./dist/waves-transition.js"
+    },
+    "./fast-justify": {
+      "types": "./dist/fast-justify.d.ts",
+      "default": "./dist/fast-justify.js"
+    },
     "./style.css": "./src/editor.css",
+    "./siri-wave.css": "./src/siri-wave-transition.css",
+    "./blueprint.css": "./src/blueprint-transition.css",
+    "./siri.css": "./src/siri-transition.css",
+    "./gemini.css": "./src/gemini-transition.css",
+    "./waves.css": "./src/waves-transition.css",
+    "./fast-justify.css": "./src/fast-justify.css",
     "./package.json": "./package.json",
     "./react": {
       "types": "./dist/react.d.ts",
@@ -62,7 +114,9 @@
     "build": "tsc",
     "test": "npm run build && node --test test/*.test.mjs",
     "build:demo": "node scripts/build-demo.mjs",
-    "demo": "npm run build:demo && python3 -m http.server 8094 --bind 127.0.0.1 --directory .demo"
+    "demo": "npm run build:demo && python3 -m http.server 8094 --bind 127.0.0.1 --directory .demo",
+    "voice:server": "node scripts/voice-server.mjs",
+    "demo:voice": "npm run build:demo && node scripts/voice-server.mjs --with-demo"
   },
   "peerDependenciesMeta": {
     "@phil8-li/open-design-system": {

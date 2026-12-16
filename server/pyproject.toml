@@ -1,0 +1,24 @@
+[project]
+name = "open-note-voice-server"
+version = "0.1.0"
+description = "Local multilingual (English, Chinese, EN+ZH code-switching) speech-to-text and note formatting server for @phil8-li/open-note-editor. Runs on Apple Silicon with MLX; no cloud, no PyTorch."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.32",
+  "python-multipart>=0.0.12",
+  "pydantic>=2.9",
+  "mlx-audio[stt]>=0.6.9",
+  "mlx-lm>=0.32.2",
+  "numpy>=1.26",
+  "soundfile>=0.12",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.3", "httpx>=0.27"]
+
+[tool.uv]
+package = false
+

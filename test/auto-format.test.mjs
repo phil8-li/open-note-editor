@@ -1,10 +1,21 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { Schema } from "@tiptap/pm/model"
-import { EditorState } from "@tiptap/pm/state"
+import { EditorState, TextSelection } from "@tiptap/pm/state"
 import { history, undo, redo, closeHistory } from "@tiptap/pm/history"
-import { formatNoteDocument, noteFormatSources, readNoteFormatPlan, readNoteFormatSources } from "../dist/auto-format.js"
+import {
+  formatNoteDocument,
+  formatNoteDocumentScoped,
+  noteFormatSources,
+  noteSelectionFormatSources,
+  readNoteFormatPlan,
+  readNoteFormatSources,
+} from "../dist/auto-format.js"
 import { proposeNoteFormat } from "../dist/auto-format-server.js"
+import {
+  createScopedNoteFormatTransaction,
+  createSelectionNoteFormatTransaction,
+} from "../dist/transactions.js"
 
 const schema = new Schema({
   nodes: {
@@ -13,6 +24,7 @@ const schema = new Schema({
     ...Object.fromEntries(["paragraph", "heading", "bulletListItem", "numberedListItem", "codeBlock", "table"].map(name => [name, {
       group: "body", content: "inline*", attrs: { level: { default: 2 }, textAlignment: { default: "left" }, textColor: { default: "default" }, backgroundColor: { default: "default" }, isToggleable: { default: false } },
     }])),
+    image: { group: "body", atom: true, attrs: { url: { default: "" }, name: { default: "" }, caption: { default: "" } } },
     text: { group: "inline" }, personMention: { inline: true, group: "inline", atom: true }, hardBreak: { inline: true, group: "inline" },
   }, marks: { bold: {}, link: { attrs: { href: {} } }, comment: { attrs: { threadId: {} } } },
 })
@@ -153,5 +165,294 @@ test("transcripts append as literal text and undo independently", async () => {
   assert.equal(group.lastChild.firstChild.type.name, "paragraph")
   assert.ok(group.firstChild.eq(original.firstChild.firstChild))
   assert.ok(undo(state, dispatch))
+  assert.ok(state.doc.eq(original))
+})
+
+const imageBlock = (id, url = "data:image/svg+xml,<svg/>", caption = "Diagram") =>
+  schema.nodes.blockContainer.create({ id }, schema.nodes.image.create({ url, name: "diagram.svg", caption }))
+
+const locateBlock = (document, id) => {
+  let found = null
+  document.descendants((node, pos) => {
+    if (node.type.name === "blockContainer" && node.attrs.id === id) {
+      found = {
+        pos,
+        node,
+        contentStart: pos + 2,
+        contentEnd: pos + 2 + node.firstChild.content.size,
+      }
+      return false
+    }
+  })
+  return found
+}
+
+test("noteFormatSources({ blockIds }) and formatNoteDocumentScoped preserve sibling blocks, images, and empty spacers", () => {
+  const empty = schema.nodes.blockContainer.create({ id: "spacer" }, schema.nodes.paragraph.create())
+  const img = imageBlock("hero-img")
+  const before = doc(
+    block("intro", "paragraph", "Launch plan"),
+    empty,
+    img,
+    block("steps", "paragraph", "Step 1: Prepare. Step 2: Ship."),
+    block("tail", "paragraph", "Keep this sibling untouched."),
+  )
+
+  // Requesting IDs out of order still returns sources in document order.
+  const scopedSources = noteFormatSources(before, { blockIds: ["tail", "steps", "hero-img"] })
+  assert.deepEqual(scopedSources.map(s => s.id), ["steps", "tail"])
+  assert.deepEqual(noteFormatSources(before, { blockIds: [] }), [])
+
+  let seq = 0
+  const formatted = formatNoteDocumentScoped(
+    before,
+    ["steps"],
+    {
+      blocks: [
+        {
+          id: "steps",
+          segments: [
+            { kind: "numberedListItem", text: "Step 1: Prepare. " },
+            { kind: "numberedListItem", text: "Step 2: Ship." },
+          ],
+        },
+      ],
+    },
+    () => `scoped-${++seq}`,
+  )
+  formatted.check()
+
+  const group = formatted.firstChild
+  assert.equal(group.childCount, 6)
+  assert.ok(group.child(0).eq(before.firstChild.child(0)))
+  assert.ok(group.child(1).eq(empty))
+  assert.ok(group.child(2).eq(img))
+  assert.equal(group.child(3).attrs.id, "steps")
+  assert.equal(group.child(3).firstChild.type.name, "numberedListItem")
+  assert.equal(group.child(3).firstChild.textContent, "Step 1: Prepare. ")
+  assert.equal(group.child(4).attrs.id, "scoped-1")
+  assert.equal(group.child(4).firstChild.type.name, "numberedListItem")
+  assert.equal(group.child(4).firstChild.textContent, "Step 2: Ship.")
+  assert.ok(group.child(5).eq(before.firstChild.child(4)))
+})
+
+test("createScopedNoteFormatTransaction formats targeted blocks across an image in one atomic Undo step", () => {
+  const img = imageBlock("mid-img")
+  const original = doc(
+    block("h1", "paragraph", "Rollout plan"),
+    img,
+    block("steps", "paragraph", "First, run checks. Second, publish."),
+    block("untouched", "paragraph", "Sibling stays byte-for-byte identical."),
+  )
+  let state = EditorState.create({ schema, doc: original, plugins: [history()] })
+  const dispatch = tr => { state = state.apply(tr) }
+
+  // Unchanged plan returns null.
+  const noop = createScopedNoteFormatTransaction(state, state.doc, ["h1"], {
+    blocks: [{ id: "h1", segments: [{ kind: "paragraph", text: "Rollout plan" }] }],
+  })
+  assert.equal(noop, null)
+
+  // Format h1 and steps while skipping mid-img and untouched.
+  let seq = 0
+  const result = createScopedNoteFormatTransaction(
+    state,
+    state.doc,
+    ["h1", "steps"],
+    {
+      blocks: [
+        { id: "h1", segments: [{ kind: "heading", level: 2, text: "Rollout plan" }] },
+        {
+          id: "steps",
+          segments: [
+            { kind: "numberedListItem", text: "First, run checks. " },
+            { kind: "numberedListItem", text: "Second, publish." },
+          ],
+        },
+      ],
+    },
+    () => `tr-${++seq}`,
+  )
+  assert.ok(result)
+  assert.deepEqual(result.sourceBlockIds, ["h1", "steps"])
+  assert.deepEqual(result.resultBlockIds, ["h1", "steps", "tr-1"])
+
+  dispatch(result.transaction)
+  const formattedDoc = state.doc
+  const group = formattedDoc.firstChild
+  assert.equal(group.childCount, 5)
+  assert.equal(group.child(0).firstChild.type.name, "heading")
+  assert.ok(group.child(1).eq(img))
+  assert.equal(group.child(2).firstChild.type.name, "numberedListItem")
+  assert.equal(group.child(3).firstChild.type.name, "numberedListItem")
+  assert.ok(group.child(4).eq(original.firstChild.child(3)))
+  assert.equal(state.selection.empty, true)
+
+  // Single-step Undo restores exact original document, and Redo restores formatted document.
+  assert.equal(undo(state, dispatch), true)
+  assert.ok(state.doc.eq(original))
+  assert.equal(redo(state, dispatch), true)
+  assert.ok(state.doc.eq(formattedDoc))
+
+  // Stale snapshot throws.
+  assert.throws(() =>
+    createScopedNoteFormatTransaction(state, original, ["h1"], {
+      blocks: [{ id: "h1", segments: [{ kind: "heading", level: 2, text: "Rollout plan" }] }],
+    }),
+  )
+})
+
+test("createSelectionNoteFormatTransaction formats partial single-block selection preserving marks, concatenation, nested children, and 1-step Undo", () => {
+  const bold = schema.marks.bold.create()
+  const link = schema.marks.link.create({ href: "https://example.com" })
+  const comment = schema.marks.comment.create({ threadId: "t-42" })
+  const fullText = "Intro note. Step 1: Audit tokens. Step 2: Run tests. Step 3: Ship release. Closing note."
+  const markedText = schema.text(fullText, [bold, link, comment])
+  const nestedChild = block("nested-1", "paragraph", "Nested child stays attached.")
+  const mixedBlock = schema.nodes.blockContainer.create(
+    { id: "mix" },
+    [
+      schema.nodes.paragraph.create(null, markedText),
+      schema.nodes.blockGroup.create(null, nestedChild),
+    ],
+  )
+  const img = imageBlock("after-img")
+  const original = doc(block("before", "paragraph", "Leading sibling."), mixedBlock, img)
+
+  let state = EditorState.create({ schema, doc: original, plugins: [history()] })
+  const dispatch = tr => { state = state.apply(tr) }
+
+  const loc = locateBlock(state.doc, "mix")
+  const selectedSlice = "Step 1: Audit tokens. Step 2: Run tests. Step 3: Ship release."
+  const relStart = fullText.indexOf(selectedSlice)
+  const from = loc.contentStart + relStart
+  const to = from + selectedSlice.length
+
+  const selSources = noteSelectionFormatSources(state.doc, from, to)
+  assert.equal(selSources.isPartialBlock, true)
+  assert.equal(selSources.blockId, "mix")
+  assert.equal(selSources.sources.length, 1)
+  assert.equal(selSources.sources[0].text, selectedSlice)
+
+  // No-op plan on partial selection returns null and does NOT split the paragraph.
+  const noop = createSelectionNoteFormatTransaction(state, state.doc, from, to, {
+    blocks: [{ id: "mix", segments: [{ kind: "paragraph", text: selectedSlice }] }],
+  })
+  assert.equal(noop, null)
+
+  let seq = 0
+  const result = createSelectionNoteFormatTransaction(
+    state,
+    state.doc,
+    from,
+    to,
+    {
+      blocks: [
+        {
+          id: "mix",
+          segments: [
+            { kind: "numberedListItem", text: "Step 1: Audit tokens. " },
+            { kind: "numberedListItem", text: "Step 2: Run tests. " },
+            { kind: "numberedListItem", text: "Step 3: Ship release." },
+          ],
+        },
+      ],
+    },
+    () => `part-${++seq}`,
+  )
+  assert.ok(result)
+  assert.deepEqual(result.sourceBlockIds, ["mix"])
+  assert.deepEqual(result.resultBlockIds, ["mix", "part-1", "part-2", "part-3", "part-4"])
+
+  dispatch(result.transaction)
+  const afterDoc = state.doc
+  const group = afterDoc.firstChild
+  // before + [prefix, step1, step2, step3, suffix] + after-img = 7 blocks
+  assert.equal(group.childCount, 7)
+  assert.ok(group.child(0).eq(original.firstChild.child(0)))
+  assert.ok(group.child(6).eq(img))
+
+  const slicedBlocks = [group.child(1), group.child(2), group.child(3), group.child(4), group.child(5)]
+  assert.deepEqual(
+    slicedBlocks.map(n => n.firstChild.type.name),
+    ["paragraph", "numberedListItem", "numberedListItem", "numberedListItem", "paragraph"],
+  )
+  // Exact character concatenation across prefix + 3 formatted steps + suffix
+  assert.equal(slicedBlocks.map(n => n.firstChild.textContent).join(""), fullText)
+  // All 3 inline marks (bold, link, comment) survive on every single fragment
+  for (const sliced of slicedBlocks) {
+    assert.deepEqual(
+      sliced.firstChild.firstChild.marks.map(m => m.type.name),
+      ["bold", "link", "comment"],
+    )
+  }
+  // Nested blockGroup stays attached to the final piece (suffix)
+  assert.equal(group.child(5).childCount, 2)
+  assert.ok(group.child(5).lastChild.eq(mixedBlock.lastChild))
+  // Selection collapses cleanly
+  assert.equal(state.selection.empty, true)
+
+  // Single-step Undo & Redo
+  assert.equal(undo(state, dispatch), true)
+  assert.ok(state.doc.eq(original))
+  assert.equal(redo(state, dispatch), true)
+  assert.ok(state.doc.eq(afterDoc))
+})
+
+test("createSelectionNoteFormatTransaction supports multi-block selection across an image and object range overload", () => {
+  const img = imageBlock("between-img")
+  const original = doc(
+    block("top", "paragraph", "Untouched top."),
+    block("sel-h", "paragraph", "Key findings"),
+    img,
+    block("sel-list", "paragraph", "First finding here. Second finding here."),
+    block("bottom", "paragraph", "Untouched bottom."),
+  )
+  let state = EditorState.create({ schema, doc: original, plugins: [history()] })
+  const dispatch = tr => { state = state.apply(tr) }
+
+  const hLoc = locateBlock(state.doc, "sel-h")
+  const listLoc = locateBlock(state.doc, "sel-list")
+  const range = { from: hLoc.contentStart, to: listLoc.contentEnd }
+
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, range.from, range.to)))
+  const snapshot = state.doc
+
+  let seq = 0
+  const result = createSelectionNoteFormatTransaction(
+    state,
+    snapshot,
+    range,
+    {
+      blocks: [
+        { id: "sel-h", segments: [{ kind: "heading", level: 2, text: "Key findings" }] },
+        {
+          id: "sel-list",
+          segments: [
+            { kind: "bulletListItem", text: "First finding here. " },
+            { kind: "bulletListItem", text: "Second finding here." },
+          ],
+        },
+      ],
+    },
+    () => `multi-${++seq}`,
+  )
+  assert.ok(result)
+  assert.deepEqual(result.sourceBlockIds, ["sel-h", "sel-list"])
+  assert.deepEqual(result.resultBlockIds, ["sel-h", "sel-list", "multi-1"])
+
+  dispatch(result.transaction)
+  const group = state.doc.firstChild
+  assert.equal(group.childCount, 6)
+  assert.ok(group.child(0).eq(original.firstChild.child(0)))
+  assert.equal(group.child(1).firstChild.type.name, "heading")
+  assert.ok(group.child(2).eq(img))
+  assert.equal(group.child(3).firstChild.type.name, "bulletListItem")
+  assert.equal(group.child(4).firstChild.type.name, "bulletListItem")
+  assert.ok(group.child(5).eq(original.firstChild.child(4)))
+  assert.equal(state.selection.empty, true)
+
+  // Single-step Undo restores exact original document
+  assert.equal(undo(state, dispatch), true)
   assert.ok(state.doc.eq(original))
 })

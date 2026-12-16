@@ -67,13 +67,41 @@ Use `onChange` to receive `{ blocks, markdown }`. Pass `editable={false}` for a 
 | `@phil8-li/open-note-editor/core` | Use `noteFormatSources`, `proposeNoteFormat`, `readNoteFormatPlan` and `createNoteFormatTransaction` with a compatible BlockNote document. |
 | [Server example](examples/format-handler.mjs) | Connect an OpenAI model server-side. Pass the model name explicitly and keep the API key in the host server. |
 | `@phil8-li/open-note-editor/browser-speech` | Call `browserDictation({ language: "zh-CN", processing: "on-device" })`. An unsupported browser returns no provider. The browser may require an installed language pack. |
-| `@phil8-li/open-note-editor/react` | Mount the shared editor surface with the host’s native BlockNote schema, extensions and portals. Use `useDictationDraft` for a custom toolbar. |
-| `dictation` prop | Supply a provider that emits the full transcript so far and supports stop and abort. |
+| `@phil8-li/open-note-editor/react` | Mount the shared editor surface with the host’s native BlockNote schema, extensions and portals. Use `useDictationDraft` for a custom toolbar, `useVoiceNote` for custom voice mode chrome and `runBlueprintTransform` for the transformation. |
+| `@phil8-li/open-note-editor/local-voice` | Call `createLocalVoiceProvider({ serverUrl, fallbackDictation })` for microphone capture through the local voice server, `checkLocalVoiceServerHealth()` for its status and `transcribeAudioBlob(file)` for a recorded or uploaded clip. |
+| `@phil8-li/open-note-editor/blueprint` | Call `runBlueprintTransform({ stageEl, rawEl, formattedEl, rawTranscript, formattedBlocks })`. It has no dependencies. Import `@phil8-li/open-note-editor/blueprint.css` when you use it without `style.css`. |
+| `dictation` prop | Supply a provider that emits the full transcript so far and supports stop and abort. Without voice mode it adds plain dictation; with voice mode it is the fallback when the local server is offline. |
+| `voice` prop | Pass `true`, local server options or any `VoiceProvider` to turn on voice mode. `voiceServerUrl`, `formatVoice`, `voiceCapture`, `voiceSamples`, `initialVoiceRecords` and `onVoiceRecordSave` adjust it. |
 
 [Integration guide](INTEGRATION.md) covers agent permissions, revision checks and the Command Space migration. The Web Speech processing modes are specified by the [Web Speech API](https://webaudio.github.io/web-speech-api/). The server adapter follows the [OpenAI chat completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
 
+## Voice mode
+
+Voice mode records speech in English, Chinese or both, keeps the exact words, and turns them into a structured note on your own computer.
+
+1. **Record.** `Voice note` starts the microphone. The bar shows a live level meter, the elapsed time, the language (`Auto · EN + 中文`, `English`, `中文`), the speech engine and `Auto-format`. Words appear as they are recognized.
+2. **Transform.** When you stop, the local formatter removes fillers, fixes punctuation and spacing between Chinese and Latin text, and sorts the text into headings, paragraphs, bullet and numbered lists, checklists and quotes. The Blueprint Transformation then draws the raw transcript into the structured note. `Replay transform` plays it again.
+3. **Review.** `Formatted`, `Raw` and `Split` show the structured note, the editable raw transcript, or both side by side with numbered matches. Edit a word in `Raw`, then `Re-transform`. The summary line lists the detected languages and polish edits; select it to see each change.
+4. **Insert.** `Insert formatted note` adds the blocks as one undoable change. `Insert raw text` adds the words as recognized. Either way, the raw transcript is saved with the note, and Undo in the note does not delete it.
+5. **Return to the raw words.** After an insert, the toolbar shows `Formatted | Raw transcript`. The raw view lists every saved transcript with `Copy raw`, `Revert to raw` or `Restore formatted`, `Re-open in voice` and `Delete` (with Undo).
+
+```tsx
+<NoteEditor
+  noteId={note.id}
+  initialVoiceRecords={note.voiceRecords}
+  voice={{ serverUrl: "http://127.0.0.1:8765", fallbackDictation: browserDictation({ processing: "on-device" }) }}
+  onChange={({ blocks, voiceRecords }) => save(note.id, { blocks, voiceRecords })}
+/>
+```
+
+`onChange` adds `voiceRecords` when voice mode is on. Store them with the note and pass them back as `initialVoiceRecords`. A record keeps the verbatim `rawTranscript`, any edited raw text, the formatted blocks, the corrections, the engine and the IDs of the blocks it inserted.
+
+The local voice server runs open-source models with MLX on Apple Silicon: Qwen3-ASR 1.7B for speech (0.6B as a fallback) and Qwen3-4B-Instruct for formatting. Audio and text stay on the computer and cost nothing per request. When the server is offline, capture falls back to `fallbackDictation` and formatting falls back to the built-in bilingual rules, and the engine label says so. [Server guide](server/README.md) covers models, flags and measured speed.
+
 ## Run locally
 
-Use Node 24. Run `npm ci`, then `npm test` and `npm run demo`. Open `http://localhost:8094`. The demo uses a deterministic formatter and a sample transcript. A browser with on-device speech support can also use live dictation.
+Use Node 24. Run `npm ci`, then `npm test` and `npm run demo`. Open `http://localhost:8094`. The demo uses a deterministic formatter for `Format with AI`.
+
+For voice mode, run `npm run voice:server` in a second terminal (the first start installs Python 3.12 packages with `uv` and downloads the models into `~/.cache/huggingface`), or run `npm run demo:voice` to build the demo and serve it with the voice server. The demo shows whether the local server is connected. It offers three sample transcripts (`EN + 中文 mixed`, `English product review`, `中文项目复盘`) in `Stream` or `Instant` playback, `Test audio clip` for a WAV, MP3, M4A or WebM file, a `Local model | Bilingual rules` formatter switch, and two notes to check that voice work stays with its note.
 
 [MIT license](LICENSE) for this repository's code. The package imports BlockNote from its upstream packages. Its MPL-2.0 terms apply to those dependencies. The standalone UI uses Open Design System and Open Icon Library as peers. The hosted React and core entry points work without those peers.

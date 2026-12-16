@@ -1,0 +1,35 @@
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { EditorState } from "@tiptap/pm/state";
+export type FormatOpportunityReason = "ordinal-steps" | "parallel-list" | "dense-paragraph" | "section-heading";
+export type FormatOpportunity = {
+    blockId: string;
+    blockIds: readonly string[];
+    reason: FormatOpportunityReason;
+    /** Concrete 2-word pill label (portable-content-design). */
+    label: string;
+    /** Specific accessible name for aria-label. */
+    ariaLabel: string;
+    /** Concise tooltip adding unseen context (never repeating visible text). */
+    tooltip: string;
+    priority: number;
+};
+export type SelectionFormatOpportunity = {
+    from: number;
+    to: number;
+    blockIds: readonly string[];
+    isPartialBlock: boolean;
+    selectedLength: number;
+    label: string;
+};
+/**
+ * Inspect top-level `blockContainer` nodes in document order and identify
+ * unformatted prose blocks that benefit from structural auto-formatting.
+ * Rich media/opaque blocks and already-formatted blocks are skipped cleanly.
+ */
+export declare function detectFormatOpportunities(doc: ProseMirrorNode): FormatOpportunity[];
+/**
+ * Inspect the active ProseMirror selection and identify every formatable text
+ * block intersecting `[from, to]`, distinguishing partial intra-block selection
+ * from whole-block and multi-block selections.
+ */
+export declare function detectSelectionFormatOpportunity(state: EditorState): SelectionFormatOpportunity | null;

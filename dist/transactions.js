@@ -1,7 +1,7 @@
 import { closeHistory } from "@tiptap/pm/history";
 import { TextSelection } from "@tiptap/pm/state";
-import { formatNoteDocument, noteFormatSources, readNoteFormatPlan, readNoteFormatSources } from "./auto-format.js";
-export function createNoteFormatTransaction(state, snapshot, input, newId = () => crypto.randomUUID()) {
+import { formatNoteBlockPartialSelection, formatNoteBlockSegments, formatNoteDocument, noteFormatSources, noteSelectionFormatSources, readNoteFormatPlan, readNoteFormatSources, } from "./auto-format.js";
+export function createNoteFormatTransaction(state, snapshot, input, newId = defaultBlockId) {
     if (!state.doc.eq(snapshot))
         throw new Error("The note changed. Request a new format.");
     const plan = readNoteFormatPlan(input, readNoteFormatSources(noteFormatSources(snapshot)));
@@ -12,6 +12,139 @@ export function createNoteFormatTransaction(state, snapshot, input, newId = () =
     const transaction = closeHistory(state.tr).replaceWith(0, snapshot.content.size, result.content);
     const anchor = Math.min(state.selection.from, transaction.doc.content.size);
     return transaction.setSelection(TextSelection.near(transaction.doc.resolve(anchor)));
+}
+function findTopLevelBlockEnd(doc, blockId) {
+    const group = doc.firstChild;
+    if (!group)
+        return null;
+    let foundEnd = null;
+    group.forEach((child, offset) => {
+        if (child.type.name === "blockContainer" && String(child.attrs.id) === blockId) {
+            foundEnd = 1 + offset + child.nodeSize - 1;
+        }
+    });
+    return foundEnd;
+}
+/**
+ * Format ONLY the targeted top-level `blockIds` in one atomic `closeHistory`
+ * transaction, leaving every untouched sibling block (including images, tables,
+ * codeBlocks, comments, and unrelated paragraphs) untouched in ProseMirror.
+ */
+export function createScopedNoteFormatTransaction(state, snapshot, blockIds, input, newId = defaultBlockId) {
+    if (!state.doc.eq(snapshot))
+        throw new Error("The note changed. Request a new format.");
+    const group = snapshot.firstChild;
+    if (group?.type !== snapshot.type.schema.nodes.blockGroup) {
+        throw new Error("Expected a block note document.");
+    }
+    const sources = readNoteFormatSources(noteFormatSources(snapshot, { blockIds }));
+    const plan = readNoteFormatPlan(input, sources);
+    const changes = new Map(plan.blocks.map(block => [block.id, block.segments]));
+    const runs = [];
+    const sourceBlockIds = [];
+    const resultBlockIds = [];
+    let activeRun = null;
+    group.forEach((child, offset) => {
+        const pos = 1 + offset;
+        const end = pos + child.nodeSize;
+        const id = child.type.name === "blockContainer" && typeof child.attrs.id === "string" ? child.attrs.id : "";
+        const segments = id ? changes.get(id) : undefined;
+        if (!segments) {
+            activeRun = null;
+            return;
+        }
+        const formatted = formatNoteBlockSegments(snapshot.type.schema, child, segments, newId);
+        sourceBlockIds.push(id);
+        for (const node of formatted)
+            resultBlockIds.push(String(node.attrs.id));
+        if (activeRun && activeRun.to === pos) {
+            activeRun.to = end;
+            activeRun.originalNodes.push(child);
+            activeRun.replacementNodes.push(...formatted);
+        }
+        else {
+            activeRun = {
+                from: pos,
+                to: end,
+                originalNodes: [child],
+                replacementNodes: formatted,
+            };
+            runs.push(activeRun);
+        }
+    });
+    if (!runs.length)
+        return null;
+    const changedRuns = runs.filter(run => run.originalNodes.length !== run.replacementNodes.length ||
+        run.replacementNodes.some((node, index) => !node.eq(run.originalNodes[index])));
+    if (!changedRuns.length)
+        return null;
+    const transaction = closeHistory(state.tr);
+    for (const run of [...changedRuns].reverse()) {
+        transaction.replaceWith(run.from, run.to, run.replacementNodes);
+    }
+    transaction.doc.check();
+    if (transaction.doc.eq(snapshot))
+        return null;
+    const lastId = resultBlockIds[resultBlockIds.length - 1];
+    const lastEnd = lastId ? findTopLevelBlockEnd(transaction.doc, lastId) : null;
+    const anchor = Math.min(lastEnd ?? state.selection.from, transaction.doc.content.size);
+    transaction.setSelection(TextSelection.near(transaction.doc.resolve(anchor), -1));
+    return { transaction, sourceBlockIds, resultBlockIds };
+}
+export function createSelectionNoteFormatTransaction(state, snapshot, fromOrRange, toOrInput, inputOrNewId, maybeNewId) {
+    const from = typeof fromOrRange === "number" ? fromOrRange : fromOrRange.from;
+    const to = typeof fromOrRange === "number" ? toOrInput : fromOrRange.to;
+    const input = typeof fromOrRange === "number" ? inputOrNewId : toOrInput;
+    const newId = typeof fromOrRange === "number"
+        ? (maybeNewId ?? defaultBlockId)
+        : (inputOrNewId ?? defaultBlockId);
+    if (!state.doc.eq(snapshot))
+        throw new Error("The note changed. Request a new format.");
+    const selection = noteSelectionFormatSources(snapshot, from, to);
+    if (!selection.sources.length)
+        return null;
+    if (!selection.isPartialBlock) {
+        return createScopedNoteFormatTransaction(state, snapshot, selection.sources.map(source => source.id), input, newId);
+    }
+    const plan = readNoteFormatPlan(input, readNoteFormatSources(selection.sources));
+    const group = snapshot.firstChild;
+    if (group?.type !== snapshot.type.schema.nodes.blockGroup) {
+        throw new Error("Expected a block note document.");
+    }
+    let blockPos = -1;
+    let blockNode = null;
+    group.forEach((child, offset) => {
+        if (child.type.name === "blockContainer" && String(child.attrs.id) === selection.blockId) {
+            blockPos = 1 + offset;
+            blockNode = child;
+        }
+    });
+    if (!blockNode || blockPos < 0)
+        return null;
+    const targetBlock = blockNode;
+    const body = targetBlock.firstChild;
+    const segments = plan.blocks[0].segments;
+    if (segments.length === 1 &&
+        !segments[0].headingBefore &&
+        segments[0].kind === body.type.name &&
+        (segments[0].kind !== "heading" || segments[0].level === body.attrs.level)) {
+        return null;
+    }
+    const { nodes, lastFormattedIndex } = formatNoteBlockPartialSelection(snapshot.type.schema, targetBlock, selection.relStart, selection.relEnd, segments, newId);
+    if (nodes.length === 1 && nodes[0].eq(targetBlock))
+        return null;
+    const transaction = closeHistory(state.tr).replaceWith(blockPos, blockPos + targetBlock.nodeSize, nodes);
+    transaction.doc.check();
+    if (transaction.doc.eq(snapshot))
+        return null;
+    const endOfLastFormatted = blockPos + totalSize(nodes.slice(0, lastFormattedIndex + 1)) - 1;
+    const anchor = Math.min(endOfLastFormatted, transaction.doc.content.size);
+    transaction.setSelection(TextSelection.near(transaction.doc.resolve(anchor), -1));
+    return {
+        transaction,
+        sourceBlockIds: [selection.blockId],
+        resultBlockIds: nodes.map(node => String(node.attrs.id)),
+    };
 }
 /** Append a confirmed transcript as literal paragraphs in one history event. */
 export function createNoteTranscriptTransaction(state, text, newId = () => crypto.randomUUID()) {
@@ -25,4 +158,160 @@ export function createNoteTranscriptTransaction(state, text, newId = () => crypt
     const blocks = transcript.split(/\r?\n/u).map(line => schema.nodes.blockContainer.createChecked({ id: newId() }, schema.nodes.paragraph.createChecked(null, line ? schema.text(line) : undefined)));
     const transaction = closeHistory(state.tr).insert(group.nodeSize - 1, blocks);
     return transaction.setSelection(TextSelection.near(transaction.doc.resolve(group.nodeSize + blocks.reduce((size, block) => size + block.nodeSize, 0) - 1), -1));
+}
+function defaultBlockId() {
+    const random = globalThis.crypto;
+    if (random && typeof random.randomUUID === "function")
+        return random.randomUUID();
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+/** Only pass attributes the host schema declares, so custom schemas never reject a block. */
+function attrsFor(type, wanted) {
+    const declared = type.spec.attrs ?? {};
+    const entries = Object.entries(wanted).filter(([name]) => name in declared);
+    return entries.length ? Object.fromEntries(entries) : null;
+}
+function inlineContent(schema, text) {
+    const lines = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/gu, "").split(/\r?\n/u);
+    const hardBreak = schema.nodes.hardBreak;
+    if (!hardBreak) {
+        const flat = lines.join(" ").trim();
+        return flat ? [schema.text(flat)] : [];
+    }
+    const content = [];
+    lines.forEach((line, index) => {
+        if (index > 0)
+            content.push(hardBreak.create());
+        if (line)
+            content.push(schema.text(line));
+    });
+    return content;
+}
+/**
+ * Native BlockNote body for one voice block. A host schema without
+ * `checkListItem` gets a bullet, and one without a list or quote type gets a
+ * paragraph, so the words always land. BlockNote 0.54 quotes take no
+ * alignment attribute, which `attrsFor` respects.
+ */
+function voiceBlockNode(schema, block, id) {
+    const { nodes } = schema;
+    const pick = (...names) => names.map(name => nodes[name]).find(Boolean) ?? nodes.paragraph;
+    let type;
+    let wanted = {};
+    switch (block.type) {
+        case "heading":
+            type = pick("heading");
+            if (type === nodes.heading)
+                wanted = { level: block.level === 3 ? 3 : 2, isToggleable: false };
+            break;
+        case "checkListItem":
+            type = pick("checkListItem", "bulletListItem");
+            if (type === nodes.checkListItem)
+                wanted = { checked: Boolean(block.checked) };
+            break;
+        case "numberedListItem":
+            type = pick("numberedListItem");
+            break;
+        case "bulletListItem":
+            type = pick("bulletListItem");
+            break;
+        case "quote":
+            type = pick("quote");
+            break;
+        default: type = nodes.paragraph;
+    }
+    const body = type.createChecked(attrsFor(type, wanted), inlineContent(schema, block.text));
+    return nodes.blockContainer.createChecked({ id }, body);
+}
+function voiceNodes(schema, replacement, newId) {
+    if (typeof replacement === "string") {
+        return replacement.split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
+            .map(text => voiceBlockNode(schema, { id: "", type: "paragraph", text }, newId()));
+    }
+    return (replacement ?? []).filter(block => block && typeof block.text === "string" && block.text.trim())
+        .map(block => voiceBlockNode(schema, block, newId()));
+}
+function isEmptyParagraph(node) {
+    return Boolean(node && node.type.name === "blockContainer" && node.childCount === 1 &&
+        node.firstChild?.type.name === "paragraph" && node.firstChild.content.size === 0);
+}
+const totalSize = (nodes) => nodes.reduce((size, node) => size + node.nodeSize, 0);
+/**
+ * Insert formatted voice blocks as native BlockNote blocks in one history
+ * event. A trailing empty paragraph (the empty note's placeholder, or the
+ * trailing block BlockNote keeps after content) is replaced; otherwise the
+ * blocks are appended. The selection moves to the end of the last new block.
+ * The new BlockNote IDs are returned so the voice record can find them later.
+ */
+export function createVoiceBlocksTransaction(state, blocks, newId = defaultBlockId) {
+    const { schema, doc } = state;
+    const group = doc.firstChild;
+    if (group?.type !== schema.nodes.blockGroup)
+        throw new Error("Expected a block note document.");
+    const nodes = voiceNodes(schema, blocks, newId);
+    if (!nodes.length)
+        return null;
+    const end = group.nodeSize - 1;
+    const from = isEmptyParagraph(group.lastChild) ? end - group.lastChild.nodeSize : end;
+    const transaction = closeHistory(state.tr).replaceWith(from, end, nodes);
+    transaction.setSelection(TextSelection.near(transaction.doc.resolve(from + totalSize(nodes) - 1), -1));
+    return { transaction, insertedBlockIds: nodes.map(node => String(node.attrs.id)) };
+}
+/** `createVoiceBlocksTransaction` under the name used by earlier drafts of the voice API. */
+export const createStructuredVoiceBlocksTransaction = createVoiceBlocksTransaction;
+/**
+ * Swap previously inserted voice blocks (by BlockNote ID) for `replacement` in
+ * one history event: Revert to raw (a string becomes literal paragraphs) and
+ * Restore formatted (voice blocks). The replacement lands where the first
+ * surviving block is. Blocks the user nested under a voice block are kept and
+ * follow the replacement. Returns null when none of the IDs remain.
+ */
+export function createVoiceReplaceBlocksTransaction(state, blockIds, replacement, newId = defaultBlockId) {
+    const { schema, doc } = state;
+    const container = schema.nodes.blockContainer;
+    const ids = new Set(blockIds ?? []);
+    if (!container || !ids.size)
+        return null;
+    const matches = [];
+    doc.descendants((node, pos) => {
+        if (node.type !== container)
+            return true;
+        if (ids.has(String(node.attrs.id))) {
+            matches.push({ pos, node });
+            return false;
+        }
+        return true;
+    });
+    if (!matches.length)
+        return null;
+    const nodes = voiceNodes(schema, replacement, newId);
+    if (!nodes.length)
+        return null;
+    const kept = [];
+    const keepChildren = (node) => {
+        const nested = node.childCount > 1 ? node.child(1) : null;
+        nested?.forEach(child => {
+            if (child.type === container && ids.has(String(child.attrs.id)))
+                keepChildren(child);
+            else
+                kept.push(child);
+        });
+    };
+    matches.forEach(match => keepChildren(match.node));
+    const transaction = closeHistory(state.tr);
+    const at = matches[0].pos;
+    transaction.insert(at, [...nodes, ...kept]);
+    for (const match of [...matches].reverse()) {
+        const from = transaction.mapping.map(match.pos);
+        const to = transaction.mapping.map(match.pos + match.node.nodeSize);
+        const $from = transaction.doc.resolve(from);
+        // A nested group may not be empty: remove the group with its last block.
+        if ($from.depth > 1 && $from.parent.childCount === 1)
+            transaction.delete($from.before(), $from.after());
+        else
+            transaction.delete(from, to);
+    }
+    const end = at + totalSize(nodes);
+    transaction.setSelection(TextSelection.near(transaction.doc.resolve(Math.min(end - 1, transaction.doc.content.size)), -1));
+    return { transaction, insertedBlockIds: nodes.map(node => String(node.attrs.id)) };
 }
