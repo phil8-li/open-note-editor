@@ -996,6 +996,8 @@ function typographyFor(ctx, el, block) {
     if (!(fontSize > 0))
         fontSize = defaults.fontSize;
     const lineHeight = el ? parseLineHeight(s.inherited(el, "line-height"), fontSize) : fontSize * SYNTHETIC_LINE_HEIGHT_RATIO;
+    const wordSpacing = el ? s.inherited(el, "word-spacing") : "";
+    const fontVariantLigatures = el ? s.inherited(el, "font-variant-ligatures") : "";
     const partial = {
         fontFamily: (el ? s.inherited(el, "font-family") : "") || ctx.rootTypo?.fontFamily || "",
         fontSize,
@@ -1003,6 +1005,8 @@ function typographyFor(ctx, el, block) {
         fontStyle: (el ? s.inherited(el, "font-style") : "") || "normal",
         lineHeight,
         letterSpacing: (el ? s.inherited(el, "letter-spacing") : "") || "normal",
+        ...(wordSpacing && wordSpacing !== "normal" && wordSpacing !== "0px" ? { wordSpacing } : {}),
+        ...(fontVariantLigatures && fontVariantLigatures !== "normal" ? { fontVariantLigatures } : {}),
         color: (el ? s.inherited(el, "color") : "") || ctx.rootTypo?.color || "currentColor",
         textDecoration: el ? decorationOf(ctx, el, block?.anchorEl ?? null) : "none",
     };
@@ -1852,6 +1856,10 @@ export function extractContentUnits(rootEl, stageRect, options = {}) {
             const pieces = splitWrappedToken(range, run, tok, measured, stage) ?? [{ start: tok.start, end: tok.end, measured }];
             for (const piece of pieces) {
                 const text = run.text.slice(piece.start, piece.end);
+                // A wrapped token that spans two inline spans (e.g. fast-justify line decorations) must
+                // read each piece's own span typography so letter-spacing and word-spacing stay exact.
+                const psi = pieces.length > 1 ? locateSeg(run.segs, piece.start, false, si) : si;
+                const pieceTypography = psi >= 0 && psi !== si ? typographyFor(ctx, parentElementOf(run.segs[psi].node), run.block) : typography;
                 words.push({
                     text,
                     start: piece.start,
@@ -1860,7 +1868,7 @@ export function extractContentUnits(rootEl, stageRect, options = {}) {
                     run: runIndex,
                     runText: run.text,
                     block: run.block,
-                    typography,
+                    typography: pieceTypography,
                     measured: piece.measured,
                     rect: null,
                     lineIndex: 0,

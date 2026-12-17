@@ -702,6 +702,22 @@
   padding-block: calc(var(--spacing, .25rem) * 5);
   pointer-events: none;
   overflow: visible;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+.one-body > .one-sw-layer.is-anticipation {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+/* Suppress BlockNote's 200ms font-size/margin CSS transitions during format commits so destination
+   clones and layout measurements capture settled geometry on frame 0 with zero drift. */
+.one-body[data-format-transition] .bn-block-outer,
+.one-body[data-format-transition] .bn-block-content,
+.one-body[data-format-scope] .bn-block-outer,
+.one-body[data-format-scope] .bn-block-content,
+.one-format-stage .bn-block-outer,
+.one-format-stage .bn-block-content {
+  transition: none !important;
 }
 .one-format-raw {
   position: absolute;

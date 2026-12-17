@@ -64,6 +64,10 @@ export type TypographySnapshot = {
   fontStyle: string
   lineHeight: number
   letterSpacing: string
+  /** Inter-word spacing when non-default (e.g. fast-justify inline line runs). */
+  wordSpacing?: string
+  /** Ligature setting when non-default (e.g. "none" on fast-justify blocks). */
+  fontVariantLigatures?: string
   color: string
   /** Visible text-decoration line ("line-through" on checked items, "underline" on links); "none" when absent. */
   textDecoration?: string
@@ -1443,13 +1447,17 @@ function typographyFor(ctx: ExtractCtx, el: Element | null, block: BlockCtx | nu
   let fontSize = el ? parsePx(s.inherited(el, "font-size")) : Number.NaN
   if (!(fontSize > 0)) fontSize = defaults.fontSize
   const lineHeight = el ? parseLineHeight(s.inherited(el, "line-height"), fontSize) : fontSize * SYNTHETIC_LINE_HEIGHT_RATIO
-  const partial = {
+  const wordSpacing = el ? s.inherited(el, "word-spacing") : ""
+  const fontVariantLigatures = el ? s.inherited(el, "font-variant-ligatures") : ""
+  const partial: Omit<TypographySnapshot, "font"> = {
     fontFamily: (el ? s.inherited(el, "font-family") : "") || ctx.rootTypo?.fontFamily || "",
     fontSize,
     fontWeight: (el ? s.inherited(el, "font-weight") : "") || defaults.weight,
     fontStyle: (el ? s.inherited(el, "font-style") : "") || "normal",
     lineHeight,
     letterSpacing: (el ? s.inherited(el, "letter-spacing") : "") || "normal",
+    ...(wordSpacing && wordSpacing !== "normal" && wordSpacing !== "0px" ? { wordSpacing } : {}),
+    ...(fontVariantLigatures && fontVariantLigatures !== "normal" ? { fontVariantLigatures } : {}),
     color: (el ? s.inherited(el, "color") : "") || ctx.rootTypo?.color || "currentColor",
     textDecoration: el ? decorationOf(ctx, el, block?.anchorEl ?? null) : "none",
   }
@@ -2273,6 +2281,11 @@ export function extractContentUnits(
       const pieces = splitWrappedToken(range, run, tok, measured, stage) ?? [{ start: tok.start, end: tok.end, measured }]
       for (const piece of pieces) {
         const text = run.text.slice(piece.start, piece.end)
+        // A wrapped token that spans two inline spans (e.g. fast-justify line decorations) must
+        // read each piece's own span typography so letter-spacing and word-spacing stay exact.
+        const psi = pieces.length > 1 ? locateSeg(run.segs, piece.start, false, si) : si
+        const pieceTypography =
+          psi >= 0 && psi !== si ? typographyFor(ctx, parentElementOf(run.segs[psi].node), run.block) : typography
         words.push({
           text,
           start: piece.start,
@@ -2281,7 +2294,7 @@ export function extractContentUnits(
           run: runIndex,
           runText: run.text,
           block: run.block,
-          typography,
+          typography: pieceTypography,
           measured: piece.measured,
           rect: null,
           lineIndex: 0,

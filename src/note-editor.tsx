@@ -186,12 +186,18 @@ type FormatTransitionSnapshot = {
   scope?: ScopedTransitionSnapshot
 }
 
+type PremountedFormatShield =
+  | { kind: "whole"; stage: HTMLElement; rawWrap: HTMLElement; hide: HTMLStyleElement; teardown: () => void }
+  | { kind: "scoped"; stage: HTMLElement; rawLayer: { wrap: HTMLElement; doc: HTMLElement }; hide: HTMLStyleElement; teardown: () => void }
+
 type PendingFormatRun = {
   style: FormatTransitionStyle
   origin?: FormatTransitionOrigin
   pressure?: number
   handoff?: NoteEditorFormatHandoff
   snapshot: FormatTransitionSnapshot
+  /** Raw-pose overlay mounted synchronously before `view.dispatch` so the formatted live DOM never flashes. */
+  premounted?: PremountedFormatShield
 }
 
 type ActiveTransitionRun = { handle: FormatTransitionHandle; teardown: () => void }
@@ -584,7 +590,14 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     }
     return undefined
   }
+  const clearPendingShield = () => {
+    const queued = pendingFormatRun.current
+    if (!queued) return
+    pendingFormatRun.current = null
+    queued.premounted?.teardown()
+  }
   const settleActiveRuns = () => {
+    clearPendingShield()
     const landing = landingRun.current
     landingRun.current = null
     landing?.handle.settle()
@@ -640,6 +653,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     clearTimeout(announceTimer.current)
     clearAnticipation()
     clearReleasedHandoff()
+    clearPendingShield()
     clipRequest.current?.abort()
     landingRun.current?.handle.cancel()
     landingRun.current = null
@@ -790,6 +804,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
     elements.at(-1)?.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" })
     if (!landing.blocks.length || elements.some(element => !element)) return
+    clearPendingShield()
     landingRun.current?.handle.cancel()
     formatRun.current?.handle.cancel()
     formatRun.current = null
@@ -807,7 +822,10 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     pendingFormatRun.current = null
     if (!run) return
     const body = bodyRef.current
-    if (!body) return
+    if (!body) {
+      run.premounted?.teardown()
+      return
+    }
     landingRun.current?.handle.cancel()
     landingRun.current = null
     formatRun.current?.handle.cancel()
@@ -816,7 +834,9 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       formatRun.current = run.snapshot.scope
         ? startScopedFormatTransition(body, run, theme)
         : startOnCanvasFormatTransition(body, run, theme)
+      if (!formatRun.current) run.premounted?.teardown()
     } catch {
+      run.premounted?.teardown()
       formatRun.current = null
     }
     watchRun(formatRun.current)
@@ -999,14 +1019,30 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   ) => {
     const view = editor.prosemirrorView
     const body = bodyRef.current
-    // Clone the raw note BEFORE committing so the transition has a source pose.
-    const rawContainerTemplate = cloneEditorContainer(body, theme)
+    clearPendingShield()
+    landingRun.current?.handle.cancel()
+    landingRun.current = null
+    formatRun.current?.handle.cancel()
+    formatRun.current = null
 
-    // Single-step atomic Undo boundary: ⌘Z / Ctrl+Z or 1-click Undo restores the entire pre-format note.
-    view.dispatch(transaction)
-    view.dispatch(closeHistory(view.state.tr))
-    // Justify the block holding the caret now too, so the destination pose is final.
-    refreshJustify(view)
+    // Clone the raw note and mask `.one-note-live` BEFORE committing so ProseMirror's synchronous
+    // DOM update never flashes formatted blocks ahead of the transition stage (nor triggers
+    // BlockNote's 200ms font-size/margin CSS transitions).
+    const rawContainerTemplate = cloneEditorContainer(body, theme)
+    const premounted = body && rawContainerTemplate
+      ? premountWholeFormatShield(body, rawContainerTemplate, style, theme)
+      : undefined
+
+    try {
+      // Single-step atomic Undo boundary: ⌘Z / Ctrl+Z or 1-click Undo restores the entire pre-format note.
+      view.dispatch(transaction)
+      view.dispatch(closeHistory(view.state.tr))
+      // Justify the block holding the caret now too, so the destination pose is final.
+      refreshJustify(view)
+    } catch (error) {
+      premounted?.teardown()
+      throw error
+    }
 
     const formattedBlocks = extractFormatTransitionBlocks(view.state.doc)
     const detectedLanguages = detectVoiceLanguages(rawTranscript).detectedLanguages
@@ -1019,6 +1055,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       pressure: pressure ?? handoff?.pressure,
       handoff,
       snapshot: nextSnapshot,
+      premounted,
     }
     setFormatRunTick(tick => tick + 1)
   }
@@ -1033,11 +1070,28 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     handoff?: NoteEditorFormatHandoff,
   ) => {
     const body = bodyRef.current
-    // Clone the raw blocks BEFORE committing: they are the source pose of the scoped transition.
+    clearPendingShield()
+    landingRun.current?.handle.cancel()
+    landingRun.current = null
+    formatRun.current?.handle.cancel()
+    formatRun.current = null
+
+    // Clone the raw blocks and mask the targeted live blocks BEFORE committing so the live DOM
+    // never flashes formatted blocks before React runs the transition layout effect.
     const raw = body ? captureBlocks(body, result.sourceBlockIds, theme) : []
-    view.dispatch(result.transaction)
-    view.dispatch(closeHistory(view.state.tr))
-    refreshJustify(view)
+    const hideIds = Array.from(new Set([...result.sourceBlockIds, ...result.resultBlockIds]))
+    const premounted = body && raw.length
+      ? premountScopedFormatShield(body, raw, hideIds, style)
+      : undefined
+
+    try {
+      view.dispatch(result.transaction)
+      view.dispatch(closeHistory(view.state.tr))
+      refreshJustify(view)
+    } catch (error) {
+      premounted?.teardown()
+      throw error
+    }
 
     const resultIds = new Set(result.resultBlockIds)
     const formattedBlocks = extractFormatTransitionBlocks(view.state.doc).filter(block => resultIds.has(block.id))
@@ -1051,7 +1105,14 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     }
     lastFormatSnapshotRef.current = nextSnapshot
     reportCanReplay(formattedBlocks.length > 0)
-    pendingFormatRun.current = { style, origin: origin ?? handoff?.origin, pressure: handoff?.pressure, handoff, snapshot: nextSnapshot }
+    pendingFormatRun.current = {
+      style,
+      origin: origin ?? handoff?.origin,
+      pressure: handoff?.pressure,
+      handoff,
+      snapshot: nextSnapshot,
+      premounted,
+    }
     setFormatRunTick(tick => tick + 1)
   }
 
@@ -1447,6 +1508,112 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   </>
 }
 
+const WHOLE_TRANSITION_HIDE_CSS =
+  ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}"
+  + ".one-body[data-format-transition] .bn-block-outer,.one-body[data-format-transition] .bn-block-content,"
+  + ".one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}"
+
+function scopedTransitionHideCss(ids: readonly string[]): string {
+  const hideRule = ids.length
+    ? `${ids.map(id => `.one-body[data-format-scope] > .one-note-live [data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`).join(",")}{visibility:hidden;opacity:0}`
+    : ""
+  return `${hideRule}.one-body[data-format-scope] .bn-block-outer,.one-body[data-format-scope] .bn-block-content,.one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}`
+}
+
+function placeScopedClone(clone: HTMLElement, box: { left: number; top: number; width: number }, stageTop: number) {
+  clone.style.position = "absolute"
+  clone.style.left = `${box.left}px`
+  clone.style.top = `${box.top - stageTop}px`
+  clone.style.width = `${box.width}px`
+  clone.style.margin = "0"
+}
+
+/**
+ * Mounts the raw-pose overlay and hides `.one-note-live` synchronously before `view.dispatch`
+ * so the freshly formatted live DOM never paints a flash frame ahead of the transition stage.
+ */
+function premountWholeFormatShield(
+  body: HTMLElement,
+  rawContainerTemplate: HTMLElement,
+  style: FormatTransitionStyle,
+  theme: "light" | "dark",
+): Extract<PremountedFormatShield, { kind: "whole" }> {
+  const stage = document.createElement("div")
+  stage.className = "one-format-stage one-bp-stage"
+  stage.setAttribute("aria-hidden", "true")
+  stage.inert = true
+
+  const rawWrap = document.createElement("div")
+  rawWrap.className = "one-format-raw"
+  rawWrap.appendChild(sanitizeEditorClone(rawContainerTemplate, theme))
+
+  const hide = document.createElement("style")
+  hide.textContent = WHOLE_TRANSITION_HIDE_CSS
+  stage.append(hide, rawWrap)
+  body.appendChild(stage)
+  body.setAttribute("data-format-transition", style)
+
+  let tornDown = false
+  const teardown = () => {
+    if (tornDown) return
+    tornDown = true
+    stage.remove()
+    body.removeAttribute("data-format-transition")
+  }
+  return { kind: "whole", stage, rawWrap, hide, teardown }
+}
+
+/**
+ * Mounts the scoped raw-pose overlay and hides the targeted live blocks synchronously before
+ * `view.dispatch`, preventing a flash of the formatted block and suppressing BlockNote's 200ms
+ * font-size/margin transitions before layout measurement.
+ */
+function premountScopedFormatShield(
+  body: HTMLElement,
+  raw: readonly CapturedBlock[],
+  hideIds: readonly string[],
+  style: FormatTransitionStyle,
+): Extract<PremountedFormatShield, { kind: "scoped" }> | undefined {
+  const live = body.querySelector<HTMLElement>(".one-note-live")
+  const container = live?.querySelector<HTMLElement>(".bn-container")
+  const editorEl = live?.querySelector<HTMLElement>(".bn-editor")
+  if (!raw.length || !live || !container || !editorEl) return undefined
+
+  const pad = 8
+  const top = Math.min(...raw.map(box => box.top)) - pad
+  const bottom = Math.max(...raw.map(box => box.top + box.height)) + pad
+
+  const stage = document.createElement("div")
+  stage.className = "one-format-stage one-bp-stage"
+  stage.setAttribute("data-scope", "scoped")
+  stage.setAttribute("aria-hidden", "true")
+  stage.inert = true
+  stage.style.top = `${top}px`
+  stage.style.height = `${Math.max(1, bottom - top)}px`
+
+  const rawLayer = makeScopeLayer(container, editorEl, "raw")
+  for (const block of raw) {
+    const clone = block.clone.cloneNode(true) as HTMLElement
+    placeScopedClone(clone, block, top)
+    rawLayer.doc.appendChild(clone)
+  }
+
+  const hide = document.createElement("style")
+  hide.textContent = scopedTransitionHideCss(hideIds)
+  stage.append(hide, rawLayer.wrap)
+  body.appendChild(stage)
+  body.setAttribute("data-format-scope", style)
+
+  let tornDown = false
+  const teardown = () => {
+    if (tornDown) return
+    tornDown = true
+    stage.remove()
+    body.removeAttribute("data-format-scope")
+  }
+  return { kind: "scoped", stage, rawLayer, hide, teardown }
+}
+
 /**
  * Plays the active format transition directly over the note canvas without mutating
  * ProseMirror's live DOM: clones of raw and formatted containers sit inside an inert
@@ -1458,20 +1625,46 @@ function startOnCanvasFormatTransition(
   run: PendingFormatRun,
   theme: "light" | "dark",
 ): ActiveTransitionRun {
-  const { snapshot, style, origin, pressure, handoff } = run
+  const { snapshot, style, origin, pressure, handoff, premounted } = run
+  const shield = premounted?.kind === "whole" && premounted.stage.parentNode === body ? premounted : null
+  if (premounted && !shield) premounted.teardown()
 
-  const stage = document.createElement("div")
-  stage.className = "one-format-stage one-bp-stage"
-  stage.setAttribute("aria-hidden", "true")
-  stage.inert = true
+  let stage: HTMLElement
+  let rawWrap: HTMLElement
+  let teardown: () => void
 
-  const rawWrap = document.createElement("div")
-  rawWrap.className = "one-format-raw"
-  if (snapshot.rawContainerTemplate) {
-    const rawClone = sanitizeEditorClone(snapshot.rawContainerTemplate, theme)
-    rawWrap.appendChild(rawClone)
+  if (shield) {
+    stage = shield.stage
+    rawWrap = shield.rawWrap
+    teardown = shield.teardown
   } else {
-    rawWrap.hidden = true
+    stage = document.createElement("div")
+    stage.className = "one-format-stage one-bp-stage"
+    stage.setAttribute("aria-hidden", "true")
+    stage.inert = true
+
+    rawWrap = document.createElement("div")
+    rawWrap.className = "one-format-raw"
+    if (snapshot.rawContainerTemplate) {
+      const rawClone = sanitizeEditorClone(snapshot.rawContainerTemplate, theme)
+      rawWrap.appendChild(rawClone)
+    } else {
+      rawWrap.hidden = true
+    }
+
+    const hide = document.createElement("style")
+    hide.textContent = WHOLE_TRANSITION_HIDE_CSS
+    stage.append(hide, rawWrap)
+    body.appendChild(stage)
+    body.setAttribute("data-format-transition", style)
+
+    let tornDown = false
+    teardown = () => {
+      if (tornDown) return
+      tornDown = true
+      stage.remove()
+      body.removeAttribute("data-format-transition")
+    }
   }
 
   const formattedWrap = document.createElement("div")
@@ -1492,19 +1685,7 @@ function startOnCanvasFormatTransition(
     formattedWrap.appendChild(formattedClone)
   }
 
-  const hide = document.createElement("style")
-  hide.textContent = ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}"
-  stage.append(hide, rawWrap, formattedWrap)
-  body.appendChild(stage)
-  body.setAttribute("data-format-transition", style)
-
-  let tornDown = false
-  const teardown = () => {
-    if (tornDown) return
-    tornDown = true
-    stage.remove()
-    body.removeAttribute("data-format-transition")
-  }
+  stage.appendChild(formattedWrap)
 
   // Siri Wave never rasterizes the surface, so a handoff never carries a captured canvas.
   const sanitizedHandoff: SiriWaveHandoff | null = handoff ? { ...handoff, preCapturedRawCanvas: null } : null
@@ -1557,18 +1738,27 @@ function makeScopeLayer(container: HTMLElement, editorEl: HTMLElement, kind: "ra
  * Every other paragraph, image and list stays untouched, pixel for pixel.
  */
 function startScopedFormatTransition(body: HTMLElement, run: PendingFormatRun, theme: "light" | "dark"): ActiveTransitionRun | null {
-  const { snapshot, style, origin, pressure, handoff } = run
+  const { snapshot, style, origin, pressure, handoff, premounted } = run
+  const shield = premounted?.kind === "scoped" && premounted.stage.parentNode === body ? premounted : null
+  if (premounted && !shield) premounted.teardown()
+
   const scope = snapshot.scope
   const live = body.querySelector<HTMLElement>(".one-note-live")
   const container = live?.querySelector<HTMLElement>(".bn-container")
   const editorEl = live?.querySelector<HTMLElement>(".bn-editor")
-  if (!scope || !live || !container || !editorEl) return null
+  if (!scope || !live || !container || !editorEl) {
+    shield?.teardown()
+    return null
+  }
 
   const bodyBox = body.getBoundingClientRect()
   const results = scope.resultBlockIds
     .map(id => ({ id, el: blockOuterOf(live, id) }))
     .filter((entry): entry is { id: string; el: HTMLElement } => Boolean(entry.el))
-  if (!results.length) return null
+  if (!results.length) {
+    shield?.teardown()
+    return null
+  }
   const resultBoxes = results.map(({ el }) => {
     const box = el.getBoundingClientRect()
     return { left: box.left - bodyBox.left, top: box.top - bodyBox.top, width: box.width, height: box.height }
@@ -1581,27 +1771,54 @@ function startScopedFormatTransition(body: HTMLElement, run: PendingFormatRun, t
   const top = Math.min(...rawBoxes.map(box => box.top), ...resultBoxes.map(box => box.top)) - pad
   const bottom = Math.max(...rawBoxes.map(box => box.top + box.height), ...resultBoxes.map(box => box.top + box.height)) + pad
 
-  const stage = document.createElement("div")
-  stage.className = "one-format-stage one-bp-stage"
-  stage.setAttribute("data-scope", "scoped")
-  stage.setAttribute("aria-hidden", "true")
-  stage.inert = true
-  stage.style.top = `${top}px`
-  stage.style.height = `${Math.max(1, bottom - top)}px`
+  let stage: HTMLElement
+  let rawLayer: { wrap: HTMLElement; doc: HTMLElement }
+  let teardown: () => void
 
-  const place = (clone: HTMLElement, box: { left: number; top: number; width: number }) => {
-    clone.style.position = "absolute"
-    clone.style.left = `${box.left}px`
-    clone.style.top = `${box.top - top}px`
-    clone.style.width = `${box.width}px`
-    clone.style.margin = "0"
+  if (shield) {
+    stage = shield.stage
+    rawLayer = shield.rawLayer
+    teardown = shield.teardown
+    stage.style.top = `${top}px`
+    stage.style.height = `${Math.max(1, bottom - top)}px`
+    rawLayer.doc.replaceChildren()
+    for (const block of rawBoxes) {
+      const clone = block.clone.cloneNode(true) as HTMLElement
+      placeScopedClone(clone, block, top)
+      rawLayer.doc.appendChild(clone)
+    }
+    shield.hide.textContent = scopedTransitionHideCss(results.map(entry => entry.id))
+  } else {
+    stage = document.createElement("div")
+    stage.className = "one-format-stage one-bp-stage"
+    stage.setAttribute("data-scope", "scoped")
+    stage.setAttribute("aria-hidden", "true")
+    stage.inert = true
+    stage.style.top = `${top}px`
+    stage.style.height = `${Math.max(1, bottom - top)}px`
+
+    rawLayer = makeScopeLayer(container, editorEl, "raw")
+    for (const block of rawBoxes) {
+      const clone = block.clone.cloneNode(true) as HTMLElement
+      placeScopedClone(clone, block, top)
+      rawLayer.doc.appendChild(clone)
+    }
+
+    const hide = document.createElement("style")
+    hide.textContent = scopedTransitionHideCss(results.map(entry => entry.id))
+    stage.append(hide, rawLayer.wrap)
+    body.appendChild(stage)
+    body.setAttribute("data-format-scope", style)
+
+    let tornDown = false
+    teardown = () => {
+      if (tornDown) return
+      tornDown = true
+      stage.remove()
+      body.removeAttribute("data-format-scope")
+    }
   }
-  const rawLayer = makeScopeLayer(container, editorEl, "raw")
-  for (const block of rawBoxes) {
-    const clone = block.clone.cloneNode(true) as HTMLElement
-    place(clone, block)
-    rawLayer.doc.appendChild(clone)
-  }
+
   const formattedLayer = makeScopeLayer(container, editorEl, "formatted")
   const metaById = new Map(snapshot.formattedBlocks.map(block => [block.id, block]))
   results.forEach(({ id, el }, index) => {
@@ -1609,23 +1826,10 @@ function startScopedFormatTransition(body: HTMLElement, run: PendingFormatRun, t
     const meta = metaById.get(id)
     clone.setAttribute("data-voice-block-id", id)
     clone.setAttribute("data-voice-block-type", meta?.type ?? "paragraph")
-    place(clone, resultBoxes[index])
+    placeScopedClone(clone, resultBoxes[index], top)
     formattedLayer.doc.appendChild(clone)
   })
-
-  const hide = document.createElement("style")
-  hide.textContent = `${results.map(({ id }) => `.one-body[data-format-scope] > .one-note-live [data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`).join(",")}{visibility:hidden;opacity:0}`
-  stage.append(hide, rawLayer.wrap, formattedLayer.wrap)
-  body.appendChild(stage)
-  body.setAttribute("data-format-scope", style)
-
-  let tornDown = false
-  const teardown = () => {
-    if (tornDown) return
-    tornDown = true
-    stage.remove()
-    body.removeAttribute("data-format-scope")
-  }
+  stage.appendChild(formattedLayer.wrap)
 
   let innerHandle: FormatTransitionHandle
   try {

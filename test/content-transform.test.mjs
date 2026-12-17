@@ -1759,3 +1759,34 @@ test("F4: CJK reflows (no word gaps) stay collision-free mid-flight, through Gem
     assert.deepEqual(collisionsOver(reflowPlan(width), geminiMorphAt, 0.005).slice(0, 5), [], `${width}px EN reflow (gemini curve)`)
   }
 })
+
+test("first-jitter regression: TypographySnapshot captures wordSpacing/ligatures and split wrapped tokens read each span's own typography", () => {
+  const { doc } = createDoc()
+  const line1 = h(doc, "span", { class: "one-fj-line" }, "micro-")
+  line1.computed = { "font-size": "16px", "line-height": "24px", "letter-spacing": "0.144px", "word-spacing": "1.204px", "font-variant-ligatures": "none" }
+  const line2 = h(doc, "span", { class: "one-fj-line" }, "typography, and")
+  line2.computed = { "font-size": "16px", "line-height": "24px", "letter-spacing": "0.252px", "word-spacing": "2.110px", "font-variant-ligatures": "none" }
+  const p = h(doc, "p", { class: "bn-inline-content" }, line1, line2)
+  p.rect = { x: 40, y: 20, w: 560, h: 48 }
+  const outer = h(doc, "div", { "data-node-type": "blockOuter", "data-id": "p1" }, p)
+  outer.rect = { x: 40, y: 20, w: 560, h: 48 }
+  const root = h(doc, "div", { class: "bn-editor" }, outer)
+  root.rect = { x: 40, y: 20, w: 560, h: 48 }
+  const stage = mountStage(doc, root)
+  // Place line1 glyphs on y=23 and line2 glyphs on y=47 so "micro-typography," splits across two lines.
+  const t1 = line1.childNodes[0]
+  t1.glyphs = Array.from(t1.data).map((_, i) => ({ x: 520 + i * 7, y: 23, w: 7, h: 18 }))
+  const t2 = line2.childNodes[0]
+  t2.glyphs = Array.from(t2.data).map((_, i) => ({ x: 40 + i * 7, y: 47, w: 7, h: 18 }))
+
+  const out = extractContentUnits(root, stage.getBoundingClientRect())
+  const first = out.words.find(w => w.text === "micro-")
+  const second = out.words.find(w => w.text === "typography,")
+  assert.ok(first && second, "wrapped token splits into one piece per line")
+  assert.equal(first.typography.letterSpacing, "0.144px")
+  assert.equal(first.typography.wordSpacing, "1.204px")
+  assert.equal(first.typography.fontVariantLigatures, "none")
+  assert.equal(second.typography.letterSpacing, "0.252px", "second piece reads line 2's letter-spacing, not line 1's")
+  assert.equal(second.typography.wordSpacing, "2.110px", "second piece reads line 2's word-spacing, not line 1's")
+  assert.equal(second.typography.fontVariantLigatures, "none")
+})

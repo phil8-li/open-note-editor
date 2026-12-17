@@ -523,6 +523,12 @@ function applyTypographyStyles(el, t) {
         el.style?.setProperty("line-height", px(t.lineHeight));
     if (t.letterSpacing && t.letterSpacing !== "normal")
         el.style?.setProperty("letter-spacing", t.letterSpacing);
+    if (t.wordSpacing && t.wordSpacing !== "normal" && t.wordSpacing !== "0px") {
+        el.style?.setProperty("word-spacing", t.wordSpacing);
+    }
+    if (t.fontVariantLigatures && t.fontVariantLigatures !== "normal") {
+        el.style?.setProperty("font-variant-ligatures", t.fontVariantLigatures);
+    }
 }
 function buildMarkerNode(doc, marker) {
     const el = buildMarkerShape(doc, marker);
@@ -1264,6 +1270,8 @@ export function runBlueprintTransform(options) {
                     top: px(line.rect.y),
                 });
                 applyTypographyStyles(el, line.typography);
+                if (line.rect.h > 0)
+                    el.style?.setProperty("line-height", px(line.rect.h));
                 el.textContent = line.text;
                 ghostGroup.appendChild(el);
             }

@@ -1432,3 +1432,47 @@ test("StyleLedger clears both mask-image and -webkit-mask-image cleanly with zer
   assert.equal(fixture.formatted.style.getPropertyValue("-webkit-mask-image"), "")
   assert.deepEqual(snapshotHostState(fixture), before)
 })
+
+test("first-jitter regression: Gemini source glyphs match Range rect height and preserve fast-justify word-spacing/ligatures", async () => {
+  const fixture = createStage({ dark: false })
+  // Simulate real browser metrics: block line-height is 24px while inline Range rect height is 18px.
+  fixture.raw.computedStyle["line-height"] = "24px"
+  fixture.raw.computedStyle["word-spacing"] = "1.783px"
+  fixture.raw.computedStyle["font-variant-ligatures"] = "none"
+  fixture.doc.createRange = () => {
+    let startOffset = 0
+    let endOffset = 0
+    return {
+      setStart(_n, o) { startOffset = o },
+      setEnd(_n, o) { endOffset = o },
+      getClientRects() {
+        const w = Math.max(8, (endOffset - startOffset) * 7)
+        return [{ left: 10 + startOffset * 7, top: 26, width: w, height: 18, right: 10 + startOffset * 7 + w, bottom: 44 }]
+      },
+      getBoundingClientRect() {
+        return this.getClientRects()[0]
+      },
+    }
+  }
+
+  const scheduler = createScheduler()
+  const handle = runGeminiTransform({
+    stageEl: fixture.stage,
+    rawEl: fixture.raw,
+    formattedEl: fixture.formatted,
+    rawTranscript: BILINGUAL_TRANSCRIPT,
+    formattedBlocks: fixture.formattedBlocks,
+    scheduler,
+  })
+  const glyph = layerOf(fixture.stage)?.querySelector(".one-gem-source-glyph")
+  assert.ok(glyph)
+  assert.equal(glyph.style.getPropertyValue("line-height"), "18px", "uses inline Range rect height, not outer 24px line-height")
+  assert.equal(glyph.style.getPropertyValue("word-spacing"), "1.783px")
+  assert.equal(glyph.style.getPropertyValue("font-variant-ligatures"), "none")
+
+  const css = await readFile(resolve(root, "src/gemini-transition.css"), "utf8")
+  assert.match(css, /\.one-gem-layer\s*\{[^}]*overflow:\s*visible/, "keeps hanging opening quotes unclipped")
+
+  handle.cancel()
+  assert.equal(await handle.finished, "cancelled")
+})

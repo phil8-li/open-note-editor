@@ -706,6 +706,12 @@ function applyTypographyStyles(el: StyledNode, t: TypographySnapshot): void {
   if (t.fontStyle && t.fontStyle !== "normal") el.style?.setProperty("font-style", t.fontStyle)
   if (t.lineHeight > 0) el.style?.setProperty("line-height", px(t.lineHeight))
   if (t.letterSpacing && t.letterSpacing !== "normal") el.style?.setProperty("letter-spacing", t.letterSpacing)
+  if (t.wordSpacing && t.wordSpacing !== "normal" && t.wordSpacing !== "0px") {
+    el.style?.setProperty("word-spacing", t.wordSpacing)
+  }
+  if (t.fontVariantLigatures && t.fontVariantLigatures !== "normal") {
+    el.style?.setProperty("font-variant-ligatures", t.fontVariantLigatures)
+  }
 }
 
 function buildMarkerNode(doc: Document, marker: MarkerUnit): HTMLElement {
@@ -1603,6 +1609,7 @@ export function runBlueprintTransform(
           top: px(line.rect.y),
         })
         applyTypographyStyles(el, line.typography)
+        if (line.rect.h > 0) el.style?.setProperty("line-height", px(line.rect.h))
         el.textContent = line.text
         ghostGroup.appendChild(el)
       }

@@ -136,6 +136,8 @@ export const SIRI_WAVE_PARAMS = {
     /** Global ink settle window. */
     coolStart: 0.74,
     coolEnd: 0.95,
+    /** WebGL2 entry handoff: layer fades in over live sourceEl before refraction opens (gateOpen 0.10). */
+    entryEnd: 0.06,
     /** The live formatted content returns at this time; the layer fades off over it. */
     handoffStart: 0.88,
     /** Completion gate: whatever the crest width or speed, every unit has swapped and settled by 0.88. */
@@ -925,11 +927,13 @@ function applyWordTypography(paint, unit, color) {
     paint.set("font-weight", t.fontWeight || "");
     paint.set("font-style", t.fontStyle && t.fontStyle !== "normal" ? t.fontStyle : "");
     paint.set("letter-spacing", t.letterSpacing && t.letterSpacing !== "normal" ? t.letterSpacing : "");
+    paint.set("word-spacing", t.wordSpacing && t.wordSpacing !== "normal" && t.wordSpacing !== "0px" ? t.wordSpacing : "");
+    paint.set("font-variant-ligatures", t.fontVariantLigatures && t.fontVariantLigatures !== "normal" ? t.fontVariantLigatures : "");
     paint.set("line-height", `${fmt(Math.max(1, unit.rect.h), 2)}px`);
     if (color)
         paint.set("color", color);
-    if (/\s/u.test(unit.text.trim())) {
-        // A coalesced phrase spreads its spaces to its measured width (justified lines stay exact).
+    if (/\s/u.test(unit.text.trim()) && (!t.wordSpacing || t.wordSpacing === "normal" || t.wordSpacing === "0px")) {
+        // A coalesced phrase without explicit word-spacing spreads its spaces to its measured width.
         paint.set("white-space", "nowrap");
         paint.set("width", `${fmt(Math.max(1, unit.rect.w), 2)}px`);
         paint.set("text-align", "justify");
@@ -2420,7 +2424,11 @@ export function runSiriWaveTransform(options) {
     const hideTarget = Boolean(targetEl) && !(split && targetEl === rawEl);
     if (hideTarget)
         ledger.setStyle(targetEl, "opacity", "0");
-    if (sourceEl && sourceEl !== targetEl && !split && isVisible(view, sourceEl))
+    const hasStackedSource = Boolean(sourceEl && sourceEl !== targetEl && !split && isVisible(view, sourceEl));
+    // WebGL2 entry handoff: keep crisp DOM sourceEl visible at t=0 and fade the waking canvas over
+    // it before refraction opens (gateOpen 0.10), eliminating the frame-0 font-smoothing weight pop.
+    const entryHandoff = hasStackedSource && renderer.kind === "webgl2";
+    if (hasStackedSource && !entryHandoff)
         ledger.setStyle(sourceEl, "opacity", "0");
     const activeRenderer = renderer;
     try {
@@ -2431,10 +2439,13 @@ export function runSiriWaveTransform(options) {
         ledger.restoreAll();
         return settledHandle(onPhaseChange, onComplete, durationMs);
     }
+    if (entryHandoff)
+        layerPaint.set("opacity", "0");
     stageEl.appendChild(layer);
     // ---- Lifecycle ----
     let frameHandle = null;
     let phaseIndex = -1;
+    let entryHandedOff = !entryHandoff;
     let handedOff = false;
     const startedAt = scheduler.now();
     let resolveFinished = () => { };
@@ -2516,6 +2527,18 @@ export function runSiriWaveTransform(options) {
             // A renderer that fails mid-run hands the live content back at once.
             finish("completed");
             return;
+        }
+        if (entryHandoff && !entryHandedOff) {
+            if (t >= SIRI_WAVE_PARAMS.entryEnd) {
+                entryHandedOff = true;
+                if (sourceEl)
+                    ledger.setStyle(sourceEl, "opacity", "0");
+                if (t < SIRI_WAVE_PARAMS.handoffStart)
+                    layerPaint.set("opacity", "1");
+            }
+            else {
+                layerPaint.set("opacity", fmt(smoothstep(0, SIRI_WAVE_PARAMS.entryEnd, t)));
+            }
         }
         if (t >= SIRI_WAVE_PARAMS.handoffStart) {
             if (!handedOff && targetEl && hideTarget) {
@@ -2687,6 +2710,12 @@ export function startSiriWaveAnticipation(options) {
             paint.set("font-weight", unit.typography.fontWeight);
             paint.set("font-style", unit.typography.fontStyle);
             paint.set("letter-spacing", unit.typography.letterSpacing && unit.typography.letterSpacing !== "normal" ? unit.typography.letterSpacing : "");
+            paint.set("word-spacing", unit.typography.wordSpacing && unit.typography.wordSpacing !== "normal" && unit.typography.wordSpacing !== "0px"
+                ? unit.typography.wordSpacing
+                : "");
+            paint.set("font-variant-ligatures", unit.typography.fontVariantLigatures && unit.typography.fontVariantLigatures !== "normal"
+                ? unit.typography.fontVariantLigatures
+                : "");
             paint.set("line-height", `${fmt(Math.max(1, unit.rect.h), 2)}px`);
             paint.set("color", "transparent");
             paint.set("text-shadow", "none");

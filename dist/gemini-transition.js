@@ -692,7 +692,8 @@ function wordTypographyStyles(unit) {
         left: px(unit.rect.x),
         top: px(unit.rect.y),
         "font-size": px(t.fontSize),
-        "line-height": px(t.lineHeight),
+        // Range rects wrap the inline glyph box (not the outer line box); matching rect.h prevents a vertical drop.
+        "line-height": px(unit.rect.h > 0 ? unit.rect.h : t.lineHeight),
         "font-weight": t.fontWeight,
         "font-style": t.fontStyle,
     };
@@ -700,6 +701,11 @@ function wordTypographyStyles(unit) {
         styles["font-family"] = t.fontFamily;
     if (t.letterSpacing && t.letterSpacing !== "normal")
         styles["letter-spacing"] = t.letterSpacing;
+    if (t.wordSpacing && t.wordSpacing !== "normal" && t.wordSpacing !== "0px")
+        styles["word-spacing"] = t.wordSpacing;
+    if (t.fontVariantLigatures && t.fontVariantLigatures !== "normal") {
+        styles["font-variant-ligatures"] = t.fontVariantLigatures;
+    }
     if (t.textDecoration && t.textDecoration !== "none")
         styles["text-decoration"] = t.textDecoration;
     return styles;

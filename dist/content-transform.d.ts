@@ -57,6 +57,10 @@ export type TypographySnapshot = {
     fontStyle: string;
     lineHeight: number;
     letterSpacing: string;
+    /** Inter-word spacing when non-default (e.g. fast-justify inline line runs). */
+    wordSpacing?: string;
+    /** Ligature setting when non-default (e.g. "none" on fast-justify blocks). */
+    fontVariantLigatures?: string;
     color: string;
     /** Visible text-decoration line ("line-through" on checked items, "underline" on links); "none" when absent. */
     textDecoration?: string;

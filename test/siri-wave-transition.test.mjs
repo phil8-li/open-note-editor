@@ -1714,3 +1714,64 @@ test("BlockNote number markers sit on the live ::before gutter label in both tie
   sg.run(1000)
   assert.equal(await hg.finished, "completed")
 })
+
+test("first-jitter regression: WebGL2 hands off smoothly from live rawEl at t=0 and anticipation preserves fast-justify word-spacing", async () => {
+  // 1. WebGL2 entry handoff: raw stays visible on frame 0 while layer starts at 0, fades in,
+  //    then hides raw before refraction opens (gateOpen = 0.10).
+  const gpu = createGpu()
+  const f = createFixture({ theme: "light", contextProvider: gpu.provider })
+  const before = snapshotHost(f)
+  const s = createScheduler()
+  const h = run(f, { scheduler: s, origin: { x: 600, y: 20 } })
+  assert.equal(h.renderer, "webgl2")
+  const layer = layerOf(f)
+  assert.equal(layer.style.getPropertyValue("opacity"), "0", "WebGL2 layer starts transparent over crisp live rawEl at t=0")
+  assert.notEqual(f.raw.style.getPropertyValue("opacity"), "0", "rawEl stays visible at t=0 (zero font-smoothing weight pop)")
+
+  // Mid-entry (~30ms, t ≈ 0.03): layer fades in over rawEl.
+  s.advance(30)
+  const midOp = parseFloat(layer.style.getPropertyValue("opacity"))
+  assert.ok(midOp > 0 && midOp < 1, `mid-entry layer opacity blends in (${midOp})`)
+  assert.notEqual(f.raw.style.getPropertyValue("opacity"), "0", "rawEl stays underneath until layer reaches full opacity")
+
+  // Past entryEnd (0.06 -> ~64ms, before gateOpen 0.10 -> 98ms): layer is opaque and rawEl is hidden.
+  s.advance(40)
+  assert.equal(layer.style.getPropertyValue("opacity"), "1")
+  assert.equal(f.raw.style.getPropertyValue("opacity"), "0", "rawEl hides before refraction opens")
+
+  // Mid-entry cancel restores host cleanly with zero residue.
+  const gpu2 = createGpu()
+  const f2 = createFixture({ theme: "light", contextProvider: gpu2.provider })
+  const before2 = snapshotHost(f2)
+  const s2 = createScheduler()
+  const h2 = run(f2, { scheduler: s2 })
+  s2.advance(20)
+  h2.cancel()
+  assert.equal(await h2.finished, "cancelled")
+  assert.deepEqual(snapshotHost(f2), before2)
+
+  s.run(1000)
+  assert.equal(await h.finished, "completed")
+  assert.deepEqual(snapshotHost(f), before)
+
+  // 2. Anticipation glaze forwards word-spacing and font-variant-ligatures onto word sprites.
+  const fa = createFixture({ theme: "light" })
+  const rawLine = fa.raw.children[0]
+  rawLine.computedStyle["word-spacing"] = "1.783px"
+  rawLine.computedStyle["letter-spacing"] = "0.213px"
+  rawLine.computedStyle["font-variant-ligatures"] = "none"
+  const sa = createScheduler()
+  const ant = startSiriWaveAnticipation({
+    stageEl: fa.stage,
+    targetEl: fa.raw,
+    origin: { x: 400, y: 20 },
+    scheduler: sa,
+  })
+  const antLayer = fa.stage.querySelector(".one-sw-layer")
+  const glaze = antLayer?.querySelector(".one-sw-word")
+  assert.ok(glaze)
+  assert.equal(glaze.style.getPropertyValue("word-spacing"), "1.783px")
+  assert.equal(glaze.style.getPropertyValue("letter-spacing"), "0.213px")
+  assert.equal(glaze.style.getPropertyValue("font-variant-ligatures"), "none")
+  ant.cancel()
+})

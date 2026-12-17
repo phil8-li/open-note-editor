@@ -1109,3 +1109,31 @@ test("Regressions F2, F3, F4, F7 & F8: note-editor hide opacity, document Escape
   assert.doesNotMatch(reviewPart, /hangPunctuation:\s*0/)
   assert.match(reviewPart, /createFastJustifyPlugin\(\{\s*initialMode:\s*textJustify\s*\}\)/)
 })
+
+test("first-jitter regression: note-editor premounts raw shields before view.dispatch and suppresses BlockNote CSS transitions", async () => {
+  const noteEditorSrc = await readFile(resolve(root, "src/note-editor.tsx"), "utf8")
+  const editorCss = await readFile(resolve(root, "src/editor.css"), "utf8")
+
+  // Whole-note commit must premount the raw shield BEFORE calling view.dispatch(transaction).
+  const wholeStart = noteEditorSrc.indexOf("const commitFormatWithTransition =")
+  const wholeEnd = noteEditorSrc.indexOf("const commitScopedFormat =", wholeStart)
+  const wholeBody = noteEditorSrc.slice(wholeStart, wholeEnd)
+  const shieldIdx = wholeBody.indexOf("premountWholeFormatShield(")
+  const dispatchIdx = wholeBody.indexOf("view.dispatch(transaction)")
+  assert.ok(shieldIdx > 0 && dispatchIdx > 0, "both shield premount and dispatch exist")
+  assert.ok(shieldIdx < dispatchIdx, "raw shield mounts before view.dispatch(transaction) so formatted live DOM never flashes")
+
+  // Scoped commit (pill / selection) must premount its raw shield BEFORE view.dispatch(result.transaction).
+  const scopedEnd = noteEditorSrc.indexOf("const request =", wholeEnd)
+  const scopedBody = noteEditorSrc.slice(wholeEnd, scopedEnd)
+  const scopedShieldIdx = scopedBody.indexOf("premountScopedFormatShield(")
+  const scopedDispatchIdx = scopedBody.indexOf("view.dispatch(result.transaction)")
+  assert.ok(scopedShieldIdx > 0 && scopedDispatchIdx > 0)
+  assert.ok(scopedShieldIdx < scopedDispatchIdx, "scoped raw shield mounts before view.dispatch(result.transaction)")
+
+  // BlockNote's 200ms font-size/margin CSS transitions are suppressed during format commits, and
+  // overlay stages inherit antialiased font smoothing matching .bn-container.
+  assert.match(editorCss, /\.one-body\[data-format-transition\] \.bn-block-content[\s\S]*transition:\s*none !important/)
+  assert.match(editorCss, /\.one-format-stage\s*\{[^}]*-webkit-font-smoothing:\s*antialiased/)
+  assert.match(noteEditorSrc, /WHOLE_TRANSITION_HIDE_CSS[\s\S]*transition:none!important/)
+})

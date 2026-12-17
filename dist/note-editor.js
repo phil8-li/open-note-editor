@@ -394,7 +394,15 @@ function EditorSession(props) {
         }
         return undefined;
     };
+    const clearPendingShield = () => {
+        const queued = pendingFormatRun.current;
+        if (!queued)
+            return;
+        pendingFormatRun.current = null;
+        queued.premounted?.teardown();
+    };
     const settleActiveRuns = () => {
+        clearPendingShield();
         const landing = landingRun.current;
         landingRun.current = null;
         landing?.handle.settle();
@@ -455,6 +463,7 @@ function EditorSession(props) {
         clearTimeout(announceTimer.current);
         clearAnticipation();
         clearReleasedHandoff();
+        clearPendingShield();
         clipRequest.current?.abort();
         landingRun.current?.handle.cancel();
         landingRun.current = null;
@@ -617,6 +626,7 @@ function EditorSession(props) {
         elements.at(-1)?.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
         if (!landing.blocks.length || elements.some(element => !element))
             return;
+        clearPendingShield();
         landingRun.current?.handle.cancel();
         formatRun.current?.handle.cancel();
         formatRun.current = null;
@@ -635,8 +645,10 @@ function EditorSession(props) {
         if (!run)
             return;
         const body = bodyRef.current;
-        if (!body)
+        if (!body) {
+            run.premounted?.teardown();
             return;
+        }
         landingRun.current?.handle.cancel();
         landingRun.current = null;
         formatRun.current?.handle.cancel();
@@ -645,8 +657,11 @@ function EditorSession(props) {
             formatRun.current = run.snapshot.scope
                 ? startScopedFormatTransition(body, run, theme)
                 : startOnCanvasFormatTransition(body, run, theme);
+            if (!formatRun.current)
+                run.premounted?.teardown();
         }
         catch {
+            run.premounted?.teardown();
             formatRun.current = null;
         }
         watchRun(formatRun.current);
@@ -835,13 +850,29 @@ function EditorSession(props) {
     const commitFormatWithTransition = (transaction, rawTranscript, style, origin, pressure, handoff) => {
         const view = editor.prosemirrorView;
         const body = bodyRef.current;
-        // Clone the raw note BEFORE committing so the transition has a source pose.
+        clearPendingShield();
+        landingRun.current?.handle.cancel();
+        landingRun.current = null;
+        formatRun.current?.handle.cancel();
+        formatRun.current = null;
+        // Clone the raw note and mask `.one-note-live` BEFORE committing so ProseMirror's synchronous
+        // DOM update never flashes formatted blocks ahead of the transition stage (nor triggers
+        // BlockNote's 200ms font-size/margin CSS transitions).
         const rawContainerTemplate = cloneEditorContainer(body, theme);
-        // Single-step atomic Undo boundary: ⌘Z / Ctrl+Z or 1-click Undo restores the entire pre-format note.
-        view.dispatch(transaction);
-        view.dispatch(closeHistory(view.state.tr));
-        // Justify the block holding the caret now too, so the destination pose is final.
-        refreshJustify(view);
+        const premounted = body && rawContainerTemplate
+            ? premountWholeFormatShield(body, rawContainerTemplate, style, theme)
+            : undefined;
+        try {
+            // Single-step atomic Undo boundary: ⌘Z / Ctrl+Z or 1-click Undo restores the entire pre-format note.
+            view.dispatch(transaction);
+            view.dispatch(closeHistory(view.state.tr));
+            // Justify the block holding the caret now too, so the destination pose is final.
+            refreshJustify(view);
+        }
+        catch (error) {
+            premounted?.teardown();
+            throw error;
+        }
         const formattedBlocks = extractFormatTransitionBlocks(view.state.doc);
         const detectedLanguages = detectVoiceLanguages(rawTranscript).detectedLanguages;
         const nextSnapshot = { rawContainerTemplate, rawTranscript, formattedBlocks, detectedLanguages };
@@ -853,17 +884,34 @@ function EditorSession(props) {
             pressure: pressure ?? handoff?.pressure,
             handoff,
             snapshot: nextSnapshot,
+            premounted,
         };
         setFormatRunTick(tick => tick + 1);
     };
     /** Commits a pill or selection format in one Undo step and plays the transition over those blocks only. */
     const commitScopedFormat = (view, result, sources, style, origin, handoff) => {
         const body = bodyRef.current;
-        // Clone the raw blocks BEFORE committing: they are the source pose of the scoped transition.
+        clearPendingShield();
+        landingRun.current?.handle.cancel();
+        landingRun.current = null;
+        formatRun.current?.handle.cancel();
+        formatRun.current = null;
+        // Clone the raw blocks and mask the targeted live blocks BEFORE committing so the live DOM
+        // never flashes formatted blocks before React runs the transition layout effect.
         const raw = body ? captureBlocks(body, result.sourceBlockIds, theme) : [];
-        view.dispatch(result.transaction);
-        view.dispatch(closeHistory(view.state.tr));
-        refreshJustify(view);
+        const hideIds = Array.from(new Set([...result.sourceBlockIds, ...result.resultBlockIds]));
+        const premounted = body && raw.length
+            ? premountScopedFormatShield(body, raw, hideIds, style)
+            : undefined;
+        try {
+            view.dispatch(result.transaction);
+            view.dispatch(closeHistory(view.state.tr));
+            refreshJustify(view);
+        }
+        catch (error) {
+            premounted?.teardown();
+            throw error;
+        }
         const resultIds = new Set(result.resultBlockIds);
         const formattedBlocks = extractFormatTransitionBlocks(view.state.doc).filter(block => resultIds.has(block.id));
         const rawTranscript = sources.map(source => source.text).join("\n");
@@ -876,7 +924,14 @@ function EditorSession(props) {
         };
         lastFormatSnapshotRef.current = nextSnapshot;
         reportCanReplay(formattedBlocks.length > 0);
-        pendingFormatRun.current = { style, origin: origin ?? handoff?.origin, pressure: handoff?.pressure, handoff, snapshot: nextSnapshot };
+        pendingFormatRun.current = {
+            style,
+            origin: origin ?? handoff?.origin,
+            pressure: handoff?.pressure,
+            handoff,
+            snapshot: nextSnapshot,
+            premounted,
+        };
         setFormatRunTick(tick => tick + 1);
     };
     const request = async (options) => {
@@ -1220,6 +1275,91 @@ function EditorSession(props) {
                                 }, children: "Cancel" })] }), records.length > 0 && _jsx("div", { className: "one-toolbar-end", children: _jsx(NoteViewSwitch, { view: showRaw ? "raw" : "formatted", count: records.length, onChange: setNoteView, controls: viewId }) })] }), voiceOn && voiceNote.isOpen && _jsx(VoiceMode, { id: voicePanelId, controller: voiceNote, returnFocusRef: voiceButton, samples: voiceSamples, pendingClip: pendingClip, notice: clipNotice, announce: announceVoice, formatTransition: transitionStyle, textJustify: textJustify, theme: theme, onCheckedChange: checks => { voiceChecks.current = checks; } }), _jsxs("div", { ref: bodyRef, id: showRaw ? undefined : viewId, className: "one-body", hidden: showRaw, children: [_jsx("div", { className: "one-note-live", children: _jsx(NoteEditorSurface, { editor: editor, editable: editable, theme: theme, className: "one-note", onChange: reportChange, formattingToolbar: !selectionFormatOn, children: selectionFormatOn && _jsx(SelectionFormatContext.Provider, { value: selectionApi, children: _jsx(FormattingToolbarController, { formattingToolbar: SelectionFormattingToolbar }) }) }) }), selectionFormatOn && _jsx(FormatPillLayer, { editor: editor, bodyRef: bodyRef, hidden: pillsHidden, busyBlockId: scopedBusy?.kind === "block" ? scopedBusy.blockId : null, onPillPointerDown: onPillPointerDown, onPillActivate: onPillActivate })] }), showRaw && _jsx(VoiceTranscriptView, { id: viewId, records: records, editable: editable && voiceOn, hasBlocks: hasBlocks, onCopy: record => { void copyRecord(record); }, onToggleMode: toggleRecord, onReopen: reopenRecord, onDelete: deleteRecord }), phase.kind === "review" && editable && requestFormat &&
                 _jsx(FormatReview, { blocks: phase.preview, theme: theme, textJustify: textJustify, onApply: apply, onDismiss: dismiss }), _jsxs("div", { className: "one-toast-stack", children: [toast?.kind === "format" && _jsx(VoiceUndoToast, { message: toast.message, onAction: () => { undoFormat(); }, onDismiss: () => setToast(null) }, toast.key), toast?.kind === "discard" && _jsx(VoiceUndoToast, { message: "Voice draft discarded.", onAction: () => { setToast(null); voiceNote.undoDiscard(); }, onDismiss: () => setToast(null) }, toast.key), toast?.kind === "delete" && _jsx(VoiceUndoToast, { message: "Voice transcript deleted.", onAction: () => { setToast(null); voiceNote.restoreRecord(toast.id); }, onDismiss: () => setToast(null) }, toast.key), _jsx("output", { className: "one-status", role: "status", "aria-live": "polite", "aria-atomic": "true", children: notice?.message })] }), _jsx("output", { className: "one-sr-only", role: "status", "aria-live": "polite", "aria-atomic": "true", children: voiceStatus }), _jsx("div", { className: "one-sr-only", role: "alert", "aria-live": "assertive", "aria-atomic": "true", children: voiceAlert })] });
 }
+const WHOLE_TRANSITION_HIDE_CSS = ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}"
+    + ".one-body[data-format-transition] .bn-block-outer,.one-body[data-format-transition] .bn-block-content,"
+    + ".one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}";
+function scopedTransitionHideCss(ids) {
+    const hideRule = ids.length
+        ? `${ids.map(id => `.one-body[data-format-scope] > .one-note-live [data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`).join(",")}{visibility:hidden;opacity:0}`
+        : "";
+    return `${hideRule}.one-body[data-format-scope] .bn-block-outer,.one-body[data-format-scope] .bn-block-content,.one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}`;
+}
+function placeScopedClone(clone, box, stageTop) {
+    clone.style.position = "absolute";
+    clone.style.left = `${box.left}px`;
+    clone.style.top = `${box.top - stageTop}px`;
+    clone.style.width = `${box.width}px`;
+    clone.style.margin = "0";
+}
+/**
+ * Mounts the raw-pose overlay and hides `.one-note-live` synchronously before `view.dispatch`
+ * so the freshly formatted live DOM never paints a flash frame ahead of the transition stage.
+ */
+function premountWholeFormatShield(body, rawContainerTemplate, style, theme) {
+    const stage = document.createElement("div");
+    stage.className = "one-format-stage one-bp-stage";
+    stage.setAttribute("aria-hidden", "true");
+    stage.inert = true;
+    const rawWrap = document.createElement("div");
+    rawWrap.className = "one-format-raw";
+    rawWrap.appendChild(sanitizeEditorClone(rawContainerTemplate, theme));
+    const hide = document.createElement("style");
+    hide.textContent = WHOLE_TRANSITION_HIDE_CSS;
+    stage.append(hide, rawWrap);
+    body.appendChild(stage);
+    body.setAttribute("data-format-transition", style);
+    let tornDown = false;
+    const teardown = () => {
+        if (tornDown)
+            return;
+        tornDown = true;
+        stage.remove();
+        body.removeAttribute("data-format-transition");
+    };
+    return { kind: "whole", stage, rawWrap, hide, teardown };
+}
+/**
+ * Mounts the scoped raw-pose overlay and hides the targeted live blocks synchronously before
+ * `view.dispatch`, preventing a flash of the formatted block and suppressing BlockNote's 200ms
+ * font-size/margin transitions before layout measurement.
+ */
+function premountScopedFormatShield(body, raw, hideIds, style) {
+    const live = body.querySelector(".one-note-live");
+    const container = live?.querySelector(".bn-container");
+    const editorEl = live?.querySelector(".bn-editor");
+    if (!raw.length || !live || !container || !editorEl)
+        return undefined;
+    const pad = 8;
+    const top = Math.min(...raw.map(box => box.top)) - pad;
+    const bottom = Math.max(...raw.map(box => box.top + box.height)) + pad;
+    const stage = document.createElement("div");
+    stage.className = "one-format-stage one-bp-stage";
+    stage.setAttribute("data-scope", "scoped");
+    stage.setAttribute("aria-hidden", "true");
+    stage.inert = true;
+    stage.style.top = `${top}px`;
+    stage.style.height = `${Math.max(1, bottom - top)}px`;
+    const rawLayer = makeScopeLayer(container, editorEl, "raw");
+    for (const block of raw) {
+        const clone = block.clone.cloneNode(true);
+        placeScopedClone(clone, block, top);
+        rawLayer.doc.appendChild(clone);
+    }
+    const hide = document.createElement("style");
+    hide.textContent = scopedTransitionHideCss(hideIds);
+    stage.append(hide, rawLayer.wrap);
+    body.appendChild(stage);
+    body.setAttribute("data-format-scope", style);
+    let tornDown = false;
+    const teardown = () => {
+        if (tornDown)
+            return;
+        tornDown = true;
+        stage.remove();
+        body.removeAttribute("data-format-scope");
+    };
+    return { kind: "scoped", stage, rawLayer, hide, teardown };
+}
 /**
  * Plays the active format transition directly over the note canvas without mutating
  * ProseMirror's live DOM: clones of raw and formatted containers sit inside an inert
@@ -1227,19 +1367,45 @@ function EditorSession(props) {
  * The engine moves only content (words, markers, rich elements) inside that stage.
  */
 function startOnCanvasFormatTransition(body, run, theme) {
-    const { snapshot, style, origin, pressure, handoff } = run;
-    const stage = document.createElement("div");
-    stage.className = "one-format-stage one-bp-stage";
-    stage.setAttribute("aria-hidden", "true");
-    stage.inert = true;
-    const rawWrap = document.createElement("div");
-    rawWrap.className = "one-format-raw";
-    if (snapshot.rawContainerTemplate) {
-        const rawClone = sanitizeEditorClone(snapshot.rawContainerTemplate, theme);
-        rawWrap.appendChild(rawClone);
+    const { snapshot, style, origin, pressure, handoff, premounted } = run;
+    const shield = premounted?.kind === "whole" && premounted.stage.parentNode === body ? premounted : null;
+    if (premounted && !shield)
+        premounted.teardown();
+    let stage;
+    let rawWrap;
+    let teardown;
+    if (shield) {
+        stage = shield.stage;
+        rawWrap = shield.rawWrap;
+        teardown = shield.teardown;
     }
     else {
-        rawWrap.hidden = true;
+        stage = document.createElement("div");
+        stage.className = "one-format-stage one-bp-stage";
+        stage.setAttribute("aria-hidden", "true");
+        stage.inert = true;
+        rawWrap = document.createElement("div");
+        rawWrap.className = "one-format-raw";
+        if (snapshot.rawContainerTemplate) {
+            const rawClone = sanitizeEditorClone(snapshot.rawContainerTemplate, theme);
+            rawWrap.appendChild(rawClone);
+        }
+        else {
+            rawWrap.hidden = true;
+        }
+        const hide = document.createElement("style");
+        hide.textContent = WHOLE_TRANSITION_HIDE_CSS;
+        stage.append(hide, rawWrap);
+        body.appendChild(stage);
+        body.setAttribute("data-format-transition", style);
+        let tornDown = false;
+        teardown = () => {
+            if (tornDown)
+                return;
+            tornDown = true;
+            stage.remove();
+            body.removeAttribute("data-format-transition");
+        };
     }
     const formattedWrap = document.createElement("div");
     formattedWrap.className = "one-format-formatted";
@@ -1259,19 +1425,7 @@ function startOnCanvasFormatTransition(body, run, theme) {
         });
         formattedWrap.appendChild(formattedClone);
     }
-    const hide = document.createElement("style");
-    hide.textContent = ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}";
-    stage.append(hide, rawWrap, formattedWrap);
-    body.appendChild(stage);
-    body.setAttribute("data-format-transition", style);
-    let tornDown = false;
-    const teardown = () => {
-        if (tornDown)
-            return;
-        tornDown = true;
-        stage.remove();
-        body.removeAttribute("data-format-transition");
-    };
+    stage.appendChild(formattedWrap);
     // Siri Wave never rasterizes the surface, so a handoff never carries a captured canvas.
     const sanitizedHandoff = handoff ? { ...handoff, preCapturedRawCanvas: null } : null;
     let innerHandle;
@@ -1320,19 +1474,26 @@ function makeScopeLayer(container, editorEl, kind) {
  * Every other paragraph, image and list stays untouched, pixel for pixel.
  */
 function startScopedFormatTransition(body, run, theme) {
-    const { snapshot, style, origin, pressure, handoff } = run;
+    const { snapshot, style, origin, pressure, handoff, premounted } = run;
+    const shield = premounted?.kind === "scoped" && premounted.stage.parentNode === body ? premounted : null;
+    if (premounted && !shield)
+        premounted.teardown();
     const scope = snapshot.scope;
     const live = body.querySelector(".one-note-live");
     const container = live?.querySelector(".bn-container");
     const editorEl = live?.querySelector(".bn-editor");
-    if (!scope || !live || !container || !editorEl)
+    if (!scope || !live || !container || !editorEl) {
+        shield?.teardown();
         return null;
+    }
     const bodyBox = body.getBoundingClientRect();
     const results = scope.resultBlockIds
         .map(id => ({ id, el: blockOuterOf(live, id) }))
         .filter((entry) => Boolean(entry.el));
-    if (!results.length)
+    if (!results.length) {
+        shield?.teardown();
         return null;
+    }
     const resultBoxes = results.map(({ el }) => {
         const box = el.getBoundingClientRect();
         return { left: box.left - bodyBox.left, top: box.top - bodyBox.top, width: box.width, height: box.height };
@@ -1345,25 +1506,50 @@ function startScopedFormatTransition(body, run, theme) {
     const pad = 8;
     const top = Math.min(...rawBoxes.map(box => box.top), ...resultBoxes.map(box => box.top)) - pad;
     const bottom = Math.max(...rawBoxes.map(box => box.top + box.height), ...resultBoxes.map(box => box.top + box.height)) + pad;
-    const stage = document.createElement("div");
-    stage.className = "one-format-stage one-bp-stage";
-    stage.setAttribute("data-scope", "scoped");
-    stage.setAttribute("aria-hidden", "true");
-    stage.inert = true;
-    stage.style.top = `${top}px`;
-    stage.style.height = `${Math.max(1, bottom - top)}px`;
-    const place = (clone, box) => {
-        clone.style.position = "absolute";
-        clone.style.left = `${box.left}px`;
-        clone.style.top = `${box.top - top}px`;
-        clone.style.width = `${box.width}px`;
-        clone.style.margin = "0";
-    };
-    const rawLayer = makeScopeLayer(container, editorEl, "raw");
-    for (const block of rawBoxes) {
-        const clone = block.clone.cloneNode(true);
-        place(clone, block);
-        rawLayer.doc.appendChild(clone);
+    let stage;
+    let rawLayer;
+    let teardown;
+    if (shield) {
+        stage = shield.stage;
+        rawLayer = shield.rawLayer;
+        teardown = shield.teardown;
+        stage.style.top = `${top}px`;
+        stage.style.height = `${Math.max(1, bottom - top)}px`;
+        rawLayer.doc.replaceChildren();
+        for (const block of rawBoxes) {
+            const clone = block.clone.cloneNode(true);
+            placeScopedClone(clone, block, top);
+            rawLayer.doc.appendChild(clone);
+        }
+        shield.hide.textContent = scopedTransitionHideCss(results.map(entry => entry.id));
+    }
+    else {
+        stage = document.createElement("div");
+        stage.className = "one-format-stage one-bp-stage";
+        stage.setAttribute("data-scope", "scoped");
+        stage.setAttribute("aria-hidden", "true");
+        stage.inert = true;
+        stage.style.top = `${top}px`;
+        stage.style.height = `${Math.max(1, bottom - top)}px`;
+        rawLayer = makeScopeLayer(container, editorEl, "raw");
+        for (const block of rawBoxes) {
+            const clone = block.clone.cloneNode(true);
+            placeScopedClone(clone, block, top);
+            rawLayer.doc.appendChild(clone);
+        }
+        const hide = document.createElement("style");
+        hide.textContent = scopedTransitionHideCss(results.map(entry => entry.id));
+        stage.append(hide, rawLayer.wrap);
+        body.appendChild(stage);
+        body.setAttribute("data-format-scope", style);
+        let tornDown = false;
+        teardown = () => {
+            if (tornDown)
+                return;
+            tornDown = true;
+            stage.remove();
+            body.removeAttribute("data-format-scope");
+        };
     }
     const formattedLayer = makeScopeLayer(container, editorEl, "formatted");
     const metaById = new Map(snapshot.formattedBlocks.map(block => [block.id, block]));
@@ -1372,22 +1558,10 @@ function startScopedFormatTransition(body, run, theme) {
         const meta = metaById.get(id);
         clone.setAttribute("data-voice-block-id", id);
         clone.setAttribute("data-voice-block-type", meta?.type ?? "paragraph");
-        place(clone, resultBoxes[index]);
+        placeScopedClone(clone, resultBoxes[index], top);
         formattedLayer.doc.appendChild(clone);
     });
-    const hide = document.createElement("style");
-    hide.textContent = `${results.map(({ id }) => `.one-body[data-format-scope] > .one-note-live [data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`).join(",")}{visibility:hidden;opacity:0}`;
-    stage.append(hide, rawLayer.wrap, formattedLayer.wrap);
-    body.appendChild(stage);
-    body.setAttribute("data-format-scope", style);
-    let tornDown = false;
-    const teardown = () => {
-        if (tornDown)
-            return;
-        tornDown = true;
-        stage.remove();
-        body.removeAttribute("data-format-scope");
-    };
+    stage.appendChild(formattedLayer.wrap);
     let innerHandle;
     try {
         innerHandle = runFormatTransition(style, {

@@ -329,6 +329,8 @@ export declare const SIRI_WAVE_PARAMS: {
     /** Global ink settle window. */
     readonly coolStart: 0.74;
     readonly coolEnd: 0.95;
+    /** WebGL2 entry handoff: layer fades in over live sourceEl before refraction opens (gateOpen 0.10). */
+    readonly entryEnd: 0.06;
     /** The live formatted content returns at this time; the layer fades off over it. */
     readonly handoffStart: 0.88;
     /** Completion gate: whatever the crest width or speed, every unit has swapped and settled by 0.88. */
