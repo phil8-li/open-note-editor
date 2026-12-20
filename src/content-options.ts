@@ -7,6 +7,37 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view"
 import { useLayoutEffect } from "react"
 import { FAST_JUSTIFY_PLUGIN_KEY, setFastJustifyMode, type TextJustifyMode } from "./fast-justify.ts"
 
+/**
+ * Shared narrow-column justification policy (SPEC §3): under 34em column width, Fast-justify
+ * falls back to ragged left alignment; explicit "native-justify" and "left" remain unchanged.
+ */
+export function effectiveJustification(
+  requestedMode: TextJustifyMode,
+  contentWidthPx: number,
+  fontSizePx: number,
+): TextJustifyMode {
+  if (requestedMode !== "fast-justify") return requestedMode
+  if (contentWidthPx > 0 && fontSizePx > 0 && contentWidthPx < 34 * fontSizePx) {
+    return "left"
+  }
+  return requestedMode
+}
+
+export function effectiveJustificationForElement(
+  root: HTMLElement | null | undefined,
+  requestedMode: TextJustifyMode,
+): TextJustifyMode {
+  if (!root || requestedMode !== "fast-justify") return requestedMode
+  const win = root.ownerDocument?.defaultView
+  if (!win || typeof win.getComputedStyle !== "function") return requestedMode
+  const style = win.getComputedStyle(root)
+  const width = root.getBoundingClientRect().width
+    - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0)
+    - (parseFloat(style.borderLeftWidth) || 0) - (parseFloat(style.borderRightWidth) || 0)
+  const fontSize = parseFloat(style.fontSize || "16") || 16
+  return effectiveJustification(requestedMode, width, fontSize)
+}
+
 export type NoteContentOptionsInput = { label: string; editable: boolean }
 
 // The root blockGroup opens at position 0, so its first block starts at 1.
@@ -123,12 +154,9 @@ export function useContentSemantics(
         if (!root.isConnected || editor.domElement !== root) return
         const view = editor.prosemirrorView
         if (!view || view.isDestroyed || view.composing || view.dom !== root) return
-        const style = getComputedStyle(root)
-        const width = root.getBoundingClientRect().width
-          - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-          - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth)
-        if (width <= 0) return
-        const mode = width < 34 * parseFloat(style.fontSize || "16") ? "left" : textJustify
+        const rect = root.getBoundingClientRect()
+        if (rect.width <= 0) return
+        const mode = effectiveJustificationForElement(root, textJustify)
         const state = FAST_JUSTIFY_PLUGIN_KEY.getState(view.state)
         if (state && state.mode !== mode) setFastJustifyMode(view, mode)
       }

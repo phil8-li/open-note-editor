@@ -35,13 +35,15 @@ test("the block catalog has unique ids, a featured order and heading-aware looku
   assert.ok(matchesBlockType(todo, "todo") && matchesBlockType(todo, "task") && !matchesBlockType(todo, "quote"))
 })
 
-test("floating transitions never let a closing clone take the pointer", () => {
+test("floating transitions never let a closing clone take the pointer and honor menu exit timing", () => {
   for (const kind of ["affordance", "toolbar", "menu"]) {
     const props = floatingTransition(kind)
     assert.equal(props.close.pointerEvents, "none")
-    assert.equal(props.duration.close, MOTION.out)
+    assert.equal(props.duration.close, kind === "menu" ? MOTION.exit : MOTION.out)
   }
   assert.equal(floatingTransition("menu").duration.open, 0)
+  assert.equal(floatingTransition("toolbar", true).initial.scale, undefined)
+  assert.equal(floatingTransition("toolbar", false).initial.scale, "0.98")
 })
 
 test("editor.css exposes the design tokens, mirrors MOTION and marks every package section", async () => {

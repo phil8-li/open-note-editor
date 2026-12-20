@@ -69,6 +69,8 @@ export declare const NOTE_SHORTCUTS: {
     readonly undo: "Mod-z";
 };
 export declare const NOTE_ICON_SIZE = 16;
+export declare const NOTE_ICON_COMPACT = 14;
+export declare const NOTE_ICON_MICRO = 12;
 export declare const NOTE_ICON_STROKE = 1.75;
 /** Millisecond mirrors of the `--one-dur-*` tokens in editor.css. Keep in sync. */
 export declare const MOTION: {
@@ -88,7 +90,7 @@ export type FloatingMotionKind = "affordance" | "toolbar" | "menu";
 /**
  * `useTransitionStylesProps` for BlockNote controllers. Affordances (side menu, AI suggestion,
  * table handles) fade 120ms in / 80ms out; toolbars add a .98 scale (dropped under reduced
- * motion); menus open instantly and fade out in 80ms. Closing clones never take the pointer.
- * Uses the standalone CSS `scale` property: floating-ui positions with `transform`.
+ * motion); menus open instantly and fade out over 150ms (--one-dur-exit). Closing clones never
+ * take the pointer. Uses the standalone CSS `scale` property: floating-ui positions with `transform`.
  */
-export declare function floatingTransition(kind: FloatingMotionKind): NonNullable<FloatingUIOptions["useTransitionStylesProps"]>;
+export declare function floatingTransition(kind: FloatingMotionKind, reduced?: boolean): NonNullable<FloatingUIOptions["useTransitionStylesProps"]>;

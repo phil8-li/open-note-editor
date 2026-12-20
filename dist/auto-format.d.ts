@@ -26,6 +26,10 @@ export type NoteSelectionFormatSources = {
     blockId?: string;
     relStart?: number;
     relEnd?: number;
+    partialBlocks?: Record<string, {
+        relStart: number;
+        relEnd: number;
+    }>;
 };
 export type FormatNoteDocumentOptions = {
     blockIds?: readonly string[];

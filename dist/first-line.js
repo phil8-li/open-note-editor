@@ -172,8 +172,23 @@ export function createFirstLineMiddleware() {
                 || DEFAULT_MENU_HEIGHT;
             const { mainAxis, crossAxis } = computeSideMenuOffset({ blockEl: refEl, menuHeight });
             const isRight = state.placement.startsWith("right");
+            let nextX = state.x + (isRight ? mainAxis : -mainAxis);
+            const win = refEl.ownerDocument?.defaultView;
+            const winW = win && typeof win.innerWidth === "number" ? win.innerWidth : 0;
+            if (winW > 0) {
+                const floatingEl = state.elements.floating;
+                const isFixed = floatingEl ? resolveStyle(floatingEl)?.position === "fixed" : false;
+                // Translate Floating UI's local `x` into viewport coordinates before clamping to the viewport.
+                const originLeft = isFixed ? 0 : refEl.getBoundingClientRect().left - state.rects.reference.x;
+                const floatingW = state.rects.floating.width
+                    || floatingEl?.getBoundingClientRect().width
+                    || 0;
+                const minX = 4 - originLeft;
+                const maxX = Math.max(minX, winW - floatingW - 4 - originLeft);
+                nextX = Math.max(minX, Math.min(nextX, maxX));
+            }
             return {
-                x: state.x + (isRight ? mainAxis : -mainAxis),
+                x: nextX,
                 y: state.y + crossAxis,
             };
         },

@@ -1990,8 +1990,8 @@ function collectDomRunsFromNodes(nodes, wrappers, out, state) {
                 text,
                 style: state.style,
                 kind: state.inCode ? "unbreakable" : "text",
-                startEdge: 0,
-                endEdge: 0,
+                startEdge: state.inCode ? state.codeEdgePx : 0,
+                endEdge: state.inCode ? state.codeEdgePx : 0,
                 startOffset: start,
                 endOffset: state.offset,
                 wrappers: [...wrappers],
@@ -2204,8 +2204,14 @@ export function applyFastJustify(containerEl, options) {
                 el.setAttribute("data-fj-mode", "fast-justify");
                 continue;
             }
+            const codeMetrics = measureHostCodeMetrics(containerEl);
             const runs = [];
-            collectDomRunsFromNodes(snap.originalChildren, [], runs, { offset: 0, style: "", inCode: false });
+            collectDomRunsFromNodes(snap.originalChildren, [], runs, {
+                offset: 0,
+                style: "",
+                inCode: false,
+                codeEdgePx: codeMetrics.edgePx,
+            });
             for (const r of runs) {
                 if (r.kind === "unbreakable") {
                     if (r.text)
@@ -2222,7 +2228,10 @@ export function applyFastJustify(containerEl, options) {
         }
         if (preparedEntries.length === 0)
             return;
-        measurer.prime(primePieces);
+        const hostCodeMetrics = measureHostCodeMetrics(containerEl);
+        measurer.prime(primePieces, hostCodeMetrics.fontCss
+            ? style => (style.includes("code") ? hostCodeMetrics.fontCss : buildFontForStyle(readHostBaseFont(containerEl), style))
+            : undefined);
         for (const entry of preparedEntries) {
             const prepared = prepareParagraph(entry.runs, measurer.measure, options);
             const layout = breakLines(prepared, entry.width, options);
@@ -2460,7 +2469,8 @@ function collectEligibleBlocks(doc) {
                 return true;
             if (ELIGIBLE_BODY_TYPES.has(bodyName)) {
                 const align = body.attrs?.textAlignment;
-                if (!align || align === "left") {
+                const explicitLeft = body.attrs?.textAlignOverride === true;
+                if ((!align || align === "left") && !explicitLeft) {
                     blocks.push({
                         body,
                         bodyPos: pos + 1,
@@ -2478,7 +2488,8 @@ function collectEligibleBlocks(doc) {
             const parent = doc.resolve(pos).parent;
             if (parent.type.name !== "blockContainer") {
                 const align = node.attrs?.textAlignment;
-                if (!align || align === "left") {
+                const explicitLeft = node.attrs?.textAlignOverride === true;
+                if ((!align || align === "left") && !explicitLeft) {
                     blocks.push({ body: node, bodyPos: pos, isListItem: false });
                 }
             }
@@ -2510,6 +2521,70 @@ function resolveBlockWidth(view, bodyPos, fallbackWidth) {
         // Fallback to editor root content width.
     }
     return fallbackWidth;
+}
+const codeMetricsCache = new WeakMap();
+/**
+ * Measures actual rendered inline `<code>` typography and horizontal padding + border once per
+ * host font signature instead of assuming a hard-coded 4px edge padding.
+ */
+export function measureHostCodeMetrics(hostEl) {
+    if (!hostEl)
+        return { edgePx: 16 * 0.875 * 0.35, fontCss: null };
+    const fontSig = readFontSignature(hostEl);
+    const cached = codeMetricsCache.get(hostEl);
+    if (cached && cached.fontSig === fontSig) {
+        return { edgePx: cached.edgePx, fontCss: cached.fontCss };
+    }
+    const base = readHostBaseFont(hostEl);
+    const fallbackEdge = base.sizePx * 0.875 * 0.35;
+    const doc = hostEl.ownerDocument;
+    const win = doc?.defaultView;
+    if (!doc ||
+        typeof doc.createElement !== "function" ||
+        !win ||
+        typeof win.getComputedStyle !== "function" ||
+        !hostEl.isConnected ||
+        typeof hostEl.querySelector !== "function" ||
+        typeof hostEl.appendChild !== "function") {
+        return { edgePx: fallbackEdge, fontCss: null };
+    }
+    const existing = hostEl.querySelector("code");
+    if (existing && (typeof existing.closest !== "function" || !existing.closest("pre"))) {
+        const cs = win.getComputedStyle(existing);
+        const padL = parsePx(cs.paddingLeft) + parsePx(cs.borderLeftWidth);
+        const padR = parsePx(cs.paddingRight) + parsePx(cs.borderRightWidth);
+        const edgePx = Math.max(padL, padR) || fallbackEdge;
+        const fontCss = cs.fontSize && cs.fontFamily
+            ? `${cs.fontStyle || "normal"} ${cs.fontWeight || "400"} ${cs.fontSize} ${cs.fontFamily}`
+            : null;
+        codeMetricsCache.set(hostEl, { edgePx, fontCss, fontSig });
+        return { edgePx, fontCss };
+    }
+    const wrap = doc.createElement("p");
+    wrap.className = "bn-inline-content";
+    wrap.setAttribute("aria-hidden", "true");
+    wrap.style.cssText = "position:absolute;visibility:hidden;pointer-events:none;top:-99999px;left:-99999px;margin:0;";
+    const probe = doc.createElement("code");
+    probe.textContent = "x";
+    wrap.appendChild(probe);
+    hostEl.appendChild(wrap);
+    let edgePx = fallbackEdge;
+    let fontCss = null;
+    try {
+        const cs = win.getComputedStyle(probe);
+        const padL = parsePx(cs.paddingLeft) + parsePx(cs.borderLeftWidth);
+        const padR = parsePx(cs.paddingRight) + parsePx(cs.borderRightWidth);
+        edgePx = Math.max(padL, padR) || fallbackEdge;
+        if (cs.fontSize && cs.fontFamily) {
+            fontCss = `${cs.fontStyle || "normal"} ${cs.fontWeight || "400"} ${cs.fontSize} ${cs.fontFamily}`;
+        }
+    }
+    finally {
+        if (wrap.parentNode)
+            wrap.parentNode.removeChild(wrap);
+    }
+    codeMetricsCache.set(hostEl, { edgePx, fontCss, fontSig });
+    return { edgePx, fontCss };
 }
 function readFontSignature(dom) {
     const b = readHostBaseFont(dom);
@@ -2666,8 +2741,11 @@ export function createFastJustifyPlugin(config) {
                 const fontSig = readFontSignature(editorView.dom);
                 if (fontSig !== lastFontSig) {
                     measurer.clear();
+                    codeMetricsCache.delete(editorView.dom);
                     lastFontSig = fontSig;
                 }
+                const hostCodeMetrics = measureHostCodeMetrics(editorView.dom);
+                const baseFont = readHostBaseFont(editorView.dom);
                 const decos = [];
                 // Preserve existing mapped decorations for a debounced active typing block so it never jitters.
                 const preserveSkippedBlock = (b) => {
@@ -2708,7 +2786,7 @@ export function createFastJustifyPlugin(config) {
                         const cached = preparedCache.get(b.body);
                         if (cached && cached.fontSig === fontSig)
                             continue;
-                        const segs = extractBlockSegments(b.body, b.bodyPos, editorView, 4);
+                        const segs = extractBlockSegments(b.body, b.bodyPos, editorView, hostCodeMetrics.edgePx);
                         uncachedBlocks.push({ block: b, segments: segs });
                         for (const seg of segs) {
                             for (const run of seg.runs) {
@@ -2727,8 +2805,11 @@ export function createFastJustifyPlugin(config) {
                             }
                         }
                     }
-                    if (primePieces.length > 0)
-                        measurer.prime(primePieces);
+                    if (primePieces.length > 0) {
+                        measurer.prime(primePieces, hostCodeMetrics.fontCss
+                            ? style => (style.includes("code") ? hostCodeMetrics.fontCss : buildFontForStyle(baseFont, style))
+                            : undefined);
+                    }
                     for (const item of uncachedBlocks) {
                         const preparedSegments = item.segments.map((seg) => ({
                             seg,
@@ -2761,7 +2842,7 @@ export function createFastJustifyPlugin(config) {
                         }
                         let entry = preparedCache.get(b.body);
                         if (!entry || entry.fontSig !== fontSig) {
-                            const segs = extractBlockSegments(b.body, b.bodyPos, editorView, 4);
+                            const segs = extractBlockSegments(b.body, b.bodyPos, editorView, hostCodeMetrics.edgePx);
                             entry = {
                                 fontSig,
                                 preparedSegments: segs.map((seg) => ({
@@ -2772,7 +2853,7 @@ export function createFastJustifyPlugin(config) {
                             preparedCache.set(b.body, entry);
                         }
                         // Re-extract posMap offsets cleanly against current bodyPos (node may have shifted up/down).
-                        const currentSegs = extractBlockSegments(b.body, b.bodyPos, editorView, 4);
+                        const currentSegs = extractBlockSegments(b.body, b.bodyPos, editorView, hostCodeMetrics.edgePx);
                         let anyMultiLine = false;
                         let firstLineStartHang = 0;
                         let blockTier = tier;

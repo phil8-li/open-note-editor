@@ -6,6 +6,7 @@
  */
 import { type DefaultSuggestionItem } from "@blocknote/core/extensions";
 import { type NoteBlockTypeId } from "./editor-ui.ts";
+export declare const ONE_MORE_BLOCKS_KEY = "one_more_blocks";
 export declare const CATALOG_TO_BN_KEY: Record<NoteBlockTypeId, DefaultSuggestionItem["key"]>;
 export type SlashMenuItem = {
     key: string;
@@ -24,12 +25,14 @@ export type SlashMenuItem = {
  * - Non-empty queries merge remaining schema items (H4–6, toggle headings, emoji, …) in "More".
  * - When `hasAi` is true, appends `"Format note with AI"` last (or when matching a query).
  */
-export declare function buildSlashMenuItems({ defaultItems, query, hasAi, onFormatNote, isApple, }: {
+export declare function buildSlashMenuItems({ defaultItems, query, hasAi, onFormatNote, isApple, includeAll, includeMore, }: {
     defaultItems: readonly DefaultSuggestionItem[];
     query: string;
     hasAi: boolean;
     onFormatNote?: () => void;
     isApple?: boolean;
+    includeAll?: boolean;
+    includeMore?: boolean;
 }): SlashMenuItem[];
 /** Mounted inside `NoteEditorSurface` (which is rendered with `slashMenu={false}`). */
 export declare function NoteSlashMenuController(): import("react").JSX.Element;

@@ -1,3 +1,9 @@
+/**
+ * Pure helpers for the Block Actions menu and keyboard model (one-design/SPEC.md §2, §7).
+ * Kept React- and DOM-free so every eligibility, targeting, cloning and undo-boundary rule
+ * can be unit-tested directly against ProseMirror documents.
+ */
+import { BlockNoteSchema, type BlockNoteEditor } from "@blocknote/core";
 import { type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model";
 import { type EditorState, type Transaction } from "@tiptap/pm/state";
 import { type NoteBlockType } from "./editor-ui.ts";
@@ -29,10 +35,288 @@ export declare function turnIntoUpdateFor(entry: NoteBlockType): {
 export declare function hasAlignmentProp(block: BlockLike): boolean;
 export declare function anyBlockHasAlignment(blocks: readonly BlockLike[]): boolean;
 /**
- * Alignment active flags for the Align submenu. "Justify (note default)" is pressed when the
- * block stores `textAlignment === "left"` while the note-level justification mode is active.
+ * Shared BlockNote schema extending aligned block specs with `textAlignOverride` (`default: false`)
+ * so explicit "Left" alignment persists distinctly from inheriting the note default (`textJustify`)
+ * across document serialization, HTML export, and ProseMirror Undo/Redo history.
  */
-export declare function resolveAlignmentState(blocks: readonly BlockLike[], noteTextJustify: TextJustifyMode): AlignmentMenuState | null;
+export declare function getNoteBlockSchema(): BlockNoteSchema<import("@blocknote/core").BlockSchemaFromSpecs<{
+    readonly audio: import("@blocknote/core").BlockSpec<"audio", {
+        readonly backgroundColor: {
+            default: "default";
+        };
+        readonly name: {
+            readonly default: "";
+        };
+        readonly url: {
+            readonly default: "";
+        };
+        readonly caption: {
+            readonly default: "";
+        };
+        readonly showPreview: {
+            readonly default: true;
+        };
+    }, "none">;
+    readonly bulletListItem: import("@blocknote/core").BlockSpec<"bulletListItem", {
+        readonly backgroundColor: {
+            default: "default";
+        };
+        readonly textColor: {
+            default: "default";
+        };
+        readonly textAlignment: {
+            default: "left";
+            values: readonly ["left", "center", "right", "justify"];
+        };
+    }, "inline">;
+    readonly checkListItem: import("@blocknote/core").BlockSpec<"checkListItem", {
+        readonly backgroundColor: {
+            default: "default";
+        };
+        readonly textColor: {
+            default: "default";
+        };
+        readonly textAlignment: {
+            default: "left";
+            values: readonly ["left", "center", "right", "justify"];
+        };
+        readonly checked: {
+            readonly default: false;
+            readonly type: "boolean";
+        };
+    }, "inline">;
+    readonly codeBlock: import("@blocknote/core").BlockSpec<"codeBlock", {
+        readonly language: {
+            readonly default: string;
+        };
+    }, "plain">;
+    readonly divider: import("@blocknote/core").BlockSpec<"divider", {}, "none">;
+    readonly file: import("@blocknote/core").BlockSpec<"file", {
+        readonly backgroundColor: {
+            default: "default";
+        };
+        readonly name: {
+            readonly default: "";
+        };
+        readonly url: {
+            readonly default: "";
+        };
+        readonly caption: {
+            readonly default: "";
+        };
+    }, "none">;
+    readonly heading: import("@blocknote/core").BlockSpec<"heading", {
+        readonly backgroundColor: {
+            default: "default";
+        };
+        readonly textColor: {
+            default: "default";
+        };
+        readonly textAlignment: {
+            default: "left";
+            values: readonly ["left", "center", "right", "justify"];
+        };
+        readonly level: {
+            readonly default: 1 | 2 | 3 | 4 | 5 | 6;
+            readonly values: readonly number[];
+        };
+        readonly isToggleable?: {
+            readonly default: false;
+            readonly optional: true;
+        } | undefined;
+    }, "inline">;
+    readonly image: import("@blocknote/core").BlockSpec<"image", {
+        readonly textAlignment: {
+            default: "left";
+            values: readonly ["left", "center", "right", "justify"];
+        };
+        readonly backgroundColor: {
+            default: "default";
+        };
+        readonly name: {
+            readonly default: "";
+        };
+        readonly url: {
+            readonly default: "";
+        };
+        readonly caption: {
+            readonly default: "";
+        };
+        readonly showPreview: {
+            readonly default: true;
+        };
+        readonly previewWidth: {
+            readonly default: undefined;
+            readonly type: "number";
+        };
+    }, "none">;
+    readonly numberedListItem: import("@blocknote/core").BlockSpec<"numberedListItem", {
+        readonly backgroundColor: {
+            default: "default";
+        };
+        readonly textColor: {
+            default: "default";
+        };
+        readonly textAlignment: {
+            default: "left";
+            values: readonly ["left", "center", "right", "justify"];
+        };
+        readonly start: {
+            readonly default: undefined;
+            readonly type: "number";
+        };
+    }, "inline">;
+    readonly paragraph: import("@blocknote/core").BlockSpec<"paragraph", {
+        backgroundColor: {
+            default: "default";
+        };
+        textColor: {
+            default: "default";
+        };
+        textAlignment: {
+            default: "left";
+            values: readonly ["left", "center", "right", "justify"];
+        };
+    }, "inline">;
+    readonly quote: import("@blocknote/core").BlockSpec<"quote", {
+        readonly backgroundColor: {
+            default: "default";
+        };
+        readonly textColor: {
+            default: "default";
+        };
+    }, "inline">;
+    readonly table: import("@blocknote/core").LooseBlockSpec<"table", {
+        textColor: {
+            default: "default";
+        };
+    }, "table">;
+    readonly toggleListItem: import("@blocknote/core").BlockSpec<"toggleListItem", {
+        readonly backgroundColor: {
+            default: "default";
+        };
+        readonly textColor: {
+            default: "default";
+        };
+        readonly textAlignment: {
+            default: "left";
+            values: readonly ["left", "center", "right", "justify"];
+        };
+    }, "inline">;
+    readonly video: import("@blocknote/core").BlockSpec<"video", {
+        textAlignment: {
+            default: "left";
+            values: readonly ["left", "center", "right", "justify"];
+        };
+        backgroundColor: {
+            default: "default";
+        };
+        name: {
+            default: "";
+        };
+        url: {
+            default: "";
+        };
+        caption: {
+            default: "";
+        };
+        showPreview: {
+            default: boolean;
+        };
+        previewWidth: {
+            default: undefined;
+            type: "number";
+        };
+    }, "none">;
+}> | import("@blocknote/core").BlockSchemaFromSpecs<import("@blocknote/core").BlockSpecs>, import("@blocknote/core").InlineContentSchemaFromSpecs<{
+    text: {
+        config: "text";
+        implementation: any;
+    };
+    link: {
+        config: "link";
+        implementation: any;
+    };
+}> | import("@blocknote/core").InlineContentSchemaFromSpecs<NonNullable<import("@blocknote/core").InlineContentSpecs>>, import("@blocknote/core").StyleSchemaFromSpecs<{
+    bold: {
+        config: {
+            type: string;
+            propSchema: "boolean";
+        };
+        implementation: import("@blocknote/core").StyleImplementation<{
+            type: string;
+            propSchema: "boolean";
+        }>;
+    };
+    italic: {
+        config: {
+            type: string;
+            propSchema: "boolean";
+        };
+        implementation: import("@blocknote/core").StyleImplementation<{
+            type: string;
+            propSchema: "boolean";
+        }>;
+    };
+    underline: {
+        config: {
+            type: string;
+            propSchema: "boolean";
+        };
+        implementation: import("@blocknote/core").StyleImplementation<{
+            type: string;
+            propSchema: "boolean";
+        }>;
+    };
+    strike: {
+        config: {
+            type: string;
+            propSchema: "boolean";
+        };
+        implementation: import("@blocknote/core").StyleImplementation<{
+            type: string;
+            propSchema: "boolean";
+        }>;
+    };
+    code: {
+        config: {
+            type: string;
+            propSchema: "boolean";
+        };
+        implementation: import("@blocknote/core").StyleImplementation<{
+            type: string;
+            propSchema: "boolean";
+        }>;
+    };
+    textColor: import("@blocknote/core").StyleSpec<{
+        readonly type: "textColor";
+        readonly propSchema: "string";
+    }>;
+    backgroundColor: import("@blocknote/core").StyleSpec<{
+        readonly type: "backgroundColor";
+        readonly propSchema: "string";
+    }>;
+}> | import("@blocknote/core").StyleSchemaFromSpecs<import("@blocknote/core").StyleSpecs>>;
+/**
+ * Alignment active flags for the Align submenu. "Justify (note default)" is pressed when the
+ * block stores `textAlignment === "left"` without `textAlignOverride` while the note-level
+ * justification mode is active. An explicit "Left" sets `textAlignOverride: true`.
+ */
+export declare function resolveAlignmentState(blocks: readonly BlockLike[], noteTextJustify: TextJustifyMode, doc?: ProseMirrorNode): AlignmentMenuState | null;
+/**
+ * Updates `textAlignment` and `textAlignOverride` on every resolved target block in one atomic
+ * `closeHistory` transaction so explicit "Left" vs "Justify (note default)" is undoable in one step.
+ */
+export declare function createBlockAlignmentTransaction(state: EditorState, targetBlockIds: readonly string[], choice: BlockAlignmentChoice, noteTextJustify: TextJustifyMode): Transaction | null;
+/**
+ * Shared Turn-into execution helper used by both the Selection bar and the Block actions menu.
+ * Revalidates that all target IDs still exist in `state.doc` and remain compatible before editing.
+ */
+export declare function executeTurnIntoBlocks(editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
+targetBlockIds: readonly string[], update: {
+    type: string;
+    props?: Record<string, unknown>;
+}): boolean;
 export declare function findBlockOpportunity(opportunities: readonly FormatOpportunity[], targetBlockIds: readonly string[]): FormatOpportunity | null;
 export declare function formatDeleteLabel(count: number): string;
 export declare function formatTurnIntoTooltip(entry: NoteBlockType, apple?: boolean): {
@@ -75,3 +359,41 @@ export declare function toggleCheckItemsTransaction(state: EditorState, targetBl
  * Picks a surviving block ID to receive the caret after deleting `targetBlockIds`.
  */
 export declare function findDeletionFallbackBlockId(doc: ProseMirrorNode, targetBlockIds: readonly string[]): string | null;
+export type SafeDeleteBlocksResult = {
+    transaction: Transaction;
+    deletedCount: number;
+    replacedDocument: boolean;
+    fallbackBlockId: string | null;
+};
+/**
+ * Validates every requested block ID against `state.doc`, removes the resolved blocks safely in
+ * one `closeHistory` transaction (never wiping the document when IDs are stale or unknown), and
+ * places the caret inside a surviving fallback block (or a fresh paragraph only if every top-level
+ * block in the document was covered by `targetBlockIds`).
+ */
+export declare function createDeleteBlocksTransaction(state: EditorState, targetBlockIds: readonly string[], newId?: () => string): SafeDeleteBlocksResult | null;
+export type BlockMenuCapabilities = {
+    exists: boolean;
+    canTurnInto: boolean;
+    canNest: boolean;
+    canUnnest: boolean;
+    canMoveUp: boolean;
+    canMoveDown: boolean;
+};
+/** Single-pass eligibility summary for the Block actions menu. */
+export declare function computeBlockMenuCapabilities(doc: ProseMirrorNode, targetBlockIds: readonly string[]): BlockMenuCapabilities;
+export type TableMenuContext = {
+    canAddRowAbove: boolean;
+    canAddRowBelow: boolean;
+    canDeleteRow: boolean;
+    canAddColLeft: boolean;
+    canAddColRight: boolean;
+    canDeleteCol: boolean;
+    canMergeCells: boolean;
+    canSplitCell: boolean;
+};
+export type TableMenuAction = "add-row-above" | "add-row-below" | "delete-row" | "add-col-left" | "add-col-right" | "delete-col" | "merge-cells" | "split-cell";
+/** Returns available row/column/cell actions when the selection is inside a table cell, else null. */
+export declare function getTableMenuContext(state: EditorState): TableMenuContext | null;
+export declare function executeTableMenuAction(editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
+action: TableMenuAction): boolean;

@@ -8,12 +8,16 @@ import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
  */
 import { getDefaultSlashMenuItems, SuggestionMenu as SuggestionMenuExtension } from "@blocknote/core/extensions";
 import { SuggestionMenuController, useBlockNoteEditor, useExtension, useExtensionState, } from "@blocknote/react";
-import { Smile, SparklesIcon } from "@phil8-li/open-icon-library/react";
-import { createElement, useCallback, useEffect, useMemo, useRef } from "react";
+import { ChevronDown, Smile, SparklesIcon } from "@phil8-li/open-icon-library/react";
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BLOCK_TYPE_ICONS, Heading1Icon, Heading2Icon, Heading3Icon, TextIcon } from "./editor-icons.js";
-import { AI_LABELS, floatingTransition, formatShortcut, isApplePlatform, matchesBlockType, NOTE_BLOCK_TYPES, NOTE_ICON_SIZE, NOTE_ICON_STROKE, NOTE_SHORTCUTS, } from "./editor-ui.js";
+import { getEditorSurfaceStore } from "./editor-surface-state.js";
+import { AI_LABELS, formatShortcut, isApplePlatform, matchesBlockType, NOTE_BLOCK_TYPES, NOTE_ICON_SIZE, NOTE_ICON_STROKE, NOTE_SHORTCUTS, } from "./editor-ui.js";
+import { useFloatingTransition } from "./floating-position.js";
 import { MenuTooltip, noteSlashMiddleware } from "./link-toolbar.js";
 import { useNoteActions } from "./note-actions.js";
+export const ONE_MORE_BLOCKS_KEY = "one_more_blocks";
+const SlashExpandContext = createContext(null);
 // ---------------------------------------------------------------------------------------------
 // Typed key adapter (BlockNote item.key <-> catalog) & rare-item icons
 // ---------------------------------------------------------------------------------------------
@@ -90,7 +94,7 @@ function matchesTerms(terms, query) {
  * - Non-empty queries merge remaining schema items (H4–6, toggle headings, emoji, …) in "More".
  * - When `hasAi` is true, appends `"Format note with AI"` last (or when matching a query).
  */
-export function buildSlashMenuItems({ defaultItems, query, hasAi, onFormatNote, isApple = isApplePlatform(), }) {
+export function buildSlashMenuItems({ defaultItems, query, hasAi, onFormatNote, isApple = isApplePlatform(), includeAll = false, includeMore = false, }) {
     const byKey = new Map(defaultItems.map(item => [item.key, item]));
     const usedKeys = new Set();
     const trimmed = query.trim();
@@ -120,25 +124,41 @@ export function buildSlashMenuItems({ defaultItems, query, hasAi, onFormatNote, 
             onItemClick: bnItem.onItemClick,
         });
     }
-    if (trimmed) {
-        for (const bnItem of defaultItems) {
-            if (usedKeys.has(bnItem.key))
-                continue;
+    let hasHiddenExtras = false;
+    for (const bnItem of defaultItems) {
+        if (usedKeys.has(bnItem.key))
+            continue;
+        if (!trimmed && !includeAll) {
+            hasHiddenExtras = true;
+            continue;
+        }
+        if (trimmed) {
             const terms = [bnItem.title, ...(bnItem.aliases ?? [])];
             if (!matchesTerms(terms, trimmed))
                 continue;
-            const chord = EXTRA_SHORTCUTS[bnItem.key];
-            items.push({
-                key: bnItem.key,
-                title: bnItem.title,
-                subtext: bnItem.subtext ?? "",
-                group: "More",
-                hint: chord ? formatShortcut(chord, isApple) : undefined,
-                iconKind: "extra",
-                aliases: bnItem.aliases ?? [],
-                onItemClick: bnItem.onItemClick,
-            });
         }
+        const chord = EXTRA_SHORTCUTS[bnItem.key];
+        items.push({
+            key: bnItem.key,
+            title: bnItem.title,
+            subtext: bnItem.subtext ?? "",
+            group: "More",
+            hint: chord ? formatShortcut(chord, isApple) : undefined,
+            iconKind: "extra",
+            aliases: bnItem.aliases ?? [],
+            onItemClick: bnItem.onItemClick,
+        });
+    }
+    if (!trimmed && !includeAll && includeMore && hasHiddenExtras) {
+        items.push({
+            key: ONE_MORE_BLOCKS_KEY,
+            title: "More blocks…",
+            subtext: "Show headings 4–6, toggle headings and emoji",
+            group: "More",
+            iconKind: "extra",
+            aliases: ["more", "all", "blocks"],
+            onItemClick: () => { },
+        });
     }
     if (hasAi) {
         const aiAliases = ["ai", "format", "auto-format", "autoformat", "format note"];
@@ -161,6 +181,9 @@ function renderSlashIcon(item) {
     if (item.iconKind === "ai") {
         return _jsx(SparklesIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-slash-ai-icon", "aria-hidden": "true" });
     }
+    if (item.key === ONE_MORE_BLOCKS_KEY) {
+        return _jsx(ChevronDown, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" });
+    }
     if (item.iconKind === "catalog" && item.catalogId) {
         const Icon = BLOCK_TYPE_ICONS[item.catalogId];
         return _jsx(Icon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" });
@@ -178,8 +201,27 @@ function NoteSlashMenu(props) {
     const suggestionMenu = useExtension(SuggestionMenuExtension);
     const menuState = useExtensionState(SuggestionMenuExtension);
     const actions = useNoteActions();
+    const expandCtx = useContext(SlashExpandContext);
     const itemRefs = useRef([]);
     const query = menuState?.query ?? "";
+    const selectedItem = selectedIndex !== undefined ? items[selectedIndex] : undefined;
+    // Intercept Enter on "More blocks…" in capture phase so the catalog expands in place without closing /.
+    useEffect(() => {
+        const dom = editor.domElement;
+        if (!dom || !menuState?.show)
+            return;
+        const onKeyDown = (event) => {
+            if (event.key !== "Enter" || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey)
+                return;
+            if (selectedItem?.key !== ONE_MORE_BLOCKS_KEY)
+                return;
+            event.preventDefault();
+            event.stopPropagation();
+            expandCtx?.expandMore();
+        };
+        dom.addEventListener("keydown", onKeyDown, true);
+        return () => dom.removeEventListener("keydown", onKeyDown, true);
+    }, [editor.domElement, expandCtx, menuState?.show, selectedItem?.key]);
     useEffect(() => {
         if (selectedIndex === undefined)
             return;
@@ -195,27 +237,53 @@ function NoteSlashMenu(props) {
                 nodes.push(_jsx("div", { className: "bn-suggestion-menu-label one-slash-group", role: "presentation", children: currentGroup }, `g:${currentGroup}`));
             }
             const isSelected = index === selectedIndex;
-            nodes.push(_jsx(MenuTooltip, { mainTooltip: item.subtext || item.title, secondaryTooltip: item.hint, placement: "right", fullWidth: true, children: _jsxs("button", { ref: el => { itemRefs.current[index] = el; }, id: suggestionItemId(index), type: "button", role: "option", className: "bn-suggestion-menu-item one-slash-item", "aria-selected": isSelected || undefined, "aria-description": item.subtext || undefined, "data-ai": item.iconKind === "ai" ? "" : undefined, onMouseDown: event => event.preventDefault(), onClick: () => onItemClick?.(item), children: [_jsx("span", { className: "one-slash-icon", children: renderSlashIcon(item) }), _jsx("span", { className: "one-slash-label", children: item.title }), isSelected && item.subtext && (_jsx("span", { className: "one-slash-desc", children: item.subtext })), item.hint && _jsx("kbd", { className: "one-kbd one-slash-hint", children: item.hint })] }) }, item.key));
+            nodes.push(_jsx(MenuTooltip, { mainTooltip: item.subtext || item.title, secondaryTooltip: item.hint, placement: "right", fullWidth: true, children: _jsxs("button", { ref: el => { itemRefs.current[index] = el; }, id: suggestionItemId(index), type: "button", role: "option", className: "bn-suggestion-menu-item one-slash-item", "aria-selected": isSelected || undefined, "aria-description": item.subtext || undefined, "data-ai": item.iconKind === "ai" ? "" : undefined, "data-more": item.key === ONE_MORE_BLOCKS_KEY ? "" : undefined, onMouseDown: event => event.preventDefault(), onClick: () => {
+                        if (item.key === ONE_MORE_BLOCKS_KEY) {
+                            expandCtx?.expandMore();
+                            return;
+                        }
+                        onItemClick?.(item);
+                    }, children: [_jsx("span", { className: "one-slash-icon", children: renderSlashIcon(item) }), _jsx("span", { className: "one-slash-label", children: item.title }), item.hint && _jsx("kbd", { className: "one-kbd one-slash-hint", children: item.hint })] }) }, item.key));
         });
         return nodes;
-    }, [items, onItemClick, selectedIndex]);
+    }, [expandCtx, items, onItemClick, selectedIndex]);
     const showEmpty = items.length === 0 && (loadingState === "loaded" || loadingState === "loading");
+    const blockMenuShortcut = formatShortcut(NOTE_SHORTCUTS.blockMenu);
     return (_jsxs("div", { id: "bn-suggestion-menu", className: "bn-suggestion-menu one-slash-menu", role: "listbox", "aria-label": "Insert block", children: [_jsxs("div", { className: "one-slash-list", children: [groupedRows, showEmpty && (_jsxs("div", { className: "one-slash-empty", children: [_jsxs("div", { className: "one-slash-empty-title", children: ["No block named \u201C", query, "\u201D"] }), _jsxs("button", { type: "button", className: "bn-suggestion-menu-item one-slash-item", "aria-label": "Keep as text (Esc)", onMouseDown: event => event.preventDefault(), onClick: () => {
                                     suggestionMenu.closeMenu();
                                     editor.focus();
-                                }, children: [_jsx("span", { className: "one-slash-icon", children: _jsx(TextIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }) }), _jsx("span", { className: "one-slash-label", children: "Keep as text" }), _jsx("kbd", { className: "one-kbd one-slash-hint", children: "Esc" })] }), actions?.ai && actions.editable && (_jsxs("button", { type: "button", className: "bn-suggestion-menu-item one-slash-item", "data-ai": "", disabled: actions.busy, onMouseDown: event => event.preventDefault(), onClick: () => {
+                                }, children: [_jsx("span", { className: "one-slash-icon", children: _jsx(TextIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }) }), _jsx("span", { className: "one-slash-label", children: "Keep as text" }), _jsx("kbd", { className: "one-kbd one-slash-hint", children: "Esc" })] }), actions?.ai && actions.editable && (_jsxs("button", { type: "button", className: "bn-suggestion-menu-item one-slash-item", "data-ai": "", "aria-disabled": actions.busy || undefined, onMouseDown: event => event.preventDefault(), onClick: () => {
+                                    if (actions.busy)
+                                        return;
                                     suggestionMenu.closeMenu();
                                     suggestionMenu.clearQuery();
-                                    if (!actions.busy)
-                                        actions.formatNote();
-                                }, children: [_jsx("span", { className: "one-slash-icon", children: _jsx(SparklesIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-slash-ai-icon", "aria-hidden": "true" }) }), _jsx("span", { className: "one-slash-label", children: AI_LABELS.insert }), _jsx("kbd", { className: "one-kbd one-slash-hint", children: formatShortcut(NOTE_SHORTCUTS.formatNote) })] }))] }))] }), _jsx("div", { className: "one-slash-footer", "aria-hidden": "true", children: "\u2191\u2193 to move \u00B7 \u21B5 to insert \u00B7 Esc to close" })] }));
+                                    actions.formatNote();
+                                }, children: [_jsx("span", { className: "one-slash-icon", children: _jsx(SparklesIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-slash-ai-icon", "aria-hidden": "true" }) }), _jsx("span", { className: "one-slash-label", children: AI_LABELS.insert }), _jsx("kbd", { className: "one-kbd one-slash-hint", children: formatShortcut(NOTE_SHORTCUTS.formatNote) })] }))] }))] }), selectedItem?.subtext && (_jsx("div", { className: "one-slash-caption", "aria-hidden": "true", children: selectedItem.subtext })), _jsxs("div", { className: "one-slash-footer", "aria-hidden": "true", children: ["\u2191\u2193 move \u00B7 \u21B5 insert \u00B7 ", blockMenuShortcut, " menu \u00B7 Esc"] })] }));
 }
 /** Mounted inside `NoteEditorSurface` (which is rendered with `slashMenu={false}`). */
 export function NoteSlashMenuController() {
     const editor = useBlockNoteEditor(); // eslint-disable-line @typescript-eslint/no-explicit-any
+    const surfaceStore = getEditorSurfaceStore(editor);
     const actions = useNoteActions();
     const actionsRef = useRef(actions);
     actionsRef.current = actions;
+    const menuShown = useExtensionState(SuggestionMenuExtension, {
+        selector: state => Boolean(state?.show),
+    });
+    const menuTransition = useFloatingTransition("menu");
+    const [showAll, setShowAll] = useState(false);
+    const showAllRef = useRef(false);
+    showAllRef.current = showAll;
+    useEffect(() => {
+        surfaceStore.setSurfaceOpen("slashOpen", Boolean(menuShown));
+        if (!menuShown && showAllRef.current)
+            setShowAll(false);
+    }, [menuShown, surfaceStore]);
+    const expandMore = useCallback(() => {
+        showAllRef.current = true;
+        setShowAll(true);
+    }, []);
+    const expandCtxValue = useMemo(() => ({ expandMore }), [expandMore]);
     const getItems = useCallback(async (query) => {
         const defaultItems = getDefaultSlashMenuItems(editor);
         const current = actionsRef.current;
@@ -223,6 +291,8 @@ export function NoteSlashMenuController() {
             defaultItems,
             query,
             hasAi: Boolean(current?.ai && current.editable),
+            includeAll: showAllRef.current,
+            includeMore: !showAllRef.current,
             onFormatNote: () => {
                 if (!actionsRef.current?.busy)
                     actionsRef.current?.formatNote();
@@ -234,7 +304,13 @@ export function NoteSlashMenuController() {
             placement: "bottom-start",
             middleware: noteSlashMiddleware(editor),
         },
-        useTransitionStylesProps: floatingTransition("menu"),
-    }), [editor]);
-    return (_jsx(SuggestionMenuController, { triggerCharacter: "/", getItems: getItems, onItemClick: item => item.onItemClick(), suggestionMenuComponent: NoteSlashMenu, shouldOpen: state => !state.selection.$from.parent.type.isInGroup("tableContent"), floatingUIOptions: floatingUIOptions }));
+        useTransitionStylesProps: menuTransition,
+    }), [editor, menuTransition]);
+    return (_jsx(SlashExpandContext.Provider, { value: expandCtxValue, children: _jsx(SuggestionMenuController, { triggerCharacter: showAll ? "/" : "/", getItems: getItems, onItemClick: item => {
+                if (item.key === ONE_MORE_BLOCKS_KEY) {
+                    expandMore();
+                    return;
+                }
+                item.onItemClick();
+            }, suggestionMenuComponent: NoteSlashMenu, shouldOpen: state => !state.selection.$from.parent.type.isInGroup("tableContent"), floatingUIOptions: floatingUIOptions }, showAll ? "expanded" : "default") }));
 }

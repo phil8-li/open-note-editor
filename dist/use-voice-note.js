@@ -5,6 +5,7 @@ import { detectVoiceLanguages, formatVoiceTranscript, formatVoiceTranscriptHeuri
 const EMPTY_DRAFT = {
     rawOriginal: "", rawEdited: "", interimText: "", formattedFrom: "", formattedBlocks: [], corrections: [], detectedLanguages: [],
     formatMode: null, formatModel: null, inferenceMs: null, error: null, engine: "", durationMs: 0, reviewTab: "formatted",
+    checkOverrides: {},
 };
 function initialState(options, previous) {
     return {
@@ -90,7 +91,12 @@ export function useVoiceNote(options) {
     const activeRef = useRef(null);
     const formatRef = useRef(null);
     const healthRef = useRef(null);
-    const timersRef = useRef({ clock: undefined, sample: undefined, meter: undefined });
+    const timersRef = useRef({
+        clock: undefined,
+        sample: undefined,
+        meter: undefined,
+        connect: undefined,
+    });
     const discardedRef = useRef(null);
     const deletedRef = useRef(new Map());
     const mountedRef = useRef(true);
@@ -119,7 +125,9 @@ export function useVoiceNote(options) {
                 clearTimeout(timers.sample);
             if (timers.meter)
                 clearInterval(timers.meter);
-            timers.clock = timers.sample = timers.meter = undefined;
+            if (timers.connect)
+                clearTimeout(timers.connect);
+            timers.clock = timers.sample = timers.meter = timers.connect = undefined;
         };
         const startClock = () => {
             stopClock();
@@ -163,6 +171,7 @@ export function useVoiceNote(options) {
                 reviewTab: hasBlocks ? (state.reviewTab === "split" ? "split" : "formatted") : "raw",
                 formattedFrom: raw,
                 formattedBlocks: result.formattedBlocks,
+                checkOverrides: {},
                 corrections: result.corrections,
                 detectedLanguages: languagesOf(raw, result.detectedLanguages),
                 formatMode: result.mode,
@@ -266,54 +275,106 @@ export function useVoiceNote(options) {
         };
         const startRecording = () => {
             const state = read();
-            if (state.phase === "recording" || state.phase === "finishing" || state.phase === "transforming")
+            if (state.phase === "connecting" || state.phase === "recording" || state.phase === "finishing" || state.phase === "transforming")
                 return;
             abortAll();
             const active = { kind: "mic", noteId: state.noteId, base: state.rawOriginal, baseEdited: state.rawEdited };
             activeRef.current = active;
             discardedRef.current = null;
-            update({ isOpen: true, phase: "recording", interimText: "", error: null, elapsedMs: 0, canUndoDiscard: false });
-            startClock();
-            announce(`Listening in ${LANGUAGE_LABEL[state.languageMode]}.`);
+            const clearConnectTimer = () => {
+                if (timers.connect !== undefined) {
+                    clearTimeout(timers.connect);
+                    timers.connect = undefined;
+                }
+            };
+            const confirmConnected = () => {
+                clearConnectTimer();
+                if (activeRef.current !== active || read().noteId !== active.noteId)
+                    return;
+                if (read().phase !== "connecting")
+                    return;
+                update({ phase: "recording" });
+                startClock();
+                announce(`Listening in ${LANGUAGE_LABEL[read().languageMode]}.`);
+            };
+            update({ isOpen: true, phase: "connecting", interimText: "", error: null, elapsedMs: 0, canUndoDiscard: false });
+            announce("Connecting to microphone.");
             const live = () => activeRef.current === active && read().noteId === active.noteId;
             try {
                 const session = providerRef.current.startCapture({
-                    onInterim: text => { if (live())
-                        update({ interimText: text }); },
-                    onLevel: (level, bands) => { if (live())
-                        emitLevel(level, bands); },
+                    onInterim: text => {
+                        if (!live())
+                            return;
+                        confirmConnected();
+                        update({ interimText: text });
+                    },
+                    onLevel: (level, bands) => {
+                        if (!live())
+                            return;
+                        confirmConnected();
+                        emitLevel(level, bands);
+                    },
                     onEngine: status => {
                         if (!live())
                             return;
                         update({ engineStatus: status, engine: status.model ?? status.label });
+                        if (status.kind !== "offline")
+                            confirmConnected();
                         if (status.kind === "browser-on-device" || status.kind === "browser-managed")
                             announce("Local speech model unavailable. Switched to browser speech.");
                     },
                     onFinal: result => {
+                        clearConnectTimer();
                         if (!live())
                             return;
                         finishTake(active, result.rawText || result.text, { durationMs: result.durationMs, model: result.model, detectedLanguages: result.detectedLanguages, inferenceMs: result.inferenceMs });
                     },
-                    onError: error => { if (live())
-                        failTake(active, error); },
-                    onEnd: () => { if (activeRef.current === active) {
-                        stopClock();
-                        emitLevel(0);
-                    } },
+                    onError: error => {
+                        clearConnectTimer();
+                        if (live())
+                            failTake(active, error);
+                    },
+                    onEnd: () => {
+                        clearConnectTimer();
+                        if (activeRef.current === active) {
+                            stopClock();
+                            emitLevel(0);
+                        }
+                    },
                 }, { language: state.languageMode, hotwords: optionsRef.current.hotwords });
-                if (activeRef.current === active)
-                    active.session = session;
-                else
+                if (activeRef.current === active) {
+                    active.session = {
+                        stop: () => { clearConnectTimer(); session.stop(); },
+                        abort: () => { clearConnectTimer(); session.abort(); },
+                    };
+                    // Promote providers that start synchronously without emitting an early engine/level callback.
+                    if (read().phase === "connecting") {
+                        timers.connect = setTimeout(confirmConnected, 120);
+                    }
+                }
+                else {
+                    clearConnectTimer();
                     session.abort();
+                }
             }
             catch {
+                clearConnectTimer();
                 failTake(active, { code: "unsupported", message: "Voice capture is not available in this browser." });
             }
         };
         const stopRecording = () => {
             const active = activeRef.current;
-            if (read().phase !== "recording" || !active)
+            const currentPhase = read().phase;
+            if (!active || (currentPhase !== "recording" && currentPhase !== "connecting"))
                 return;
+            if (currentPhase === "connecting") {
+                abortCapture();
+                update(state => ({
+                    phase: state.rawOriginal ? "review" : "idle",
+                    interimText: "",
+                }));
+                return;
+            }
             update({ phase: "finishing" });
             if (timersRef.current.clock)
                 clearInterval(timersRef.current.clock);
@@ -339,6 +400,7 @@ export function useVoiceNote(options) {
             formattedFrom: state.formattedFrom, formattedBlocks: state.formattedBlocks, corrections: state.corrections,
             detectedLanguages: state.detectedLanguages, formatMode: state.formatMode, formatModel: state.formatModel,
             inferenceMs: state.inferenceMs, error: null, engine: state.engine, durationMs: state.durationMs, reviewTab: state.reviewTab,
+            checkOverrides: { ...state.checkOverrides },
         });
         const discardDraft = () => {
             const state = read();
@@ -361,7 +423,7 @@ export function useVoiceNote(options) {
             const state = read();
             const partial = state.interimText.trim();
             abortAll();
-            if (state.phase === "recording" || state.phase === "finishing") {
+            if (state.phase === "connecting" || state.phase === "recording" || state.phase === "finishing") {
                 if (partial || state.rawOriginal) {
                     const rawOriginal = joinVoiceTranscripts(state.rawOriginal, partial);
                     update({ rawOriginal, rawEdited: state.rawEdited !== state.rawOriginal ? joinVoiceTranscripts(state.rawEdited, partial) : rawOriginal,
@@ -486,13 +548,21 @@ export function useVoiceNote(options) {
             announce("Voice note added. Raw transcript saved below. Use Undo to revert.");
             return saved.insertedBlockIds;
         };
-        const busy = (phase) => phase === "recording" || phase === "finishing" || phase === "transforming";
+        const busy = (phase) => phase === "connecting" || phase === "recording" || phase === "finishing" || phase === "transforming";
+        const setCheckOverride = (blockId, checked) => {
+            update(state => ({
+                checkOverrides: { ...state.checkOverrides, [blockId]: checked },
+            }));
+        };
         const commitFormatted = () => {
             const state = read();
             if (busy(state.phase) || !state.formattedBlocks.length)
                 return null;
-            const record = buildRecord(state, "formatted", state.formattedBlocks, state.corrections);
-            return commit(record, () => optionsRef.current.onInsertFormatted([...state.formattedBlocks], record));
+            const effectiveBlocks = state.formattedBlocks.map(block => (block.type === "checkListItem" && Object.hasOwn(state.checkOverrides, block.id)
+                ? { ...block, checked: state.checkOverrides[block.id] }
+                : block));
+            const record = buildRecord(state, "formatted", effectiveBlocks, state.corrections);
+            return commit(record, () => optionsRef.current.onInsertFormatted([...effectiveBlocks], record));
         };
         const commitRaw = () => {
             const state = read();
@@ -646,6 +716,7 @@ export function useVoiceNote(options) {
             deleteRecord,
             restoreRecord,
             refreshHealth,
+            setCheckOverride,
             subscribeAudioLevel: (listener) => {
                 listenersRef.current.add(listener);
                 return () => { listenersRef.current.delete(listener); };
@@ -682,7 +753,7 @@ export function useVoiceNote(options) {
         rawOriginal: state.rawOriginal,
         rawEdited: state.rawEdited,
         interimText: state.interimText,
-        liveTranscript: state.phase === "recording" || state.phase === "finishing" ? joinVoiceTranscripts(state.rawOriginal, state.interimText) : state.rawOriginal,
+        liveTranscript: state.phase === "connecting" || state.phase === "recording" || state.phase === "finishing" ? joinVoiceTranscripts(state.rawOriginal, state.interimText) : state.rawOriginal,
         isRawDirty: state.rawEdited !== state.rawOriginal,
         isFormatStale: state.formattedBlocks.length > 0 && state.formattedFrom !== state.rawEdited,
         formattedBlocks: state.formattedBlocks,
@@ -697,6 +768,7 @@ export function useVoiceNote(options) {
         blueprintRunId: state.blueprintRunId,
         records: state.records,
         canUndoDiscard: state.canUndoDiscard,
+        checkOverrides: state.checkOverrides,
         rawTranscript: state.rawOriginal,
         viewMode: state.reviewTab,
         history: state.records,

@@ -16,6 +16,7 @@ import {
   createScopedNoteFormatTransaction,
   createSelectionNoteFormatTransaction,
 } from "../dist/transactions.js"
+import { detectExecutableSelectionFormat } from "../dist/format-detector.js"
 
 const schema = new Schema({
   nodes: {
@@ -453,6 +454,94 @@ test("createSelectionNoteFormatTransaction supports multi-block selection across
   assert.equal(state.selection.empty, true)
 
   // Single-step Undo restores exact original document
+  assert.equal(undo(state, dispatch), true)
+  assert.ok(state.doc.eq(original))
+})
+
+test("ASTRA-F15: detectExecutableSelectionFormat rejects heading/list-only selections with reason and accepts paragraphs", () => {
+  const onlyNonPara = doc(block("h1", "heading", "Section title"), block("li1", "bulletListItem", "Bullet one"))
+  const nonParaState = EditorState.create({
+    schema,
+    doc: onlyNonPara,
+    selection: TextSelection.create(onlyNonPara, 2, onlyNonPara.content.size - 2),
+  })
+  const nonPara = detectExecutableSelectionFormat(nonParaState)
+  assert.equal(nonPara.eligible, false)
+  assert.equal(typeof nonPara.reason, "string")
+  assert.ok(nonPara.reason.length > 0)
+
+  const mixed = doc(block("h1", "heading", "Title"), block("p1", "paragraph", "Unformatted prose here."))
+  const mixedState = EditorState.create({
+    schema,
+    doc: mixed,
+    selection: TextSelection.create(mixed, 2, mixed.content.size - 2),
+  })
+  const ok = detectExecutableSelectionFormat(mixedState)
+  assert.equal(ok.eligible, true)
+  assert.ok(ok.opportunity)
+})
+
+test("ASTRA-F12: multi-block partial selection preserves unselected boundary prefixes/suffixes, marks, and nested children with 1-step Undo", () => {
+  const nestedChild = block("sub", "paragraph", "Child under second paragraph.")
+  const b1Text = "Keep prefix. Format first."
+  const b2Text = "Format second. Keep suffix."
+  const b1Node = schema.nodes.blockContainer.create(
+    { id: "m1" },
+    [schema.nodes.paragraph.create(null, schema.text(b1Text, [schema.marks.bold.create()]))],
+  )
+  const b2Node = schema.nodes.blockContainer.create(
+    { id: "m2" },
+    [
+      schema.nodes.paragraph.create(null, schema.text(b2Text, [schema.marks.link.create({ href: "https://example.com" })])),
+      schema.nodes.blockGroup.create(null, [nestedChild]),
+    ],
+  )
+  const original = doc(b1Node, b2Node)
+  let state = EditorState.create({ schema, doc: original, plugins: [history()] })
+  const dispatch = tr => { state = state.apply(tr) }
+
+  // Select from "Format first." (end of b1) to "Format second." (start of b2).
+  // doc -> blockGroup(+0..+1) -> blockContainer(+1..+2) -> paragraph(+2..+3) -> text starts at 3.
+  const from = 3 + "Keep prefix. ".length
+  const b2ContentStart = 1 + b1Node.nodeSize + 2
+  const to = b2ContentStart + "Format second.".length
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, from, to)))
+  const extracted = noteSelectionFormatSources(state.doc, from, to)
+  assert.ok(extracted.partialBlocks)
+  assert.deepEqual(extracted.sources.map(s => [s.id, s.text]), [
+    ["m1", "Format first."],
+    ["m2", "Format second."],
+  ])
+
+  let seq = 0
+  const result = createSelectionNoteFormatTransaction(
+    state,
+    state.doc,
+    { from, to },
+    {
+      blocks: [
+        { id: "m1", segments: [{ kind: "bulletListItem", text: "Format first." }] },
+        { id: "m2", segments: [{ kind: "bulletListItem", text: "Format second." }] },
+      ],
+    },
+    () => `split-${++seq}`,
+  )
+  assert.ok(result)
+  dispatch(result.transaction)
+  const group = state.doc.firstChild
+  assert.equal(group.childCount, 4)
+  assert.deepEqual(
+    [0, 1, 2, 3].map(i => [group.child(i).firstChild.type.name, group.child(i).firstChild.textContent]),
+    [
+      ["paragraph", "Keep prefix. "],
+      ["bulletListItem", "Format first."],
+      ["bulletListItem", "Format second."],
+      ["paragraph", " Keep suffix."],
+    ],
+  )
+  assert.equal(group.child(0).firstChild.firstChild.marks[0].type.name, "bold")
+  assert.equal(group.child(3).firstChild.firstChild.marks[0].type.name, "link")
+  assert.equal(group.child(3).childCount, 2, "nested child block stays attached cleanly")
   assert.equal(undo(state, dispatch), true)
   assert.ok(state.doc.eq(original))
 })

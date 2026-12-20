@@ -5,6 +5,12 @@ import type { BlockNoteEditor } from "@blocknote/core";
 import type { EditorState } from "@tiptap/pm/state";
 import { DecorationSet } from "@tiptap/pm/view";
 import { type TextJustifyMode } from "./fast-justify.ts";
+/**
+ * Shared narrow-column justification policy (SPEC §3): under 34em column width, Fast-justify
+ * falls back to ragged left alignment; explicit "native-justify" and "left" remain unchanged.
+ */
+export declare function effectiveJustification(requestedMode: TextJustifyMode, contentWidthPx: number, fontSizePx: number): TextJustifyMode;
+export declare function effectiveJustificationForElement(root: HTMLElement | null | undefined, requestedMode: TextJustifyMode): TextJustifyMode;
 export type NoteContentOptionsInput = {
     label: string;
     editable: boolean;

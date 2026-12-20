@@ -33,3 +33,13 @@ export declare function detectFormatOpportunities(doc: ProseMirrorNode): FormatO
  * from whole-block and multi-block selections.
  */
 export declare function detectSelectionFormatOpportunity(state: EditorState): SelectionFormatOpportunity | null;
+export type ExecutableSelectionFormat = {
+    eligible: boolean;
+    reason: string;
+    opportunity: SelectionFormatOpportunity | null;
+};
+/**
+ * Single eligibility gate shared by Selection toolbar `Format`, `Mod+Shift+F`, and execution:
+ * requires an active formatable selection containing at least one paragraph block.
+ */
+export declare function detectExecutableSelectionFormat(state: EditorState): ExecutableSelectionFormat;

@@ -10,15 +10,21 @@ import { getDefaultSlashMenuItems, SuggestionMenu as SuggestionMenuExtension, ty
 import {
   SuggestionMenuController, useBlockNoteEditor, useExtension, useExtensionState, type SuggestionMenuProps,
 } from "@blocknote/react"
-import { Smile, SparklesIcon } from "@phil8-li/open-icon-library/react"
-import { createElement, useCallback, useEffect, useMemo, useRef, type ComponentType } from "react"
+import { ChevronDown, Smile, SparklesIcon } from "@phil8-li/open-icon-library/react"
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from "react"
 import { BLOCK_TYPE_ICONS, Heading1Icon, Heading2Icon, Heading3Icon, TextIcon } from "./editor-icons.tsx"
+import { getEditorSurfaceStore } from "./editor-surface-state.ts"
 import {
-  AI_LABELS, floatingTransition, formatShortcut, isApplePlatform, matchesBlockType, NOTE_BLOCK_TYPES, NOTE_ICON_SIZE,
+  AI_LABELS, formatShortcut, isApplePlatform, matchesBlockType, NOTE_BLOCK_TYPES, NOTE_ICON_SIZE,
   NOTE_ICON_STROKE, NOTE_SHORTCUTS, type NoteBlockTypeGroup, type NoteBlockTypeId,
 } from "./editor-ui.ts"
+import { useFloatingTransition } from "./floating-position.ts"
 import { MenuTooltip, noteSlashMiddleware } from "./link-toolbar.tsx"
 import { useNoteActions } from "./note-actions.tsx"
+
+export const ONE_MORE_BLOCKS_KEY = "one_more_blocks"
+
+const SlashExpandContext = createContext<{ expandMore: () => void } | null>(null)
 
 // ---------------------------------------------------------------------------------------------
 // Typed key adapter (BlockNote item.key <-> catalog) & rare-item icons
@@ -128,12 +134,16 @@ export function buildSlashMenuItems({
   hasAi,
   onFormatNote,
   isApple = isApplePlatform(),
+  includeAll = false,
+  includeMore = false,
 }: {
   defaultItems: readonly DefaultSuggestionItem[]
   query: string
   hasAi: boolean
   onFormatNote?: () => void
   isApple?: boolean
+  includeAll?: boolean
+  includeMore?: boolean
 }): SlashMenuItem[] {
   const byKey = new Map(defaultItems.map(item => [item.key, item]))
   const usedKeys = new Set<string>()
@@ -164,23 +174,40 @@ export function buildSlashMenuItems({
     })
   }
 
-  if (trimmed) {
-    for (const bnItem of defaultItems) {
-      if (usedKeys.has(bnItem.key)) continue
+  let hasHiddenExtras = false
+  for (const bnItem of defaultItems) {
+    if (usedKeys.has(bnItem.key)) continue
+    if (!trimmed && !includeAll) {
+      hasHiddenExtras = true
+      continue
+    }
+    if (trimmed) {
       const terms = [bnItem.title, ...(bnItem.aliases ?? [])]
       if (!matchesTerms(terms, trimmed)) continue
-      const chord = EXTRA_SHORTCUTS[bnItem.key]
-      items.push({
-        key: bnItem.key,
-        title: bnItem.title,
-        subtext: bnItem.subtext ?? "",
-        group: "More",
-        hint: chord ? formatShortcut(chord, isApple) : undefined,
-        iconKind: "extra",
-        aliases: bnItem.aliases ?? [],
-        onItemClick: bnItem.onItemClick,
-      })
     }
+    const chord = EXTRA_SHORTCUTS[bnItem.key]
+    items.push({
+      key: bnItem.key,
+      title: bnItem.title,
+      subtext: bnItem.subtext ?? "",
+      group: "More",
+      hint: chord ? formatShortcut(chord, isApple) : undefined,
+      iconKind: "extra",
+      aliases: bnItem.aliases ?? [],
+      onItemClick: bnItem.onItemClick,
+    })
+  }
+
+  if (!trimmed && !includeAll && includeMore && hasHiddenExtras) {
+    items.push({
+      key: ONE_MORE_BLOCKS_KEY,
+      title: "More blocks…",
+      subtext: "Show headings 4–6, toggle headings and emoji",
+      group: "More",
+      iconKind: "extra",
+      aliases: ["more", "all", "blocks"],
+      onItemClick: () => {},
+    })
   }
 
   if (hasAi) {
@@ -206,6 +233,9 @@ function renderSlashIcon(item: SlashMenuItem) {
   if (item.iconKind === "ai") {
     return <SparklesIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-slash-ai-icon" aria-hidden="true" />
   }
+  if (item.key === ONE_MORE_BLOCKS_KEY) {
+    return <ChevronDown size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
+  }
   if (item.iconKind === "catalog" && item.catalogId) {
     const Icon = BLOCK_TYPE_ICONS[item.catalogId] as IconLike
     return <Icon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
@@ -226,9 +256,26 @@ function NoteSlashMenu(props: SuggestionMenuProps<SlashMenuItem>) {
   const suggestionMenu = useExtension(SuggestionMenuExtension)
   const menuState = useExtensionState(SuggestionMenuExtension)
   const actions = useNoteActions()
+  const expandCtx = useContext(SlashExpandContext)
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   const query = menuState?.query ?? ""
+  const selectedItem = selectedIndex !== undefined ? items[selectedIndex] : undefined
+
+  // Intercept Enter on "More blocks…" in capture phase so the catalog expands in place without closing /.
+  useEffect(() => {
+    const dom = editor.domElement
+    if (!dom || !menuState?.show) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Enter" || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return
+      if (selectedItem?.key !== ONE_MORE_BLOCKS_KEY) return
+      event.preventDefault()
+      event.stopPropagation()
+      expandCtx?.expandMore()
+    }
+    dom.addEventListener("keydown", onKeyDown, true)
+    return () => dom.removeEventListener("keydown", onKeyDown, true)
+  }, [editor.domElement, expandCtx, menuState?.show, selectedItem?.key])
 
   useEffect(() => {
     if (selectedIndex === undefined) return
@@ -266,23 +313,28 @@ function NoteSlashMenu(props: SuggestionMenuProps<SlashMenuItem>) {
             aria-selected={isSelected || undefined}
             aria-description={item.subtext || undefined}
             data-ai={item.iconKind === "ai" ? "" : undefined}
+            data-more={item.key === ONE_MORE_BLOCKS_KEY ? "" : undefined}
             onMouseDown={event => event.preventDefault()}
-            onClick={() => onItemClick?.(item)}
+            onClick={() => {
+              if (item.key === ONE_MORE_BLOCKS_KEY) {
+                expandCtx?.expandMore()
+                return
+              }
+              onItemClick?.(item)
+            }}
           >
             <span className="one-slash-icon">{renderSlashIcon(item)}</span>
             <span className="one-slash-label">{item.title}</span>
-            {isSelected && item.subtext && (
-              <span className="one-slash-desc">{item.subtext}</span>
-            )}
             {item.hint && <kbd className="one-kbd one-slash-hint">{item.hint}</kbd>}
           </button>
         </MenuTooltip>,
       )
     })
     return nodes
-  }, [items, onItemClick, selectedIndex])
+  }, [expandCtx, items, onItemClick, selectedIndex])
 
   const showEmpty = items.length === 0 && (loadingState === "loaded" || loadingState === "loading")
+  const blockMenuShortcut = formatShortcut(NOTE_SHORTCUTS.blockMenu)
 
   return (
     <div id="bn-suggestion-menu" className="bn-suggestion-menu one-slash-menu" role="listbox" aria-label="Insert block">
@@ -312,12 +364,13 @@ function NoteSlashMenu(props: SuggestionMenuProps<SlashMenuItem>) {
                 type="button"
                 className="bn-suggestion-menu-item one-slash-item"
                 data-ai=""
-                disabled={actions.busy}
+                aria-disabled={actions.busy || undefined}
                 onMouseDown={event => event.preventDefault()}
                 onClick={() => {
+                  if (actions.busy) return
                   suggestionMenu.closeMenu()
                   suggestionMenu.clearQuery()
-                  if (!actions.busy) actions.formatNote()
+                  actions.formatNote()
                 }}
               >
                 <span className="one-slash-icon">
@@ -330,7 +383,12 @@ function NoteSlashMenu(props: SuggestionMenuProps<SlashMenuItem>) {
           </div>
         )}
       </div>
-      <div className="one-slash-footer" aria-hidden="true">↑↓ to move · ↵ to insert · Esc to close</div>
+      {selectedItem?.subtext && (
+        <div className="one-slash-caption" aria-hidden="true">{selectedItem.subtext}</div>
+      )}
+      <div className="one-slash-footer" aria-hidden="true">
+        ↑↓ move · ↵ insert · {blockMenuShortcut} menu · Esc
+      </div>
     </div>
   )
 }
@@ -338,9 +396,31 @@ function NoteSlashMenu(props: SuggestionMenuProps<SlashMenuItem>) {
 /** Mounted inside `NoteEditorSurface` (which is rendered with `slashMenu={false}`). */
 export function NoteSlashMenuController() {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
+  const surfaceStore = getEditorSurfaceStore(editor)
   const actions = useNoteActions()
   const actionsRef = useRef(actions)
   actionsRef.current = actions
+
+  const menuShown = useExtensionState(SuggestionMenuExtension, {
+    selector: state => Boolean(state?.show),
+  })
+  const menuTransition = useFloatingTransition("menu")
+
+  const [showAll, setShowAll] = useState(false)
+  const showAllRef = useRef(false)
+  showAllRef.current = showAll
+
+  useEffect(() => {
+    surfaceStore.setSurfaceOpen("slashOpen", Boolean(menuShown))
+    if (!menuShown && showAllRef.current) setShowAll(false)
+  }, [menuShown, surfaceStore])
+
+  const expandMore = useCallback(() => {
+    showAllRef.current = true
+    setShowAll(true)
+  }, [])
+
+  const expandCtxValue = useMemo(() => ({ expandMore }), [expandMore])
 
   const getItems = useCallback(async (query: string) => {
     const defaultItems = getDefaultSlashMenuItems(editor)
@@ -349,6 +429,8 @@ export function NoteSlashMenuController() {
       defaultItems,
       query,
       hasAi: Boolean(current?.ai && current.editable),
+      includeAll: showAllRef.current,
+      includeMore: !showAllRef.current,
       onFormatNote: () => {
         if (!actionsRef.current?.busy) actionsRef.current?.formatNote()
       },
@@ -360,17 +442,26 @@ export function NoteSlashMenuController() {
       placement: "bottom-start" as const,
       middleware: noteSlashMiddleware(editor),
     },
-    useTransitionStylesProps: floatingTransition("menu"),
-  }), [editor])
+    useTransitionStylesProps: menuTransition,
+  }), [editor, menuTransition])
 
   return (
-    <SuggestionMenuController
-      triggerCharacter="/"
-      getItems={getItems}
-      onItemClick={item => item.onItemClick()}
-      suggestionMenuComponent={NoteSlashMenu}
-      shouldOpen={state => !state.selection.$from.parent.type.isInGroup("tableContent")}
-      floatingUIOptions={floatingUIOptions}
-    />
+    <SlashExpandContext.Provider value={expandCtxValue}>
+      <SuggestionMenuController
+        triggerCharacter={showAll ? "/" : "/"}
+        key={showAll ? "expanded" : "default"}
+        getItems={getItems}
+        onItemClick={item => {
+          if (item.key === ONE_MORE_BLOCKS_KEY) {
+            expandMore()
+            return
+          }
+          item.onItemClick()
+        }}
+        suggestionMenuComponent={NoteSlashMenu}
+        shouldOpen={state => !state.selection.$from.parent.type.isInGroup("tableContent")}
+        floatingUIOptions={floatingUIOptions}
+      />
+    </SlashExpandContext.Provider>
   )
 }

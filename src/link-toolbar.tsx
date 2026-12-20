@@ -11,18 +11,30 @@ import {
   DEFAULT_LINK_PROTOCOL, FormattingToolbarExtension, LinkToolbarExtension, ShowSelectionExtension, VALID_LINK_PROTOCOLS,
 } from "@blocknote/core/extensions"
 import {
-  LinkToolbarController, PositionPopover, useBlockNoteEditor, useComponentsContext, useEditorDOMElement, useExtension,
-  type FloatingUIOptions, type LinkToolbarProps,
+  LinkToolbarController, PositionPopover, useBlockNoteEditor, useComponentsContext, useEditorDOMElement,
+  useEditorState, useExtension, type FloatingUIOptions, type LinkToolbarProps,
 } from "@blocknote/react"
-import { ExternalLink, Link2, Pencil, Trash2 } from "@phil8-li/open-icon-library/react"
+import { CopyIcon, ExternalLink, Link2, Pencil, Trash2 } from "@phil8-li/open-icon-library/react"
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
 import { TextSelection, type EditorState } from "@tiptap/pm/state"
 import {
-  createElement, useCallback, useEffect, useId, useMemo, useRef, useState,
-  type ChangeEvent, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode,
+  cloneElement, createElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
+  type ChangeEvent, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode,
 } from "react"
 import { createPortal } from "react-dom"
 import { TextIcon } from "./editor-icons.tsx"
-import { floatingTransition, isApplePlatform, NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.ts"
+import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.ts"
+import { isApplePlatform, NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.ts"
+import {
+  clampMenuViewportPosition,
+  getEditorSafeBoundaryRect,
+  getViewportRect,
+  noteSlashMiddleware,
+  noteToolbarMiddleware,
+  useFloatingTransition,
+} from "./floating-position.ts"
+
+export { noteSlashMiddleware, noteToolbarMiddleware }
 
 // ---------------------------------------------------------------------------------------------
 // Pure helpers (exported for tests)
@@ -104,159 +116,59 @@ function getWordRangeInProseMirror(state: EditorState): { from: number; to: numb
 }
 
 // ---------------------------------------------------------------------------------------------
-// Shared floating boundary middleware (no @floating-ui/* import)
+// Shared floating boundary middleware re-exported from ./floating-position.ts
 // ---------------------------------------------------------------------------------------------
 
-type RectBox = { x: number; y: number; left: number; top: number; right: number; bottom: number; width: number; height: number }
+function mergeDescribedBy(existing: string | undefined, added: string | undefined): string | undefined {
+  const parts = [existing, added].filter((v): v is string => Boolean(v && v.trim()))
+  if (!parts.length) return undefined
+  return Array.from(new Set(parts.join(" ").split(/\s+/u))).join(" ")
+}
 
-function getEditorBoundaryRect(editor: BlockNoteEditor<any, any, any>): RectBox | undefined { // eslint-disable-line @typescript-eslint/no-explicit-any
-  const dom = editor.domElement
-  const body = dom?.closest<HTMLElement>(".one-body")
-  if (!body) return undefined
-  const editorRoot = dom?.closest<HTMLElement>(".one-editor")
-  const bodyRect = body.getBoundingClientRect()
-  const toolbar = editorRoot?.querySelector<HTMLElement>(".one-toolbar")
-  const toolbarRect = toolbar?.getBoundingClientRect()
-  const top = toolbarRect ? Math.max(bodyRect.top, toolbarRect.bottom) : bodyRect.top
-  const bottom = Math.max(top, bodyRect.bottom)
-  return {
-    x: bodyRect.left,
-    y: top,
-    left: bodyRect.left,
-    top,
-    right: bodyRect.right,
-    bottom,
-    width: Math.max(0, bodyRect.right - bodyRect.left),
-    height: Math.max(0, bottom - top),
+function handleToolbarRovingKeyDown(container: HTMLElement | null, event: ReactKeyboardEvent<HTMLElement>) {
+  if (!container) return
+  const key = event.key
+  if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return
+  const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button.one-tb-btn"))
+    .filter(el => el.offsetParent !== null)
+  if (buttons.length < 2) return
+  const idx = event.target instanceof HTMLButtonElement ? buttons.indexOf(event.target) : -1
+  if (idx < 0) return
+  event.preventDefault()
+  let nextIdx = idx
+  if (key === "ArrowRight") nextIdx = (idx + 1) % buttons.length
+  else if (key === "ArrowLeft") nextIdx = (idx - 1 + buttons.length) % buttons.length
+  else if (key === "Home") nextIdx = 0
+  else nextIdx = buttons.length - 1
+  buttons[nextIdx]?.focus()
+}
+
+async function copyUrlToClipboard(url: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url)
+      return true
+    }
+  } catch {
+    // Fallback below.
+  }
+  try {
+    const area = document.createElement("textarea")
+    area.value = url
+    area.style.position = "fixed"
+    area.style.opacity = "0"
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand("copy")
+    document.body.removeChild(area)
+    return ok
+  } catch {
+    return false
   }
 }
 
-function flipPlacementVertical(placement: string): string {
-  if (placement.startsWith("top")) return placement.replace(/^top/, "bottom")
-  if (placement.startsWith("bottom")) return placement.replace(/^bottom/, "top")
-  return placement
-}
-
-/**
- * Plain Floating UI middleware array: 8px offset, flip within `.one-body` + viewport (never
- * overlapping `.one-toolbar`), and shift with 8px padding and 8px viewport insets.
- */
-export function noteToolbarMiddleware(
-  editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
-  distance = 8,
-  padding = 8,
-): NonNullable<NonNullable<FloatingUIOptions["useFloatingOptions"]>["middleware"]> {
-  return [
-    {
-      name: "oneOffset",
-      fn(state: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
-        const side = String(state.placement).split("-")[0]
-        if (side === "top") return { y: state.y - distance }
-        if (side === "bottom") return { y: state.y + distance }
-        if (side === "left") return { x: state.x - distance }
-        if (side === "right") return { x: state.x + distance }
-        return {}
-      },
-    },
-    {
-      name: "oneFlip",
-      async fn(state: any): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
-        const boundary = getEditorBoundaryRect(editor)
-        const prev = state.middlewareData?.oneFlip
-        if (prev?.done) return {}
-        const overflow = await state.platform.detectOverflow(state, {
-          ...(boundary ? { boundary } : {}),
-          rootBoundary: "viewport",
-          padding,
-        })
-        const side = String(state.placement).split("-")[0]
-        const primaryOverflow = side === "top" ? overflow.top : side === "bottom" ? overflow.bottom : 0
-        if (!prev?.triedOpposite) {
-          if (primaryOverflow <= 0) return { data: { done: true } }
-          const opposite = flipPlacementVertical(String(state.placement))
-          if (opposite === state.placement) return { data: { done: true } }
-          return {
-            data: { triedOpposite: true, initialPlacement: state.placement, initialOverflow: primaryOverflow },
-            reset: { placement: opposite },
-          }
-        }
-        // If opposite side overflows strictly more than the original side, revert.
-        if (primaryOverflow > prev.initialOverflow) {
-          return {
-            data: { done: true },
-            reset: { placement: prev.initialPlacement },
-          }
-        }
-        return { data: { done: true } }
-      },
-    },
-    {
-      name: "oneShift",
-      async fn(state: any): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
-        const boundary = getEditorBoundaryRect(editor)
-        let x = state.x as number
-        let y = state.y as number
-        if (boundary) {
-          const bd = await state.platform.detectOverflow(
-            { ...state, x, y },
-            { boundary, rootBoundary: "viewport", padding },
-          )
-          if (bd.left > 0) x += bd.left
-          else if (bd.right > 0) x -= bd.right
-        }
-        const vp = await state.platform.detectOverflow(
-          { ...state, x, y },
-          { rootBoundary: "viewport", padding },
-        )
-        if (vp.left > 0) x += vp.left
-        else if (vp.right > 0) x -= vp.right
-        if (vp.top > 0) y += vp.top
-        else if (vp.bottom > 0) y -= vp.bottom
-        return { x, y }
-      },
-    },
-  ]
-}
-
-/**
- * Floating UI middleware for the insert/slash menu: 6px offset, bottom-start preference with
- * vertical flip inside `.one-body` (never overlapping `.one-toolbar`), 8px viewport shift, and a
- * `--one-slash-max-h` height cap equal to the available space.
- */
-export function noteSlashMiddleware(
-  editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
-  distance = 6,
-  padding = 8,
-): NonNullable<NonNullable<FloatingUIOptions["useFloatingOptions"]>["middleware"]> {
-  return [
-    ...noteToolbarMiddleware(editor, distance, padding),
-    {
-      name: "oneSlashSize",
-      fn(state: any) { // eslint-disable-line @typescript-eslint/no-explicit-any
-        const boundary = getEditorBoundaryRect(editor)
-        const side = String(state.placement).split("-")[0]
-        const winH = typeof window !== "undefined" ? window.innerHeight : 900
-        let available = winH - padding * 2
-        if (side === "bottom") {
-          const maxBottom = Math.min(boundary ? boundary.bottom - padding : winH - padding, winH - padding)
-          available = Math.max(120, Math.floor(maxBottom - Number(state.y)))
-        } else if (side === "top") {
-          const minTop = Math.max(boundary ? boundary.top + padding : padding, padding)
-          const refY = Number(state.rects?.reference?.y ?? state.y)
-          available = Math.max(120, Math.floor(refY - distance - minTop))
-        }
-        const floating = state.elements?.floating as HTMLElement | undefined
-        if (floating) {
-          floating.style.setProperty("--one-slash-max-h", `${available}px`)
-        }
-        return {}
-      },
-    },
-  ]
-}
-
 // ---------------------------------------------------------------------------------------------
-// Shared 500ms-delay tooltip (rendered into editor.portalElement so .one-editor CSS applies)
+// Shared 500ms-delay tooltip (binds aria-describedby directly onto the interactive control)
 // ---------------------------------------------------------------------------------------------
 
 export function MenuTooltip({
@@ -275,7 +187,7 @@ export function MenuTooltip({
   children: ReactNode
 }) {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
-  const anchorRef = useRef<HTMLSpanElement>(null)
+  const anchorRef = useRef<HTMLElement | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [coords, setCoords] = useState<{ left: number; top: number; place: "top" | "bottom" | "right" | "left" } | null>(null)
   const tooltipId = useId()
@@ -327,12 +239,30 @@ export function MenuTooltip({
     if (disabled) closeNow()
   }, [closeNow, disabled])
 
-  const onFocus = useCallback((event: ReactFocusEvent<HTMLSpanElement>) => {
+  const onFocusCapture = useCallback((event: ReactFocusEvent<HTMLElement>) => {
     const target = event.target as HTMLElement | null
     if (target?.matches?.(":focus-visible")) scheduleOpen()
   }, [scheduleOpen])
 
   useEffect(() => () => clearTimer(), [clearTimer])
+
+  const isDirectDomElement = isValidElement(children) && typeof children.type === "string"
+
+  // For composite trigger wrappers (e.g., Menu.Trigger / Popover.Trigger), attach aria-describedby directly to the interactive button.
+  useLayoutEffect(() => {
+    if (isDirectDomElement) return
+    const root = anchorRef.current
+    if (!root) return
+    const interactive = root.querySelector<HTMLElement>("button, a, input, [role='menuitem'], [role='option']")
+    if (!interactive) return
+    if (interactive.getAttribute("data-one-orig-described") === null) {
+      interactive.setAttribute("data-one-orig-described", interactive.getAttribute("aria-describedby") ?? "")
+    }
+    const base = interactive.getAttribute("data-one-orig-described") || undefined
+    const merged = mergeDescribedBy(base, coords ? tooltipId : undefined)
+    if (merged) interactive.setAttribute("aria-describedby", merged)
+    else interactive.removeAttribute("aria-describedby")
+  }, [coords, isDirectDomElement, tooltipId])
 
   let portalTarget: HTMLElement | null = null
   try {
@@ -342,31 +272,59 @@ export function MenuTooltip({
   }
   if (!portalTarget && typeof document !== "undefined") portalTarget = document.body
 
+  const tooltipNode = coords && portalTarget
+    ? createPortal(
+      <div
+        id={tooltipId}
+        role="tooltip"
+        className="bn-tooltip one-tooltip"
+        data-placement={coords.place}
+        style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+      >
+        <span>{mainTooltip}</span>
+        {secondaryTooltip && <kbd className="one-kbd one-tooltip-shortcut">{secondaryTooltip}</kbd>}
+      </div>,
+      portalTarget,
+    )
+    : null
+
+  if (isDirectDomElement) {
+    const childEl = children as ReactElement<Record<string, any>> // eslint-disable-line @typescript-eslint/no-explicit-any
+    const childProps = childEl.props
+    const origRef = (childEl as unknown as { ref?: ((el: HTMLElement | null) => void) | { current: HTMLElement | null } }).ref
+    const mergedRef = (el: HTMLElement | null) => {
+      anchorRef.current = el
+      if (typeof origRef === "function") origRef(el)
+      else if (origRef && typeof origRef === "object") origRef.current = el
+    }
+    return (
+      <>
+        {cloneElement(childEl, {
+          ref: mergedRef,
+          "aria-describedby": mergeDescribedBy(childProps["aria-describedby"] as string | undefined, coords ? tooltipId : undefined),
+          onPointerEnter: (e: unknown) => { childProps.onPointerEnter?.(e); scheduleOpen() },
+          onPointerLeave: (e: unknown) => { childProps.onPointerLeave?.(e); closeNow() },
+          onPointerDown: (e: unknown) => { childProps.onPointerDown?.(e); closeNow() },
+          onFocus: (e: ReactFocusEvent<HTMLElement>) => { childProps.onFocus?.(e); onFocusCapture(e) },
+          onBlur: (e: unknown) => { childProps.onBlur?.(e); closeNow() },
+        })}
+        {tooltipNode}
+      </>
+    )
+  }
+
   return (
     <span
-      ref={anchorRef}
+      ref={el => { anchorRef.current = el }}
       className={fullWidth ? "one-tooltip-wrap one-tooltip-wrap-block" : "one-tooltip-wrap"}
-      aria-describedby={coords ? tooltipId : undefined}
       onPointerEnter={scheduleOpen}
       onPointerLeave={closeNow}
       onPointerDown={closeNow}
-      onFocus={onFocus}
+      onFocus={onFocusCapture}
       onBlur={closeNow}
     >
       {children}
-      {coords && portalTarget && createPortal(
-        <div
-          id={tooltipId}
-          role="tooltip"
-          className="bn-tooltip one-tooltip"
-          data-placement={coords.place}
-          style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
-        >
-          <span>{mainTooltip}</span>
-          {secondaryTooltip && <kbd className="one-kbd one-tooltip-shortcut">{secondaryTooltip}</kbd>}
-        </div>,
-        portalTarget,
-      )}
+      {tooltipNode}
     </span>
   )
 }
@@ -495,95 +453,158 @@ function NoteLinkToolbar(props: LinkToolbarProps) {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
   const Components = useComponentsContext()
   const { editLink, deleteLink } = useExtension(LinkToolbarExtension)
+  const surfaceStore = getEditorSurfaceStore(editor)
+  const surfaceState = useEditorSurfaceState(editor)
+  const isEditable = useEditorState({ editor, selector: ({ editor: ed }) => ed.isEditable })
   const [editing, setEditing] = useState(false)
+  const toolbarElRef = useRef<HTMLDivElement | null>(null)
+  const editTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const mountedDocRef = useRef<ProseMirrorNode | null>(null)
+  mountedDocRef.current = editor.prosemirrorState.doc
 
   const setOpen = useCallback((open: boolean) => {
+    if (open && !editor.isEditable) return
     setEditing(open)
     props.setToolbarPositionFrozen?.(open)
-  }, [props])
+  }, [editor, props])
+
+  useEffect(() => {
+    if (!isEditable && editing) {
+      setEditing(false)
+      props.setToolbarPositionFrozen?.(false)
+    }
+  }, [isEditable, editing, props])
+
+  useEffect(() => {
+    surfaceStore.setSurfaceOpen("linkOpen", true)
+    return () => surfaceStore.setSurfaceOpen("linkOpen", false)
+  }, [surfaceStore])
+
+  const lastFocusTick = useRef(surfaceState.toolbarFocusTick)
+  useEffect(() => {
+    if (surfaceState.toolbarFocusTick === lastFocusTick.current) return
+    lastFocusTick.current = surfaceState.toolbarFocusTick
+    const first = toolbarElRef.current?.querySelector<HTMLButtonElement>("button.one-tb-btn")
+    first?.focus()
+  }, [surfaceState.toolbarFocusTick])
 
   const restoreCaret = useCallback(() => {
     setOpen(false)
-    requestAnimationFrame(() => editor.focus())
+    requestAnimationFrame(() => editTriggerRef.current?.focus() ?? editor.focus())
   }, [editor, setOpen])
 
   if (!Components) return null
 
+  const canModify = isEditable && linkSchemaEnabled(editor)
+
   return (
-    <Components.LinkToolbar.Root className="bn-toolbar bn-link-toolbar one-link-toolbar">
-      <Components.Generic.Popover.Root open={editing} onOpenChange={setOpen}>
-        <MenuTooltip mainTooltip="Edit link" disabled={editing}>
-          <Components.Generic.Popover.Trigger>
+    <div
+      ref={toolbarElRef}
+      className="one-toolbar-roving"
+      onKeyDown={event => {
+        if (!editing) handleToolbarRovingKeyDown(toolbarElRef.current, event)
+      }}
+    >
+      <Components.LinkToolbar.Root className="bn-toolbar bn-link-toolbar one-link-toolbar">
+        {canModify && (
+          <Components.Generic.Popover.Root open={editing} onOpenChange={setOpen}>
+            <MenuTooltip mainTooltip="Edit link" disabled={editing}>
+              <Components.Generic.Popover.Trigger>
+                <button
+                  ref={editTriggerRef}
+                  type="button"
+                  className="one-tb-btn one-link-edit-btn"
+                  aria-label="Edit link"
+                  aria-expanded={editing}
+                  onClick={() => setOpen(!editing)}
+                >
+                  <Pencil size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
+                  <span>Edit link</span>
+                </button>
+              </Components.Generic.Popover.Trigger>
+            </MenuTooltip>
+            <Components.Generic.Popover.Content className="bn-popover-content bn-form-popover one-link-popover" variant="form-popover">
+              <LinkFormFields
+                initialUrl={props.url}
+                initialText={props.text}
+                showTextField={true}
+                isExisting={true}
+                onSubmit={(nextUrl, nextText) => {
+                  if (!editor.isEditable || !linkSchemaEnabled(editor)) {
+                    setOpen(false)
+                    return
+                  }
+                  const normalized = normalizeLinkUrl(nextUrl)
+                  if (!normalized) {
+                    deleteLink(props.range.from)
+                  } else {
+                    editLink(normalized, nextText || normalized, props.range.from)
+                  }
+                  setOpen(false)
+                  props.setToolbarOpen?.(false)
+                }}
+                onCancel={restoreCaret}
+              />
+            </Components.Generic.Popover.Content>
+          </Components.Generic.Popover.Root>
+        )}
+
+        <MenuTooltip mainTooltip="Open in new tab">
+          <button
+            type="button"
+            className="one-tb-btn"
+            aria-label="Open in new tab"
+            onClick={() => {
+              window.open(safeExternalUrl(props.url), "_blank", "noopener,noreferrer")
+            }}
+          >
+            <ExternalLink size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
+          </button>
+        </MenuTooltip>
+
+        <MenuTooltip mainTooltip="Copy link">
+          <button
+            type="button"
+            className="one-tb-btn"
+            aria-label="Copy link"
+            onClick={() => {
+              void copyUrlToClipboard(props.url)
+            }}
+          >
+            <CopyIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
+          </button>
+        </MenuTooltip>
+
+        {canModify && (
+          <MenuTooltip mainTooltip="Remove link">
             <button
               type="button"
-              className="one-tb-btn one-link-edit-btn"
-              aria-label="Edit link"
-              aria-expanded={editing}
-              onClick={() => setOpen(!editing)}
-            >
-              <Pencil size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
-              <span>Edit link</span>
-            </button>
-          </Components.Generic.Popover.Trigger>
-        </MenuTooltip>
-        <Components.Generic.Popover.Content className="bn-popover-content bn-form-popover one-link-popover" variant="form-popover">
-          <LinkFormFields
-            initialUrl={props.url}
-            initialText={props.text}
-            showTextField={true}
-            isExisting={true}
-            onSubmit={(nextUrl, nextText) => {
-              const normalized = normalizeLinkUrl(nextUrl)
-              if (!normalized) {
+              className="one-tb-btn"
+              aria-label="Remove link"
+              onClick={() => {
+                if (!editor.isEditable) return
                 deleteLink(props.range.from)
-              } else {
-                editLink(normalized, nextText || normalized, props.range.from)
-              }
-              setOpen(false)
-              props.setToolbarOpen?.(false)
-            }}
-            onCancel={restoreCaret}
-          />
-        </Components.Generic.Popover.Content>
-      </Components.Generic.Popover.Root>
-
-      <MenuTooltip mainTooltip="Open in new tab">
-        <button
-          type="button"
-          className="one-tb-btn"
-          aria-label="Open in new tab"
-          onClick={() => {
-            window.open(safeExternalUrl(props.url), "_blank", "noopener,noreferrer")
-          }}
-        >
-          <ExternalLink size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
-        </button>
-      </MenuTooltip>
-
-      <MenuTooltip mainTooltip="Remove link">
-        <button
-          type="button"
-          className="one-tb-btn"
-          aria-label="Remove link"
-          onClick={() => {
-            deleteLink(props.range.from)
-            props.setToolbarOpen?.(false)
-          }}
-        >
-          <span aria-hidden="true"><UnlinkIcon /></span>
-        </button>
-      </MenuTooltip>
-    </Components.LinkToolbar.Root>
+                props.setToolbarOpen?.(false)
+              }}
+            >
+              <span aria-hidden="true"><UnlinkIcon /></span>
+            </button>
+          </MenuTooltip>
+        )}
+      </Components.LinkToolbar.Root>
+    </div>
   )
 }
 
 // ---------------------------------------------------------------------------------------------
-// Mod-K & Selection link popover host + LinkToolbarController
+// Mod-K & Selection link popover host + read-only link toolbar + LinkToolbarController
 // ---------------------------------------------------------------------------------------------
 
 type LinkDraft = {
+  snapshotDoc: ProseMirrorNode
   range: { from: number; to: number }
   restoreSelection: { from: number; to: number }
+  capturedText: string
   text: string
   url: string
   twoFields: boolean
@@ -607,8 +628,10 @@ function captureLinkDraft(editor: BlockNoteEditor<any, any, any>): LinkDraft | n
     const existing = editor.getLinkMarkAtPos(selection.from)
     if (existing) {
       return {
+        snapshotDoc: state.doc,
         range: { from: existing.from, to: existing.to },
         restoreSelection: { from: selection.from, to: selection.to },
+        capturedText: existing.text,
         text: existing.text,
         url: existing.href,
         twoFields: true,
@@ -617,8 +640,10 @@ function captureLinkDraft(editor: BlockNoteEditor<any, any, any>): LinkDraft | n
     }
     const word = getWordRangeInProseMirror(state)
     return {
+      snapshotDoc: state.doc,
       range: { from: word.from, to: word.to },
       restoreSelection: { from: selection.from, to: selection.to },
+      capturedText: word.text,
       text: word.text,
       url: "",
       twoFields: true,
@@ -627,14 +652,127 @@ function captureLinkDraft(editor: BlockNoteEditor<any, any, any>): LinkDraft | n
   }
 
   const existingUrl = editor.getSelectedLinkUrl() ?? ""
+  const selectedText = editor.getSelectedText()
   return {
+    snapshotDoc: state.doc,
     range: { from: selection.from, to: selection.to },
     restoreSelection: { from: selection.from, to: selection.to },
-    text: editor.getSelectedText(),
+    capturedText: selectedText,
+    text: selectedText,
     url: existingUrl,
     twoFields: false,
     isExisting: Boolean(existingUrl),
   }
+}
+
+/** Read-only link toolbar allowing readers to open or copy links when the editor is non-editable. */
+function ReadOnlyLinkToolbarHost({ editor }: { editor: BlockNoteEditor<any, any, any> }) { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const surfaceStore = getEditorSurfaceStore(editor)
+  const [hovered, setHovered] = useState<{ url: string; anchorEl: HTMLAnchorElement; pos: { left: number; top: number } } | null>(null)
+  const barRef = useRef<HTMLDivElement | null>(null)
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  const clearClose = () => {
+    clearTimeout(closeTimerRef.current)
+    closeTimerRef.current = undefined
+  }
+
+  const scheduleClose = useCallback(() => {
+    clearClose()
+    closeTimerRef.current = setTimeout(() => setHovered(null), 220)
+  }, [])
+
+  useEffect(() => {
+    const dom = editor.domElement
+    if (!dom) return
+    const openForLink = (anchor: HTMLAnchorElement) => {
+      const href = anchor.getAttribute("href")
+      if (!href) return
+      clearClose()
+      const rect = anchor.getBoundingClientRect()
+      const safe = getEditorSafeBoundaryRect(editor, 8) ?? getViewportRect(8)
+      const pos = clampMenuViewportPosition({
+        anchorRect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+        menuWidth: 88,
+        menuHeight: 40,
+        safe,
+        placement: "bottom-start",
+        gap: 6,
+      })
+      setHovered({ url: href, anchorEl: anchor, pos: { left: pos.left, top: pos.top } })
+    }
+    const onMouseOver = (event: MouseEvent) => {
+      const a = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null
+      if (a && dom.contains(a)) openForLink(a)
+    }
+    const onMouseOut = (event: MouseEvent) => {
+      const from = (event.target as Element | null)?.closest?.("a[href]")
+      const to = event.relatedTarget as Node | null
+      if (from && (!to || (!from.contains(to) && !barRef.current?.contains(to)))) scheduleClose()
+    }
+    const onFocusIn = (event: FocusEvent) => {
+      const a = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null
+      if (a && dom.contains(a)) openForLink(a)
+    }
+    dom.addEventListener("mouseover", onMouseOver)
+    dom.addEventListener("mouseout", onMouseOut)
+    dom.addEventListener("focusin", onFocusIn)
+    return () => {
+      clearClose()
+      dom.removeEventListener("mouseover", onMouseOver)
+      dom.removeEventListener("mouseout", onMouseOut)
+      dom.removeEventListener("focusin", onFocusIn)
+    }
+  }, [editor, scheduleClose])
+
+  useEffect(() => {
+    surfaceStore.setSurfaceOpen("linkOpen", Boolean(hovered))
+    return () => surfaceStore.setSurfaceOpen("linkOpen", false)
+  }, [hovered, surfaceStore])
+
+  const portalTarget = editor.portalElement ?? (typeof document !== "undefined" ? document.body : null)
+  if (!hovered || !portalTarget) return null
+
+  return createPortal(
+    <div
+      ref={barRef}
+      className="bn-toolbar bn-link-toolbar one-link-toolbar one-readonly-link-toolbar"
+      style={{ position: "fixed", left: hovered.pos.left, top: hovered.pos.top }}
+      onMouseEnter={clearClose}
+      onMouseLeave={scheduleClose}
+      onKeyDown={event => {
+        if (event.key === "Escape") {
+          event.preventDefault()
+          setHovered(null)
+          hovered.anchorEl.focus()
+          return
+        }
+        handleToolbarRovingKeyDown(barRef.current, event)
+      }}
+    >
+      <MenuTooltip mainTooltip="Open in new tab">
+        <button
+          type="button"
+          className="one-tb-btn"
+          aria-label="Open in new tab"
+          onClick={() => window.open(safeExternalUrl(hovered.url), "_blank", "noopener,noreferrer")}
+        >
+          <ExternalLink size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
+        </button>
+      </MenuTooltip>
+      <MenuTooltip mainTooltip="Copy link">
+        <button
+          type="button"
+          className="one-tb-btn"
+          aria-label="Copy link"
+          onClick={() => { void copyUrlToClipboard(hovered.url) }}
+        >
+          <CopyIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
+        </button>
+      </MenuTooltip>
+    </div>,
+    portalTarget,
+  )
 }
 
 /** Mounted inside `NoteEditorSurface` (which is rendered with `linkToolbar={false}`). */
@@ -643,6 +781,9 @@ export function NoteLinkToolbarController() {
   const editorDOMElement = useEditorDOMElement()
   const formattingToolbar = useExtension(FormattingToolbarExtension)
   const { showSelection } = useExtension(ShowSelectionExtension)
+  const surfaceStore = getEditorSurfaceStore(editor)
+  const isEditable = useEditorState({ editor, selector: ({ editor: ed }) => ed.isEditable })
+  const toolbarTransition = useFloatingTransition("toolbar")
   const [draft, setDraft] = useState<LinkDraft | null>(null)
 
   const openDraft = useCallback(() => {
@@ -654,8 +795,28 @@ export function NoteLinkToolbarController() {
 
   useEffect(() => {
     showSelection(Boolean(draft), "oneLinkPopover")
-    return () => showSelection(false, "oneLinkPopover")
-  }, [draft, showSelection])
+    surfaceStore.setSurfaceOpen("linkOpen", Boolean(draft))
+    return () => {
+      showSelection(false, "oneLinkPopover")
+      surfaceStore.setSurfaceOpen("linkOpen", false)
+    }
+  }, [draft, showSelection, surfaceStore])
+
+  // Close editing immediately if note becomes read-only or document changes externally behind the popover.
+  useEffect(() => {
+    if (!isEditable) setDraft(null)
+  }, [isEditable])
+
+  useEffect(() => {
+    if (!draft) return
+    const stopChange = editor.onChange(() => {
+      const currentState = editor.prosemirrorState
+      if (!editor.isEditable || !currentState.doc.eq(draft.snapshotDoc)) {
+        setDraft(null)
+      }
+    })
+    return stopChange
+  }, [draft, editor])
 
   // Mod-K (Cmd+K on Apple, Ctrl+K elsewhere) and selection-bar link button trigger.
   useEffect(() => {
@@ -683,18 +844,35 @@ export function NoteLinkToolbarController() {
 
   const restoreCaret = useCallback((target: LinkDraft) => {
     setDraft(null)
-    editor.transact(tr => {
-      const max = tr.doc.content.size
-      const from = Math.min(target.restoreSelection.from, max)
-      const to = Math.min(target.restoreSelection.to, max)
-      tr.setSelection(TextSelection.create(tr.doc, from, to))
-    })
-    requestAnimationFrame(() => editor.focus())
+    try {
+      const state = editor.prosemirrorState
+      if (!state.doc.eq(target.snapshotDoc)) return
+      editor.transact(tr => {
+        const max = tr.doc.content.size
+        const from = Math.max(0, Math.min(target.restoreSelection.from, max))
+        const to = Math.max(from, Math.min(target.restoreSelection.to, max))
+        tr.setSelection(TextSelection.create(tr.doc, from, to))
+      })
+      requestAnimationFrame(() => editor.focus())
+    } catch {
+      // Ignore if editor unmounted.
+    }
   }, [editor])
 
   const applyDraft = useCallback((target: LinkDraft, rawUrl: string, rawText: string) => {
-    const normalized = normalizeLinkUrl(rawUrl)
     setDraft(null)
+    // Revalidate editability, schema capability, snapshot doc identity, range bounds, and non-code context.
+    if (!editor.isEditable || !linkSchemaEnabled(editor)) return
+    const state = editor.prosemirrorState
+    if (!state.doc.eq(target.snapshotDoc)) return
+    const max = state.doc.content.size
+    if (target.range.from < 0 || target.range.to > max || target.range.from > target.range.to) return
+    const $from = state.doc.resolve(target.range.from)
+    if ($from.parent.type.spec.code) return
+    const liveSliceText = state.doc.textBetween(target.range.from, target.range.to)
+    if (liveSliceText !== target.capturedText) return
+
+    const normalized = normalizeLinkUrl(rawUrl)
     if (!normalized) {
       if (target.isExisting) {
         editor.transact(tr => {
@@ -730,8 +908,8 @@ export function NoteLinkToolbarController() {
       placement: "bottom-start",
       middleware: noteToolbarMiddleware(editor),
     },
-    useTransitionStylesProps: floatingTransition("toolbar"),
-  }), [draft, editor])
+    useTransitionStylesProps: toolbarTransition,
+  }), [draft, editor, toolbarTransition])
 
   const draftFloating = useMemo<FloatingUIOptions>(() => ({
     useFloatingOptions: {
@@ -744,16 +922,18 @@ export function NoteLinkToolbarController() {
       placement: "bottom-start",
       middleware: noteToolbarMiddleware(editor),
     },
-    useTransitionStylesProps: floatingTransition("toolbar"),
+    useTransitionStylesProps: toolbarTransition,
     focusManagerProps: { disabled: true },
-    elementProps: { style: { zIndex: 55 } },
-  }), [draft, editor, restoreCaret])
+    elementProps: { className: "one-z-tooltip-layer" },
+  }), [draft, editor, restoreCaret, toolbarTransition])
 
   return (
     <>
-      <LinkToolbarController linkToolbar={NoteLinkToolbar} floatingUIOptions={linkToolbarFloating} />
+      {isEditable
+        ? <LinkToolbarController linkToolbar={NoteLinkToolbar} floatingUIOptions={linkToolbarFloating} />
+        : <ReadOnlyLinkToolbarHost editor={editor} />}
       <PositionPopover position={draft?.range} {...draftFloating}>
-        {draft && (
+        {draft && isEditable && (
           <div className="bn-form-popover one-link-popover">
             <LinkFormFields
               initialUrl={draft.url}

@@ -20,6 +20,8 @@ export declare const createNoteKeyboardExtension: (options?: any) => import("@bl
     prosemirrorPlugins: Plugin<string | null>[];
     keyboardShortcuts: {
         "Mod-/": () => boolean;
+        F10: () => boolean;
+        "Alt-F10": () => boolean;
         Tab: () => boolean;
         "Shift-Tab": () => boolean;
         "Mod-Enter": () => boolean;
@@ -40,6 +42,8 @@ export declare const noteKeyboardExtension: import("@blocknote/core").ExtensionF
     prosemirrorPlugins: Plugin<string | null>[];
     keyboardShortcuts: {
         "Mod-/": () => boolean;
+        F10: () => boolean;
+        "Alt-F10": () => boolean;
         Tab: () => boolean;
         "Shift-Tab": () => boolean;
         "Mod-Enter": () => boolean;

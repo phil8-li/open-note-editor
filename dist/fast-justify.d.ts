@@ -255,6 +255,14 @@ export declare function applyFastJustify(containerEl: HTMLElement, options?: App
  */
 export declare function applyFastJustifyToElement(containerEl: HTMLElement, mode: TextJustifyMode, options?: JustifyOptions): () => void;
 /**
+ * Measures actual rendered inline `<code>` typography and horizontal padding + border once per
+ * host font signature instead of assuming a hard-coded 4px edge padding.
+ */
+export declare function measureHostCodeMetrics(hostEl: HTMLElement | null | undefined): {
+    edgePx: number;
+    fontCss: string | null;
+};
+/**
  * Updates the active text justification mode via a metadata-only ProseMirror transaction
  * (`addToHistory: false`). Never mutates `state.doc` or pollutes Undo/Redo history.
  */

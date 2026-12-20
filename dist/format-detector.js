@@ -320,3 +320,29 @@ export function detectSelectionFormatOpportunity(state) {
         label: "Auto-format",
     };
 }
+/**
+ * Single eligibility gate shared by Selection toolbar `Format`, `Mod+Shift+F`, and execution:
+ * requires an active formatable selection containing at least one paragraph block.
+ */
+export function detectExecutableSelectionFormat(state) {
+    const opportunity = detectSelectionFormatOpportunity(state);
+    if (!opportunity) {
+        return { eligible: false, reason: "Nothing to format", opportunity: null };
+    }
+    const wanted = new Set(opportunity.blockIds);
+    let hasParagraph = false;
+    state.doc.descendants(node => {
+        if (hasParagraph)
+            return false;
+        if (node.type.name === "blockContainer" && typeof node.attrs.id === "string" && wanted.has(node.attrs.id)) {
+            if (node.firstChild?.type.name === "paragraph")
+                hasParagraph = true;
+            return false;
+        }
+        return true;
+    });
+    if (!hasParagraph) {
+        return { eligible: false, reason: "Selection is already formatted", opportunity };
+    }
+    return { eligible: true, reason: "", opportunity };
+}

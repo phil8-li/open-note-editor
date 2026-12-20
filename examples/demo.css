@@ -186,3 +186,26 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   .demo-notes, .demo-segmented { border: 1px solid CanvasText; }
   .demo-notes > [aria-pressed="true"], .demo-segmented > [aria-pressed="true"] { outline: 2px solid Highlight; }
 }
+
+.demo-note-select {
+  display: none;
+  max-inline-size: 100%;
+  min-block-size: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--card, var(--background));
+  color: var(--foreground);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+@media (max-width: 640px) {
+  .demo-title-row { gap: 8px; align-items: center; flex-wrap: nowrap; }
+  .demo-title { font-size: 1.125rem; line-height: 1.3; min-inline-size: 0; }
+  .demo-notes { display: none; }
+  .demo-note-select { display: inline-flex; flex: 0 1 auto; }
+}
+@media (max-width: 640px) and (pointer: coarse) {
+  .demo-note-select { min-block-size: 44px; }
+}

@@ -1,13 +1,16 @@
 "use client";
 import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
 import { DEFAULT_LINK_PROTOCOL, FormattingToolbarExtension, LinkToolbarExtension, ShowSelectionExtension, VALID_LINK_PROTOCOLS, } from "@blocknote/core/extensions";
-import { LinkToolbarController, PositionPopover, useBlockNoteEditor, useComponentsContext, useEditorDOMElement, useExtension, } from "@blocknote/react";
-import { ExternalLink, Link2, Pencil } from "@phil8-li/open-icon-library/react";
+import { LinkToolbarController, PositionPopover, useBlockNoteEditor, useComponentsContext, useEditorDOMElement, useEditorState, useExtension, } from "@blocknote/react";
+import { CopyIcon, ExternalLink, Link2, Pencil } from "@phil8-li/open-icon-library/react";
 import { TextSelection } from "@tiptap/pm/state";
-import { createElement, useCallback, useEffect, useId, useMemo, useRef, useState, } from "react";
+import { cloneElement, createElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, } from "react";
 import { createPortal } from "react-dom";
 import { TextIcon } from "./editor-icons.js";
-import { floatingTransition, isApplePlatform, NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.js";
+import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.js";
+import { isApplePlatform, NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.js";
+import { clampMenuViewportPosition, getEditorSafeBoundaryRect, getViewportRect, noteSlashMiddleware, noteToolbarMiddleware, useFloatingTransition, } from "./floating-position.js";
+export { noteSlashMiddleware, noteToolbarMiddleware };
 // ---------------------------------------------------------------------------------------------
 // Pure helpers (exported for tests)
 // ---------------------------------------------------------------------------------------------
@@ -93,155 +96,67 @@ function getWordRangeInProseMirror(state) {
         return { from: $from.pos, to: $from.pos, text: "" };
     return { from: found.startPos + word.start, to: found.startPos + word.end, text: word.word };
 }
-function getEditorBoundaryRect(editor) {
-    const dom = editor.domElement;
-    const body = dom?.closest(".one-body");
-    if (!body)
+// ---------------------------------------------------------------------------------------------
+// Shared floating boundary middleware re-exported from ./floating-position.ts
+// ---------------------------------------------------------------------------------------------
+function mergeDescribedBy(existing, added) {
+    const parts = [existing, added].filter((v) => Boolean(v && v.trim()));
+    if (!parts.length)
         return undefined;
-    const editorRoot = dom?.closest(".one-editor");
-    const bodyRect = body.getBoundingClientRect();
-    const toolbar = editorRoot?.querySelector(".one-toolbar");
-    const toolbarRect = toolbar?.getBoundingClientRect();
-    const top = toolbarRect ? Math.max(bodyRect.top, toolbarRect.bottom) : bodyRect.top;
-    const bottom = Math.max(top, bodyRect.bottom);
-    return {
-        x: bodyRect.left,
-        y: top,
-        left: bodyRect.left,
-        top,
-        right: bodyRect.right,
-        bottom,
-        width: Math.max(0, bodyRect.right - bodyRect.left),
-        height: Math.max(0, bottom - top),
-    };
+    return Array.from(new Set(parts.join(" ").split(/\s+/u))).join(" ");
 }
-function flipPlacementVertical(placement) {
-    if (placement.startsWith("top"))
-        return placement.replace(/^top/, "bottom");
-    if (placement.startsWith("bottom"))
-        return placement.replace(/^bottom/, "top");
-    return placement;
+function handleToolbarRovingKeyDown(container, event) {
+    if (!container)
+        return;
+    const key = event.key;
+    if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End")
+        return;
+    const buttons = Array.from(container.querySelectorAll("button.one-tb-btn"))
+        .filter(el => el.offsetParent !== null);
+    if (buttons.length < 2)
+        return;
+    const idx = event.target instanceof HTMLButtonElement ? buttons.indexOf(event.target) : -1;
+    if (idx < 0)
+        return;
+    event.preventDefault();
+    let nextIdx = idx;
+    if (key === "ArrowRight")
+        nextIdx = (idx + 1) % buttons.length;
+    else if (key === "ArrowLeft")
+        nextIdx = (idx - 1 + buttons.length) % buttons.length;
+    else if (key === "Home")
+        nextIdx = 0;
+    else
+        nextIdx = buttons.length - 1;
+    buttons[nextIdx]?.focus();
 }
-/**
- * Plain Floating UI middleware array: 8px offset, flip within `.one-body` + viewport (never
- * overlapping `.one-toolbar`), and shift with 8px padding and 8px viewport insets.
- */
-export function noteToolbarMiddleware(editor, // eslint-disable-line @typescript-eslint/no-explicit-any
-distance = 8, padding = 8) {
-    return [
-        {
-            name: "oneOffset",
-            fn(state) {
-                const side = String(state.placement).split("-")[0];
-                if (side === "top")
-                    return { y: state.y - distance };
-                if (side === "bottom")
-                    return { y: state.y + distance };
-                if (side === "left")
-                    return { x: state.x - distance };
-                if (side === "right")
-                    return { x: state.x + distance };
-                return {};
-            },
-        },
-        {
-            name: "oneFlip",
-            async fn(state) {
-                const boundary = getEditorBoundaryRect(editor);
-                const prev = state.middlewareData?.oneFlip;
-                if (prev?.done)
-                    return {};
-                const overflow = await state.platform.detectOverflow(state, {
-                    ...(boundary ? { boundary } : {}),
-                    rootBoundary: "viewport",
-                    padding,
-                });
-                const side = String(state.placement).split("-")[0];
-                const primaryOverflow = side === "top" ? overflow.top : side === "bottom" ? overflow.bottom : 0;
-                if (!prev?.triedOpposite) {
-                    if (primaryOverflow <= 0)
-                        return { data: { done: true } };
-                    const opposite = flipPlacementVertical(String(state.placement));
-                    if (opposite === state.placement)
-                        return { data: { done: true } };
-                    return {
-                        data: { triedOpposite: true, initialPlacement: state.placement, initialOverflow: primaryOverflow },
-                        reset: { placement: opposite },
-                    };
-                }
-                // If opposite side overflows strictly more than the original side, revert.
-                if (primaryOverflow > prev.initialOverflow) {
-                    return {
-                        data: { done: true },
-                        reset: { placement: prev.initialPlacement },
-                    };
-                }
-                return { data: { done: true } };
-            },
-        },
-        {
-            name: "oneShift",
-            async fn(state) {
-                const boundary = getEditorBoundaryRect(editor);
-                let x = state.x;
-                let y = state.y;
-                if (boundary) {
-                    const bd = await state.platform.detectOverflow({ ...state, x, y }, { boundary, rootBoundary: "viewport", padding });
-                    if (bd.left > 0)
-                        x += bd.left;
-                    else if (bd.right > 0)
-                        x -= bd.right;
-                }
-                const vp = await state.platform.detectOverflow({ ...state, x, y }, { rootBoundary: "viewport", padding });
-                if (vp.left > 0)
-                    x += vp.left;
-                else if (vp.right > 0)
-                    x -= vp.right;
-                if (vp.top > 0)
-                    y += vp.top;
-                else if (vp.bottom > 0)
-                    y -= vp.bottom;
-                return { x, y };
-            },
-        },
-    ];
-}
-/**
- * Floating UI middleware for the insert/slash menu: 6px offset, bottom-start preference with
- * vertical flip inside `.one-body` (never overlapping `.one-toolbar`), 8px viewport shift, and a
- * `--one-slash-max-h` height cap equal to the available space.
- */
-export function noteSlashMiddleware(editor, // eslint-disable-line @typescript-eslint/no-explicit-any
-distance = 6, padding = 8) {
-    return [
-        ...noteToolbarMiddleware(editor, distance, padding),
-        {
-            name: "oneSlashSize",
-            fn(state) {
-                const boundary = getEditorBoundaryRect(editor);
-                const side = String(state.placement).split("-")[0];
-                const winH = typeof window !== "undefined" ? window.innerHeight : 900;
-                let available = winH - padding * 2;
-                if (side === "bottom") {
-                    const maxBottom = Math.min(boundary ? boundary.bottom - padding : winH - padding, winH - padding);
-                    available = Math.max(120, Math.floor(maxBottom - Number(state.y)));
-                }
-                else if (side === "top") {
-                    const minTop = Math.max(boundary ? boundary.top + padding : padding, padding);
-                    const refY = Number(state.rects?.reference?.y ?? state.y);
-                    available = Math.max(120, Math.floor(refY - distance - minTop));
-                }
-                const floating = state.elements?.floating;
-                if (floating) {
-                    floating.style.setProperty("--one-slash-max-h", `${available}px`);
-                }
-                return {};
-            },
-        },
-    ];
+async function copyUrlToClipboard(url) {
+    try {
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(url);
+            return true;
+        }
+    }
+    catch {
+        // Fallback below.
+    }
+    try {
+        const area = document.createElement("textarea");
+        area.value = url;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(area);
+        return ok;
+    }
+    catch {
+        return false;
+    }
 }
 // ---------------------------------------------------------------------------------------------
-// Shared 500ms-delay tooltip (rendered into editor.portalElement so .one-editor CSS applies)
+// Shared 500ms-delay tooltip (binds aria-describedby directly onto the interactive control)
 // ---------------------------------------------------------------------------------------------
 export function MenuTooltip({ mainTooltip, secondaryTooltip, placement = "top", fullWidth = false, disabled = false, children, }) {
     const editor = useBlockNoteEditor(); // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -295,12 +210,33 @@ export function MenuTooltip({ mainTooltip, secondaryTooltip, placement = "top", 
         if (disabled)
             closeNow();
     }, [closeNow, disabled]);
-    const onFocus = useCallback((event) => {
+    const onFocusCapture = useCallback((event) => {
         const target = event.target;
         if (target?.matches?.(":focus-visible"))
             scheduleOpen();
     }, [scheduleOpen]);
     useEffect(() => () => clearTimer(), [clearTimer]);
+    const isDirectDomElement = isValidElement(children) && typeof children.type === "string";
+    // For composite trigger wrappers (e.g., Menu.Trigger / Popover.Trigger), attach aria-describedby directly to the interactive button.
+    useLayoutEffect(() => {
+        if (isDirectDomElement)
+            return;
+        const root = anchorRef.current;
+        if (!root)
+            return;
+        const interactive = root.querySelector("button, a, input, [role='menuitem'], [role='option']");
+        if (!interactive)
+            return;
+        if (interactive.getAttribute("data-one-orig-described") === null) {
+            interactive.setAttribute("data-one-orig-described", interactive.getAttribute("aria-describedby") ?? "");
+        }
+        const base = interactive.getAttribute("data-one-orig-described") || undefined;
+        const merged = mergeDescribedBy(base, coords ? tooltipId : undefined);
+        if (merged)
+            interactive.setAttribute("aria-describedby", merged);
+        else
+            interactive.removeAttribute("aria-describedby");
+    }, [coords, isDirectDomElement, tooltipId]);
     let portalTarget = null;
     try {
         portalTarget = editor?.portalElement ?? null;
@@ -310,7 +246,31 @@ export function MenuTooltip({ mainTooltip, secondaryTooltip, placement = "top", 
     }
     if (!portalTarget && typeof document !== "undefined")
         portalTarget = document.body;
-    return (_jsxs("span", { ref: anchorRef, className: fullWidth ? "one-tooltip-wrap one-tooltip-wrap-block" : "one-tooltip-wrap", "aria-describedby": coords ? tooltipId : undefined, onPointerEnter: scheduleOpen, onPointerLeave: closeNow, onPointerDown: closeNow, onFocus: onFocus, onBlur: closeNow, children: [children, coords && portalTarget && createPortal(_jsxs("div", { id: tooltipId, role: "tooltip", className: "bn-tooltip one-tooltip", "data-placement": coords.place, style: { left: `${coords.left}px`, top: `${coords.top}px` }, children: [_jsx("span", { children: mainTooltip }), secondaryTooltip && _jsx("kbd", { className: "one-kbd one-tooltip-shortcut", children: secondaryTooltip })] }), portalTarget)] }));
+    const tooltipNode = coords && portalTarget
+        ? createPortal(_jsxs("div", { id: tooltipId, role: "tooltip", className: "bn-tooltip one-tooltip", "data-placement": coords.place, style: { left: `${coords.left}px`, top: `${coords.top}px` }, children: [_jsx("span", { children: mainTooltip }), secondaryTooltip && _jsx("kbd", { className: "one-kbd one-tooltip-shortcut", children: secondaryTooltip })] }), portalTarget)
+        : null;
+    if (isDirectDomElement) {
+        const childEl = children; // eslint-disable-line @typescript-eslint/no-explicit-any
+        const childProps = childEl.props;
+        const origRef = childEl.ref;
+        const mergedRef = (el) => {
+            anchorRef.current = el;
+            if (typeof origRef === "function")
+                origRef(el);
+            else if (origRef && typeof origRef === "object")
+                origRef.current = el;
+        };
+        return (_jsxs(_Fragment, { children: [cloneElement(childEl, {
+                    ref: mergedRef,
+                    "aria-describedby": mergeDescribedBy(childProps["aria-describedby"], coords ? tooltipId : undefined),
+                    onPointerEnter: (e) => { childProps.onPointerEnter?.(e); scheduleOpen(); },
+                    onPointerLeave: (e) => { childProps.onPointerLeave?.(e); closeNow(); },
+                    onPointerDown: (e) => { childProps.onPointerDown?.(e); closeNow(); },
+                    onFocus: (e) => { childProps.onFocus?.(e); onFocusCapture(e); },
+                    onBlur: (e) => { childProps.onBlur?.(e); closeNow(); },
+                }), tooltipNode] }));
+    }
+    return (_jsxs("span", { ref: el => { anchorRef.current = el; }, className: fullWidth ? "one-tooltip-wrap one-tooltip-wrap-block" : "one-tooltip-wrap", onPointerEnter: scheduleOpen, onPointerLeave: closeNow, onPointerDown: closeNow, onFocus: onFocusCapture, onBlur: closeNow, children: [children, tooltipNode] }));
 }
 // ---------------------------------------------------------------------------------------------
 // Link form & selection Mod-K bridge
@@ -367,33 +327,72 @@ function NoteLinkToolbar(props) {
     const editor = useBlockNoteEditor(); // eslint-disable-line @typescript-eslint/no-explicit-any
     const Components = useComponentsContext();
     const { editLink, deleteLink } = useExtension(LinkToolbarExtension);
+    const surfaceStore = getEditorSurfaceStore(editor);
+    const surfaceState = useEditorSurfaceState(editor);
+    const isEditable = useEditorState({ editor, selector: ({ editor: ed }) => ed.isEditable });
     const [editing, setEditing] = useState(false);
+    const toolbarElRef = useRef(null);
+    const editTriggerRef = useRef(null);
+    const mountedDocRef = useRef(null);
+    mountedDocRef.current = editor.prosemirrorState.doc;
     const setOpen = useCallback((open) => {
+        if (open && !editor.isEditable)
+            return;
         setEditing(open);
         props.setToolbarPositionFrozen?.(open);
-    }, [props]);
+    }, [editor, props]);
+    useEffect(() => {
+        if (!isEditable && editing) {
+            setEditing(false);
+            props.setToolbarPositionFrozen?.(false);
+        }
+    }, [isEditable, editing, props]);
+    useEffect(() => {
+        surfaceStore.setSurfaceOpen("linkOpen", true);
+        return () => surfaceStore.setSurfaceOpen("linkOpen", false);
+    }, [surfaceStore]);
+    const lastFocusTick = useRef(surfaceState.toolbarFocusTick);
+    useEffect(() => {
+        if (surfaceState.toolbarFocusTick === lastFocusTick.current)
+            return;
+        lastFocusTick.current = surfaceState.toolbarFocusTick;
+        const first = toolbarElRef.current?.querySelector("button.one-tb-btn");
+        first?.focus();
+    }, [surfaceState.toolbarFocusTick]);
     const restoreCaret = useCallback(() => {
         setOpen(false);
-        requestAnimationFrame(() => editor.focus());
+        requestAnimationFrame(() => editTriggerRef.current?.focus() ?? editor.focus());
     }, [editor, setOpen]);
     if (!Components)
         return null;
-    return (_jsxs(Components.LinkToolbar.Root, { className: "bn-toolbar bn-link-toolbar one-link-toolbar", children: [_jsxs(Components.Generic.Popover.Root, { open: editing, onOpenChange: setOpen, children: [_jsx(MenuTooltip, { mainTooltip: "Edit link", disabled: editing, children: _jsx(Components.Generic.Popover.Trigger, { children: _jsxs("button", { type: "button", className: "one-tb-btn one-link-edit-btn", "aria-label": "Edit link", "aria-expanded": editing, onClick: () => setOpen(!editing), children: [_jsx(Pencil, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }), _jsx("span", { children: "Edit link" })] }) }) }), _jsx(Components.Generic.Popover.Content, { className: "bn-popover-content bn-form-popover one-link-popover", variant: "form-popover", children: _jsx(LinkFormFields, { initialUrl: props.url, initialText: props.text, showTextField: true, isExisting: true, onSubmit: (nextUrl, nextText) => {
-                                const normalized = normalizeLinkUrl(nextUrl);
-                                if (!normalized) {
-                                    deleteLink(props.range.from);
-                                }
-                                else {
-                                    editLink(normalized, nextText || normalized, props.range.from);
-                                }
-                                setOpen(false);
-                                props.setToolbarOpen?.(false);
-                            }, onCancel: restoreCaret }) })] }), _jsx(MenuTooltip, { mainTooltip: "Open in new tab", children: _jsx("button", { type: "button", className: "one-tb-btn", "aria-label": "Open in new tab", onClick: () => {
-                        window.open(safeExternalUrl(props.url), "_blank", "noopener,noreferrer");
-                    }, children: _jsx(ExternalLink, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }) }) }), _jsx(MenuTooltip, { mainTooltip: "Remove link", children: _jsx("button", { type: "button", className: "one-tb-btn", "aria-label": "Remove link", onClick: () => {
-                        deleteLink(props.range.from);
-                        props.setToolbarOpen?.(false);
-                    }, children: _jsx("span", { "aria-hidden": "true", children: _jsx(UnlinkIcon, {}) }) }) })] }));
+    const canModify = isEditable && linkSchemaEnabled(editor);
+    return (_jsx("div", { ref: toolbarElRef, className: "one-toolbar-roving", onKeyDown: event => {
+            if (!editing)
+                handleToolbarRovingKeyDown(toolbarElRef.current, event);
+        }, children: _jsxs(Components.LinkToolbar.Root, { className: "bn-toolbar bn-link-toolbar one-link-toolbar", children: [canModify && (_jsxs(Components.Generic.Popover.Root, { open: editing, onOpenChange: setOpen, children: [_jsx(MenuTooltip, { mainTooltip: "Edit link", disabled: editing, children: _jsx(Components.Generic.Popover.Trigger, { children: _jsxs("button", { ref: editTriggerRef, type: "button", className: "one-tb-btn one-link-edit-btn", "aria-label": "Edit link", "aria-expanded": editing, onClick: () => setOpen(!editing), children: [_jsx(Pencil, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }), _jsx("span", { children: "Edit link" })] }) }) }), _jsx(Components.Generic.Popover.Content, { className: "bn-popover-content bn-form-popover one-link-popover", variant: "form-popover", children: _jsx(LinkFormFields, { initialUrl: props.url, initialText: props.text, showTextField: true, isExisting: true, onSubmit: (nextUrl, nextText) => {
+                                    if (!editor.isEditable || !linkSchemaEnabled(editor)) {
+                                        setOpen(false);
+                                        return;
+                                    }
+                                    const normalized = normalizeLinkUrl(nextUrl);
+                                    if (!normalized) {
+                                        deleteLink(props.range.from);
+                                    }
+                                    else {
+                                        editLink(normalized, nextText || normalized, props.range.from);
+                                    }
+                                    setOpen(false);
+                                    props.setToolbarOpen?.(false);
+                                }, onCancel: restoreCaret }) })] })), _jsx(MenuTooltip, { mainTooltip: "Open in new tab", children: _jsx("button", { type: "button", className: "one-tb-btn", "aria-label": "Open in new tab", onClick: () => {
+                            window.open(safeExternalUrl(props.url), "_blank", "noopener,noreferrer");
+                        }, children: _jsx(ExternalLink, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }) }) }), _jsx(MenuTooltip, { mainTooltip: "Copy link", children: _jsx("button", { type: "button", className: "one-tb-btn", "aria-label": "Copy link", onClick: () => {
+                            void copyUrlToClipboard(props.url);
+                        }, children: _jsx(CopyIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }) }) }), canModify && (_jsx(MenuTooltip, { mainTooltip: "Remove link", children: _jsx("button", { type: "button", className: "one-tb-btn", "aria-label": "Remove link", onClick: () => {
+                            if (!editor.isEditable)
+                                return;
+                            deleteLink(props.range.from);
+                            props.setToolbarOpen?.(false);
+                        }, children: _jsx("span", { "aria-hidden": "true", children: _jsx(UnlinkIcon, {}) }) }) }))] }) }));
 }
 function linkSchemaEnabled(editor) {
     return "link" in editor.schema.inlineContentSchema && editor.schema.inlineContentSchema.link === "link";
@@ -412,8 +411,10 @@ function captureLinkDraft(editor) {
         const existing = editor.getLinkMarkAtPos(selection.from);
         if (existing) {
             return {
+                snapshotDoc: state.doc,
                 range: { from: existing.from, to: existing.to },
                 restoreSelection: { from: selection.from, to: selection.to },
+                capturedText: existing.text,
                 text: existing.text,
                 url: existing.href,
                 twoFields: true,
@@ -422,8 +423,10 @@ function captureLinkDraft(editor) {
         }
         const word = getWordRangeInProseMirror(state);
         return {
+            snapshotDoc: state.doc,
             range: { from: word.from, to: word.to },
             restoreSelection: { from: selection.from, to: selection.to },
+            capturedText: word.text,
             text: word.text,
             url: "",
             twoFields: true,
@@ -431,14 +434,95 @@ function captureLinkDraft(editor) {
         };
     }
     const existingUrl = editor.getSelectedLinkUrl() ?? "";
+    const selectedText = editor.getSelectedText();
     return {
+        snapshotDoc: state.doc,
         range: { from: selection.from, to: selection.to },
         restoreSelection: { from: selection.from, to: selection.to },
-        text: editor.getSelectedText(),
+        capturedText: selectedText,
+        text: selectedText,
         url: existingUrl,
         twoFields: false,
         isExisting: Boolean(existingUrl),
     };
+}
+/** Read-only link toolbar allowing readers to open or copy links when the editor is non-editable. */
+function ReadOnlyLinkToolbarHost({ editor }) {
+    const surfaceStore = getEditorSurfaceStore(editor);
+    const [hovered, setHovered] = useState(null);
+    const barRef = useRef(null);
+    const closeTimerRef = useRef(undefined);
+    const clearClose = () => {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = undefined;
+    };
+    const scheduleClose = useCallback(() => {
+        clearClose();
+        closeTimerRef.current = setTimeout(() => setHovered(null), 220);
+    }, []);
+    useEffect(() => {
+        const dom = editor.domElement;
+        if (!dom)
+            return;
+        const openForLink = (anchor) => {
+            const href = anchor.getAttribute("href");
+            if (!href)
+                return;
+            clearClose();
+            const rect = anchor.getBoundingClientRect();
+            const safe = getEditorSafeBoundaryRect(editor, 8) ?? getViewportRect(8);
+            const pos = clampMenuViewportPosition({
+                anchorRect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+                menuWidth: 88,
+                menuHeight: 40,
+                safe,
+                placement: "bottom-start",
+                gap: 6,
+            });
+            setHovered({ url: href, anchorEl: anchor, pos: { left: pos.left, top: pos.top } });
+        };
+        const onMouseOver = (event) => {
+            const a = event.target?.closest?.("a[href]");
+            if (a && dom.contains(a))
+                openForLink(a);
+        };
+        const onMouseOut = (event) => {
+            const from = event.target?.closest?.("a[href]");
+            const to = event.relatedTarget;
+            if (from && (!to || (!from.contains(to) && !barRef.current?.contains(to))))
+                scheduleClose();
+        };
+        const onFocusIn = (event) => {
+            const a = event.target?.closest?.("a[href]");
+            if (a && dom.contains(a))
+                openForLink(a);
+        };
+        dom.addEventListener("mouseover", onMouseOver);
+        dom.addEventListener("mouseout", onMouseOut);
+        dom.addEventListener("focusin", onFocusIn);
+        return () => {
+            clearClose();
+            dom.removeEventListener("mouseover", onMouseOver);
+            dom.removeEventListener("mouseout", onMouseOut);
+            dom.removeEventListener("focusin", onFocusIn);
+        };
+    }, [editor, scheduleClose]);
+    useEffect(() => {
+        surfaceStore.setSurfaceOpen("linkOpen", Boolean(hovered));
+        return () => surfaceStore.setSurfaceOpen("linkOpen", false);
+    }, [hovered, surfaceStore]);
+    const portalTarget = editor.portalElement ?? (typeof document !== "undefined" ? document.body : null);
+    if (!hovered || !portalTarget)
+        return null;
+    return createPortal(_jsxs("div", { ref: barRef, className: "bn-toolbar bn-link-toolbar one-link-toolbar one-readonly-link-toolbar", style: { position: "fixed", left: hovered.pos.left, top: hovered.pos.top }, onMouseEnter: clearClose, onMouseLeave: scheduleClose, onKeyDown: event => {
+            if (event.key === "Escape") {
+                event.preventDefault();
+                setHovered(null);
+                hovered.anchorEl.focus();
+                return;
+            }
+            handleToolbarRovingKeyDown(barRef.current, event);
+        }, children: [_jsx(MenuTooltip, { mainTooltip: "Open in new tab", children: _jsx("button", { type: "button", className: "one-tb-btn", "aria-label": "Open in new tab", onClick: () => window.open(safeExternalUrl(hovered.url), "_blank", "noopener,noreferrer"), children: _jsx(ExternalLink, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }) }) }), _jsx(MenuTooltip, { mainTooltip: "Copy link", children: _jsx("button", { type: "button", className: "one-tb-btn", "aria-label": "Copy link", onClick: () => { void copyUrlToClipboard(hovered.url); }, children: _jsx(CopyIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }) }) })] }), portalTarget);
 }
 /** Mounted inside `NoteEditorSurface` (which is rendered with `linkToolbar={false}`). */
 export function NoteLinkToolbarController() {
@@ -446,6 +530,9 @@ export function NoteLinkToolbarController() {
     const editorDOMElement = useEditorDOMElement();
     const formattingToolbar = useExtension(FormattingToolbarExtension);
     const { showSelection } = useExtension(ShowSelectionExtension);
+    const surfaceStore = getEditorSurfaceStore(editor);
+    const isEditable = useEditorState({ editor, selector: ({ editor: ed }) => ed.isEditable });
+    const toolbarTransition = useFloatingTransition("toolbar");
     const [draft, setDraft] = useState(null);
     const openDraft = useCallback(() => {
         const next = captureLinkDraft(editor);
@@ -456,8 +543,28 @@ export function NoteLinkToolbarController() {
     }, [editor, formattingToolbar]);
     useEffect(() => {
         showSelection(Boolean(draft), "oneLinkPopover");
-        return () => showSelection(false, "oneLinkPopover");
-    }, [draft, showSelection]);
+        surfaceStore.setSurfaceOpen("linkOpen", Boolean(draft));
+        return () => {
+            showSelection(false, "oneLinkPopover");
+            surfaceStore.setSurfaceOpen("linkOpen", false);
+        };
+    }, [draft, showSelection, surfaceStore]);
+    // Close editing immediately if note becomes read-only or document changes externally behind the popover.
+    useEffect(() => {
+        if (!isEditable)
+            setDraft(null);
+    }, [isEditable]);
+    useEffect(() => {
+        if (!draft)
+            return;
+        const stopChange = editor.onChange(() => {
+            const currentState = editor.prosemirrorState;
+            if (!editor.isEditable || !currentState.doc.eq(draft.snapshotDoc)) {
+                setDraft(null);
+            }
+        });
+        return stopChange;
+    }, [draft, editor]);
     // Mod-K (Cmd+K on Apple, Ctrl+K elsewhere) and selection-bar link button trigger.
     useEffect(() => {
         if (!editorDOMElement)
@@ -487,17 +594,40 @@ export function NoteLinkToolbarController() {
     }, [editor, editorDOMElement, openDraft]);
     const restoreCaret = useCallback((target) => {
         setDraft(null);
-        editor.transact(tr => {
-            const max = tr.doc.content.size;
-            const from = Math.min(target.restoreSelection.from, max);
-            const to = Math.min(target.restoreSelection.to, max);
-            tr.setSelection(TextSelection.create(tr.doc, from, to));
-        });
-        requestAnimationFrame(() => editor.focus());
+        try {
+            const state = editor.prosemirrorState;
+            if (!state.doc.eq(target.snapshotDoc))
+                return;
+            editor.transact(tr => {
+                const max = tr.doc.content.size;
+                const from = Math.max(0, Math.min(target.restoreSelection.from, max));
+                const to = Math.max(from, Math.min(target.restoreSelection.to, max));
+                tr.setSelection(TextSelection.create(tr.doc, from, to));
+            });
+            requestAnimationFrame(() => editor.focus());
+        }
+        catch {
+            // Ignore if editor unmounted.
+        }
     }, [editor]);
     const applyDraft = useCallback((target, rawUrl, rawText) => {
-        const normalized = normalizeLinkUrl(rawUrl);
         setDraft(null);
+        // Revalidate editability, schema capability, snapshot doc identity, range bounds, and non-code context.
+        if (!editor.isEditable || !linkSchemaEnabled(editor))
+            return;
+        const state = editor.prosemirrorState;
+        if (!state.doc.eq(target.snapshotDoc))
+            return;
+        const max = state.doc.content.size;
+        if (target.range.from < 0 || target.range.to > max || target.range.from > target.range.to)
+            return;
+        const $from = state.doc.resolve(target.range.from);
+        if ($from.parent.type.spec.code)
+            return;
+        const liveSliceText = state.doc.textBetween(target.range.from, target.range.to);
+        if (liveSliceText !== target.capturedText)
+            return;
+        const normalized = normalizeLinkUrl(rawUrl);
         if (!normalized) {
             if (target.isExisting) {
                 editor.transact(tr => {
@@ -534,8 +664,8 @@ export function NoteLinkToolbarController() {
             placement: "bottom-start",
             middleware: noteToolbarMiddleware(editor),
         },
-        useTransitionStylesProps: floatingTransition("toolbar"),
-    }), [draft, editor]);
+        useTransitionStylesProps: toolbarTransition,
+    }), [draft, editor, toolbarTransition]);
     const draftFloating = useMemo(() => ({
         useFloatingOptions: {
             open: Boolean(draft),
@@ -550,9 +680,11 @@ export function NoteLinkToolbarController() {
             placement: "bottom-start",
             middleware: noteToolbarMiddleware(editor),
         },
-        useTransitionStylesProps: floatingTransition("toolbar"),
+        useTransitionStylesProps: toolbarTransition,
         focusManagerProps: { disabled: true },
-        elementProps: { style: { zIndex: 55 } },
-    }), [draft, editor, restoreCaret]);
-    return (_jsxs(_Fragment, { children: [_jsx(LinkToolbarController, { linkToolbar: NoteLinkToolbar, floatingUIOptions: linkToolbarFloating }), _jsx(PositionPopover, { position: draft?.range, ...draftFloating, children: draft && (_jsx("div", { className: "bn-form-popover one-link-popover", children: _jsx(LinkFormFields, { initialUrl: draft.url, initialText: draft.text, showTextField: draft.twoFields, isExisting: draft.isExisting, onSubmit: (u, t) => applyDraft(draft, u, t), onCancel: () => restoreCaret(draft) }) })) })] }));
+        elementProps: { className: "one-z-tooltip-layer" },
+    }), [draft, editor, restoreCaret, toolbarTransition]);
+    return (_jsxs(_Fragment, { children: [isEditable
+                ? _jsx(LinkToolbarController, { linkToolbar: NoteLinkToolbar, floatingUIOptions: linkToolbarFloating })
+                : _jsx(ReadOnlyLinkToolbarHost, { editor: editor }), _jsx(PositionPopover, { position: draft?.range, ...draftFloating, children: draft && isEditable && (_jsx("div", { className: "bn-form-popover one-link-popover", children: _jsx(LinkFormFields, { initialUrl: draft.url, initialText: draft.text, showTextField: draft.twoFields, isExisting: draft.isExisting, onSubmit: (u, t) => applyDraft(draft, u, t), onCancel: () => restoreCaret(draft) }) })) })] }));
 }

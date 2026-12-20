@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, } from "react";
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, } from "@phil8-li/open-design-system/react";
 import { Check, ChevronDown, CircleAlert, CircleStop, Copy, LoaderCircle, Play, RotateCcw, Sparkles, Trash2, X, } from "@phil8-li/open-icon-library/react";
 import { isSiriWaveStyle, normalizeFormatTransitionStyle, runFormatTransition, startSiriWaveAnticipation, } from "./format-transition.js";
+import { effectiveJustificationForElement } from "./content-options.js";
 import { prefersReducedMotion } from "./content-transform.js";
 import { AI_LABELS, MOTION } from "./editor-ui.js";
 import { applyFastJustifyToElement } from "./fast-justify.js";
@@ -112,13 +113,28 @@ export function VoiceFormattedPreview({ blocks, docRef, hidden, split, checks, o
         const el = innerRef.current;
         if (!el || hidden || textJustify === "left")
             return;
-        const targets = Array.from(el.querySelectorAll("p, blockquote"));
-        if (!targets.length)
-            return;
-        const cleanups = targets.map(target => applyFastJustifyToElement(target, textJustify));
+        let activeCleanup;
+        const apply = () => {
+            activeCleanup?.();
+            activeCleanup = undefined;
+            const effective = effectiveJustificationForElement(el, textJustify);
+            if (effective === "left")
+                return;
+            const targets = Array.from(el.querySelectorAll("p, blockquote"));
+            if (!targets.length)
+                return;
+            const cleanups = targets.map(target => applyFastJustifyToElement(target, effective));
+            activeCleanup = () => {
+                for (const cleanup of cleanups)
+                    cleanup();
+            };
+        };
+        apply();
+        const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
+        resize?.observe(el);
         return () => {
-            for (const cleanup of cleanups)
-                cleanup();
+            resize?.disconnect();
+            activeCleanup?.();
         };
     }, [blocks, textJustify, hidden, split]);
     const link = { linked, onLink, split };
@@ -270,7 +286,8 @@ export function VoiceMode({ controller: voice, returnFocusRef, samples, sampleMo
     // Legacy "siri" and "waves" run the content-only "siri-wave" engine.
     const transitionStyle = normalizeFormatTransitionStyle(formatTransition);
     const { phase, reviewTab, formattedBlocks } = voice;
-    const live = phase === "recording" || phase === "finishing";
+    const connecting = phase === "connecting";
+    const live = phase === "recording" || phase === "finishing" || connecting;
     const transforming = phase === "transforming";
     const reviewing = phase === "review" || transforming;
     const ready = !live && !reviewing;
@@ -278,10 +295,11 @@ export function VoiceMode({ controller: voice, returnFocusRef, samples, sampleMo
     const hasBlocks = formattedBlocks.length > 0;
     const languages = formatVoiceLanguages(voice.detectedLanguages);
     const engine = engineSummary(voice.engineStatus);
-    const checkMap = checks.blocks === formattedBlocks ? checks.map : {};
-    if (checks.blocks !== formattedBlocks)
+    const controlledChecks = voice.checkOverrides;
+    const checkMap = controlledChecks ?? (checks.blocks === formattedBlocks ? checks.map : {});
+    if (!controlledChecks && checks.blocks !== formattedBlocks)
         setChecks({ blocks: formattedBlocks, map: {} });
-    useEffect(() => { onCheckedChange?.(checkMap); }, [checks]); // eslint-disable-line react-hooks/exhaustive-deps
+    useEffect(() => { onCheckedChange?.(checkMap); }, [checkMap]); // eslint-disable-line react-hooks/exhaustive-deps
     // A take that waits on the microphone or the server for long says so instead of sitting silent.
     useEffect(() => {
         setSlowFinish(false);
@@ -472,7 +490,7 @@ export function VoiceMode({ controller: voice, returnFocusRef, samples, sampleMo
         }
         if (event.key !== "Escape")
             return;
-        if (phase === "recording") {
+        if (phase === "recording" || phase === "connecting") {
             event.preventDefault();
             voice.stopRecording();
             return;
@@ -483,15 +501,20 @@ export function VoiceMode({ controller: voice, returnFocusRef, samples, sampleMo
         }
     };
     const onCheck = (blockId, checked) => {
-        setChecks(current => ({ blocks: current.blocks, map: { ...current.map, [blockId]: checked } }));
+        if (voice.setCheckOverride) {
+            voice.setCheckOverride(blockId, checked);
+        }
+        else {
+            setChecks(current => ({ blocks: current.blocks, map: { ...current.map, [blockId]: checked } }));
+        }
     };
     // --- Render pieces ---
     const segments = reviewTab === "split" && hasBlocks && !voice.isFormatStale ? rawSegments(rawText, formattedBlocks) : null;
-    const busyPrimary = phase === "finishing" || transforming;
+    const busyPrimary = phase === "finishing" || phase === "connecting" || transforming;
     const showDirty = voice.isRawDirty || voice.isFormatStale;
     const error = voice.error ?? (notice?.tone === "error" ? { message: notice.message } : null);
     const rawEditor = _jsxs(_Fragment, { children: [_jsx("textarea", { ref: element => { textareaRef.current = element; if (reviewTab === "raw")
-                    rawRef.current = element; }, className: "one-voice-raw", value: voice.rawEdited, rows: 6, spellCheck: false, "aria-labelledby": rawLabelId, readOnly: transforming, onChange: event => voice.editRaw(event.currentTarget.value) }), showDirty && !transforming && _jsxs("div", { className: "one-voice-dirty", children: [_jsx("span", { children: voice.isRawDirty ? "Raw transcript edited." : "The formatted note is out of date." }), _jsxs(Button, { type: "button", variant: "secondary", onClick: () => { settleDraft(); voice.transformNow(); }, children: [_jsx(Sparkles, { size: 16 }), "Re-transform"] }), voice.isRawDirty && _jsxs(Button, { type: "button", variant: "ghost", onClick: () => voice.resetRaw(), children: [_jsx(RotateCcw, { size: 16 }), "Reset raw"] })] })] });
+                    rawRef.current = element; }, className: "one-voice-raw", value: voice.rawEdited, rows: 6, spellCheck: false, "aria-labelledby": rawLabelId, readOnly: transforming, onChange: event => voice.editRaw(event.currentTarget.value) }), showDirty && !transforming && _jsxs("div", { className: "one-voice-dirty", children: [_jsx("span", { children: voice.isRawDirty ? "Raw transcript edited." : "The formatted note is out of date." }), _jsxs(Button, { type: "button", variant: "secondary", onClick: () => { settleDraft(); voice.transformNow(); }, children: [_jsx(Sparkles, { size: 16 }), "Format again"] }), voice.isRawDirty && _jsxs(Button, { type: "button", variant: "ghost", onClick: () => voice.resetRaw(), children: [_jsx(RotateCcw, { size: 16 }), "Reset raw"] })] })] });
     let stage;
     if (pendingClip && !live && !reviewing) {
         stage = _jsxs("p", { className: "one-voice-progress", children: [_jsx(LoaderCircle, { size: 16, className: "one-spin" }), "Transcribing ", pendingClip, " with the local speech model."] });
@@ -502,7 +525,9 @@ export function VoiceMode({ controller: voice, returnFocusRef, samples, sampleMo
     }
     else if (live) {
         const final = voice.rawOriginal;
-        stage = _jsxs("div", { className: "one-voice-live", "aria-live": "off", children: [final || voice.interimText ? _jsxs("p", { children: [final && _jsxs("span", { children: [final, voice.interimText ? "\n" : ""] }), voice.interimText && _jsx("span", { className: "one-voice-interim", children: voice.interimText })] }) : _jsx("p", { className: "one-voice-hint", children: phase === "finishing" ? "Finishing the transcript." : "Listening. Speak in English, 中文, or both." }), slowFinish && _jsx("p", { className: "one-voice-hint one-voice-slow", children: "This is taking longer than usual. Keep waiting, or select Cancel and record again." })] });
+        stage = _jsxs("div", { className: "one-voice-live", "aria-live": "off", children: [final || voice.interimText ? _jsxs("p", { children: [final && _jsxs("span", { children: [final, voice.interimText ? "\n" : ""] }), voice.interimText && _jsx("span", { className: "one-voice-interim", children: voice.interimText })] }) : _jsx("p", { className: "one-voice-hint", children: connecting
+                        ? "Connecting to microphone…"
+                        : phase === "finishing" ? "Finishing the transcript." : "Listening. Speak in English, 中文, or both." }), slowFinish && _jsx("p", { className: "one-voice-hint one-voice-slow", children: "This is taking longer than usual. Keep waiting, or select Cancel and record again." })] });
     }
     else if (transforming) {
         stage = _jsxs("div", { className: "one-voice-transforming", children: [_jsxs("p", { className: "one-voice-progress", children: [_jsx(LoaderCircle, { size: 16, className: "one-spin" }), voice.engineStatus?.formatterMode === "local-llm" && voice.engineStatus.formatterModel
@@ -512,7 +537,7 @@ export function VoiceMode({ controller: voice, returnFocusRef, samples, sampleMo
     else if (reviewTab === "formatted") {
         stage = _jsxs(_Fragment, { children: [_jsx("div", { ref: element => { rawRef.current = element; }, className: "one-voice-raw-source", hidden: true, children: rawText }), hasBlocks
                     ? _jsx(VoiceFormattedPreview, { blocks: formattedBlocks, docRef: formattedRef, checks: checkMap, onCheck: onCheck, textJustify: textJustify })
-                    : _jsx("p", { className: "one-voice-hint", children: "Nothing to format yet. Select Transform to structure the raw transcript." })] });
+                    : _jsx("p", { className: "one-voice-hint", children: "Nothing to format yet. Select Format to structure the raw transcript." })] });
     }
     else if (reviewTab === "raw") {
         stage = _jsxs("div", { className: "one-voice-column", children: [_jsx("span", { id: rawLabelId, className: "one-voice-label", children: "Raw transcript, exactly as recognized" }), rawEditor, hasBlocks && _jsx(VoiceFormattedPreview, { blocks: formattedBlocks, docRef: formattedRef, hidden: true, checks: checkMap, textJustify: textJustify })] });
@@ -521,32 +546,33 @@ export function VoiceMode({ controller: voice, returnFocusRef, samples, sampleMo
         stage = _jsxs("div", { className: "one-voice-split", children: [_jsxs("div", { className: "one-voice-column", children: [_jsx("span", { id: rawLabelId, className: "one-voice-label", children: "Raw transcript" }), _jsx("div", { ref: element => { rawRef.current = element; }, className: "one-voice-segments", "aria-labelledby": rawLabelId, children: segments ? segments.map((segment, index) => segment.index === null
                                 ? _jsx("span", { className: "one-voice-gap", children: segment.text }, index)
                                 : _jsx("span", { className: "one-voice-segment", "data-index": segment.index + 1, "data-linked": linked === segment.index ? "" : undefined, onPointerEnter: () => setLinked(segment.index), onPointerLeave: () => setLinked(null), children: segment.text }, index))
-                                : rawText }), showDirty && _jsxs("div", { className: "one-voice-dirty", children: [_jsx("span", { children: voice.isRawDirty ? "Raw transcript edited." : "The formatted note is out of date." }), _jsxs(Button, { type: "button", variant: "secondary", onClick: () => { settleDraft(); voice.transformNow(); }, children: [_jsx(Sparkles, { size: 16 }), "Re-transform"] })] })] }), _jsxs("div", { className: "one-voice-column", children: [_jsx("span", { id: formattedLabelId, className: "one-voice-label", children: "Formatted note" }), hasBlocks
+                                : rawText }), showDirty && _jsxs("div", { className: "one-voice-dirty", children: [_jsx("span", { children: voice.isRawDirty ? "Raw transcript edited." : "The formatted note is out of date." }), _jsxs(Button, { type: "button", variant: "secondary", onClick: () => { settleDraft(); voice.transformNow(); }, children: [_jsx(Sparkles, { size: 16 }), "Format again"] })] })] }), _jsxs("div", { className: "one-voice-column", children: [_jsx("span", { id: formattedLabelId, className: "one-voice-label", children: "Formatted note" }), hasBlocks
                             ? _jsx(VoiceFormattedPreview, { blocks: formattedBlocks, docRef: formattedRef, split: true, checks: checkMap, onCheck: onCheck, linked: linked, onLink: segments ? setLinked : undefined, labelledBy: formattedLabelId, textJustify: textJustify })
                             : _jsx("p", { className: "one-voice-hint", children: "Nothing to format yet." })] })] });
     }
     let footer;
     if (live) {
-        footer = _jsxs(_Fragment, { children: [_jsx(Button, { type: "button", variant: "ghost", onClick: discard, children: "Cancel" }), _jsxs(Button, { type: "button", ref: primaryRef, "aria-busy": phase === "finishing" || undefined, "aria-disabled": phase === "finishing" || undefined, "aria-label": phase === "recording" ? undefined : "Finishing recording", onClick: () => { if (phase === "recording")
-                        voice.stopRecording(); }, children: [phase === "finishing" ? _jsx(LoaderCircle, { size: 16, className: "one-spin" }) : _jsx(CircleStop, { size: 16 }), _jsx(Swap, { active: phase === "finishing" ? 2 : voice.autoFormat ? 0 : 1, children: ["Stop & transform", "Stop", "Finishing"] })] })] });
+        footer = _jsxs(_Fragment, { children: [_jsx(Button, { type: "button", variant: "ghost", onClick: discard, children: "Cancel" }), _jsxs(Button, { type: "button", ref: primaryRef, "aria-busy": phase === "finishing" || connecting || undefined, "aria-disabled": phase === "finishing" || connecting || undefined, "aria-label": phase === "recording" ? undefined : connecting ? "Connecting to microphone" : "Finishing recording", onClick: () => { if (phase === "recording")
+                        voice.stopRecording(); }, children: [phase === "finishing" || connecting ? _jsx(LoaderCircle, { size: 16, className: "one-spin" }) : _jsx(CircleStop, { size: 16 }), _jsx(Swap, { active: connecting ? 3 : phase === "finishing" ? 2 : voice.autoFormat ? 0 : 1, children: ["Stop & format", "Stop", "Finishing", "Connecting…"] })] })] });
     }
     else if (reviewing) {
         const needsTransform = !hasBlocks || voice.isFormatStale;
         footer = _jsxs(_Fragment, { children: [_jsx(Button, { type: "button", variant: "ghost", onClick: discard, children: "Discard" }), _jsxs("span", { className: "one-voice-footer-end", children: [hasBlocks && needsTransform && _jsxs(Button, { type: "button", variant: "secondary", "aria-disabled": transforming || undefined, onClick: () => { if (!transforming) {
                                 settleDraft();
                                 voice.transformNow();
-                            } }, children: [_jsx(Sparkles, { size: 16 }), "Re-transform"] }), _jsx(Button, { type: "button", variant: hasBlocks ? "ghost" : "secondary", "aria-disabled": transforming || undefined, onClick: () => { if (!transforming)
+                            } }, children: [_jsx(Sparkles, { size: 16 }), "Format again"] }), _jsx(Button, { type: "button", variant: hasBlocks ? "ghost" : "secondary", "aria-disabled": transforming || undefined, onClick: () => { if (!transforming)
                                 commit("raw"); }, children: "Insert raw text" }), hasBlocks
                             ? _jsxs(Button, { type: "button", ref: primaryRef, "aria-busy": transforming || undefined, "aria-disabled": busyPrimary || undefined, onClick: () => { if (!busyPrimary)
                                     commit("formatted"); }, children: [transforming ? _jsx(LoaderCircle, { size: 16, className: "one-spin" }) : _jsx(Check, { size: 16 }), "Insert formatted note"] })
                             : _jsxs(Button, { type: "button", ref: primaryRef, "aria-busy": transforming || undefined, "aria-disabled": transforming || undefined, onClick: () => { if (!transforming)
-                                    voice.transformNow(); }, children: [transforming ? _jsx(LoaderCircle, { size: 16, className: "one-spin" }) : _jsx(Sparkles, { size: 16 }), _jsx(Swap, { active: transforming ? 1 : 0, children: ["Transform", "Transforming"] })] })] })] });
+                                    voice.transformNow(); }, children: [transforming ? _jsx(LoaderCircle, { size: 16, className: "one-spin" }) : _jsx(Sparkles, { size: 16 }), _jsx(Swap, { active: transforming ? 1 : 0, children: ["Format", "Formatting…"] })] })] })] });
     }
     else {
         footer = _jsxs(_Fragment, { children: [_jsx("span", {}), _jsxs(Button, { type: "button", ref: primaryRef, "aria-disabled": pendingClip ? true : undefined, onClick: () => { if (!pendingClip)
                         voice.startRecording(); }, children: [_jsx(MicrophoneIcon, { size: 16 }), error ? "Record again" : "Record"] })] });
     }
-    return _jsx(TooltipProvider, { children: _jsxs("section", { ref: panelRef, id: panelId, className: "one-voice", "aria-label": label, "data-voice-phase": phase, "data-voice-tab": reviewing ? reviewTab : undefined, onKeyDown: onPanelKey, children: [_jsxs("div", { className: "one-voice-bar", children: [_jsx("div", { className: "one-voice-bar-start", children: live ? _jsxs("span", { className: "one-voice-live-cluster", children: [_jsx("span", { className: "one-live-dot corner-round", "aria-hidden": "true", children: _jsx("span", { className: "one-live-halo corner-round" }) }), _jsx(LevelMeter, { subscribe: voice.subscribeAudioLevel }), _jsx("span", { className: "one-timer", "aria-label": `Recorded ${formatVoiceClock(voice.elapsedMs)}`, children: formatVoiceClock(voice.elapsedMs) }), _jsx("span", { className: "one-voice-state", children: phase === "finishing" ? "Finishing" : "Recording" })] }) : reviewing ? _jsx("div", { className: "one-tabs", role: "tablist", "aria-label": "Transcript view", children: TABS.map(tab => _jsx("button", { type: "button", role: "tab", id: `${uid}-tab-${tab.value}`, ref: element => { tabRefs.current[tab.value] = element; }, "aria-selected": reviewTab === tab.value, "aria-controls": stageId, tabIndex: reviewTab === tab.value ? 0 : -1, onClick: () => selectTab(tab.value), onKeyDown: onTabKey, children: tab.label }, tab.value)) }) : _jsxs("span", { className: "one-voice-title", children: [_jsx(MicrophoneIcon, { size: 16 }), label] }) }), _jsxs("div", { className: "one-voice-bar-end", children: [_jsx(LanguagePicker, { value: voice.languageMode, onChange: voice.setLanguageMode, disabled: live }), _jsxs("button", { type: "button", className: "one-engine corner-round", "data-tone": engine.tone, "aria-expanded": engineOpen, "aria-controls": engineNoteId, "aria-label": `Speech engine: ${engine.label}. Details`, onClick: () => setEngineOpen(open => !open), children: [_jsx("span", { className: "one-engine-dot corner-round", "aria-hidden": "true" }), _jsx("span", { children: engine.label })] }), _jsx(AutoFormatSwitch, { on: voice.autoFormat, onChange: voice.setAutoFormat })] }), _jsxs(Tooltip, { children: [_jsx(TooltipTrigger, { asChild: true, children: _jsx(Button, { type: "button", variant: "ghost", size: "icon", iconTone: "primary", "data-icon-button": "primary", className: "one-voice-close", "aria-label": hasDraftText(voice) ? "Hide voice draft" : "Close voice note", onClick: close, children: _jsx(X, { size: 16 }) }) }), _jsx(TooltipContent, { children: hasDraftText(voice) ? "Hide voice draft" : "Close" })] })] }), _jsxs("p", { id: engineNoteId, className: "one-voice-note", hidden: !engineOpen, children: [_jsxs("strong", { children: [engine.title, "."] }), " ", engine.body] }), phase === "review" && _jsxs("div", { className: "one-voice-summary", children: [_jsxs("button", { type: "button", className: "one-voice-meta", "aria-expanded": polishOpen, "aria-controls": polishId, onClick: () => setPolishOpen(open => !open), children: [_jsx("span", { children: [languages, hasBlocks ? polishLabel(voice.correctionBreakdown.total) : "Not formatted"].filter(Boolean).join(" · ") }), _jsx(ChevronDown, { size: 14, className: "one-chevron" })] }), _jsxs("span", { className: "one-voice-utilities", children: [hasBlocks && _jsxs(Button, { type: "button", variant: "ghost", "data-wave-skip": "", onPointerDown: event => {
+    const compactErrorStage = Boolean(ready && error && !samples?.length && !pendingClip);
+    return _jsx(TooltipProvider, { children: _jsxs("section", { ref: panelRef, id: panelId, className: "one-voice", "aria-label": label, "data-voice-phase": phase, "data-voice-tab": reviewing ? reviewTab : undefined, onKeyDown: onPanelKey, children: [_jsxs("div", { className: "one-voice-bar", children: [_jsx("div", { className: "one-voice-bar-start", children: live ? _jsxs("span", { className: "one-voice-live-cluster", children: [_jsx("span", { className: "one-live-dot corner-round", "aria-hidden": "true", children: _jsx("span", { className: "one-live-halo corner-round" }) }), _jsx(LevelMeter, { subscribe: voice.subscribeAudioLevel }), _jsx("span", { className: "one-timer", "aria-label": `Recorded ${formatVoiceClock(voice.elapsedMs)}`, children: formatVoiceClock(voice.elapsedMs) }), _jsx("span", { className: "one-voice-state", children: connecting ? "Connecting" : phase === "finishing" ? "Finishing" : "Recording" })] }) : reviewing ? _jsx("div", { className: "one-tabs", role: "tablist", "aria-label": "Transcript view", children: TABS.map(tab => _jsx("button", { type: "button", role: "tab", id: `${uid}-tab-${tab.value}`, ref: element => { tabRefs.current[tab.value] = element; }, "aria-selected": reviewTab === tab.value, "aria-controls": stageId, tabIndex: reviewTab === tab.value ? 0 : -1, onClick: () => selectTab(tab.value), onKeyDown: onTabKey, children: tab.label }, tab.value)) }) : _jsxs("span", { className: "one-voice-title", children: [_jsx(MicrophoneIcon, { size: 16 }), label] }) }), _jsxs("div", { className: "one-voice-bar-end", children: [_jsx(LanguagePicker, { value: voice.languageMode, onChange: voice.setLanguageMode, disabled: live }), _jsxs("button", { type: "button", className: "one-engine corner-round", "data-tone": engine.tone, "aria-expanded": engineOpen, "aria-controls": engineNoteId, "aria-label": `Speech engine: ${engine.label}. Details`, onClick: () => setEngineOpen(open => !open), children: [_jsx("span", { className: "one-engine-dot corner-round", "aria-hidden": "true" }), _jsx("span", { children: engine.label })] }), _jsx(AutoFormatSwitch, { on: voice.autoFormat, onChange: voice.setAutoFormat })] }), _jsxs(Tooltip, { children: [_jsx(TooltipTrigger, { asChild: true, children: _jsx(Button, { type: "button", variant: "ghost", size: "icon", iconTone: "primary", "data-icon-button": "primary", className: "one-voice-close", "aria-label": hasDraftText(voice) ? "Hide voice draft" : "Close voice note", onClick: close, children: _jsx(X, { size: 16 }) }) }), _jsx(TooltipContent, { children: hasDraftText(voice) ? "Hide voice draft" : "Close" })] })] }), _jsxs("p", { id: engineNoteId, className: "one-voice-note", hidden: !engineOpen, children: [_jsxs("strong", { children: [engine.title, "."] }), " ", engine.body] }), phase === "review" && _jsxs("div", { className: "one-voice-summary", children: [_jsxs("button", { type: "button", className: "one-voice-meta", "aria-expanded": polishOpen, "aria-controls": polishId, onClick: () => setPolishOpen(open => !open), children: [_jsx("span", { children: [languages, hasBlocks ? polishLabel(voice.correctionBreakdown.total) : "Not formatted"].filter(Boolean).join(" · ") }), _jsx(ChevronDown, { size: 14, className: "one-chevron" })] }), _jsxs("span", { className: "one-voice-utilities", children: [hasBlocks && _jsxs(Button, { type: "button", variant: "ghost", "data-wave-skip": "", onPointerDown: event => {
                                         if (!isSiriWaveStyle(transitionStyle) || event.button !== 0)
                                             return;
                                         const stageEl = stageRef.current;
@@ -570,7 +596,7 @@ export function VoiceMode({ controller: voice, returnFocusRef, samples, sampleMo
                                         triggerOriginRef.current = originOfElement(event.currentTarget);
                                         settleDraft();
                                         voice.replayBlueprint();
-                                    }, children: [_jsx(Play, { size: 16 }), "Replay transform"] }), _jsxs(Button, { type: "button", variant: "ghost", onClick: () => { void copyRaw(); }, children: [copied ? _jsx(Check, { size: 16 }) : _jsx(Copy, { size: 16 }), _jsx(Swap, { active: copied ? 1 : 0, children: ["Copy raw", "Copied"] })] }), _jsxs(Button, { type: "button", variant: "ghost", onClick: () => { settleDraft(); voice.startRecording(); }, children: [_jsx(MicrophoneIcon, { size: 16 }), "Record more"] })] })] }), phase === "review" && _jsx(PolishDetails, { id: polishId, hidden: !polishOpen, corrections: voice.corrections, formatMode: voice.formatMode, formatModel: voice.formatModel, inferenceMs: voice.inferenceMs }), reviewing && error && _jsxs("p", { className: "one-voice-error one-voice-inline-error", children: [_jsx(CircleAlert, { size: 16 }), error.message] }), _jsx("div", { ref: stageRef, id: stageId, className: "one-voice-stage one-bp-stage", role: reviewing ? "tabpanel" : undefined, "aria-labelledby": reviewing ? `${uid}-tab-${reviewTab}` : undefined, tabIndex: reviewing && reviewTab === "formatted" ? 0 : undefined, children: stage }), _jsx("div", { className: "one-voice-footer", children: footer })] }) });
+                                    }, children: [_jsx(Play, { size: 16 }), "Replay formatting"] }), _jsxs(Button, { type: "button", variant: "ghost", onClick: () => { void copyRaw(); }, children: [copied ? _jsx(Check, { size: 16 }) : _jsx(Copy, { size: 16 }), _jsx(Swap, { active: copied ? 1 : 0, children: ["Copy raw", "Copied"] })] }), _jsxs(Button, { type: "button", variant: "ghost", onClick: () => { settleDraft(); voice.startRecording(); }, children: [_jsx(MicrophoneIcon, { size: 16 }), "Record more"] })] })] }), phase === "review" && _jsx(PolishDetails, { id: polishId, hidden: !polishOpen, corrections: voice.corrections, formatMode: voice.formatMode, formatModel: voice.formatModel, inferenceMs: voice.inferenceMs }), reviewing && error && _jsxs("p", { className: "one-voice-error one-voice-inline-error", children: [_jsx(CircleAlert, { size: 16 }), error.message] }), _jsx("div", { ref: stageRef, id: stageId, className: "one-voice-stage one-bp-stage", "data-stage-compact": compactErrorStage ? "true" : undefined, role: reviewing ? "tabpanel" : undefined, "aria-labelledby": reviewing ? `${uid}-tab-${reviewTab}` : undefined, tabIndex: reviewing && reviewTab === "formatted" ? 0 : undefined, children: stage }), _jsx("div", { className: "one-voice-footer", children: footer })] }) });
 }
 function hasDraftText(voice) {
     return Boolean(voice.rawOriginal.trim() || voice.interimText.trim());

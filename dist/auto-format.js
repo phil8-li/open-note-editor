@@ -110,6 +110,28 @@ export function noteSelectionFormatSources(doc, from, to) {
             };
         }
     }
+    else {
+        const partialBlocks = {};
+        for (const item of matched) {
+            const hasBefore = item.text.slice(0, item.relStart).trim().length > 0;
+            const hasAfter = item.text.slice(item.relEnd).trim().length > 0;
+            if (hasBefore || hasAfter) {
+                partialBlocks[item.id] = { relStart: item.relStart, relEnd: item.relEnd };
+            }
+        }
+        if (Object.keys(partialBlocks).length > 0) {
+            return {
+                sources: matched.map(item => ({
+                    id: item.id,
+                    text: partialBlocks[item.id] ? item.text.slice(item.relStart, item.relEnd) : item.text,
+                    kind: item.kind,
+                    ...(item.level !== undefined ? { level: item.level } : {}),
+                })),
+                isPartialBlock: false,
+                partialBlocks,
+            };
+        }
+    }
     return {
         sources: noteFormatSources(doc, { blockIds: matched.map(item => item.id) }),
         isPartialBlock: false,

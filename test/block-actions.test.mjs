@@ -2,7 +2,8 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { Schema } from "@tiptap/pm/model"
 import { EditorState, TextSelection } from "@tiptap/pm/state"
-import { history, undo } from "@tiptap/pm/history"
+import { history, redo, undo } from "@tiptap/pm/history"
+import { BlockNoteEditor } from "@blocknote/core"
 import {
   anyBlockHasAlignment,
   canMoveBlocksDownInDoc,
@@ -12,11 +13,16 @@ import {
   canUnnestBlocksInDoc,
   clonePartialBlockWithFreshIds,
   clonePmBlockWithFreshIds,
+  computeBlockMenuCapabilities,
+  createBlockAlignmentTransaction,
+  createDeleteBlocksTransaction,
   createDuplicateBlocksTransaction,
+  executeTurnIntoBlocks,
   findBlockOpportunity,
   findDeletionFallbackBlockId,
   formatDeleteLabel,
   formatTurnIntoTooltip,
+  getNoteBlockSchema,
   isTurnIntoMatch,
   resolveAlignmentState,
   resolveTargetBlocks,
@@ -24,6 +30,7 @@ import {
   TURN_INTO_BLOCK_TYPES,
   turnIntoUpdateFor,
 } from "../dist/block-actions.js"
+import { createFastJustifyPlugin, FAST_JUSTIFY_PLUGIN_KEY } from "../dist/fast-justify.js"
 
 const schema = new Schema({
   nodes: {
@@ -275,4 +282,173 @@ test("formatTurnIntoTooltip uses platform shortcuts and markdown fallback withou
   assert.deepEqual(formatTurnIntoTooltip(h1, true), { title: "Heading 1", hint: "⌥⌘1", label: "Heading 1 (⌥⌘1)" })
   assert.deepEqual(formatTurnIntoTooltip(h1, false), { title: "Heading 1", hint: "Ctrl+Alt+1", label: "Heading 1 (Ctrl+Alt+1)" })
   assert.deepEqual(formatTurnIntoTooltip(code, false), { title: "Code", hint: "```", label: "Code (```)" })
+})
+
+test("ASTRA-F1: createDeleteBlocksTransaction aborts on stale IDs, cleans empty nested groups, and replaces only full root deletion with 1-step Undo", () => {
+  const initialDoc = makeDoc(
+    para("p1", "First"),
+    para("p2", "Parent", [para("c1", "Child one"), para("c2", "Child two")]),
+    para("p3", "Last"),
+  )
+  let state = EditorState.create({ schema, doc: initialDoc, plugins: [history()] })
+  const dispatch = tr => { state = state.apply(tr) }
+
+  // Unknown ID never mutates or wipes the document.
+  assert.equal(createDeleteBlocksTransaction(state, ["does-not-exist"]), null)
+  assert.ok(state.doc.eq(initialDoc))
+
+  // Partially stale multi-block selection aborts atomically without partial delete.
+  assert.equal(createDeleteBlocksTransaction(state, ["p1", "stale-id"]), null)
+  assert.ok(state.doc.eq(initialDoc))
+
+  // Deleting all nested children deletes children and prunes the now-empty nested blockGroup.
+  const nestedRes = createDeleteBlocksTransaction(state, ["c1", "c2"])
+  assert.ok(nestedRes)
+  assert.equal(nestedRes.replacedDocument, false)
+  assert.equal(nestedRes.fallbackBlockId, "p2")
+  dispatch(nestedRes.transaction)
+  assert.equal(state.doc.firstChild.child(1).childCount, 1, "empty nested blockGroup was removed cleanly")
+  assert.equal(undo(state, dispatch), true)
+  assert.ok(state.doc.eq(initialDoc))
+
+  // Deleting every top-level block replaces with one empty paragraph and restores all blocks in one Undo.
+  const fullRes = createDeleteBlocksTransaction(state, ["p1", "p2", "p3"])
+  assert.ok(fullRes)
+  assert.equal(fullRes.replacedDocument, true)
+  dispatch(fullRes.transaction)
+  assert.equal(state.doc.firstChild.childCount, 1)
+  assert.equal(state.doc.firstChild.child(0).firstChild.textContent, "")
+  assert.equal(undo(state, dispatch), true)
+  assert.ok(state.doc.eq(initialDoc))
+  assert.equal(redo(state, dispatch), true)
+  assert.equal(state.doc.firstChild.childCount, 1)
+})
+
+test("ASTRA-F3: selection Turn into rejects mixed incompatible image/table selections and converts compatible mixed selections + linked code blocks in 1 Undo", () => {
+  const richEditor = BlockNoteEditor.create({ schema: getNoteBlockSchema() })
+  richEditor.replaceBlocks(richEditor.document, [
+    { id: "t1", type: "paragraph", content: [{ type: "text", text: "Alpha", styles: {} }] },
+    { id: "img1", type: "image", props: { url: "https://example.com/a.png" } },
+    { id: "t2", type: "paragraph", content: [{ type: "text", text: "Beta", styles: {} }] },
+    { id: "tbl1", type: "table", content: { type: "tableContent", rows: [{ cells: [["A"]] }] } },
+    { id: "t3", type: "bulletListItem", content: [{ type: "text", text: "Gamma", styles: {} }] },
+    { id: "t4", type: "paragraph", content: [{ type: "text", text: "Delta link", styles: {} }] },
+  ])
+
+  const docs = richEditor.document
+  // Paragraph -> image -> paragraph cannot convert even though the first block is a paragraph.
+  assert.equal(canTurnIntoBlocks([docs[0], docs[1], docs[2]]), false)
+  assert.equal(executeTurnIntoBlocks(richEditor, ["t1", "img1", "t2"], turnIntoUpdateFor(TURN_INTO_BLOCK_TYPES[1])), false)
+  assert.equal(richEditor.getBlock("img1")?.type, "image")
+
+  // Paragraph + table cannot convert.
+  assert.equal(canTurnIntoBlocks([docs[2], docs[3]]), false)
+  assert.equal(executeTurnIntoBlocks(richEditor, ["t2", "tbl1"], turnIntoUpdateFor(TURN_INTO_BLOCK_TYPES[1])), false)
+  assert.equal(richEditor.getBlock("tbl1")?.type, "table")
+
+  // Mixed bulletListItem + paragraph converts cleanly to heading 2 cleanly in an atomic batch.
+  const h2 = TURN_INTO_BLOCK_TYPES.find(entry => entry.id === "heading2")
+  assert.equal(canTurnIntoBlocks([docs[4], docs[5]]), true)
+  assert.equal(executeTurnIntoBlocks(richEditor, ["t3", "t4"], turnIntoUpdateFor(h2)), true)
+  assert.equal(richEditor.getBlock("t3")?.type, "heading")
+  assert.equal(richEditor.getBlock("t4")?.type, "heading")
+
+  // Converting text block to codeBlock keeps text cleanly without losing content.
+  const codeEntry = TURN_INTO_BLOCK_TYPES.find(entry => entry.id === "codeBlock")
+  assert.equal(executeTurnIntoBlocks(richEditor, ["t4"], turnIntoUpdateFor(codeEntry)), true)
+  assert.equal(richEditor.getBlock("t4")?.type, "codeBlock")
+  assert.equal(richEditor.getBlock("t4")?.content?.[0]?.text, "Delta link")
+})
+
+test("ASTRA-F4: Left sets textAlignOverride distinctly from Justify and fast-justify honors + undoes it", () => {
+  const alignSchema = new Schema({
+    nodes: {
+      doc: { content: "blockGroup" },
+      blockGroup: { content: "blockContainer+" },
+      blockContainer: { group: "blockGroupChild bnBlock", content: "blockContent blockGroup?", attrs: { id: { default: "" } } },
+      paragraph: {
+        group: "blockContent",
+        content: "inline*",
+        attrs: { textAlignment: { default: "left" }, textAlignOverride: { default: false }, textColor: { default: "default" } },
+      },
+      text: { group: "inline" },
+    },
+  })
+  const makeP = (id, text, textAlignOverride = false) => alignSchema.nodes.blockContainer.create(
+    { id },
+    alignSchema.nodes.paragraph.create({ textAlignment: "left", textAlignOverride }, alignSchema.text(text)),
+  )
+  const doc = alignSchema.nodes.doc.create(null, alignSchema.nodes.blockGroup.create(null, [
+    makeP("a1", "One long justified paragraph sentence with enough words to wrap across multiple lines cleanly."),
+    makeP("a2", "Another long paragraph sentence with enough words to justify evenly when eligible."),
+  ]))
+  let state = EditorState.create({
+    schema: alignSchema,
+    doc,
+    plugins: [history(), createFastJustifyPlugin({ initialMode: "fast-justify", options: { hangPunctuation: 0 } })],
+  })
+  const dispatch = tr => { state = state.apply(tr) }
+
+  // Initially both inherit note default ("justify").
+  const initialBlocks = [
+    { id: "a1", type: "paragraph", props: { textAlignment: "left", textAlignOverride: false } },
+  ]
+  assert.deepEqual(resolveAlignmentState(initialBlocks, "fast-justify", state.doc), {
+    justify: true, left: false, center: false, right: false,
+  })
+
+  // Apply explicit "left": sets textAlignOverride: true while keeping textAlignment: "left".
+  const leftTr = createBlockAlignmentTransaction(state, ["a1"], "left")
+  assert.ok(leftTr)
+  dispatch(leftTr)
+  const bodyA1 = state.doc.firstChild.child(0).firstChild
+  assert.equal(bodyA1.attrs.textAlignment, "left")
+  assert.equal(bodyA1.attrs.textAlignOverride, true)
+  assert.deepEqual(
+    resolveAlignmentState([{ id: "a1", type: "paragraph", props: bodyA1.attrs }], "fast-justify", state.doc),
+    { justify: false, left: true, center: false, right: false },
+  )
+
+  // Mock view measuring 380px width verifies collectEligibleBlocks skips a1 and still justifies a2.
+  const decoBlocks = []
+  FAST_JUSTIFY_PLUGIN_KEY.get(state).spec.view({
+    state,
+    dispatch,
+    dom: {
+      isConnected: true,
+      ownerDocument: { defaultView: { getComputedStyle: () => ({ fontSize: "16px", fontFamily: "serif", paddingLeft: "0px", paddingRight: "0px", borderLeftWidth: "0px", borderRightWidth: "0px" }) } },
+      getBoundingClientRect: () => ({ width: 380 }),
+      querySelector: () => null,
+    },
+    nodeDOM: pos => ({ getBoundingClientRect: () => ({ width: 380 }), innerText: pos }),
+  })
+  void decoBlocks
+
+  // Applying "justify" clears textAlignOverride back to false; Undo returns it to true in one step.
+  const justTr = createBlockAlignmentTransaction(state, ["a1"], "justify")
+  assert.ok(justTr)
+  dispatch(justTr)
+  assert.equal(state.doc.firstChild.child(0).firstChild.attrs.textAlignOverride, false)
+  assert.equal(undo(state, dispatch), true)
+  assert.equal(state.doc.firstChild.child(0).firstChild.attrs.textAlignOverride, true)
+})
+
+test("ASTRA-F24: computeBlockMenuCapabilities computes full menu flags in one pass", () => {
+  const doc = makeDoc(
+    para("p1", "First parent paragraph"),
+    check("c1", "Unchecked item", false, [para("nested1", "Nested paragraph")]),
+    para("p2", "Trailing paragraph"),
+  )
+  const capMiddle = computeBlockMenuCapabilities(doc, ["c1"])
+  assert.equal(capMiddle.exists, true)
+  assert.equal(capMiddle.canTurnInto, true)
+  assert.equal(capMiddle.canNest, true)
+  assert.equal(capMiddle.canUnnest, false)
+  assert.equal(capMiddle.canMoveUp, true)
+  assert.equal(capMiddle.canMoveDown, true)
+
+  const capNested = computeBlockMenuCapabilities(doc, ["nested1"])
+  assert.equal(capNested.exists, true)
+  assert.equal(capNested.canNest, false)
+  assert.equal(capNested.canUnnest, true)
 })

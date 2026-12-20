@@ -20,11 +20,13 @@ import {
   createFastJustifyPlugin,
   hyphenateEnglishWord,
   justifyParagraphText,
+  measureHostCodeMetrics,
   measureJustificationQuality,
   prepareParagraph,
   refreshFastJustify,
   setFastJustifyMode,
 } from "../dist/fast-justify.js"
+import { effectiveJustification } from "../dist/content-options.js"
 
 /* -------------------------------------------------------------------------- */
 /* Deterministic Proportional Text Measurer (EB Garamond 22px & Body 16px)    */
@@ -1100,4 +1102,14 @@ test("the plugin's own fallback stays left; every Open Note Editor surface opts 
   assert.doesNotMatch(noteEditor + voiceMode, /textJustify = "left"/, "no surface defaults to ragged text")
   // The read-only voice preview justifies in a layout effect too (before paint).
   assert.match(voiceMode, /useLayoutEffect\(\(\) => \{\s*const el = innerRef\.current\s*if \(!el \|\| hidden \|\| textJustify === "left"\) return/)
+})
+
+test("ASTRA-F22 & F23: effectiveJustification restricts 34em fallback to fast-justify and measureHostCodeMetrics mirrors inline-code padding", () => {
+  assert.equal(effectiveJustification("fast-justify", 33 * 16, 16), "left")
+  assert.equal(effectiveJustification("fast-justify", 35 * 16, 16), "fast-justify")
+  assert.equal(effectiveJustification("native-justify", 25 * 16, 16), "native-justify")
+  assert.equal(effectiveJustification("left", 45 * 16, 16), "left")
+
+  const metrics = measureHostCodeMetrics(null)
+  assert.ok(Math.abs(metrics.edgePx - 4.9) < 0.01, `expected ~4.9px code padding, got ${metrics.edgePx}`)
 })

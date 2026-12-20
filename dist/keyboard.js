@@ -6,7 +6,8 @@ import { createExtension, createStore, SuggestionMenu } from "@blocknote/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
-import { createDuplicateBlocksTransaction, findBlockInDoc, findDeletionFallbackBlockId, toggleCheckItemsTransaction, } from "./block-actions.js";
+import { createDeleteBlocksTransaction, createDuplicateBlocksTransaction, findBlockInDoc, resolveTargetBlocks, toggleCheckItemsTransaction, } from "./block-actions.js";
+import { getEditorSurfaceStore, hasEditorOverlayOpen, } from "./editor-surface-state.js";
 import { isApplePlatform } from "./editor-ui.js";
 export const noteKeyboardPluginKey = new PluginKey("one-keyboard");
 function isCursorInTable(state) {
@@ -21,13 +22,19 @@ function isCursorInTable(state) {
 function isVisibleFloating(el) {
     if (!el)
         return false;
+    if (el.hasAttribute("inert") || el.getAttribute("data-state") === "closed")
+        return false;
     if (el instanceof HTMLElement && el.style.pointerEvents === "none")
+        return false;
+    if (typeof getComputedStyle === "function" && getComputedStyle(el).pointerEvents === "none")
         return false;
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
 }
 function hasBlockingOverlayOpen(editor, menuBlockId) {
     if (menuBlockId !== null)
+        return true;
+    if (hasEditorOverlayOpen(getEditorSurfaceStore(editor).getState()))
         return true;
     try {
         if (editor.getExtension(SuggestionMenu)?.shown())
@@ -72,29 +79,24 @@ function dismissTransientSurfaces(editor) {
     }
 }
 function safeDeleteBlockIds(editor, blockIds) {
-    const doc = editor.prosemirrorState.doc;
-    const fallbackId = findDeletionFallbackBlockId(doc, blockIds);
-    if (fallbackId) {
-        const blocks = blockIds.map(id => editor.getBlock(id)).filter((b) => Boolean(b));
-        if (blocks.length)
-            editor.removeBlocks(blocks);
-        if (editor.getBlock(fallbackId)) {
-            editor.setTextCursorPosition(fallbackId, "end");
-        }
-        editor.focus();
-        return;
-    }
-    // Deleting every top-level block: replace with a fresh empty paragraph so BlockNote's doc stays valid.
-    editor.replaceBlocks(editor.document, [{ type: "paragraph" }]);
-    const first = editor.document[0];
-    if (first)
-        editor.setTextCursorPosition(first, "start");
+    const result = createDeleteBlocksTransaction(editor.prosemirrorState, blockIds);
+    if (!result)
+        return false;
+    editor.prosemirrorView.dispatch(result.transaction);
     editor.focus();
+    return true;
 }
 export const createNoteKeyboardExtension = createExtension(({ editor }) => {
     const store = createStore({
         menuBlockId: null,
         selectedBlockId: null,
+    });
+    const surfaceStore = getEditorSurfaceStore(editor);
+    surfaceStore.subscribe(() => {
+        const menuId = surfaceStore.getState().blockMenu.open ? surfaceStore.getState().blockMenu.blockId : null;
+        if (store.state.menuBlockId !== menuId) {
+            store.setState({ ...store.state, menuBlockId: menuId });
+        }
     });
     const cancelledFormatEvents = new WeakSet();
     let preservingSelectedId = false;
@@ -114,18 +116,55 @@ export const createNoteKeyboardExtension = createExtension(({ editor }) => {
     const openBlockMenu = (blockId) => {
         if (!editor.isEditable)
             return false;
-        const targetId = blockId ?? store.state.selectedBlockId ?? editor.getTextCursorPosition().block.id;
+        const selection = editor.getSelection();
+        const caretBlock = editor.getTextCursorPosition().block;
+        const prevSelected = store.state.selectedBlockId ?? noteKeyboardPluginKey.getState(editor.prosemirrorState) ?? null;
+        const targetId = blockId ?? prevSelected ?? caretBlock?.id;
         if (!targetId)
             return false;
+        const anchorBlock = (() => {
+            try {
+                return editor.getBlock(targetId);
+            }
+            catch {
+                return caretBlock;
+            }
+        })() ?? caretBlock;
+        const targetBlocks = anchorBlock
+            ? resolveTargetBlocks(anchorBlock, selection?.blocks)
+            : [{ id: targetId }];
+        const bookmark = !prevSelected ? editor.prosemirrorState.selection.getBookmark() : null;
         dismissTransientSurfaces(editor);
         setPluginSelectedBlockId(null);
+        surfaceStore.openBlockMenu({
+            blockId: targetId,
+            targetIds: targetBlocks.map(b => b.id),
+            source: "keyboard",
+            bookmark,
+            selectedBlockIdBeforeOpen: prevSelected,
+        });
         store.setState({ menuBlockId: targetId, selectedBlockId: null });
         return true;
     };
     const closeBlockMenu = () => {
+        surfaceStore.closeBlockMenu();
         if (store.state.menuBlockId === null)
             return;
         store.setState({ ...store.state, menuBlockId: null });
+    };
+    const focusContextualToolbar = () => {
+        const surface = surfaceStore.getState();
+        if (surface.selectionOpen || surface.linkOpen) {
+            surfaceStore.requestToolbarFocus();
+            return true;
+        }
+        const rootEl = editor.domElement?.closest(".one-editor");
+        const toolbarFocusTarget = rootEl?.querySelector('.one-toolbar button:not(:disabled):not([aria-disabled="true"])');
+        if (toolbarFocusTarget) {
+            toolbarFocusTarget.focus();
+            return true;
+        }
+        return false;
     };
     const clearSelectedBlock = () => {
         setPluginSelectedBlockId(null);
@@ -291,13 +330,29 @@ export const createNoteKeyboardExtension = createExtension(({ editor }) => {
                     setPluginSelectedBlockId(null);
                 }
             };
+            // Consume Tab/Shift+Tab if an upstream codeBlock/table handler declines so focus stays inside the editor.
+            const onBubbleTab = (event) => {
+                if (event.defaultPrevented
+                    || event.key !== "Tab"
+                    || event.metaKey
+                    || event.ctrlKey
+                    || event.altKey
+                    || event.isComposing
+                    || !editor.isEditable) {
+                    return;
+                }
+                event.preventDefault();
+            };
             doc.addEventListener("keydown", onCaptureEscape, { capture: true, signal });
             dom.addEventListener("pointerdown", onPointerDown, { signal });
             dom.addEventListener("blur", onBlur, { signal });
+            dom.addEventListener("keydown", onBubbleTab, { signal });
         },
         prosemirrorPlugins: [plugin],
         keyboardShortcuts: {
             "Mod-/": () => openBlockMenu(),
+            F10: () => focusContextualToolbar(),
+            "Alt-F10": () => focusContextualToolbar(),
             Tab: () => {
                 if (!editor.isEditable)
                     return false;

@@ -1,18 +1,19 @@
-/**
- * Block actions menu (grip click, Mod+/ from the caret, Enter on a selected block) and
- * keyboard-anchored popover host. SEAM owned by pkg:block-menu (one-design/SPEC.md §2, §7).
- * Renders inside BlockNote's `Components.Generic.Menu.Dropdown` so it inherits shared menu styling.
- */
-import type { Block } from "@blocknote/core";
-import { type ReactNode } from "react";
+import { type BlockMenuSurfaceState } from "./editor-surface-state.ts";
 export type BlockActionsMenuProps = {
-    children?: ReactNode;
-    block?: Block<any, any, any>;
-    onClose?: () => void;
+    blockMenu: BlockMenuSurfaceState;
+    closing?: boolean;
+    onDismiss: (options?: {
+        focusMode?: "restore-bookmark" | "restore-block-selected" | "keep-selection" | "none";
+    }) => void;
 };
-export declare function BlockActionsMenu(props: BlockActionsMenuProps): import("react").JSX.Element | null;
 /**
- * Always-mounted host for keyboard-opened block actions (Mod+/ from the caret, Enter on a selected
- * block), rendered inside `NoteEditorSurface`.
+ * Portaled Block Actions Menu shared by grip clicks, keyboard `Mod+/`, step-1 Escape -> `Enter`,
+ * and coarse-pointer action button. Mounts only while the menu is open or fading out.
+ */
+export declare function BlockActionsMenu({ blockMenu, closing, onDismiss }: BlockActionsMenuProps): import("react").JSX.Element | null;
+/**
+ * Mounted inside `NoteEditorSurface`. Owns the single portaled `BlockActionsMenu` for grip clicks,
+ * coarse-pointer taps, `Mod+/`, and step-1 Escape -> `Enter`, plus the screen-reader announcement
+ * for step-1 block selection.
  */
 export declare function NoteBlockMenuHost(): import("react").JSX.Element;

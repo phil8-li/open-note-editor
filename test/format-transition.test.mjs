@@ -1157,3 +1157,17 @@ test("first-jitter regression: note-editor premounts raw shields before view.dis
   assert.match(editorCss, /\.one-format-stage\s*\{[^}]*-webkit-font-smoothing:\s*antialiased/)
   assert.match(noteEditorSrc, /WHOLE_TRANSITION_HIDE_CSS[\s\S]*transition:none!important/)
 })
+
+test("ASTRA-F2: Escape aborts in-flight whole-note and scoped format requests cleanly", async () => {
+  const noteEditorSrc = await readFile(resolve(root, "src/note-editor.tsx"), "utf8")
+  const keyboardSrc = await readFile(resolve(root, "src/keyboard.ts"), "utf8")
+
+  const escIdx = noteEditorSrc.indexOf("const onDocumentKeyDown =")
+  assert.ok(escIdx > 0)
+  const escBlock = noteEditorSrc.slice(escIdx, escIdx + 950)
+  assert.match(escBlock, /if \(scopedPending\.current\) \{[\s\S]*?scopedPending\.current\.abort\(\)/)
+  assert.match(escBlock, /else if \(pending\.current\) \{[\s\S]*?pending\.current\.abort\(\)[\s\S]*?setPhase\(current => \(current\.kind === "requesting" \? \{ kind: "idle" \} : current\)\)/)
+  assert.match(escBlock, /announce\("Formatting cancelled\."\)/)
+  assert.match(noteEditorSrc, /if \(controller\.signal\.aborted \|\| pending\.current !== controller\) return false/)
+  assert.match(keyboardSrc, /onCaptureEscape[\s\S]*cancelledFormatEvents\.add\(event\)/)
+})

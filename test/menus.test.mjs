@@ -8,7 +8,7 @@ import { getDefaultSlashMenuItems } from "@blocknote/core/extensions"
 
 import { moveSwatchFocus, NOTE_COLORS } from "../dist/color-menu.js"
 import { NOTE_BLOCK_TYPES } from "../dist/editor-ui.js"
-import { buildSlashMenuItems, CATALOG_TO_BN_KEY } from "../dist/insert-menu.js"
+import { buildSlashMenuItems, CATALOG_TO_BN_KEY, ONE_MORE_BLOCKS_KEY } from "../dist/insert-menu.js"
 import { findWordUnderCaret, normalizeLinkUrl } from "../dist/link-toolbar.js"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -120,4 +120,18 @@ test("pkg:menus modules use zero react-icons, keep required exports, and pkg:men
   const menusCss = css.slice(start, end)
   assert.doesNotMatch(menusCss, /#[0-9a-fA-F]{3,8}\b/, "pkg:menus CSS must not contain hex color literals")
   assert.doesNotMatch(menusCss, /\brgba?\(/, "pkg:menus CSS must not contain rgb/rgba color literals")
+})
+
+test("ASTRA-F17: buildSlashMenuItems exposes 'More blocks...' on empty query and expands rare catalog with includeAll", () => {
+  const editor = BlockNoteEditor.create()
+  const defaultItems = getDefaultSlashMenuItems(editor)
+  const initial = buildSlashMenuItems({ defaultItems, query: "", hasAi: true, includeMore: true })
+  const moreRow = initial.find(item => item.key === ONE_MORE_BLOCKS_KEY)
+  assert.ok(moreRow)
+  assert.equal(moreRow.title, "More blocks…")
+
+  const expanded = buildSlashMenuItems({ defaultItems, query: "", hasAi: true, includeAll: true })
+  assert.ok(expanded.length > initial.length)
+  assert.equal(expanded.some(item => item.key === ONE_MORE_BLOCKS_KEY), false)
+  assert.ok(expanded.some(item => item.group === "More"))
 })

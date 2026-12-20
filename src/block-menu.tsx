@@ -1,28 +1,26 @@
 "use client"
 
 /**
- * Block actions menu (grip click, Mod+/ from the caret, Enter on a selected block) and
- * keyboard-anchored popover host. SEAM owned by pkg:block-menu (one-design/SPEC.md §2, §7).
- * Renders inside BlockNote's `Components.Generic.Menu.Dropdown` so it inherits shared menu styling.
+ * Unified Block Actions Menu & Portaled Popover Host (one-design/SPEC.md §2, §7).
+ * Handles grip click, coarse-pointer tap, keyboard `Mod+/`, and step-1 Escape -> `Enter`
+ * through one portaled controlled surface with scroll containment, portaled submenus,
+ * SelectionBookmark focus restoration, and single-pass document capability checks.
  */
 import type { Block } from "@blocknote/core"
-import { SideMenuExtension } from "@blocknote/core/extensions"
-import {
-  GenericPopover,
-  TableColumnHeaderItem,
-  TableRowHeaderItem,
-  useBlockNoteEditor,
-  useComponentsContext,
-  useDictionary,
-  useEditorState,
-  useExtension,
-  useExtensionState,
-  type ComponentProps,
-  type FloatingUIOptions,
-  type GenericPopoverReference,
-} from "@blocknote/react"
+import { SuggestionMenu } from "@blocknote/core/extensions"
+import { useBlockNoteEditor, useDictionary, useExtension, useExtensionState } from "@blocknote/react"
 import { closeHistory } from "@tiptap/pm/history"
-import { ArrowUp, CopyIcon, FileTextIcon, PaletteIcon, SparklesIcon, Trash2 } from "@phil8-li/open-icon-library/react"
+import {
+  ArrowUp,
+  ChevronRight,
+  CopyIcon,
+  FileTextIcon,
+  PaletteIcon,
+  Plus,
+  SparklesIcon,
+  Table2Icon,
+  Trash2,
+} from "@phil8-li/open-icon-library/react"
 import {
   useCallback,
   useEffect,
@@ -30,29 +28,32 @@ import {
   useMemo,
   useRef,
   useState,
-  type ComponentType,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
 } from "react"
+import { createPortal } from "react-dom"
 import {
-  canMoveBlocksDownInDoc,
-  canMoveBlocksUpInDoc,
-  canNestBlocksInDoc,
+  anyBlockHasAlignment,
   canTurnIntoBlocks,
-  canUnnestBlocksInDoc,
+  computeBlockMenuCapabilities,
+  createBlockAlignmentTransaction,
+  createDeleteBlocksTransaction,
   createDuplicateBlocksTransaction,
+  executeTableMenuAction,
+  executeTurnIntoBlocks,
+  findBlockInDoc,
   findBlockOpportunity,
-  findDeletionFallbackBlockId,
   formatDeleteLabel,
   formatTurnIntoTooltip,
+  getTableMenuContext,
   isTurnIntoMatch,
   resolveAlignmentState,
   resolveTargetBlocks,
   TURN_INTO_BLOCK_TYPES,
   turnIntoUpdateFor,
+  type BlockAlignmentChoice,
   type BlockLike,
+  type TableMenuAction,
 } from "./block-actions.ts"
 import { ColorSwatchGrid } from "./color-menu.tsx"
 import {
@@ -66,25 +67,32 @@ import {
   OutdentIcon,
 } from "./editor-icons.tsx"
 import {
+  getCachedFormatOpportunities,
+  getEditorSurfaceStore,
+  resolveSafeSelectionBookmark,
+  useEditorSurfaceState,
+  type BlockMenuSurfaceState,
+} from "./editor-surface-state.ts"
+import {
   ariaKeyshortcuts,
-  floatingTransition,
   formatShortcut,
+  isApplePlatform,
+  MOTION,
   NOTE_ICON_SIZE,
   NOTE_ICON_STROKE,
   NOTE_SHORTCUTS,
 } from "./editor-ui.ts"
-import { detectFormatOpportunities, type FormatOpportunity } from "./format-detector.ts"
-import { createNoteKeyboardExtension } from "./keyboard.ts"
+import { measureFirstLine, ownBlockContent } from "./first-line.ts"
+import { clampMenuViewportPosition, getEditorSafeBoundaryRect, getViewportRect, usePrefersReducedMotion } from "./floating-position.ts"
+import type { FormatOpportunity } from "./format-detector.ts"
+import { createNoteKeyboardExtension, noteKeyboardPluginKey } from "./keyboard.ts"
 import { useNoteActions } from "./note-actions.tsx"
 
-type ExtendedMenuItemProps = Omit<ComponentProps["Generic"]["Menu"]["Item"], "onClick"> & {
-  disabled?: boolean
-  "aria-disabled"?: boolean
-  "aria-pressed"?: boolean
-  "aria-keyshortcuts"?: string
-  onClick?: (event: ReactMouseEvent<HTMLButtonElement>) => void
-  onPointerDown?: (event: ReactPointerEvent<HTMLButtonElement>) => void
-}
+type SubmenuKind = "color" | "align" | "table"
+
+const ALIGN_CHECK = "\u2713"
+const BLOCK_MENU_WIDTH = 240
+const GRID_COLS = 5
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
@@ -98,387 +106,420 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
     const area = document.createElement("textarea")
     area.value = text
-    area.setAttribute("readonly", "")
     area.style.position = "fixed"
     area.style.opacity = "0"
-    area.style.pointerEvents = "none"
     document.body.appendChild(area)
     area.select()
-    const ok = document.execCommand("copy")
-    area.remove()
-    return ok
+    const copied = document.execCommand("copy")
+    document.body.removeChild(area)
+    return copied
   } catch {
     return false
   }
 }
 
-function firstLineRectOfBlock(blockOuter: HTMLElement): DOMRect {
-  const content = blockOuter.querySelector<HTMLElement>(".bn-block-content") ?? blockOuter
-  const contentRect = content.getBoundingClientRect()
-  const type = content.getAttribute("data-content-type")
-  const doc = blockOuter.ownerDocument
-
-  let firstRect: DOMRect | null = null
-  const inline = content.querySelector<HTMLElement>(".bn-inline-content")
-  if (inline && typeof doc.createRange === "function") {
-    const range = doc.createRange()
-    range.selectNodeContents(inline)
-    const rects = Array.from(range.getClientRects()).filter(r => r.width > 0.5 || r.height > 0.5)
-    if (rects.length) {
-      firstRect = rects[0]
-    } else {
-      const inlineRect = inline.getBoundingClientRect()
-      const lh = Number.parseFloat(getComputedStyle(inline).lineHeight)
-      firstRect = new DOMRect(
-        inlineRect.left,
-        inlineRect.top,
-        inlineRect.width,
-        Number.isFinite(lh) && lh > 0 ? lh : Math.min(inlineRect.height || 26, 36),
-      )
-    }
-  } else if (type === "codeBlock") {
-    const pre = content.querySelector<HTMLElement>("pre") ?? content
-    const preRect = pre.getBoundingClientRect()
-    const style = getComputedStyle(pre)
-    const padTop = Number.parseFloat(style.paddingTop) || 0
-    const lh = Number.parseFloat(style.lineHeight) || 22
-    firstRect = new DOMRect(contentRect.left, preRect.top + padTop, contentRect.width, lh)
-  } else if (type === "table") {
-    const row = content.querySelector<HTMLElement>("tr")
-    if (row) firstRect = row.getBoundingClientRect()
-  }
-
-  const lineTop = firstRect ? firstRect.top : contentRect.top
-  const lineHeight = firstRect ? Math.max(firstRect.height, 16) : Math.min(contentRect.height || 26, 36)
-  return new DOMRect(contentRect.left, lineTop, Math.max(contentRect.width, 1), lineHeight)
-}
-
 export type BlockActionsMenuProps = {
-  children?: ReactNode
-  block?: Block<any, any, any>
-  onClose?: () => void
+  blockMenu: BlockMenuSurfaceState
+  closing?: boolean
+  onDismiss: (options?: { focusMode?: "restore-bookmark" | "restore-block-selected" | "keep-selection" | "none" }) => void
 }
 
-export function BlockActionsMenu(props: BlockActionsMenuProps) {
-  const Components = useComponentsContext()!
-  const dict = useDictionary()
+/**
+ * Portaled Block Actions Menu shared by grip clicks, keyboard `Mod+/`, step-1 Escape -> `Enter`,
+ * and coarse-pointer action button. Mounts only while the menu is open or fading out.
+ */
+export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: BlockActionsMenuProps) {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
-  const actions = useNoteActions()
-  const sideMenu = useExtension(SideMenuExtension, { editor })
-  const sideMenuState = useExtensionState(SideMenuExtension, {
-    editor,
-    selector: state => (state ? { show: state.show, block: state.block } : undefined),
+  const dict = useDictionary()
+  const noteActions = useNoteActions()
+  const suggestionMenu = useExtension(SuggestionMenu)
+  const apple = isApplePlatform()
+
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const submenuRef = useRef<HTMLDivElement | null>(null)
+  const triggerRefs = useRef<Record<SubmenuKind, HTMLButtonElement | null>>({
+    color: null,
+    align: null,
+    table: null,
   })
 
-  const liveAnchor = props.block ?? sideMenuState?.block
-  const anchorRef = useRef<Block<any, any, any> | undefined>(liveAnchor)
-  if (liveAnchor) anchorRef.current = liveAnchor
-  const anchorBlock = liveAnchor ?? anchorRef.current
-
-  const selectionBlocks = useEditorState({
-    editor,
-    selector: ({ editor: ed }) => ed.getSelection()?.blocks,
+  const [hoveredTipId, setHoveredTipId] = useState<string | null>(null)
+  const [focusedTipId, setFocusedTipId] = useState<string | null>(null)
+  const [openSubmenu, setOpenSubmenu] = useState<SubmenuKind | null>(null)
+  const [submenuOpenedByKeyboard, setSubmenuOpenedByKeyboard] = useState(false)
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number; maxHeight: number }>({
+    left: 16,
+    top: 48,
+    maxHeight: 360,
+  })
+  const [submenuPos, setSubmenuPos] = useState<{ left: number; top: number; maxHeight: number }>({
+    left: 260,
+    top: 48,
+    maxHeight: 320,
   })
 
-  const rootMarkerRef = useRef<HTMLDivElement>(null)
-  const gridButtonRefs = useRef<(HTMLButtonElement | null)[]>([])
-  const [rovingIndex, setRovingIndex] = useState(0)
-  const [tooltipIndex, setTooltipIndex] = useState<number | null>(null)
-  const tooltipTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const blockId = blockMenu.blockId
+  const anchorBlock = useMemo(() => {
+    if (!blockId) return undefined
+    try {
+      return editor.getBlock(blockId) as Block<any, any, any> | undefined // eslint-disable-line @typescript-eslint/no-explicit-any
+    } catch {
+      return undefined
+    }
+  }, [editor, blockId])
 
-  const focusBlockIdRef = useRef<string | null>(anchorBlock?.id ?? null)
-  if (anchorBlock?.id) focusBlockIdRef.current = anchorBlock.id
-  const deletedRef = useRef(false)
-  const deleteFallbackIdRef = useRef<string | null>(null)
-  const focusReturnedRef = useRef(false)
-  const outsideTargetInsideEditorRef = useRef(false)
-  const wasSideMenuOpenRef = useRef(Boolean(!props.onClose && sideMenuState?.show))
+  const targetBlocks = useMemo(() => {
+    if (!anchorBlock) return []
+    const fromIds = blockMenu.targetIds
+      .map(id => {
+        try { return editor.getBlock(id) as Block<any, any, any> | undefined } catch { return undefined } // eslint-disable-line @typescript-eslint/no-explicit-any
+      })
+      .filter((b): b is Block<any, any, any> => Boolean(b)) // eslint-disable-line @typescript-eslint/no-explicit-any
+    if (fromIds.length && fromIds.some(b => b.id === anchorBlock.id)) return fromIds
+    const sel = editor.getSelection()
+    return resolveTargetBlocks(anchorBlock, sel?.blocks as Block<any, any, any>[] | undefined)
+  }, [anchorBlock, blockMenu.targetIds, editor])
 
-  const MenuItem = Components.Generic.Menu.Item as ComponentType<ExtendedMenuItemProps>
-
-  const targets = useMemo(
-    () => (anchorBlock ? resolveTargetBlocks(anchorBlock as unknown as BlockLike, selectionBlocks as unknown as BlockLike[] | undefined) : []),
-    [anchorBlock, selectionBlocks],
+  const targetIds = useMemo(() => targetBlocks.map(b => b.id), [targetBlocks])
+  const pmState = editor.prosemirrorState
+  const capabilities = useMemo(
+    () => computeBlockMenuCapabilities(pmState.doc, targetIds),
+    [pmState.doc, targetIds],
   )
-  const targetIds = useMemo(() => targets.map(b => b.id), [targets])
+  const canTurnInto = capabilities.canTurnInto && canTurnIntoBlocks(targetBlocks)
 
-  // Keep roving focus starting at the active block type when opening.
+  const hasColorProp = useMemo(
+    () => targetBlocks.some(b => Boolean(b.props && ("textColor" in b.props || "backgroundColor" in b.props))),
+    [targetBlocks],
+  )
+  const hasAlignProp = useMemo(() => anyBlockHasAlignment(targetBlocks), [targetBlocks])
+  const noteTextJustify = noteActions?.textJustify ?? "left"
+  const alignmentState = useMemo(
+    () => (hasAlignProp ? resolveAlignmentState(targetBlocks, noteTextJustify, pmState.doc) : null),
+    [hasAlignProp, noteTextJustify, pmState.doc, targetBlocks],
+  )
+
+  const opportunities = useMemo(
+    () => (noteActions?.formatBlock && capabilities.exists ? getCachedFormatOpportunities(pmState.doc) : []),
+    [capabilities.exists, noteActions?.formatBlock, pmState.doc],
+  )
+  const opportunity = useMemo<FormatOpportunity | null>(
+    () => (opportunities.length ? findBlockOpportunity(opportunities, targetIds) : null),
+    [opportunities, targetIds],
+  )
+
+  const isTable = targetBlocks.length === 1 && targetBlocks[0]?.type === "table"
+  const tableContext = useMemo(
+    () => (isTable ? getTableMenuContext(pmState) : null),
+    [isTable, pmState],
+  )
+
+  const updatePositions = useCallback(() => {
+    const safe = getEditorSafeBoundaryRect(editor, 8) ?? getViewportRect(8)
+    const menuEl = menuRef.current
+    const naturalH = menuEl ? Math.min(360, menuEl.scrollHeight || 340) : 340
+
+    let anchorRect: { left: number; top: number; right: number; bottom: number } | null = null
+    let placement: "bottom-start" | "right-start" = blockMenu.source === "keyboard" ? "right-start" : "bottom-start"
+
+    if (blockMenu.anchorEl?.isConnected) {
+      const r = blockMenu.anchorEl.getBoundingClientRect()
+      anchorRect = { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+    } else if (blockId && editor.domElement) {
+      const blockEl = editor.domElement.querySelector<HTMLElement>(
+        `[data-node-type="blockOuter"][data-id="${CSS.escape(blockId)}"]`,
+      )
+      if (blockEl) {
+        const contentEl = ownBlockContent(blockEl) ?? blockEl
+        const cRect = contentEl.getBoundingClientRect()
+        const firstLine = measureFirstLine(blockEl)
+        const lineTop = firstLine?.top ?? cRect.top
+        const lineBottom = firstLine ? firstLine.top + firstLine.height : Math.min(cRect.bottom, lineTop + 26)
+        anchorRect = { left: cRect.left, top: lineTop, right: cRect.right, bottom: lineBottom }
+        // Fall back to bottom-start when a narrow viewport has no room right of the block.
+        if (safe.right - (cRect.right + 8) < BLOCK_MENU_WIDTH && cRect.left - safe.left < BLOCK_MENU_WIDTH) {
+          placement = "bottom-start"
+        }
+      }
+    }
+
+    if (!anchorRect) {
+      anchorRect = { left: safe.left + 8, top: safe.top + 8, right: safe.left + 32, bottom: safe.top + 32 }
+      placement = "bottom-start"
+    }
+
+    const pos = clampMenuViewportPosition({
+      anchorRect,
+      menuWidth: BLOCK_MENU_WIDTH,
+      menuHeight: naturalH,
+      safe,
+      placement,
+      gap: 6,
+    })
+    setMenuPos({ left: pos.left, top: pos.top, maxHeight: pos.maxHeight })
+
+    if (openSubmenu) {
+      const triggerEl = triggerRefs.current[openSubmenu]
+      const subEl = submenuRef.current
+      if (triggerEl?.isConnected) {
+        const tr = triggerEl.getBoundingClientRect()
+        const subW = subEl?.offsetWidth || (openSubmenu === "color" ? 248 : 200)
+        const subH = subEl?.offsetHeight || 220
+        let subLeft = tr.right + 6
+        if (subLeft + subW > safe.right) {
+          subLeft = Math.max(safe.left, tr.left - subW - 6)
+        }
+        const subTop = Math.max(safe.top, Math.min(tr.top - 4, Math.max(safe.top, safe.bottom - subH)))
+        setSubmenuPos({
+          left: subLeft,
+          top: subTop,
+          maxHeight: Math.max(120, Math.floor(safe.bottom - safe.top)),
+        })
+      }
+    }
+  }, [blockId, blockMenu.anchorEl, blockMenu.source, editor, openSubmenu])
+
   useLayoutEffect(() => {
-    if (!targets.length) return
-    const activeIdx = TURN_INTO_BLOCK_TYPES.findIndex(entry => targets.every(target => isTurnIntoMatch(entry, target)))
-    setRovingIndex(activeIdx >= 0 ? activeIdx : 0)
-    // Only reset on initial mount of this menu instance.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    updatePositions()
+  }, [updatePositions, canTurnInto, opportunity, isTable, openSubmenu])
 
-  useEffect(() => () => {
-    clearTimeout(tooltipTimerRef.current)
-  }, [])
-
-  const restoreEditorFocus = useCallback(
-    (forceTarget = false) => {
-      if (focusReturnedRef.current) return
-      if (!editor.domElement?.isConnected) return
-
-      const doc = editor.domElement.ownerDocument
-      if (!forceTarget && outsideTargetInsideEditorRef.current && doc.activeElement === editor.domElement) {
-        focusReturnedRef.current = true
-        return
-      }
-      if (!forceTarget) {
-        const active = doc.activeElement as HTMLElement | null
-        const inMenu = Boolean(active?.closest(".bn-menu-dropdown, .bn-side-menu"))
-        const onPageBody = !active || active === doc.body || active === doc.documentElement
-        if (!inMenu && !onPageBody && active !== editor.domElement) {
-          focusReturnedRef.current = true
-          return
-        }
-      }
-
-      focusReturnedRef.current = true
-      if (deletedRef.current) {
-        const fallbackId = deleteFallbackIdRef.current
-        if (fallbackId && editor.getBlock(fallbackId)) {
-          editor.setTextCursorPosition(fallbackId, "end")
-        }
-        editor.focus()
-        return
-      }
-      const targetId = focusBlockIdRef.current
-      if (targetId && editor.getBlock(targetId)) {
-        editor.setTextCursorPosition(targetId, "end")
-      }
-      editor.focus()
-    },
-    [editor],
-  )
-
-  const closeMenu = useCallback(
-    (forceTargetFocus = true) => {
-      clearTimeout(tooltipTimerRef.current)
-      setTooltipIndex(null)
-      restoreEditorFocus(forceTargetFocus)
-      if (props.onClose) {
-        props.onClose()
-        return
-      }
-      // Close Mantine's Menu (including any open Color/Align submenu) via its click-outside listener.
-      const doc = rootMarkerRef.current?.ownerDocument ?? document
-      doc.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
-      try {
-        sideMenu?.unfreezeMenu()
-      } catch {
-        // Ignore if sideMenu extension is absent.
-      }
-    },
-    [props, restoreEditorFocus, sideMenu],
-  )
-
-  // Track outside mousedowns when opened from grip so clicking outside onto page background
-  // returns focus to the block (never <body>), while clicking another block in .ProseMirror keeps it.
   useEffect(() => {
-    if (props.onClose) return
-    const doc = editor.domElement?.ownerDocument ?? document
-    const onMouseDown = (event: MouseEvent) => {
-      const target = event.target as Node | null
-      const dropdown = rootMarkerRef.current?.closest("[data-menu-dropdown]")
-      if (dropdown && target && dropdown.contains(target)) return
-      outsideTargetInsideEditorRef.current = Boolean(target && editor.domElement?.contains(target))
-    }
-    doc.addEventListener("mousedown", onMouseDown, true)
+    const win = editor.domElement?.ownerDocument?.defaultView ?? window
+    const onResizeOrScroll = () => updatePositions()
+    win.addEventListener("resize", onResizeOrScroll)
+    win.addEventListener("scroll", onResizeOrScroll, true)
     return () => {
-      doc.removeEventListener("mousedown", onMouseDown, true)
+      win.removeEventListener("resize", onResizeOrScroll)
+      win.removeEventListener("scroll", onResizeOrScroll, true)
     }
-  }, [editor, props.onClose])
+  }, [editor, updatePositions])
 
-  // Detect grip-menu close immediately when SideMenuExtension unfreezes (show flips true -> false)
-  // as well as on unmount, ensuring focus never lands on <body>.
+  // Move focus cleanly into the menu on open (does not run unless menu mounted).
   useEffect(() => {
-    if (props.onClose) return
-    if (sideMenuState?.show) {
-      wasSideMenuOpenRef.current = true
-      return
-    }
-    if (wasSideMenuOpenRef.current) {
-      wasSideMenuOpenRef.current = false
-      restoreEditorFocus(false)
-      requestAnimationFrame(() => restoreEditorFocus(false))
-    }
-  }, [props.onClose, restoreEditorFocus, sideMenuState?.show])
+    if (closing) return
+    const frame = requestAnimationFrame(() => {
+      const firstFocusable = menuRef.current?.querySelector<HTMLButtonElement>(
+        ".one-block-turn-cell, .one-block-menu-item",
+      )
+      firstFocusable?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [closing, blockId])
 
-  useEffect(() => () => {
-    if (props.onClose) return
-    restoreEditorFocus(false)
-  }, [props.onClose, restoreEditorFocus])
+  // Reset transient submenu if target block changes.
+  useEffect(() => {
+    setOpenSubmenu(null)
+    setHoveredTipId(null)
+    setFocusedTipId(null)
+  }, [blockId])
 
-  if (props.children) {
-    return (
-      <Components.Generic.Menu.Dropdown className="bn-menu-dropdown bn-drag-handle-menu one-block-menu">
-        {props.children}
-      </Components.Generic.Menu.Dropdown>
-    )
-  }
+  // Outside click closes without stealing focus/selection if user clicked inside another block or control.
+  useEffect(() => {
+    if (closing) return
+    const doc = editor.domElement?.ownerDocument ?? document
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (menuRef.current?.contains(target)) return
+      if (submenuRef.current?.contains(target)) return
+      if (blockMenu.anchorEl?.contains(target)) return
+      const clickedInsideEditor = Boolean(editor.domElement?.contains(target))
+      onDismiss({ focusMode: clickedInsideEditor ? "keep-selection" : "none" })
+    }
+    doc.addEventListener("pointerdown", onPointerDown, true)
+    return () => doc.removeEventListener("pointerdown", onPointerDown, true)
+  }, [blockMenu.anchorEl, closing, editor.domElement, onDismiss])
+
+  const closeFromEscape = useCallback(() => {
+    onDismiss({
+      focusMode: blockMenu.selectedBlockIdBeforeOpen ? "restore-block-selected" : "restore-bookmark",
+    })
+  }, [blockMenu.selectedBlockIdBeforeOpen, onDismiss])
+
+  const openSubmenuPanel = useCallback((kind: SubmenuKind, byKeyboard: boolean) => {
+    setSubmenuOpenedByKeyboard(byKeyboard)
+    setOpenSubmenu(kind)
+  }, [])
+
+  const closeSubmenuToTrigger = useCallback((kind: SubmenuKind) => {
+    setOpenSubmenu(null)
+    setSubmenuOpenedByKeyboard(false)
+    requestAnimationFrame(() => {
+      triggerRefs.current[kind]?.focus({ preventScroll: true })
+    })
+  }, [])
+
+  // Focus first item of non-Color submenus when opened via keyboard.
+  useEffect(() => {
+    if (!openSubmenu || !submenuOpenedByKeyboard || openSubmenu === "color") return
+    const frame = requestAnimationFrame(() => {
+      const first = submenuRef.current?.querySelector<HTMLButtonElement>("button")
+      first?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [openSubmenu, submenuOpenedByKeyboard])
 
   if (!anchorBlock) return null
 
-  const doc = editor.prosemirrorState.doc
-  const showTurnInto = canTurnIntoBlocks(targets)
-  const showColor = targets.some(b => "textColor" in (b.props ?? {}) || "backgroundColor" in (b.props ?? {}))
-  const alignmentState = resolveAlignmentState(targets, actions?.textJustify ?? "fast-justify")
-  const opportunity = actions?.ai
-    ? findBlockOpportunity(detectFormatOpportunities(doc), targetIds)
-    : null
-
-  const canNest = canNestBlocksInDoc(doc, targetIds)
-  const canUnnest = canUnnestBlocksInDoc(doc, targetIds)
-  const canMoveUp = canMoveBlocksUpInDoc(doc, targetIds)
-  const canMoveDown = canMoveBlocksDownInDoc(doc, targetIds)
-  const isTable = targets.length === 1 && anchorBlock.type === "table"
-  const reuseSideMenuTableItems = Boolean(
-    isTable && editor.settings?.tables?.headers && sideMenuState?.block?.id === anchorBlock.id,
-  )
-
-  const scheduleTooltip = (index: number) => {
-    clearTimeout(tooltipTimerRef.current)
-    tooltipTimerRef.current = setTimeout(() => setTooltipIndex(index), 500)
-  }
-  const hideTooltip = () => {
-    clearTimeout(tooltipTimerRef.current)
-    setTooltipIndex(null)
-  }
+  const activeTipId = hoveredTipId ?? focusedTipId
+  const activeTipEntry = activeTipId ? TURN_INTO_BLOCK_TYPES.find(entry => entry.id === activeTipId) : undefined
+  const activeTip = activeTipEntry ? formatTurnIntoTooltip(activeTipEntry, apple) : null
 
   const focusGridCell = (index: number) => {
-    const clamped = ((index % TURN_INTO_BLOCK_TYPES.length) + TURN_INTO_BLOCK_TYPES.length) % TURN_INTO_BLOCK_TYPES.length
-    setRovingIndex(clamped)
-    gridButtonRefs.current[clamped]?.focus()
-  }
-
-  const getRootDropdown = () => rootMarkerRef.current?.closest<HTMLElement>("[data-menu-dropdown]") ?? null
-
-  const getRootEnabledMenuItems = (): HTMLButtonElement[] => {
-    const dropdown = getRootDropdown()
-    if (!dropdown) return []
-    return Array.from(dropdown.querySelectorAll<HTMLButtonElement>("[data-menu-item]:not([data-disabled]):not(:disabled)"))
-      .filter(el => el.closest("[data-menu-dropdown]") === dropdown)
-  }
-
-  // Unified arrow-key navigation across both the 5x2 Turn-into grid and the vertical Menu.Item rows.
-  const onDropdownKeyDownCapture = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const dropdown = getRootDropdown()
-    if (!dropdown || !showTurnInto) return
-    const target = event.target as HTMLElement | null
-    if (!target || target.closest("[data-menu-dropdown]") !== dropdown) return
-    if (!target.hasAttribute("data-menu-item")) return
-
-    const items = getRootEnabledMenuItems()
-    if (!items.length) return
-    if (event.key === "ArrowUp" && target === items[0]) {
-      event.preventDefault()
-      event.stopPropagation()
-      const row1Idx = Math.min(TURN_INTO_BLOCK_TYPES.length - 1, 5 + (rovingIndex % 5))
-      focusGridCell(row1Idx)
-    } else if (event.key === "ArrowDown" && target === items[items.length - 1]) {
-      event.preventDefault()
-      event.stopPropagation()
-      focusGridCell(rovingIndex % 5)
+    const cells = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>(".one-block-turn-cell") ?? [])
+    const target = cells[index]
+    if (target) {
+      target.focus()
+      target.scrollIntoView({ block: "nearest" })
     }
   }
 
-  const onGridKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const cols = 5
-    const total = TURN_INTO_BLOCK_TYPES.length
-    switch (event.key) {
-      case "ArrowRight":
-        event.preventDefault()
-        event.stopPropagation()
-        focusGridCell(rovingIndex + 1)
-        break
-      case "ArrowLeft":
-        event.preventDefault()
-        event.stopPropagation()
-        focusGridCell(rovingIndex - 1)
-        break
-      case "ArrowDown": {
-        event.preventDefault()
-        event.stopPropagation()
-        if (rovingIndex + cols < total) {
-          focusGridCell(rovingIndex + cols)
-        } else {
-          hideTooltip()
-          getRootEnabledMenuItems()[0]?.focus()
-        }
-        break
+  const focusActionItem = (index: number) => {
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>(".one-block-menu-item") ?? [])
+    const target = items[index]
+    if (target) {
+      target.focus()
+      target.scrollIntoView({ block: "nearest" })
+    }
+  }
+
+  const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault()
+      event.stopPropagation()
+      if (openSubmenu) {
+        closeSubmenuToTrigger(openSubmenu)
+      } else {
+        closeFromEscape()
       }
-      case "ArrowUp": {
+      return
+    }
+    if (event.key === "Tab") {
+      // Trap Tab gently within menu (or close if user prefers Escape).
+      event.preventDefault()
+      return
+    }
+
+    const activeEl = event.target as HTMLElement | null
+    const gridCells = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>(".one-block-turn-cell") ?? [])
+    const actionItems = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>(".one-block-menu-item") ?? [])
+    const gridIdx = activeEl instanceof HTMLButtonElement ? gridCells.indexOf(activeEl) : -1
+    const actionIdx = activeEl instanceof HTMLButtonElement ? actionItems.indexOf(activeEl) : -1
+
+    if (gridIdx >= 0) {
+      if (event.key === "ArrowRight") {
         event.preventDefault()
-        event.stopPropagation()
-        if (rovingIndex - cols >= 0) {
-          focusGridCell(rovingIndex - cols)
-        } else {
-          hideTooltip()
-          const items = getRootEnabledMenuItems()
-          items[items.length - 1]?.focus()
-        }
-        break
-      }
-      case "Home":
+        focusGridCell((gridIdx + 1) % gridCells.length)
+      } else if (event.key === "ArrowLeft") {
         event.preventDefault()
-        event.stopPropagation()
+        focusGridCell((gridIdx - 1 + gridCells.length) % gridCells.length)
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault()
+        if (gridIdx + GRID_COLS < gridCells.length) focusGridCell(gridIdx + GRID_COLS)
+        else focusActionItem(0)
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault()
+        if (gridIdx - GRID_COLS >= 0) focusGridCell(gridIdx - GRID_COLS)
+        else if (actionItems.length) focusActionItem(actionItems.length - 1)
+      } else if (event.key === "Home") {
+        event.preventDefault()
         focusGridCell(0)
-        break
-      case "End":
+      } else if (event.key === "End") {
         event.preventDefault()
-        event.stopPropagation()
-        focusGridCell(total - 1)
-        break
-    }
-  }
-
-  const applyTurnInto = (entry: (typeof TURN_INTO_BLOCK_TYPES)[number]) => {
-    const update = turnIntoUpdateFor(entry)
-    editor.transact(() => {
-      for (const target of targets) {
-        const current = editor.getBlock(target.id)
-        if (current) editor.updateBlock(current, update as any)
+        focusActionItem(Math.max(0, actionItems.length - 1))
       }
-    })
-    closeMenu(true)
-  }
+      return
+    }
 
-  const applyAlignment = (alignment: "left" | "center" | "right") => {
-    editor.transact(() => {
-      for (const target of targets) {
-        const current = editor.getBlock(target.id)
-        if (current && "textAlignment" in (current.props ?? {})) {
-          editor.updateBlock(current, { props: { textAlignment: alignment } })
+    if (actionIdx >= 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault()
+        if (actionIdx + 1 < actionItems.length) focusActionItem(actionIdx + 1)
+        else if (gridCells.length) focusGridCell(0)
+        else focusActionItem(0)
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault()
+        if (actionIdx > 0) focusActionItem(actionIdx - 1)
+        else if (gridCells.length) focusGridCell(Math.min(gridCells.length - 1, GRID_COLS))
+        else focusActionItem(actionItems.length - 1)
+      } else if (event.key === "Home") {
+        event.preventDefault()
+        if (gridCells.length) focusGridCell(0)
+        else focusActionItem(0)
+      } else if (event.key === "End") {
+        event.preventDefault()
+        focusActionItem(actionItems.length - 1)
+      } else if (event.key === "ArrowRight") {
+        const sub = activeEl?.getAttribute("data-submenu") as SubmenuKind | null
+        if (sub) {
+          event.preventDefault()
+          openSubmenuPanel(sub, true)
         }
       }
-    })
-    closeMenu(true)
-  }
-
-  const handleAiSuggestion = (opp: FormatOpportunity, trigger: HTMLElement | null) => {
-    if (!actions || actions.busy) return
-    actions.formatBlock(opp, trigger)
-    closeMenu(true)
-  }
-
-  const handleIndent = () => {
-    if (!canNest) return
-    if (targets.length === 1) {
-      editor.setTextCursorPosition(anchorBlock.id, "end")
     }
-    editor.nestBlock()
-    closeMenu(true)
   }
 
-  const handleOutdent = () => {
-    if (!canUnnest) return
-    if (targets.length === 1) {
-      editor.setTextCursorPosition(anchorBlock.id, "end")
+  const onSubmenuKeyDown = (kind: SubmenuKind, event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape" || event.key === "ArrowLeft") {
+      event.preventDefault()
+      event.stopPropagation()
+      closeSubmenuToTrigger(kind)
+      return
     }
-    editor.unnestBlock()
-    closeMenu(true)
+    if (kind === "color") return
+    const items = Array.from(submenuRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])
+    const idx = event.target instanceof HTMLButtonElement ? items.indexOf(event.target) : -1
+    if (idx < 0) return
+    if (event.key === "ArrowDown") {
+      event.preventDefault()
+      items[(idx + 1) % items.length]?.focus()
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault()
+      items[(idx - 1 + items.length) % items.length]?.focus()
+    } else if (event.key === "Home") {
+      event.preventDefault()
+      items[0]?.focus()
+    } else if (event.key === "End") {
+      event.preventDefault()
+      items[items.length - 1]?.focus()
+    }
+  }
+
+  const handleTurnInto = (entry: (typeof TURN_INTO_BLOCK_TYPES)[number]) => {
+    if (!canTurnInto) return
+    executeTurnIntoBlocks(editor, targetIds, turnIntoUpdateFor(entry))
+    onDismiss({ focusMode: "restore-bookmark" })
+  }
+
+  const handleInsertBelow = () => {
+    onDismiss({ focusMode: "none" })
+    const inserted = editor.insertBlocks([{ type: "paragraph" }], anchorBlock, "after")[0]
+    if (inserted) {
+      editor.focus()
+      editor.setTextCursorPosition(inserted, "start")
+      try {
+        suggestionMenu?.openSuggestionMenu("/")
+      } catch {
+        // Ignore if suggestion menu is absent.
+      }
+    }
+  }
+
+  const applyAlignment = (choice: BlockAlignmentChoice) => {
+    const tr = createBlockAlignmentTransaction(editor.prosemirrorState, targetIds, choice, noteTextJustify)
+    if (tr) editor.prosemirrorView.dispatch(tr)
+    onDismiss({ focusMode: "restore-bookmark" })
+  }
+
+  const handleNest = (direction: "in" | "out") => {
+    if (direction === "in" ? !capabilities.canNest : !capabilities.canUnnest) return
+    if (targetBlocks.length === 1 && editor.getTextCursorPosition().block.id !== anchorBlock.id) {
+      editor.setTextCursorPosition(anchorBlock, "end")
+    }
+    if (direction === "in") editor.nestBlock()
+    else editor.unnestBlock()
+    onDismiss({ focusMode: "restore-bookmark" })
   }
 
   const handleDuplicate = () => {
@@ -487,283 +528,290 @@ export function BlockActionsMenu(props: BlockActionsMenuProps) {
       editor.prosemirrorView.dispatch(result.transaction)
       editor.prosemirrorView.dispatch(closeHistory(editor.prosemirrorState.tr))
     }
-    closeMenu(true)
+    onDismiss({ focusMode: "keep-selection" })
   }
 
   const handleMove = (direction: "up" | "down") => {
-    if (direction === "up" && !canMoveUp) return
-    if (direction === "down" && !canMoveDown) return
-    if (targets.length > 1) {
-      if (direction === "up") editor.moveBlocksUp()
-      else editor.moveBlocksDown()
-    } else {
-      if (direction === "up") editor.moveBlocksUp(anchorBlock.id)
-      else editor.moveBlocksDown(anchorBlock.id)
+    if (direction === "up" ? !capabilities.canMoveUp : !capabilities.canMoveDown) return
+    if (targetBlocks.length === 1 && editor.getTextCursorPosition().block.id !== anchorBlock.id) {
+      editor.setTextCursorPosition(anchorBlock, "end")
     }
-    closeMenu(true)
+    if (direction === "up") editor.moveBlocksUp()
+    else editor.moveBlocksDown()
+    onDismiss({ focusMode: "restore-bookmark" })
   }
 
   const handleCopyMarkdown = async () => {
-    const blocksToExport = targets
-      .map(t => editor.getBlock(t.id))
-      .filter((b): b is Block<any, any, any> => Boolean(b))
-    const markdown = editor.blocksToMarkdownLossy(blocksToExport.length ? blocksToExport : [anchorBlock])
-    closeMenu(true)
-    const ok = await copyTextToClipboard(markdown)
-    actions?.announce(ok
-      ? targets.length > 1 ? `Copied ${targets.length} blocks as Markdown.` : "Copied as Markdown."
-      : "Could not copy as Markdown.")
+    const currentBlocks = targetIds
+      .map(id => {
+        try { return editor.getBlock(id) as Block<any, any, any> | undefined } catch { return undefined } // eslint-disable-line @typescript-eslint/no-explicit-any
+      })
+      .filter((b): b is Block<any, any, any> => Boolean(b)) // eslint-disable-line @typescript-eslint/no-explicit-any
+    const markdown = currentBlocks.length ? editor.blocksToMarkdownLossy(currentBlocks) : ""
+    await copyTextToClipboard(markdown)
+    onDismiss({ focusMode: "restore-bookmark" })
   }
 
   const handleDelete = () => {
-    deletedRef.current = true
-    const fallback = findDeletionFallbackBlockId(editor.prosemirrorState.doc, targetIds)
-    deleteFallbackIdRef.current = fallback
-    const toRemove = targets
-      .map(t => editor.getBlock(t.id))
-      .filter((b): b is Block<any, any, any> => Boolean(b))
-    if (fallback && toRemove.length) {
-      editor.removeBlocks(toRemove)
-    } else {
-      editor.replaceBlocks(editor.document, [{ type: "paragraph" }])
-      deleteFallbackIdRef.current = editor.document[0]?.id ?? null
-    }
-    closeMenu(true)
+    const result = createDeleteBlocksTransaction(editor.prosemirrorState, targetIds)
+    if (result) editor.prosemirrorView.dispatch(result.transaction)
+    onDismiss({ focusMode: "keep-selection" })
   }
 
+  const handleTableAction = (action: TableMenuAction) => {
+    executeTableMenuAction(editor, action)
+    onDismiss({ focusMode: "keep-selection" })
+  }
+
+  const blockHasLeftOverride = Boolean(findBlockInDoc(pmState.doc, targetIds[0] ?? "")?.node.firstChild?.attrs?.textAlignOverride)
+
   return (
-    <Components.Generic.Menu.Dropdown className="bn-menu-dropdown bn-drag-handle-menu one-block-menu">
+    <>
       <div
-        ref={rootMarkerRef}
-        className="one-block-menu-root"
-        onKeyDownCapture={onDropdownKeyDownCapture}
+        ref={menuRef}
+        role="menu"
+        aria-label="Block actions"
+        data-state={closing ? "closed" : "open"}
+        className="bn-menu-dropdown bn-drag-handle-menu one-block-menu"
+        style={{
+          position: "fixed",
+          left: menuPos.left,
+          top: menuPos.top,
+          ["--one-block-menu-avail" as string]: `${menuPos.maxHeight}px`,
+        }}
+        inert={closing ? true : undefined}
+        onKeyDown={onMenuKeyDown}
       >
-        {showTurnInto && (
-          <>
-            <Components.Generic.Menu.Label className="one-block-menu-label">Turn into</Components.Generic.Menu.Label>
-            <div className="one-block-turn-grid" role="group" aria-label="Turn into" onKeyDown={onGridKeyDown}>
-              {TURN_INTO_BLOCK_TYPES.map((entry, index) => {
-                const Icon = BLOCK_TYPE_ICONS[entry.id]
-                const pressed = targets.every(target => isTurnIntoMatch(entry, target))
-                const tip = formatTurnIntoTooltip(entry)
-                const col = index % 5
-                const tipId = tooltipIndex === index ? `one-turn-tip-${entry.id}` : undefined
-                return (
-                  <button
-                    key={entry.id}
-                    ref={el => {
-                      gridButtonRefs.current[index] = el
-                    }}
-                    type="button"
-                    className="one-block-turn-cell"
-                    data-block-type={entry.id}
-                    aria-label={entry.title}
-                    aria-pressed={pressed}
-                    aria-keyshortcuts={entry.shortcut ? ariaKeyshortcuts(entry.shortcut) : undefined}
-                    aria-describedby={tipId}
-                    tabIndex={index === rovingIndex ? 0 : -1}
-                    onMouseDown={e => e.preventDefault()}
-                    onMouseEnter={() => scheduleTooltip(index)}
-                    onMouseLeave={hideTooltip}
-                    onFocus={() => {
-                      setRovingIndex(index)
-                      scheduleTooltip(index)
-                    }}
-                    onBlur={hideTooltip}
-                    onClick={() => applyTurnInto(entry)}
-                  >
-                    <Icon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />
-                    {tooltipIndex === index && (
-                      <span
-                        id={tipId}
-                        role="tooltip"
-                        className="bn-tooltip one-block-grid-tip"
-                        data-align={col === 0 ? "start" : col === 4 ? "end" : "center"}
-                      >
-                        <span>{tip.title}</span>
-                        {tip.hint && <kbd className="one-block-menu-kbd">{tip.hint}</kbd>}
-                      </span>
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-            <Components.Generic.Menu.Divider />
-          </>
-        )}
-
-        {showColor && (
-          <Components.Generic.Menu.Root position="right-start" sub={true}>
-            <Components.Generic.Menu.Trigger sub={true}>
-              <MenuItem
-                className="bn-menu-item"
-                subTrigger={true}
-                icon={<PaletteIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-              >
-                Color
-              </MenuItem>
-            </Components.Generic.Menu.Trigger>
-            <Components.Generic.Menu.Dropdown
-              sub={true}
-              className="bn-menu-dropdown bn-color-picker-dropdown one-block-submenu"
-            >
-              <ColorSwatchGrid scope={{ kind: "block", blockIds: targetIds }} onDone={() => closeMenu(true)} />
-            </Components.Generic.Menu.Dropdown>
-          </Components.Generic.Menu.Root>
-        )}
-
-        {alignmentState && (
-          <Components.Generic.Menu.Root position="right-start" sub={true}>
-            <Components.Generic.Menu.Trigger sub={true}>
-              <MenuItem
-                className="bn-menu-item"
-                subTrigger={true}
-                icon={<AlignLeftIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-              >
-                Align
-              </MenuItem>
-            </Components.Generic.Menu.Trigger>
-            <Components.Generic.Menu.Dropdown sub={true} className="bn-menu-dropdown one-block-submenu">
-              <MenuItem
-                className="bn-menu-item"
-                icon={<AlignJustifyIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-                checked={alignmentState.justify}
-                aria-pressed={alignmentState.justify}
-                onClick={() => applyAlignment("left")}
-              >
-                Justify (note default)
-              </MenuItem>
-              <MenuItem
-                className="bn-menu-item"
-                icon={<AlignLeftIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-                checked={alignmentState.left}
-                aria-pressed={alignmentState.left}
-                onClick={() => applyAlignment("left")}
-              >
-                Left
-              </MenuItem>
-              <MenuItem
-                className="bn-menu-item"
-                icon={<AlignCenterIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-                checked={alignmentState.center}
-                aria-pressed={alignmentState.center}
-                onClick={() => applyAlignment("center")}
-              >
-                Center
-              </MenuItem>
-              <MenuItem
-                className="bn-menu-item"
-                icon={<AlignRightIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-                checked={alignmentState.right}
-                aria-pressed={alignmentState.right}
-                onClick={() => applyAlignment("right")}
-              >
-                Right
-              </MenuItem>
-            </Components.Generic.Menu.Dropdown>
-          </Components.Generic.Menu.Root>
-        )}
-
-        {opportunity && actions?.ai && (
-          <MenuItem
-            className="bn-menu-item one-block-menu-ai"
-            icon={<SparklesIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-block-menu-ai-icon" />}
-            disabled={actions.busy}
-            aria-disabled={actions.busy || undefined}
-            onPointerDown={event => {
-              if (!actions.busy) actions.pointerDownBlock(opportunity, event)
-            }}
-            onClick={event => handleAiSuggestion(opportunity, event.currentTarget)}
-          >
-            {opportunity.label}
-          </MenuItem>
-        )}
-
-        <MenuItem
-          className="bn-menu-item"
-          icon={<IndentIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-          disabled={!canNest}
-          aria-disabled={!canNest || undefined}
-          aria-keyshortcuts={ariaKeyshortcuts("Tab")}
-          onClick={handleIndent}
-        >
-          <span className="one-block-menu-row">
-            <span>Indent</span>
-            <kbd className="one-block-menu-kbd">{formatShortcut("Tab")}</kbd>
-          </span>
-        </MenuItem>
-
-        <MenuItem
-          className="bn-menu-item"
-          icon={<OutdentIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-          disabled={!canUnnest}
-          aria-disabled={!canUnnest || undefined}
-          aria-keyshortcuts={ariaKeyshortcuts("Shift-Tab")}
-          onClick={handleOutdent}
-        >
-          <span className="one-block-menu-row">
-            <span>Outdent</span>
-            <kbd className="one-block-menu-kbd">{formatShortcut("Shift-Tab")}</kbd>
-          </span>
-        </MenuItem>
-
-        <MenuItem
-          className="bn-menu-item"
-          icon={<CopyIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-          aria-keyshortcuts={ariaKeyshortcuts(NOTE_SHORTCUTS.duplicate)}
-          onClick={handleDuplicate}
-        >
-          <span className="one-block-menu-row">
-            <span>Duplicate</span>
-            <kbd className="one-block-menu-kbd">{formatShortcut(NOTE_SHORTCUTS.duplicate)}</kbd>
-          </span>
-        </MenuItem>
-
-        <MenuItem
-          className="bn-menu-item"
-          icon={<ArrowUp size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-          disabled={!canMoveUp}
-          aria-disabled={!canMoveUp || undefined}
-          aria-keyshortcuts={ariaKeyshortcuts(NOTE_SHORTCUTS.moveUp)}
-          onClick={() => handleMove("up")}
-        >
-          <span className="one-block-menu-row">
-            <span>Move up</span>
-            <kbd className="one-block-menu-kbd">{formatShortcut(NOTE_SHORTCUTS.moveUp)}</kbd>
-          </span>
-        </MenuItem>
-
-        <MenuItem
-          className="bn-menu-item"
-          icon={<ArrowDownIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-          disabled={!canMoveDown}
-          aria-disabled={!canMoveDown || undefined}
-          aria-keyshortcuts={ariaKeyshortcuts(NOTE_SHORTCUTS.moveDown)}
-          onClick={() => handleMove("down")}
-        >
-          <span className="one-block-menu-row">
-            <span>Move down</span>
-            <kbd className="one-block-menu-kbd">{formatShortcut(NOTE_SHORTCUTS.moveDown)}</kbd>
-          </span>
-        </MenuItem>
-
-        <MenuItem
-          className="bn-menu-item"
-          icon={<FileTextIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-          onClick={() => {
-            void handleCopyMarkdown()
-          }}
-        >
-          Copy as Markdown
-        </MenuItem>
-
-        {isTable && (
-          reuseSideMenuTableItems ? (
+        <div ref={scrollRef} className="one-block-menu-scroll">
+          {canTurnInto && (
             <>
-              <TableRowHeaderItem>{dict.drag_handle.header_row_menuitem}</TableRowHeaderItem>
-              <TableColumnHeaderItem>{dict.drag_handle.header_column_menuitem}</TableColumnHeaderItem>
+              <div className="one-block-menu-label">Turn into</div>
+              <div
+                className="one-block-turn-grid"
+                role="group"
+                aria-label="Turn into"
+                onMouseLeave={() => setHoveredTipId(null)}
+              >
+                {TURN_INTO_BLOCK_TYPES.map((entry, index) => {
+                  const Icon = BLOCK_TYPE_ICONS[entry.id]
+                  const pressed = targetBlocks.length === 1 && isTurnIntoMatch(entry, targetBlocks[0]!)
+                  const tip = formatTurnIntoTooltip(entry, apple)
+                  const isTipVisible = activeTip?.title === entry.title
+                  const tipCol = index % GRID_COLS
+                  const tipAlign = tipCol <= 1 ? "start" : tipCol >= 3 ? "end" : "center"
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      role="menuitemradio"
+                      className="one-block-turn-cell"
+                      aria-label={tip.label}
+                      aria-checked={pressed}
+                      aria-pressed={pressed}
+                      aria-describedby={isTipVisible ? "one-block-grid-tooltip" : undefined}
+                      onMouseDown={event => event.preventDefault()}
+                      onMouseEnter={() => {
+                        setOpenSubmenu(null)
+                        setHoveredTipId(entry.id)
+                      }}
+                      onFocus={() => setFocusedTipId(entry.id)}
+                      onBlur={() => setFocusedTipId(current => (current === entry.id ? null : current))}
+                      onClick={() => handleTurnInto(entry)}
+                    >
+                      <Icon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />
+                      {isTipVisible && activeTip && (
+                        <span id="one-block-grid-tooltip" role="tooltip" className="one-block-grid-tip" data-align={tipAlign}>
+                          <span>{activeTip.title}</span>
+                          {activeTip.hint && <kbd className="one-block-menu-kbd">{activeTip.hint}</kbd>}
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="one-menu-divider" role="separator" />
             </>
-          ) : (() => {
+          )}
+
+          {hasColorProp && (
+            <button
+              ref={el => { triggerRefs.current.color = el }}
+              type="button"
+              role="menuitem"
+              aria-haspopup="true"
+              aria-expanded={openSubmenu === "color"}
+              data-submenu="color"
+              className="bn-menu-item one-block-menu-item"
+              data-menu-active={openSubmenu === "color" ? "" : undefined}
+              onMouseDown={event => event.preventDefault()}
+              onMouseEnter={() => setOpenSubmenu("color")}
+              onClick={() => openSubmenuPanel("color", false)}
+            >
+              <span className="one-block-menu-icon"><PaletteIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+              <span className="one-block-menu-row">
+                <span>Color</span>
+                <ChevronRight size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-block-menu-chevron" />
+              </span>
+            </button>
+          )}
+
+          {alignmentState && (
+            <button
+              ref={el => { triggerRefs.current.align = el }}
+              type="button"
+              role="menuitem"
+              aria-haspopup="true"
+              aria-expanded={openSubmenu === "align"}
+              data-submenu="align"
+              className="bn-menu-item one-block-menu-item"
+              data-menu-active={openSubmenu === "align" ? "" : undefined}
+              onMouseDown={event => event.preventDefault()}
+              onMouseEnter={() => setOpenSubmenu("align")}
+              onClick={() => openSubmenuPanel("align", false)}
+            >
+              <span className="one-block-menu-icon"><AlignLeftIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+              <span className="one-block-menu-row">
+                <span>Align</span>
+                <ChevronRight size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-block-menu-chevron" />
+              </span>
+            </button>
+          )}
+
+          {opportunity && noteActions?.formatBlock && (
+            <button
+              type="button"
+              role="menuitem"
+              className="bn-menu-item one-block-menu-item one-block-menu-ai"
+              onMouseDown={event => event.preventDefault()}
+              onMouseEnter={() => setOpenSubmenu(null)}
+              onClick={() => {
+                const triggerEl = menuRef.current
+                onDismiss({ focusMode: "restore-bookmark" })
+                void noteActions.formatBlock!(opportunity, triggerEl)
+              }}
+            >
+              <span className="one-block-menu-icon one-block-menu-ai-icon">
+                <SparklesIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />
+              </span>
+              <span className="one-block-menu-row">
+                <span>{opportunity.label}</span>
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="menuitem"
+            className="bn-menu-item one-block-menu-item"
+            onMouseDown={event => event.preventDefault()}
+            onMouseEnter={() => setOpenSubmenu(null)}
+            onClick={handleInsertBelow}
+          >
+            <span className="one-block-menu-icon"><Plus size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+            <span className="one-block-menu-row">
+              <span>Insert block below</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="bn-menu-item one-block-menu-item"
+            aria-disabled={!capabilities.canNest}
+            aria-keyshortcuts={ariaKeyshortcuts("Tab", apple)}
+            onMouseDown={event => event.preventDefault()}
+            onMouseEnter={() => setOpenSubmenu(null)}
+            onClick={() => handleNest("in")}
+          >
+            <span className="one-block-menu-icon"><IndentIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+            <span className="one-block-menu-row">
+              <span>Indent</span>
+              <kbd className="one-block-menu-kbd">{formatShortcut("Tab", apple)}</kbd>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="bn-menu-item one-block-menu-item"
+            aria-disabled={!capabilities.canUnnest}
+            aria-keyshortcuts={ariaKeyshortcuts("Shift-Tab", apple)}
+            onMouseDown={event => event.preventDefault()}
+            onMouseEnter={() => setOpenSubmenu(null)}
+            onClick={() => handleNest("out")}
+          >
+            <span className="one-block-menu-icon"><OutdentIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+            <span className="one-block-menu-row">
+              <span>Outdent</span>
+              <kbd className="one-block-menu-kbd">{formatShortcut("Shift-Tab", apple)}</kbd>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="bn-menu-item one-block-menu-item"
+            aria-keyshortcuts={ariaKeyshortcuts(NOTE_SHORTCUTS.duplicate, apple)}
+            onMouseDown={event => event.preventDefault()}
+            onMouseEnter={() => setOpenSubmenu(null)}
+            onClick={handleDuplicate}
+          >
+            <span className="one-block-menu-icon"><CopyIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+            <span className="one-block-menu-row">
+              <span>Duplicate</span>
+              <kbd className="one-block-menu-kbd">{formatShortcut(NOTE_SHORTCUTS.duplicate, apple)}</kbd>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="bn-menu-item one-block-menu-item"
+            aria-disabled={!capabilities.canMoveUp}
+            aria-keyshortcuts={ariaKeyshortcuts(NOTE_SHORTCUTS.moveUp, apple)}
+            onMouseDown={event => event.preventDefault()}
+            onMouseEnter={() => setOpenSubmenu(null)}
+            onClick={() => handleMove("up")}
+          >
+            <span className="one-block-menu-icon"><ArrowUp size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+            <span className="one-block-menu-row">
+              <span>Move up</span>
+              <kbd className="one-block-menu-kbd">{formatShortcut(NOTE_SHORTCUTS.moveUp, apple)}</kbd>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="bn-menu-item one-block-menu-item"
+            aria-disabled={!capabilities.canMoveDown}
+            aria-keyshortcuts={ariaKeyshortcuts(NOTE_SHORTCUTS.moveDown, apple)}
+            onMouseDown={event => event.preventDefault()}
+            onMouseEnter={() => setOpenSubmenu(null)}
+            onClick={() => handleMove("down")}
+          >
+            <span className="one-block-menu-icon"><ArrowDownIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+            <span className="one-block-menu-row">
+              <span>Move down</span>
+              <kbd className="one-block-menu-kbd">{formatShortcut(NOTE_SHORTCUTS.moveDown, apple)}</kbd>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="bn-menu-item one-block-menu-item"
+            onMouseDown={event => event.preventDefault()}
+            onMouseEnter={() => setOpenSubmenu(null)}
+            onClick={() => { void handleCopyMarkdown() }}
+          >
+            <span className="one-block-menu-icon"><FileTextIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+            <span className="one-block-menu-row">
+              <span>Copy as Markdown</span>
+            </span>
+          </button>
+
+          {isTable && (() => {
             const tableContent =
               anchorBlock.content && !Array.isArray(anchorBlock.content) && anchorBlock.content.type === "tableContent"
                 ? anchorBlock.content
@@ -773,218 +821,347 @@ export function BlockActionsMenu(props: BlockActionsMenuProps) {
             const isHeaderCol = Boolean(tableContent.headerCols)
             return (
               <>
-                <MenuItem
-                  className="bn-menu-item"
-                  checked={isHeaderRow}
+                <div className="one-menu-divider" role="separator" />
+                {tableContext && (
+                  <button
+                    ref={el => { triggerRefs.current.table = el }}
+                    type="button"
+                    role="menuitem"
+                    aria-haspopup="true"
+                    aria-expanded={openSubmenu === "table"}
+                    data-submenu="table"
+                    className="bn-menu-item one-block-menu-item"
+                    data-menu-active={openSubmenu === "table" ? "" : undefined}
+                    onMouseDown={event => event.preventDefault()}
+                    onMouseEnter={() => setOpenSubmenu("table")}
+                    onClick={() => openSubmenuPanel("table", false)}
+                  >
+                    <span className="one-block-menu-icon"><Table2Icon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+                    <span className="one-block-menu-row">
+                      <span>Table rows & columns</span>
+                      <ChevronRight size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-block-menu-chevron" />
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={isHeaderRow}
+                  className="bn-menu-item one-block-menu-item"
+                  onMouseDown={event => event.preventDefault()}
+                  onMouseEnter={() => setOpenSubmenu(null)}
                   onClick={() => {
                     editor.updateBlock(anchorBlock, {
                       content: { ...tableContent, headerRows: isHeaderRow ? undefined : 1 },
                     })
-                    closeMenu(true)
+                    onDismiss({ focusMode: "restore-bookmark" })
                   }}
                 >
-                  {dict.drag_handle.header_row_menuitem}
-                </MenuItem>
-                <MenuItem
-                  className="bn-menu-item"
-                  checked={isHeaderCol}
+                  <span className="one-block-menu-icon">{isHeaderRow ? ALIGN_CHECK : ""}</span>
+                  <span className="one-block-menu-row">
+                    <span>{dict.drag_handle.header_row_menuitem}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={isHeaderCol}
+                  className="bn-menu-item one-block-menu-item"
+                  onMouseDown={event => event.preventDefault()}
+                  onMouseEnter={() => setOpenSubmenu(null)}
                   onClick={() => {
                     editor.updateBlock(anchorBlock, {
                       content: { ...tableContent, headerCols: isHeaderCol ? undefined : 1 },
                     })
-                    closeMenu(true)
+                    onDismiss({ focusMode: "restore-bookmark" })
                   }}
                 >
-                  {dict.drag_handle.header_column_menuitem}
-                </MenuItem>
+                  <span className="one-block-menu-icon">{isHeaderCol ? ALIGN_CHECK : ""}</span>
+                  <span className="one-block-menu-row">
+                    <span>{dict.drag_handle.header_column_menuitem}</span>
+                  </span>
+                </button>
               </>
             )
-          })()
-        )}
+          })()}
 
-        <Components.Generic.Menu.Divider />
+          <div className="one-menu-divider" role="separator" />
 
-        <MenuItem
-          className="bn-menu-item one-block-menu-delete"
-          icon={<Trash2 size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} />}
-          aria-keyshortcuts={ariaKeyshortcuts("Delete")}
-          onClick={handleDelete}
-        >
-          <span className="one-block-menu-row">
-            <span>{formatDeleteLabel(targets.length)}</span>
-            <kbd className="one-block-menu-kbd">{formatShortcut("Delete")}</kbd>
-          </span>
-        </MenuItem>
+          <button
+            type="button"
+            role="menuitem"
+            className="bn-menu-item one-block-menu-item one-block-menu-delete"
+            aria-keyshortcuts={ariaKeyshortcuts("Delete", apple)}
+            onMouseDown={event => event.preventDefault()}
+            onMouseEnter={() => setOpenSubmenu(null)}
+            onClick={handleDelete}
+          >
+            <span className="one-block-menu-icon"><Trash2 size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+            <span className="one-block-menu-row">
+              <span>{formatDeleteLabel(targetIds.length)}</span>
+              <kbd className="one-block-menu-kbd">{formatShortcut("Delete", apple)}</kbd>
+            </span>
+          </button>
+        </div>
       </div>
-    </Components.Generic.Menu.Dropdown>
-  )
-}
 
-function KeyboardMenuContent({
-  block,
-  onClose,
-}: {
-  block: Block<any, any, any>
-  onClose: () => void
-}) {
-  const Components = useComponentsContext()!
-  const anchorRef = useRef<HTMLSpanElement>(null)
-  const openedOnceRef = useRef(false)
+      {openSubmenu === "color" && hasColorProp && (
+        <div
+          ref={submenuRef}
+          role="dialog"
+          aria-label="Color"
+          className="bn-menu-dropdown one-block-submenu one-color-popover"
+          style={{
+            position: "fixed",
+            left: submenuPos.left,
+            top: submenuPos.top,
+            maxBlockSize: submenuPos.maxHeight,
+          }}
+          onKeyDown={event => onSubmenuKeyDown("color", event)}
+        >
+          <ColorSwatchGrid
+            scope={{ kind: "block", blockIds: targetIds }}
+            autoFocus={submenuOpenedByKeyboard}
+            onDone={opts => {
+              if (opts?.restoreTrigger) closeSubmenuToTrigger("color")
+              else onDismiss({ focusMode: "restore-bookmark" })
+            }}
+          />
+        </div>
+      )}
 
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      if (!openedOnceRef.current) {
-        anchorRef.current?.click()
-      }
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [])
+      {openSubmenu === "align" && alignmentState && (
+        <div
+          ref={submenuRef}
+          role="menu"
+          aria-label="Align"
+          className="bn-menu-dropdown one-block-submenu"
+          style={{
+            position: "fixed",
+            left: submenuPos.left,
+            top: submenuPos.top,
+            maxBlockSize: submenuPos.maxHeight,
+          }}
+          onKeyDown={event => onSubmenuKeyDown("align", event)}
+        >
+          {noteTextJustify !== "left" && (
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={alignmentState.justify && !blockHasLeftOverride}
+              className="bn-menu-item one-block-menu-item"
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => applyAlignment("justify")}
+            >
+              <span className="one-block-menu-icon"><AlignJustifyIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+              <span className="one-block-menu-row">
+                <span>Justify (note default)</span>
+                {alignmentState.justify && !blockHasLeftOverride && (
+                  <kbd className="one-block-menu-kbd">{ALIGN_CHECK}</kbd>
+                )}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={alignmentState.left}
+            className="bn-menu-item one-block-menu-item"
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => applyAlignment("left")}
+          >
+            <span className="one-block-menu-icon"><AlignLeftIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+            <span className="one-block-menu-row">
+              <span>Left</span>
+              {alignmentState.left && <kbd className="one-block-menu-kbd">{ALIGN_CHECK}</kbd>}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={alignmentState.center}
+            className="bn-menu-item one-block-menu-item"
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => applyAlignment("center")}
+          >
+            <span className="one-block-menu-icon"><AlignCenterIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+            <span className="one-block-menu-row">
+              <span>Center</span>
+              {alignmentState.center && <kbd className="one-block-menu-kbd">{ALIGN_CHECK}</kbd>}
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={alignmentState.right}
+            className="bn-menu-item one-block-menu-item"
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => applyAlignment("right")}
+          >
+            <span className="one-block-menu-icon"><AlignRightIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} /></span>
+            <span className="one-block-menu-row">
+              <span>Right</span>
+              {alignmentState.right && <kbd className="one-block-menu-kbd">{ALIGN_CHECK}</kbd>}
+            </span>
+          </button>
+        </div>
+      )}
 
-  return (
-    <div className="one-block-menu-host">
-      <Components.Generic.Menu.Root
-        onOpenChange={open => {
-          if (open) {
-            openedOnceRef.current = true
-          } else if (openedOnceRef.current) {
-            onClose()
-          }
-        }}
-      >
-        <Components.Generic.Menu.Trigger>
-          <span ref={anchorRef} className="one-block-menu-anchor" aria-hidden="true" />
-        </Components.Generic.Menu.Trigger>
-        <BlockActionsMenu block={block} onClose={onClose} />
-      </Components.Generic.Menu.Root>
-    </div>
+      {openSubmenu === "table" && tableContext && (
+        <div
+          ref={submenuRef}
+          role="menu"
+          aria-label="Table rows and columns"
+          className="bn-menu-dropdown one-block-submenu"
+          style={{
+            position: "fixed",
+            left: submenuPos.left,
+            top: submenuPos.top,
+            maxBlockSize: submenuPos.maxHeight,
+          }}
+          onKeyDown={event => onSubmenuKeyDown("table", event)}
+        >
+          {(
+            [
+              ["add-row-above", dict.table_handle.add_above_menuitem, tableContext.canAddRowAbove],
+              ["add-row-below", dict.table_handle.add_below_menuitem, tableContext.canAddRowBelow],
+              ["add-col-left", dict.table_handle.add_left_menuitem, tableContext.canAddColLeft],
+              ["add-col-right", dict.table_handle.add_right_menuitem, tableContext.canAddColRight],
+              ["split-cell", "Split cell", tableContext.canSplitCell],
+              ["merge-cells", "Merge cells", tableContext.canMergeCells],
+              ["delete-row", dict.table_handle.delete_row_menuitem, tableContext.canDeleteRow],
+              ["delete-col", dict.table_handle.delete_column_menuitem, tableContext.canDeleteCol],
+            ] as readonly [TableMenuAction, string, boolean][]
+          ).map(([action, text, enabled]) => (
+            <button
+              key={action}
+              type="button"
+              role="menuitem"
+              aria-disabled={!enabled}
+              className={`bn-menu-item one-block-menu-item${action.startsWith("delete-") ? " one-block-menu-delete" : ""}`}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => { if (enabled) handleTableAction(action) }}
+            >
+              <span className="one-block-menu-row">
+                <span>{text}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </>
   )
 }
 
 /**
- * Always-mounted host for keyboard-opened block actions (Mod+/ from the caret, Enter on a selected
- * block), rendered inside `NoteEditorSurface`.
+ * Mounted inside `NoteEditorSurface`. Owns the single portaled `BlockActionsMenu` for grip clicks,
+ * coarse-pointer taps, `Mod+/`, and step-1 Escape -> `Enter`, plus the screen-reader announcement
+ * for step-1 block selection.
  */
 export function NoteBlockMenuHost() {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
-  const keyboard = useExtension(createNoteKeyboardExtension, { editor })
-  const keyboardState = useExtensionState(createNoteKeyboardExtension, {
-    editor,
-    selector: state => state,
+  const surfaceStore = getEditorSurfaceStore(editor)
+  const surfaceState = useEditorSurfaceState(editor)
+  const reducedMotion = usePrefersReducedMotion()
+
+  const keyboardExt = useMemo(() => {
+    try { return editor.getExtension(createNoteKeyboardExtension) } catch { return undefined }
+  }, [editor])
+  const selectedBlockId = useExtensionState(createNoteKeyboardExtension, {
+    selector: state => state?.selectedBlockId ?? null,
   })
-  const menuBlockId = editor.isEditable ? (keyboardState?.menuBlockId ?? null) : null
-  const block = useMemo(
-    () => (menuBlockId ? editor.getBlock(menuBlockId) : undefined),
-    [editor, menuBlockId],
-  )
-  const closingRef = useRef(false)
-  if (menuBlockId) closingRef.current = false
 
-  const closeHost = useCallback(() => {
-    if (closingRef.current) return
-    closingRef.current = true
-    const id = menuBlockId
-    keyboard?.closeBlockMenu()
-    if (!editor.domElement?.isConnected) return
-    if (id && editor.getBlock(id)) {
-      editor.setTextCursorPosition(id, "end")
+  const [renderedState, setRenderedState] = useState<BlockMenuSurfaceState | null>(null)
+  const [closing, setClosing] = useState(false)
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useLayoutEffect(() => {
+    clearTimeout(closeTimerRef.current)
+    closeTimerRef.current = undefined
+    if (surfaceState.blockMenu.open) {
+      setRenderedState(surfaceState.blockMenu)
+      setClosing(false)
+      return
     }
-    editor.focus()
-  }, [editor, keyboard, menuBlockId])
+    setRenderedState(current => {
+      if (!current) return null
+      if (reducedMotion) return null
+      setClosing(true)
+      closeTimerRef.current = setTimeout(() => {
+        setClosing(false)
+        setRenderedState(null)
+      }, MOTION.exit + 24)
+      return current
+    })
+  }, [surfaceState.blockMenu, reducedMotion])
 
-  useEffect(() => {
-    if (menuBlockId && !block) {
-      keyboard?.closeBlockMenu()
-    }
-  }, [block, keyboard, menuBlockId])
+  useEffect(() => () => clearTimeout(closeTimerRef.current), [])
 
-  const reference = useMemo<GenericPopoverReference | undefined>(() => {
-    if (!menuBlockId || !block) return undefined
-    const blockOuter = editor.domElement?.querySelector<HTMLElement>(
-      `[data-node-type="blockOuter"][data-id="${CSS.escape(menuBlockId)}"]`,
-    )
-    if (!blockOuter) return undefined
-    return {
-      element: blockOuter,
-      getBoundingClientRect: () => firstLineRectOfBlock(blockOuter),
-    }
-  }, [block, editor.domElement, menuBlockId])
+  const onDismiss = useCallback((
+    options?: { focusMode?: "restore-bookmark" | "restore-block-selected" | "keep-selection" | "none" },
+  ) => {
+    const active = renderedState ?? surfaceState.blockMenu
+    const focusMode = options?.focusMode ?? "restore-bookmark"
+    surfaceStore.closeBlockMenu()
+    keyboardExt?.closeBlockMenu()
 
-  const floatingUIOptions = useMemo<FloatingUIOptions>(() => {
-    const rtl = Boolean(editor.domElement && getComputedStyle(editor.domElement).direction === "rtl")
-    const positionMiddleware = {
-      name: "oneBlockMenuPos",
-      fn(state: {
-        rects: {
-          reference: { x: number; y: number; width: number; height: number }
-          floating: { width: number; height: number }
+    if (focusMode === "restore-block-selected" && active.selectedBlockIdBeforeOpen) {
+      try {
+        const view = editor.prosemirrorView
+        const found = findBlockInDoc(view.state.doc, active.selectedBlockIdBeforeOpen)
+        if (found) {
+          editor.focus()
+          view.dispatch(
+            view.state.tr.setMeta(noteKeyboardPluginKey, { selectedBlockId: active.selectedBlockIdBeforeOpen }),
+          )
+          return
         }
-        elements: { reference: { getBoundingClientRect?: () => DOMRect } }
-      }) {
-        const refRect = state.rects.reference
-        const floatRect = state.rects.floating
-        const refViewport = state.elements.reference.getBoundingClientRect?.()
-        const dx = refViewport ? refViewport.left - refRect.x : 0
-        const dy = refViewport ? refViewport.top - refRect.y : 0
+      } catch {
+        // Fall back to focus below.
+      }
+    }
 
-        const doc = editor.domElement?.ownerDocument
-        const win = doc?.defaultView
-        const vw = doc?.documentElement.clientWidth || win?.innerWidth || 1280
-        const vh = doc?.documentElement.clientHeight || win?.innerHeight || 900
-        const toolbarRect = editor.domElement
-          ?.closest(".one-editor")
-          ?.querySelector<HTMLElement>(".one-toolbar")
-          ?.getBoundingClientRect()
-        const pad = 8
-        const gap = 8
-        const minX = pad - dx
-        const maxX = Math.max(minX, vw - pad - floatRect.width - dx)
-
-        let x = rtl ? refRect.x + refRect.width + gap : refRect.x - floatRect.width - gap
-        if (!rtl && x < minX) {
-          const rightSide = refRect.x + refRect.width + gap
-          x = rightSide <= maxX ? rightSide : Math.min(Math.max(refRect.x, minX), maxX)
-        } else if (rtl && x > maxX) {
-          const leftSide = refRect.x - floatRect.width - gap
-          x = leftSide >= minX ? leftSide : Math.min(Math.max(refRect.x, minX), maxX)
+    if (focusMode === "restore-bookmark") {
+      try {
+        const view = editor.prosemirrorView
+        const resolved = resolveSafeSelectionBookmark(view.state.doc, active.bookmark)
+        if (resolved) {
+          editor.focus()
+          view.dispatch(view.state.tr.setSelection(resolved))
+          return
         }
-
-        const minY = Math.max(pad, toolbarRect ? toolbarRect.bottom + pad : pad) - dy
-        const maxY = Math.max(minY, vh - floatRect.height - pad - dy)
-        const y = Math.min(Math.max(refRect.y, minY), maxY)
-        return { x, y }
-      },
+        if (active.blockId && findBlockInDoc(view.state.doc, active.blockId)) {
+          editor.focus()
+          editor.setTextCursorPosition(active.blockId, "end")
+          return
+        }
+      } catch {
+        // Fall back to focus.
+      }
+      editor.focus()
+    } else if (focusMode === "keep-selection") {
+      try {
+        editor.focus()
+      } catch {
+        // Ignore.
+      }
     }
+  }, [editor, keyboardExt, renderedState, surfaceState.blockMenu, surfaceStore])
 
-    return {
-      useFloatingOptions: {
-        open: Boolean(menuBlockId && block && reference),
-        onOpenChange: open => {
-          if (!open) closeHost()
-        },
-        placement: rtl ? "right-start" : "left-start",
-        // Plain middleware object avoids importing @floating-ui/* (not a direct dependency).
-        middleware: [positionMiddleware as any],
-      },
-      useTransitionStylesProps: floatingTransition("menu"),
-      useDismissProps: {
-        enabled: true,
-        escapeKey: true,
-        outsidePress: true,
-      },
-      focusManagerProps: {
-        disabled: true,
-      },
-      elementProps: {
-        style: {
-          zIndex: 45,
-        },
-      },
-    }
-  }, [block, closeHost, editor.domElement, menuBlockId, reference])
+  const portalTarget = editor.portalElement ?? (typeof document !== "undefined" ? document.body : null)
+  const selectedAnnouncement = selectedBlockId
+    ? "Block selected. Press Enter for actions, Backspace or Delete to remove, or Escape again to exit the editor."
+    : ""
 
   return (
-    <GenericPopover reference={reference} {...floatingUIOptions}>
-      {menuBlockId && block && <KeyboardMenuContent key={menuBlockId} block={block} onClose={closeHost} />}
-    </GenericPopover>
+    <>
+      <div className="one-sr-only" aria-live="polite">
+        {selectedAnnouncement}
+      </div>
+      {renderedState && portalTarget && createPortal(
+        <BlockActionsMenu blockMenu={renderedState} closing={closing} onDismiss={onDismiss} />,
+        portalTarget,
+      )}
+    </>
   )
 }

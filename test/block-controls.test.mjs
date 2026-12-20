@@ -292,6 +292,18 @@ test("readCssPx and createFirstLineMiddleware adjust x and y cleanly in LTR and 
       rects: { reference: { x: 200, y: 100, width: 300, height: 46 }, floating: { width: 42, height: 24 } },
     })
     assert.deepEqual(rtl, { x: 508, y: 121 })
+
+    // When positioned inside a centered container (`offsetParent`), Floating UI supplies
+    // container-relative coordinates (`rects.reference.x = 0`, negative `x`). Clamping must use
+    // viewport coordinates so the side menu stays in the left gutter instead of jumping to `+4px`.
+    const nestedLtr = mw.fn({
+      x: -42,
+      y: 100,
+      placement: "left-start",
+      elements: { reference: block, floating: new MockElement({ rect: { left: 0, top: 0, width: 42, height: 24 }, doc }) },
+      rects: { reference: { x: 0, y: 100, width: 300, height: 46 }, floating: { width: 42, height: 24 } },
+    })
+    assert.deepEqual(nestedLtr, { x: -50, y: 121 })
   })
 })
 
@@ -308,7 +320,7 @@ test("block-controls source and pkg:block-handles CSS section uphold all accessi
   assert.match(src, /POINTER_REVEAL_DISTANCE_PX\s*=\s*4/)
   assert.match(src, /aria-label="Add block below"/)
   assert.match(src, /aria-label="Block actions"/)
-  assert.match(src, /position="bottom-start"/)
+  assert.match(src, /BLOCK_MENU_PLACEMENT\s*=\s*"bottom-start"/)
 
   const pkgBlock = css.match(/\/\* === pkg:block-handles ===[\s\S]*?\/\* === end pkg:block-handles === \*\//)?.[0]
   assert.ok(pkgBlock, "pkg:block-handles section must exist in src/editor.css")

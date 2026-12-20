@@ -7,22 +7,29 @@
  * Alignment and Nest/Unnest live in the Block menu and on Tab.
  */
 import { editorHasBlockWithType, isTableCellSelection, type Block } from "@blocknote/core"
+import { FormattingToolbarExtension } from "@blocknote/core/extensions"
 import {
   FileCaptionButton, FileDeleteButton, FileDownloadButton, FilePreviewButton, FileRenameButton, FileReplaceButton,
-  FormattingToolbarController, TableCellMergeButton, useBlockNoteEditor, useComponentsContext, useEditorState,
+  FormattingToolbarController, TableCellMergeButton, useBlockNoteEditor, useComponentsContext, useEditorState, useExtension,
   type FloatingUIOptions, type FormattingToolbarProps,
 } from "@blocknote/react"
 import { Check, ChevronDown, Code2, Link2, SparklesIcon, Table2Icon } from "@phil8-li/open-icon-library/react"
-import { useCallback, useMemo, useState, type ComponentType, type PointerEvent as ReactPointerEvent } from "react"
+import {
+  useCallback, useEffect, useMemo, useRef, useState,
+  type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
+} from "react"
+import { canTurnIntoBlocks, executeTurnIntoBlocks, turnIntoUpdateFor } from "./block-actions.ts"
 import { ColorSwatchGrid } from "./color-menu.tsx"
 import {
   BaselineIcon, BLOCK_TYPE_ICONS, BoldIcon, ItalicIcon, StrikethroughIcon, TextIcon, UnderlineIcon,
 } from "./editor-icons.tsx"
+import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.ts"
 import {
-  AI_LABELS, ariaKeyshortcuts, blockTypeOf, floatingTransition, formatShortcut, NOTE_BLOCK_TYPES, NOTE_ICON_SIZE,
-  NOTE_ICON_STROKE, NOTE_SHORTCUTS,
+  AI_LABELS, ariaKeyshortcuts, blockTypeOf, formatShortcut, NOTE_BLOCK_TYPES, NOTE_ICON_COMPACT, NOTE_ICON_MICRO,
+  NOTE_ICON_SIZE, NOTE_ICON_STROKE, NOTE_SHORTCUTS,
 } from "./editor-ui.ts"
-import { detectSelectionFormatOpportunity } from "./format-detector.ts"
+import { useFloatingTransition } from "./floating-position.ts"
+import { detectExecutableSelectionFormat, type ExecutableSelectionFormat } from "./format-detector.ts"
 import { MenuTooltip, noteToolbarMiddleware, requestSelectionLinkPopover } from "./link-toolbar.tsx"
 import { useNoteActions } from "./note-actions.tsx"
 
@@ -39,10 +46,18 @@ const TEXT_STYLES: readonly { style: TextStyleName; label: string; shortcut: str
 
 const TURN_INTO_ENTRIES = NOTE_BLOCK_TYPES.filter(entry => entry.turnInto)
 
-function TurnIntoButton({ selectedBlocks }: { selectedBlocks: readonly Block<any, any, any>[] }) { // eslint-disable-line @typescript-eslint/no-explicit-any
+function TurnIntoButton({
+  selectedBlocks,
+  onSubOpenChange,
+}: {
+  selectedBlocks: readonly Block<any, any, any>[] // eslint-disable-line @typescript-eslint/no-explicit-any
+  onSubOpenChange?: (open: boolean) => void
+}) {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
   const Components = useComponentsContext()
   const [open, setOpen] = useState(false)
+  const [menuKey, setMenuKey] = useState(0)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
   const firstBlock = selectedBlocks[0]
 
   const availableEntries = useMemo(() => TURN_INTO_ENTRIES.filter(entry => {
@@ -52,46 +67,70 @@ function TurnIntoButton({ selectedBlocks }: { selectedBlocks: readonly Block<any
     return editorHasBlockWithType(editor, entry.block.type, propTypes)
   }), [editor])
 
+  const handleOpenChange = useCallback((next: boolean) => {
+    setOpen(next)
+    onSubOpenChange?.(next)
+  }, [onSubOpenChange])
+
+  // Stop Escape propagation while Turn into menu is open so first Escape closes ONLY the dropdown.
+  useEffect(() => {
+    if (!open) return
+    const doc = editor.domElement?.ownerDocument ?? document
+    const onCaptureEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
+      handleOpenChange(false)
+      setMenuKey(k => k + 1)
+      requestAnimationFrame(() => triggerRef.current?.focus())
+    }
+    doc.addEventListener("keydown", onCaptureEscape, true)
+    return () => doc.removeEventListener("keydown", onCaptureEscape, true)
+  }, [editor.domElement, handleOpenChange, open])
+
   if (!Components || !firstBlock) return null
 
   const currentCatalog = blockTypeOf(firstBlock)
-  const canConvert = firstBlock.type !== "table" && availableEntries.length > 0
+  const canConvert = canTurnIntoBlocks(selectedBlocks) && availableEntries.length > 0
   const CurrentIcon = (currentCatalog
     ? BLOCK_TYPE_ICONS[currentCatalog.id]
     : firstBlock.type === "table" ? Table2Icon : TextIcon) as IconLike
   const currentTitle = currentCatalog?.title ?? (firstBlock.type === "table" ? "Table" : "Block")
 
   const convertTo = (entry: (typeof TURN_INTO_ENTRIES)[number]) => {
+    if (!canConvert) return
     editor.focus()
-    editor.transact(() => {
-      for (const block of selectedBlocks) {
-        const nextProps = entry.block.type === "heading"
-          ? { level: entry.block.props?.level, isToggleable: false }
-          : entry.block.props
-        editor.updateBlock(block, {
-          type: entry.block.type as any, // eslint-disable-line @typescript-eslint/no-explicit-any
-          props: nextProps as any, // eslint-disable-line @typescript-eslint/no-explicit-any
-        })
-      }
-    })
+    executeTurnIntoBlocks(editor, selectedBlocks.map(b => b.id), turnIntoUpdateFor(entry))
+    handleOpenChange(false)
   }
 
   return (
-    <Components.Generic.Menu.Root position="bottom-start" onOpenChange={setOpen}>
-      <MenuTooltip mainTooltip="Turn into" secondaryTooltip={currentTitle} disabled={open}>
+    <Components.Generic.Menu.Root key={menuKey} position="bottom-start" onOpenChange={handleOpenChange}>
+      <MenuTooltip
+        mainTooltip={canConvert ? "Turn into" : "Turn into unavailable for selected blocks"}
+        secondaryTooltip={canConvert ? currentTitle : undefined}
+        disabled={open}
+      >
         <Components.Generic.Menu.Trigger>
           <button
+            ref={triggerRef}
             type="button"
             className="one-tb-btn one-tb-turn-into"
             data-test="turnInto"
             aria-label={`Turn into · ${currentTitle}`}
-            disabled={!canConvert}
             data-disabled={!canConvert || undefined}
             aria-disabled={!canConvert || undefined}
             onMouseDown={event => event.preventDefault()}
+            onClick={event => {
+              if (!canConvert) {
+                event.preventDefault()
+                event.stopPropagation()
+              }
+            }}
           >
             <CurrentIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
-            <ChevronDown size={11} strokeWidth={NOTE_ICON_STROKE} className="one-tb-chevron" aria-hidden="true" />
+            <ChevronDown size={NOTE_ICON_MICRO} strokeWidth={NOTE_ICON_STROKE} className="one-tb-chevron" aria-hidden="true" />
           </button>
         </Components.Generic.Menu.Trigger>
       </MenuTooltip>
@@ -112,7 +151,7 @@ function TurnIntoButton({ selectedBlocks }: { selectedBlocks: readonly Block<any
               >
                 <span className="one-turn-into-row">
                   <span className="one-turn-into-label">{entry.title}</span>
-                  {isCurrent && <Check size={14} strokeWidth={NOTE_ICON_STROKE} className="one-turn-into-check" aria-hidden="true" />}
+                  {isCurrent && <Check size={NOTE_ICON_COMPACT} strokeWidth={NOTE_ICON_STROKE} className="one-turn-into-check" aria-hidden="true" />}
                   {hint && <kbd className="one-kbd">{hint}</kbd>}
                 </span>
               </Components.Generic.Menu.Item>
@@ -145,12 +184,14 @@ function BasicFormatButton({ style, label, shortcut, Icon, active }: {
         aria-pressed={active}
         data-selected={active || undefined}
         aria-keyshortcuts={ariaKeyshortcuts(shortcut)}
-        disabled={disabled}
         data-disabled={disabled || undefined}
         aria-disabled={disabled || undefined}
         onMouseDown={event => event.preventDefault()}
-        onClick={() => {
-          if (disabled) return
+        onClick={event => {
+          if (disabled) {
+            event.preventDefault()
+            return
+          }
           editor.focus()
           editor.toggleStyles({ [style]: true } as any) // eslint-disable-line @typescript-eslint/no-explicit-any
         }}
@@ -173,12 +214,15 @@ function SelectionLinkButton({ active, disabled }: { active: boolean; disabled: 
         aria-pressed={active}
         data-selected={active || undefined}
         aria-keyshortcuts={ariaKeyshortcuts(NOTE_SHORTCUTS.link)}
-        disabled={disabled}
         data-disabled={disabled || undefined}
         aria-disabled={disabled || undefined}
         onMouseDown={event => event.preventDefault()}
-        onClick={() => {
-          if (!disabled) requestSelectionLinkPopover(editor)
+        onClick={event => {
+          if (disabled) {
+            event.preventDefault()
+            return
+          }
+          requestSelectionLinkPopover(editor)
         }}
       >
         <Link2 size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
@@ -187,19 +231,54 @@ function SelectionLinkButton({ active, disabled }: { active: boolean; disabled: 
   )
 }
 
-function SelectionColorButton({ textColor, backgroundColor }: { textColor: string; backgroundColor: string }) {
+function SelectionColorButton({
+  textColor,
+  backgroundColor,
+  onSubOpenChange,
+}: {
+  textColor: string
+  backgroundColor: string
+  onSubOpenChange?: (open: boolean) => void
+}) {
+  const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
   const Components = useComponentsContext()
   const [open, setOpen] = useState(false)
+  const [menuKey, setMenuKey] = useState(0)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+
+  const handleOpenChange = useCallback((next: boolean) => {
+    setOpen(next)
+    onSubOpenChange?.(next)
+  }, [onSubOpenChange])
+
+  // Keep first Escape scoped to the Color popover and restore focus to the Colors trigger button.
+  useEffect(() => {
+    if (!open) return
+    const doc = editor.domElement?.ownerDocument ?? document
+    const onCaptureEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
+      handleOpenChange(false)
+      setMenuKey(k => k + 1)
+      requestAnimationFrame(() => triggerRef.current?.focus())
+    }
+    doc.addEventListener("keydown", onCaptureEscape, true)
+    return () => doc.removeEventListener("keydown", onCaptureEscape, true)
+  }, [editor.domElement, handleOpenChange, open])
+
   if (!Components) return null
 
   const hasText = textColor && textColor !== "default"
   const hasBg = backgroundColor && backgroundColor !== "default"
 
   return (
-    <Components.Generic.Popover.Root open={open} onOpenChange={setOpen} position="bottom-start">
+    <Components.Generic.Popover.Root open={open} onOpenChange={handleOpenChange} position="bottom-start">
       <MenuTooltip mainTooltip="Colors" disabled={open}>
         <Components.Generic.Popover.Trigger>
           <button
+            ref={triggerRef}
             type="button"
             className="one-tb-btn one-tb-color"
             data-test="colors"
@@ -208,7 +287,7 @@ function SelectionColorButton({ textColor, backgroundColor }: { textColor: strin
             aria-haspopup="dialog"
             data-selected={open || undefined}
             onMouseDown={event => event.preventDefault()}
-            onClick={() => setOpen(current => !current)}
+            onClick={() => handleOpenChange(!open)}
           >
             <span
               className="one-tb-color-glyph"
@@ -217,7 +296,7 @@ function SelectionColorButton({ textColor, backgroundColor }: { textColor: strin
             >
               <BaselineIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
             </span>
-            <ChevronDown size={11} strokeWidth={NOTE_ICON_STROKE} className="one-tb-chevron" aria-hidden="true" />
+            <ChevronDown size={NOTE_ICON_MICRO} strokeWidth={NOTE_ICON_STROKE} className="one-tb-chevron" aria-hidden="true" />
           </button>
         </Components.Generic.Popover.Trigger>
       </MenuTooltip>
@@ -225,22 +304,31 @@ function SelectionColorButton({ textColor, backgroundColor }: { textColor: strin
         className="bn-menu-dropdown bn-color-picker-dropdown one-color-popover"
         variant="panel-popover"
       >
-        <ColorSwatchGrid scope={{ kind: "selection" }} onDone={() => setOpen(false)} />
+        <ColorSwatchGrid
+          scope={{ kind: "selection" }}
+          autoFocus={open}
+          onDone={opts => {
+            handleOpenChange(false)
+            if (opts?.restoreTrigger) {
+              requestAnimationFrame(() => triggerRef.current?.focus())
+            }
+          }}
+        />
       </Components.Generic.Popover.Content>
     </Components.Generic.Popover.Root>
   )
 }
 
-function SelectionAutoFormatButton({ canFormat }: { canFormat: boolean }) {
+function SelectionAutoFormatButton({ eligibility }: { eligibility: ExecutableSelectionFormat }) {
   const api = useNoteActions()
   if (!api?.ai || !api.editable) return null
 
-  const disabled = api.busy || !canFormat
+  const disabled = api.busy || !eligibility.eligible
   const tooltip = api.busy
     ? AI_LABELS.selectionBusy
-    : canFormat
+    : eligibility.eligible
       ? `${AI_LABELS.selectionLong} · ${formatShortcut(NOTE_SHORTCUTS.formatSelection)}`
-      : AI_LABELS.selectionUnavailable
+      : eligibility.reason || AI_LABELS.selectionUnavailable
 
   return (
     <>
@@ -250,7 +338,6 @@ function SelectionAutoFormatButton({ canFormat }: { canFormat: boolean }) {
           type="button"
           className="one-tb-btn one-selection-format-btn"
           aria-label={AI_LABELS.selectionLong}
-          disabled={disabled}
           data-disabled={disabled || undefined}
           aria-disabled={disabled || undefined}
           data-slot="selection-auto-format"
@@ -275,6 +362,17 @@ function SelectionAutoFormatButton({ canFormat }: { canFormat: boolean }) {
 function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
   const Components = useComponentsContext()
+  const surfaceState = useEditorSurfaceState(editor)
+  const barRef = useRef<HTMLDivElement | null>(null)
+  const subOpenRef = useRef(false)
+  const lastFocusTick = useRef(surfaceState.toolbarFocusTick)
+
+  useEffect(() => {
+    if (surfaceState.toolbarFocusTick === lastFocusTick.current) return
+    lastFocusTick.current = surfaceState.toolbarFocusTick
+    const firstBtn = barRef.current?.querySelector<HTMLButtonElement>("button.one-tb-btn")
+    firstBtn?.focus()
+  }, [surfaceState.toolbarFocusTick])
 
   const snapshot = useEditorState({
     editor,
@@ -285,7 +383,7 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
       const linkUrl = ed.getSelectedLinkUrl()
       const tableCellSel = isTableCellSelection(ed.prosemirrorState.selection)
       const inLinkSchema = "link" in ed.schema.inlineContentSchema && ed.schema.inlineContentSchema.link === "link"
-      const canFormat = Boolean(detectSelectionFormatOpportunity(ed.prosemirrorState))
+      const formatEligibility = detectExecutableSelectionFormat(ed.prosemirrorState)
       return {
         selectedBlocks,
         hasInline,
@@ -300,57 +398,98 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
         },
         linkActive: Boolean(linkUrl),
         linkDisabled: !ed.isEditable || !inLinkSchema || tableCellSel,
-        canFormat,
+        formatEligibility,
       }
     },
   })
 
   if (!Components) return null
 
+  const onBarKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (subOpenRef.current) return
+    const key = event.key
+    if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return
+    const bar = barRef.current
+    if (!bar) return
+    const buttons = Array.from(bar.querySelectorAll<HTMLButtonElement>("button.one-tb-btn"))
+      .filter(btn => btn.offsetParent !== null)
+    if (!buttons.length) return
+    const idx = event.target instanceof HTMLButtonElement ? buttons.indexOf(event.target) : -1
+    if (idx < 0) return
+    event.preventDefault()
+    if (key === "ArrowRight") buttons[(idx + 1) % buttons.length]?.focus()
+    else if (key === "ArrowLeft") buttons[(idx - 1 + buttons.length) % buttons.length]?.focus()
+    else if (key === "Home") buttons[0]?.focus()
+    else buttons[buttons.length - 1]?.focus()
+  }
+
   return (
-    <Components.FormattingToolbar.Root className="bn-toolbar bn-formatting-toolbar one-selection-bar">
-      {snapshot.hasInline && (
-        <>
-          <TurnIntoButton selectedBlocks={snapshot.selectedBlocks} />
-          <span className="one-toolbar-sep" aria-hidden="true" />
-          {TEXT_STYLES.map(({ style, label, shortcut, Icon }) => (
-            <BasicFormatButton
-              key={style}
-              style={style}
-              label={label}
-              shortcut={shortcut}
-              Icon={Icon}
-              active={snapshot.styles[style]}
+    <div ref={barRef} className="one-selection-bar-wrap" onKeyDown={onBarKeyDown}>
+      <Components.FormattingToolbar.Root className="bn-toolbar bn-formatting-toolbar one-selection-bar">
+        {snapshot.hasInline && (
+          <>
+            <TurnIntoButton
+              selectedBlocks={snapshot.selectedBlocks}
+              onSubOpenChange={o => { subOpenRef.current = o }}
             />
-          ))}
-          <span className="one-toolbar-sep" aria-hidden="true" />
-          <SelectionLinkButton active={snapshot.linkActive} disabled={snapshot.linkDisabled} />
-          <span className="one-toolbar-sep" aria-hidden="true" />
-          <SelectionColorButton textColor={snapshot.styles.textColor} backgroundColor={snapshot.styles.backgroundColor} />
-          <SelectionAutoFormatButton canFormat={snapshot.canFormat} />
-        </>
-      )}
-      <TableCellMergeButton />
-      <FileCaptionButton />
-      <FileReplaceButton />
-      <FileRenameButton />
-      <FileDeleteButton />
-      <FileDownloadButton />
-      <FilePreviewButton />
-    </Components.FormattingToolbar.Root>
+            <span className="one-toolbar-sep" aria-hidden="true" />
+            {TEXT_STYLES.map(({ style, label, shortcut, Icon }) => (
+              <BasicFormatButton
+                key={style}
+                style={style}
+                label={label}
+                shortcut={shortcut}
+                Icon={Icon}
+                active={snapshot.styles[style]}
+              />
+            ))}
+            <span className="one-toolbar-sep" aria-hidden="true" />
+            <SelectionLinkButton active={snapshot.linkActive} disabled={snapshot.linkDisabled} />
+            <span className="one-toolbar-sep" aria-hidden="true" />
+            <SelectionColorButton
+              textColor={snapshot.styles.textColor}
+              backgroundColor={snapshot.styles.backgroundColor}
+              onSubOpenChange={o => { subOpenRef.current = o }}
+            />
+            <SelectionAutoFormatButton eligibility={snapshot.formatEligibility} />
+          </>
+        )}
+        <TableCellMergeButton />
+        <FileCaptionButton />
+        <FileReplaceButton />
+        <FileRenameButton />
+        <FileDeleteButton />
+        <FileDownloadButton />
+        <FilePreviewButton />
+      </Components.FormattingToolbar.Root>
+    </div>
   )
 }
 
 /** Mounted inside `NoteEditorSurface` (which is rendered with `formattingToolbar={false}`). */
 export function NoteFormattingToolbarController() {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
+  const surfaceStore = getEditorSurfaceStore(editor)
+  const toolbarTransition = useFloatingTransition("toolbar")
+
+  const formattingExt = useMemo(() => {
+    try { return editor.getExtension(FormattingToolbarExtension) } catch { return undefined }
+  }, [editor])
+
+  useEffect(() => {
+    if (!formattingExt?.store) return
+    surfaceStore.setSurfaceOpen("selectionOpen", Boolean(formattingExt.store.state))
+    return formattingExt.store.subscribe(() => {
+      surfaceStore.setSurfaceOpen("selectionOpen", Boolean(formattingExt.store.state))
+    })
+  }, [formattingExt, surfaceStore])
 
   const floatingUIOptions = useMemo<FloatingUIOptions>(() => ({
     useFloatingOptions: {
       middleware: noteToolbarMiddleware(editor),
     },
-    useTransitionStylesProps: floatingTransition("toolbar"),
-  }), [editor])
+    useTransitionStylesProps: toolbarTransition,
+  }), [editor, toolbarTransition])
 
   return <FormattingToolbarController formattingToolbar={SelectionFormattingToolbar} floatingUIOptions={floatingUIOptions} />
 }

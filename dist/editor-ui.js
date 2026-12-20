@@ -114,6 +114,8 @@ export const NOTE_SHORTCUTS = {
 // Icons & motion
 // ---------------------------------------------------------------------------------------------
 export const NOTE_ICON_SIZE = 16;
+export const NOTE_ICON_COMPACT = 14;
+export const NOTE_ICON_MICRO = 12;
 export const NOTE_ICON_STROKE = 1.75;
 /** Millisecond mirrors of the `--one-dur-*` tokens in editor.css. Keep in sync. */
 export const MOTION = {
@@ -132,14 +134,14 @@ export const MOTION = {
 /**
  * `useTransitionStylesProps` for BlockNote controllers. Affordances (side menu, AI suggestion,
  * table handles) fade 120ms in / 80ms out; toolbars add a .98 scale (dropped under reduced
- * motion); menus open instantly and fade out in 80ms. Closing clones never take the pointer.
- * Uses the standalone CSS `scale` property: floating-ui positions with `transform`.
+ * motion); menus open instantly and fade out over 150ms (--one-dur-exit). Closing clones never
+ * take the pointer. Uses the standalone CSS `scale` property: floating-ui positions with `transform`.
  */
-export function floatingTransition(kind) {
-    const reduced = prefersReducedMotion();
+export function floatingTransition(kind, reduced = prefersReducedMotion()) {
     const scale = kind === "toolbar" && !reduced ? { scale: "0.98" } : {};
+    const closeDuration = kind === "menu" ? MOTION.exit : MOTION.out;
     return {
-        duration: { open: kind === "menu" ? MOTION.instant : MOTION.in, close: MOTION.out },
+        duration: { open: kind === "menu" ? MOTION.instant : MOTION.in, close: closeDuration },
         initial: { opacity: 0, ...scale },
         open: { opacity: 1, ...(kind === "toolbar" && !reduced ? { scale: "1" } : {}) },
         close: { opacity: 0, pointerEvents: "none", ...scale },

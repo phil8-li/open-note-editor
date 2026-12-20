@@ -17,7 +17,28 @@ const COLOR_KINDS = ["textColor", "backgroundColor"] as const
 const COLS = NOTE_COLORS.length
 const TOTAL_CELLS = COLOR_KINDS.length * COLS
 
+const COLOR_FORCED_CODE: Record<NoteColor, string> = {
+  default: "Ø",
+  gray: "Gy",
+  brown: "Br",
+  red: "Rd",
+  orange: "Or",
+  yellow: "Yl",
+  green: "Gn",
+  blue: "Bl",
+  purple: "Pu",
+  pink: "Pk",
+}
+
 const colorLabel = (color: NoteColor) => color === "default" ? "None" : color[0]!.toUpperCase() + color.slice(1)
+
+function describeCell(index: number): string {
+  const safe = ((index % TOTAL_CELLS) + TOTAL_CELLS) % TOTAL_CELLS
+  const row = Math.floor(safe / COLS)
+  const col = safe % COLS
+  const kindLabel = row === 0 ? "Text" : "Highlight"
+  return `${kindLabel}: ${colorLabel(NOTE_COLORS[col]!)}`
+}
 
 /** Computes the next flat cell index (0..19) for 2×10 roving arrow-key navigation, or null if unhandled. */
 export function moveSwatchFocus(index: number, key: string): number | null {
@@ -35,7 +56,15 @@ export function moveSwatchFocus(index: number, key: string): number | null {
   }
 }
 
-export function ColorSwatchGrid({ scope, onDone }: { scope: ColorScope; onDone?: () => void }) {
+export function ColorSwatchGrid({
+  scope,
+  autoFocus = false,
+  onDone,
+}: {
+  scope: ColorScope
+  autoFocus?: boolean
+  onDone?: (options?: { restoreTrigger?: boolean }) => void
+}) {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
   const cellRefs = useRef<(HTMLButtonElement | null)[]>([])
 
@@ -64,12 +93,30 @@ export function ColorSwatchGrid({ scope, onDone }: { scope: ColorScope; onDone?:
     },
   })
 
-  const initialFocusIndex = Math.max(0, NOTE_COLORS.indexOf(active.textColor as NoteColor))
+  const activeTextIdx = NOTE_COLORS.indexOf(active.textColor as NoteColor)
+  const activeBgIdx = NOTE_COLORS.indexOf(active.backgroundColor as NoteColor)
+  const initialFocusIndex = activeTextIdx > 0
+    ? activeTextIdx
+    : activeBgIdx > 0
+      ? COLS + activeBgIdx
+      : Math.max(0, activeTextIdx)
+
   const [focusedIndex, setFocusedIndex] = useState(initialFocusIndex)
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null)
 
   useEffect(() => {
     setFocusedIndex(current => (current >= 0 && current < TOTAL_CELLS ? current : 0))
   }, [])
+
+  useEffect(() => {
+    if (!autoFocus) return
+    const target = cellRefs.current[initialFocusIndex] ?? cellRefs.current[0]
+    if (!target) return
+    const frame = requestAnimationFrame(() => {
+      target.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [autoFocus, initialFocusIndex])
 
   const apply = useCallback((kind: "textColor" | "backgroundColor", color: NoteColor) => {
     if (scope.kind === "selection") {
@@ -83,7 +130,7 @@ export function ColorSwatchGrid({ scope, onDone }: { scope: ColorScope; onDone?:
         }
       })
     }
-    onDone?.()
+    onDone?.({ restoreTrigger: false })
     setTimeout(() => editor.focus())
   }, [editor, onDone, scope])
 
@@ -91,8 +138,7 @@ export function ColorSwatchGrid({ scope, onDone }: { scope: ColorScope; onDone?:
     if (event.key === "Escape") {
       event.preventDefault()
       event.stopPropagation()
-      onDone?.()
-      setTimeout(() => editor.focus())
+      onDone?.({ restoreTrigger: true })
       return
     }
     const next = moveSwatchFocus(index, event.key)
@@ -100,11 +146,15 @@ export function ColorSwatchGrid({ scope, onDone }: { scope: ColorScope; onDone?:
     event.preventDefault()
     event.stopPropagation()
     setFocusedIndex(next)
+    setPreviewIndex(next)
     cellRefs.current[next]?.focus()
-  }, [editor, onDone])
+  }, [onDone])
+
+  const statusText = describeCell(previewIndex ?? focusedIndex)
 
   return (
     <div className="one-swatches" role="group" aria-label="Colour">
+      <div className="one-swatch-status" aria-live="polite">{statusText}</div>
       {COLOR_KINDS.map((kind, rowIndex) => {
         const isText = kind === "textColor"
         const activeColor = isText ? active.textColor : active.backgroundColor
@@ -116,6 +166,7 @@ export function ColorSwatchGrid({ scope, onDone }: { scope: ColorScope; onDone?:
               {NOTE_COLORS.map((color, colIndex) => {
                 const flatIndex = rowIndex * COLS + colIndex
                 const pressed = activeColor === color
+                const isNone = color === "default"
                 return (
                   <button
                     key={color}
@@ -125,14 +176,20 @@ export function ColorSwatchGrid({ scope, onDone }: { scope: ColorScope; onDone?:
                     tabIndex={flatIndex === focusedIndex ? 0 : -1}
                     aria-label={`${isText ? "Text" : "Highlight"}: ${colorLabel(color)}`}
                     aria-pressed={pressed}
-                    data-none={color === "default" ? "" : undefined}
+                    data-none={isNone ? "" : undefined}
+                    data-forced-code={COLOR_FORCED_CODE[color]}
                     {...(isText ? { "data-text-color": color } : { "data-background-color": color })}
-                    onFocus={() => setFocusedIndex(flatIndex)}
+                    onMouseEnter={() => setPreviewIndex(flatIndex)}
+                    onMouseLeave={() => setPreviewIndex(null)}
+                    onFocus={() => {
+                      setFocusedIndex(flatIndex)
+                      setPreviewIndex(flatIndex)
+                    }}
                     onMouseDown={event => event.preventDefault()}
                     onKeyDown={event => onCellKeyDown(flatIndex, event)}
                     onClick={() => apply(kind, color)}
                   >
-                    {isText ? "A" : null}
+                    {isNone ? null : isText ? "A" : null}
                   </button>
                 )
               })}

@@ -16,6 +16,7 @@ import {
   type FormatTransitionDirection, type FormatTransitionHandle, type FormatTransitionOrigin, type FormatTransitionStyleInput,
   type SiriWaveAnticipationHandle, type SiriWaveHandoff,
 } from "./format-transition.ts"
+import { effectiveJustificationForElement } from "./content-options.ts"
 import { prefersReducedMotion } from "./content-transform.ts"
 import { AI_LABELS, MOTION } from "./editor-ui.ts"
 import { applyFastJustifyToElement, type TextJustifyMode } from "./fast-justify.ts"
@@ -178,11 +179,25 @@ export function VoiceFormattedPreview({
   useLayoutEffect(() => {
     const el = innerRef.current
     if (!el || hidden || textJustify === "left") return
-    const targets = Array.from(el.querySelectorAll<HTMLElement>("p, blockquote"))
-    if (!targets.length) return
-    const cleanups = targets.map(target => applyFastJustifyToElement(target, textJustify))
+    let activeCleanup: (() => void) | undefined
+    const apply = () => {
+      activeCleanup?.()
+      activeCleanup = undefined
+      const effective = effectiveJustificationForElement(el, textJustify)
+      if (effective === "left") return
+      const targets = Array.from(el.querySelectorAll<HTMLElement>("p, blockquote"))
+      if (!targets.length) return
+      const cleanups = targets.map(target => applyFastJustifyToElement(target, effective))
+      activeCleanup = () => {
+        for (const cleanup of cleanups) cleanup()
+      }
+    }
+    apply()
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply)
+    resize?.observe(el)
     return () => {
-      for (const cleanup of cleanups) cleanup()
+      resize?.disconnect()
+      activeCleanup?.()
     }
   }, [blocks, textJustify, hidden, split])
 
@@ -422,7 +437,8 @@ export function VoiceMode({
   // Legacy "siri" and "waves" run the content-only "siri-wave" engine.
   const transitionStyle = normalizeFormatTransitionStyle(formatTransition)
   const { phase, reviewTab, formattedBlocks } = voice
-  const live = phase === "recording" || phase === "finishing"
+  const connecting = phase === "connecting"
+  const live = phase === "recording" || phase === "finishing" || connecting
   const transforming = phase === "transforming"
   const reviewing = phase === "review" || transforming
   const ready = !live && !reviewing
@@ -430,10 +446,11 @@ export function VoiceMode({
   const hasBlocks = formattedBlocks.length > 0
   const languages = formatVoiceLanguages(voice.detectedLanguages)
   const engine = engineSummary(voice.engineStatus)
-  const checkMap = checks.blocks === formattedBlocks ? checks.map : {}
-  if (checks.blocks !== formattedBlocks) setChecks({ blocks: formattedBlocks, map: {} })
+  const controlledChecks = voice.checkOverrides
+  const checkMap = controlledChecks ?? (checks.blocks === formattedBlocks ? checks.map : {})
+  if (!controlledChecks && checks.blocks !== formattedBlocks) setChecks({ blocks: formattedBlocks, map: {} })
 
-  useEffect(() => { onCheckedChange?.(checkMap) }, [checks]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { onCheckedChange?.(checkMap) }, [checkMap]) // eslint-disable-line react-hooks/exhaustive-deps
   // A take that waits on the microphone or the server for long says so instead of sitting silent.
   useEffect(() => {
     setSlowFinish(false)
@@ -607,17 +624,21 @@ export function VoiceMode({
       if (event.key === "Escape") { event.preventDefault(); return }
     }
     if (event.key !== "Escape") return
-    if (phase === "recording") { event.preventDefault(); voice.stopRecording(); return }
+    if (phase === "recording" || phase === "connecting") { event.preventDefault(); voice.stopRecording(); return }
     if (ready && !pendingClip) { event.preventDefault(); close() }
   }
 
   const onCheck = (blockId: string, checked: boolean) => {
-    setChecks(current => ({ blocks: current.blocks, map: { ...current.map, [blockId]: checked } }))
+    if (voice.setCheckOverride) {
+      voice.setCheckOverride(blockId, checked)
+    } else {
+      setChecks(current => ({ blocks: current.blocks, map: { ...current.map, [blockId]: checked } }))
+    }
   }
 
   // --- Render pieces ---
   const segments = reviewTab === "split" && hasBlocks && !voice.isFormatStale ? rawSegments(rawText, formattedBlocks) : null
-  const busyPrimary = phase === "finishing" || transforming
+  const busyPrimary = phase === "finishing" || phase === "connecting" || transforming
   const showDirty = voice.isRawDirty || voice.isFormatStale
   const error = voice.error ?? (notice?.tone === "error" ? { message: notice.message } : null)
 
@@ -628,7 +649,7 @@ export function VoiceMode({
     {showDirty && !transforming && <div className="one-voice-dirty">
       <span>{voice.isRawDirty ? "Raw transcript edited." : "The formatted note is out of date."}</span>
       <Button type="button" variant="secondary" onClick={() => { settleDraft(); voice.transformNow() }}>
-        <Sparkles size={16} />Re-transform
+        <Sparkles size={16} />Format again
       </Button>
       {voice.isRawDirty && <Button type="button" variant="ghost" onClick={() => voice.resetRaw()}>
         <RotateCcw size={16} />Reset raw
@@ -655,7 +676,11 @@ export function VoiceMode({
       {final || voice.interimText ? <p>
         {final && <span>{final}{voice.interimText ? "\n" : ""}</span>}
         {voice.interimText && <span className="one-voice-interim">{voice.interimText}</span>}
-      </p> : <p className="one-voice-hint">{phase === "finishing" ? "Finishing the transcript." : "Listening. Speak in English, 中文, or both."}</p>}
+      </p> : <p className="one-voice-hint">
+        {connecting
+          ? "Connecting to microphone…"
+          : phase === "finishing" ? "Finishing the transcript." : "Listening. Speak in English, 中文, or both."}
+      </p>}
       {slowFinish && <p className="one-voice-hint one-voice-slow">This is taking longer than usual. Keep waiting, or select Cancel and record again.</p>}
     </div>
   } else if (transforming) {
@@ -672,7 +697,7 @@ export function VoiceMode({
       <div ref={element => { rawRef.current = element }} className="one-voice-raw-source" hidden>{rawText}</div>
       {hasBlocks
         ? <VoiceFormattedPreview blocks={formattedBlocks} docRef={formattedRef} checks={checkMap} onCheck={onCheck} textJustify={textJustify} />
-        : <p className="one-voice-hint">Nothing to format yet. Select Transform to structure the raw transcript.</p>}
+        : <p className="one-voice-hint">Nothing to format yet. Select Format to structure the raw transcript.</p>}
     </>
   } else if (reviewTab === "raw") {
     stage = <div className="one-voice-column">
@@ -694,7 +719,7 @@ export function VoiceMode({
         </div>
         {showDirty && <div className="one-voice-dirty">
           <span>{voice.isRawDirty ? "Raw transcript edited." : "The formatted note is out of date."}</span>
-          <Button type="button" variant="secondary" onClick={() => { settleDraft(); voice.transformNow() }}><Sparkles size={16} />Re-transform</Button>
+          <Button type="button" variant="secondary" onClick={() => { settleDraft(); voice.transformNow() }}><Sparkles size={16} />Format again</Button>
         </div>}
       </div>
       <div className="one-voice-column">
@@ -711,11 +736,12 @@ export function VoiceMode({
   if (live) {
     footer = <>
       <Button type="button" variant="ghost" onClick={discard}>Cancel</Button>
-      <Button type="button" ref={primaryRef} aria-busy={phase === "finishing" || undefined}
-        aria-disabled={phase === "finishing" || undefined} aria-label={phase === "recording" ? undefined : "Finishing recording"}
+      <Button type="button" ref={primaryRef} aria-busy={phase === "finishing" || connecting || undefined}
+        aria-disabled={phase === "finishing" || connecting || undefined}
+        aria-label={phase === "recording" ? undefined : connecting ? "Connecting to microphone" : "Finishing recording"}
         onClick={() => { if (phase === "recording") voice.stopRecording() }}>
-        {phase === "finishing" ? <LoaderCircle size={16} className="one-spin" /> : <CircleStop size={16} />}
-        <Swap active={phase === "finishing" ? 2 : voice.autoFormat ? 0 : 1}>{["Stop & transform", "Stop", "Finishing"]}</Swap>
+        {phase === "finishing" || connecting ? <LoaderCircle size={16} className="one-spin" /> : <CircleStop size={16} />}
+        <Swap active={connecting ? 3 : phase === "finishing" ? 2 : voice.autoFormat ? 0 : 1}>{["Stop & format", "Stop", "Finishing", "Connecting…"]}</Swap>
       </Button>
     </>
   } else if (reviewing) {
@@ -724,7 +750,7 @@ export function VoiceMode({
       <Button type="button" variant="ghost" onClick={discard}>Discard</Button>
       <span className="one-voice-footer-end">
         {hasBlocks && needsTransform && <Button type="button" variant="secondary" aria-disabled={transforming || undefined}
-          onClick={() => { if (!transforming) { settleDraft(); voice.transformNow() } }}><Sparkles size={16} />Re-transform</Button>}
+          onClick={() => { if (!transforming) { settleDraft(); voice.transformNow() } }}><Sparkles size={16} />Format again</Button>}
         <Button type="button" variant={hasBlocks ? "ghost" : "secondary"} aria-disabled={transforming || undefined}
           onClick={() => { if (!transforming) commit("raw") }}>Insert raw text</Button>
         {hasBlocks
@@ -735,7 +761,7 @@ export function VoiceMode({
           : <Button type="button" ref={primaryRef} aria-busy={transforming || undefined} aria-disabled={transforming || undefined}
             onClick={() => { if (!transforming) voice.transformNow() }}>
             {transforming ? <LoaderCircle size={16} className="one-spin" /> : <Sparkles size={16} />}
-            <Swap active={transforming ? 1 : 0}>{["Transform", "Transforming"]}</Swap>
+            <Swap active={transforming ? 1 : 0}>{["Format", "Formatting…"]}</Swap>
           </Button>}
       </span>
     </>
@@ -749,6 +775,8 @@ export function VoiceMode({
     </>
   }
 
+  const compactErrorStage = Boolean(ready && error && !samples?.length && !pendingClip)
+
   return <TooltipProvider>
     <section ref={panelRef} id={panelId} className="one-voice" aria-label={label} data-voice-phase={phase}
       data-voice-tab={reviewing ? reviewTab : undefined} onKeyDown={onPanelKey}>
@@ -758,7 +786,7 @@ export function VoiceMode({
             <span className="one-live-dot corner-round" aria-hidden="true"><span className="one-live-halo corner-round" /></span>
             <LevelMeter subscribe={voice.subscribeAudioLevel} />
             <span className="one-timer" aria-label={`Recorded ${formatVoiceClock(voice.elapsedMs)}`}>{formatVoiceClock(voice.elapsedMs)}</span>
-            <span className="one-voice-state">{phase === "finishing" ? "Finishing" : "Recording"}</span>
+            <span className="one-voice-state">{connecting ? "Connecting" : phase === "finishing" ? "Finishing" : "Recording"}</span>
           </span> : reviewing ? <div className="one-tabs" role="tablist" aria-label="Transcript view">
             {TABS.map(tab => <button key={tab.value} type="button" role="tab" id={`${uid}-tab-${tab.value}`}
               ref={element => { tabRefs.current[tab.value] = element }}
@@ -824,7 +852,7 @@ export function VoiceMode({
               settleDraft()
               voice.replayBlueprint()
             }}>
-            <Play size={16} />Replay transform
+            <Play size={16} />Replay formatting
           </Button>}
           <Button type="button" variant="ghost" onClick={() => { void copyRaw() }}>
             {copied ? <Check size={16} /> : <Copy size={16} />}<Swap active={copied ? 1 : 0}>{["Copy raw", "Copied"]}</Swap>
@@ -838,6 +866,7 @@ export function VoiceMode({
         formatMode={voice.formatMode} formatModel={voice.formatModel} inferenceMs={voice.inferenceMs} />}
       {reviewing && error && <p className="one-voice-error one-voice-inline-error"><CircleAlert size={16} />{error.message}</p>}
       <div ref={stageRef} id={stageId} className="one-voice-stage one-bp-stage"
+        data-stage-compact={compactErrorStage ? "true" : undefined}
         role={reviewing ? "tabpanel" : undefined}
         aria-labelledby={reviewing ? `${uid}-tab-${reviewTab}` : undefined}
         tabIndex={reviewing && reviewTab === "formatted" ? 0 : undefined}>

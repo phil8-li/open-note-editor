@@ -831,6 +831,18 @@ function Demo() {
           {notes.map(entry => <button key={entry.id} type="button" aria-pressed={entry.id === active}
             onClick={() => setActive(entry.id)}>{entry.title}{entry.records.length ? <span className="demo-count" aria-label={`, ${entry.records.length} voice transcripts`}>{entry.records.length}</span> : null}</button>)}
         </div>
+        <select
+          className="demo-note-select"
+          aria-label="Select sample note"
+          value={active}
+          onChange={event => setActive(event.target.value)}
+        >
+          {notes.map(entry => (
+            <option key={entry.id} value={entry.id}>
+              {entry.title}{entry.records.length ? ` (${entry.records.length})` : ""}
+            </option>
+          ))}
+        </select>
       </div>
       {isVoiceTab && voiceBar}
       <div ref={editorHostRef}>

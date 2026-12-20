@@ -3,9 +3,11 @@
  * Kept React- and DOM-free so every eligibility, targeting, cloning and undo-boundary rule
  * can be unit-tested directly against ProseMirror documents.
  */
+import { BlockNoteSchema, defaultBlockSpecs, } from "@blocknote/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { Fragment } from "@tiptap/pm/model";
 import { NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
+import { TableMap, addColumnAfter, addColumnBefore, addRowAfter, addRowBefore, cellAround, deleteColumn, deleteRow, mergeCells, splitCell, } from "@tiptap/pm/tables";
 import { formatShortcut, isApplePlatform, NOTE_BLOCK_TYPES } from "./editor-ui.js";
 const TURN_INTO_COMPATIBLE_TYPES = new Set([
     "paragraph",
@@ -67,25 +69,157 @@ export function hasAlignmentProp(block) {
 export function anyBlockHasAlignment(blocks) {
     return blocks.some(hasAlignmentProp);
 }
+let cachedNoteBlockSchema;
+/**
+ * Shared BlockNote schema extending aligned block specs with `textAlignOverride` (`default: false`)
+ * so explicit "Left" alignment persists distinctly from inheriting the note default (`textJustify`)
+ * across document serialization, HTML export, and ProseMirror Undo/Redo history.
+ */
+export function getNoteBlockSchema() {
+    if (cachedNoteBlockSchema)
+        return cachedNoteBlockSchema;
+    const blockSpecs = {}; // eslint-disable-line @typescript-eslint/no-explicit-any
+    for (const [key, spec] of Object.entries(defaultBlockSpecs)) {
+        const raw = spec; // eslint-disable-line @typescript-eslint/no-explicit-any
+        if ("textAlignment" in (raw.config?.propSchema ?? {})) {
+            blockSpecs[key] = {
+                ...raw,
+                config: {
+                    ...raw.config,
+                    propSchema: {
+                        ...raw.config.propSchema,
+                        textAlignOverride: { default: false },
+                    },
+                },
+            };
+        }
+        else {
+            blockSpecs[key] = raw;
+        }
+    }
+    cachedNoteBlockSchema = BlockNoteSchema.create({ blockSpecs: blockSpecs }); // eslint-disable-line @typescript-eslint/no-explicit-any
+    return cachedNoteBlockSchema;
+}
+function isExplicitLeftAligned(block, doc) {
+    if (block.props?.textAlignOverride === true)
+        return true;
+    if (doc) {
+        const found = findBlockInDoc(doc, block.id);
+        if (found?.node.firstChild?.attrs?.textAlignOverride === true)
+            return true;
+    }
+    return false;
+}
 /**
  * Alignment active flags for the Align submenu. "Justify (note default)" is pressed when the
- * block stores `textAlignment === "left"` while the note-level justification mode is active.
+ * block stores `textAlignment === "left"` without `textAlignOverride` while the note-level
+ * justification mode is active. An explicit "Left" sets `textAlignOverride: true`.
  */
-export function resolveAlignmentState(blocks, noteTextJustify) {
+export function resolveAlignmentState(blocks, noteTextJustify, doc) {
     const aligned = blocks.filter(hasAlignmentProp);
     if (!aligned.length)
         return null;
-    const first = String(aligned[0].props?.textAlignment ?? "left");
-    const uniform = aligned.every(block => String(block.props?.textAlignment ?? "left") === first);
+    const effectiveOf = (block) => {
+        const align = String(block.props?.textAlignment ?? "left");
+        if (align === "center")
+            return "center";
+        if (align === "right")
+            return "right";
+        if (align === "justify")
+            return "justify";
+        if (noteTextJustify === "left" || isExplicitLeftAligned(block, doc))
+            return "left";
+        return "justify";
+    };
+    const first = effectiveOf(aligned[0]);
+    const uniform = aligned.every(block => effectiveOf(block) === first);
     if (!uniform) {
         return { justify: false, left: false, center: false, right: false };
     }
     return {
-        justify: (first === "left" && noteTextJustify !== "left") || first === "justify",
-        left: first === "left" && noteTextJustify === "left",
+        justify: first === "justify",
+        left: first === "left",
         center: first === "center",
         right: first === "right",
     };
+}
+/**
+ * Updates `textAlignment` and `textAlignOverride` on every resolved target block in one atomic
+ * `closeHistory` transaction so explicit "Left" vs "Justify (note default)" is undoable in one step.
+ */
+export function createBlockAlignmentTransaction(state, targetBlockIds, choice, noteTextJustify) {
+    const uniqueIds = Array.from(new Set(targetBlockIds.filter(Boolean)));
+    if (!uniqueIds.length)
+        return null;
+    const located = uniqueIds.map(id => findBlockInDoc(state.doc, id));
+    if (located.some(item => !item))
+        return null;
+    const nextAlignment = choice === "justify" ? "left" : choice;
+    const nextOverride = choice === "left" && noteTextJustify !== "left";
+    const tr = closeHistory(state.tr);
+    let changed = false;
+    for (const item of located) {
+        const body = item.node.firstChild;
+        if (!body || !("textAlignment" in body.attrs))
+            continue;
+        const nextAttrs = {
+            ...body.attrs,
+            textAlignment: nextAlignment,
+            ...("textAlignOverride" in body.attrs ? { textAlignOverride: nextOverride } : {}),
+        };
+        if (body.attrs.textAlignment !== nextAttrs.textAlignment
+            || body.attrs.textAlignOverride !== nextAttrs.textAlignOverride) {
+            tr.setNodeMarkup(item.pos + 1, undefined, nextAttrs);
+            changed = true;
+        }
+    }
+    return changed ? tr : null;
+}
+/**
+ * Shared Turn-into execution helper used by both the Selection bar and the Block actions menu.
+ * Revalidates that all target IDs still exist in `state.doc` and remain compatible before editing.
+ */
+export function executeTurnIntoBlocks(editor, // eslint-disable-line @typescript-eslint/no-explicit-any
+targetBlockIds, update) {
+    if (!editor.isEditable)
+        return false;
+    const uniqueIds = Array.from(new Set(targetBlockIds.filter(Boolean)));
+    if (!uniqueIds.length)
+        return false;
+    const blocks = uniqueIds.map(id => {
+        try {
+            return editor.getBlock(id);
+        }
+        catch {
+            return undefined;
+        }
+    });
+    if (blocks.some(b => !b))
+        return false;
+    const resolved = blocks;
+    if (!canTurnIntoBlocks(resolved))
+        return false;
+    let mutated = false;
+    editor.transact(tr => {
+        closeHistory(tr);
+        for (const block of resolved) {
+            const current = editor.getBlock(block.id);
+            if (!current || !canTurnIntoBlock(current))
+                continue;
+            editor.updateBlock(current, update); // eslint-disable-line @typescript-eslint/no-explicit-any
+            mutated = true;
+        }
+    });
+    if (mutated) {
+        try {
+            const view = editor.prosemirrorView;
+            view.dispatch(closeHistory(view.state.tr));
+        }
+        catch {
+            // Ignore if editor unmounted.
+        }
+    }
+    return mutated;
 }
 export function findBlockOpportunity(opportunities, targetBlockIds) {
     if (!opportunities.length || !targetBlockIds.length)
@@ -367,4 +501,165 @@ export function findDeletionFallbackBlockId(doc, targetBlockIds) {
         return true;
     });
     return fallback;
+}
+/**
+ * Validates every requested block ID against `state.doc`, removes the resolved blocks safely in
+ * one `closeHistory` transaction (never wiping the document when IDs are stale or unknown), and
+ * places the caret inside a surviving fallback block (or a fresh paragraph only if every top-level
+ * block in the document was covered by `targetBlockIds`).
+ */
+export function createDeleteBlocksTransaction(state, targetBlockIds, newId = defaultBlockId) {
+    const uniqueIds = Array.from(new Set(targetBlockIds.filter(Boolean)));
+    if (!uniqueIds.length)
+        return null;
+    const { doc, schema } = state;
+    // Abort safely if any requested target disappeared or changed identity before execution.
+    for (const id of uniqueIds) {
+        if (!findBlockInDoc(doc, id))
+            return null;
+    }
+    const matches = locateTargetsTopMost(doc, uniqueIds);
+    if (!matches.length)
+        return null;
+    const rootGroup = doc.firstChild;
+    if (!rootGroup || rootGroup.type.name !== "blockGroup")
+        return null;
+    const matchSet = new Set(matches.map(m => m.id));
+    const topLevelIds = [];
+    rootGroup.forEach(child => {
+        if (isBlockNode(child) && typeof child.attrs.id === "string") {
+            topLevelIds.push(child.attrs.id);
+        }
+    });
+    if (topLevelIds.length > 0 && topLevelIds.every(id => matchSet.has(id))) {
+        const freshId = newId();
+        const freshContainer = schema.nodes.blockContainer.createChecked({ id: freshId }, schema.nodes.paragraph.createChecked());
+        const tr = closeHistory(state.tr).replaceWith(1, 1 + rootGroup.content.size, freshContainer);
+        tr.doc.check();
+        tr.setSelection(TextSelection.create(tr.doc, 3));
+        return {
+            transaction: tr,
+            deletedCount: matches.length,
+            replacedDocument: true,
+            fallbackBlockId: freshId,
+        };
+    }
+    const fallbackBlockId = findDeletionFallbackBlockId(doc, matches.map(m => m.id));
+    // Group matched children by their enclosing blockGroup so emptying a nested blockGroup deletes
+    // the nested group itself (maintaining schema constraint `blockGroup -> blockContainer+`).
+    const byGroupPos = new Map();
+    for (const match of matches) {
+        const groupDepth = match.$pos.depth;
+        const groupPos = groupDepth === 0 ? 0 : match.$pos.before(groupDepth);
+        const groupNode = match.$pos.node(groupDepth);
+        let bucket = byGroupPos.get(groupPos);
+        if (!bucket) {
+            bucket = { groupDepth, groupNode, items: [] };
+            byGroupPos.set(groupPos, bucket);
+        }
+        bucket.items.push(match);
+    }
+    const ranges = [];
+    for (const [groupPos, { groupDepth, groupNode, items }] of byGroupPos) {
+        if (groupDepth > 1 && groupNode.type.name === "blockGroup" && items.length === groupNode.childCount) {
+            ranges.push({ from: groupPos, to: groupPos + groupNode.nodeSize });
+        }
+        else {
+            for (const item of items) {
+                ranges.push({ from: item.pos, to: item.pos + item.node.nodeSize });
+            }
+        }
+    }
+    ranges.sort((a, b) => b.from - a.from);
+    const tr = closeHistory(state.tr);
+    for (const range of ranges) {
+        tr.delete(range.from, range.to);
+    }
+    tr.doc.check();
+    let resolvedFallback = fallbackBlockId ? findBlockInDoc(tr.doc, fallbackBlockId) : null;
+    if (!resolvedFallback) {
+        const firstSurviving = tr.doc.firstChild?.firstChild;
+        if (firstSurviving && isBlockNode(firstSurviving) && typeof firstSurviving.attrs.id === "string") {
+            resolvedFallback = findBlockInDoc(tr.doc, firstSurviving.attrs.id);
+        }
+    }
+    if (resolvedFallback) {
+        tr.setSelection(selectionAtBlockEnd(tr.doc, resolvedFallback.pos, resolvedFallback.node));
+    }
+    return {
+        transaction: tr,
+        deletedCount: matches.length,
+        replacedDocument: false,
+        fallbackBlockId: resolvedFallback?.id ?? null,
+    };
+}
+/** Single-pass eligibility summary for the Block actions menu. */
+export function computeBlockMenuCapabilities(doc, targetBlockIds) {
+    const matches = locateTargetsTopMost(doc, targetBlockIds);
+    if (!matches.length) {
+        return {
+            exists: false,
+            canTurnInto: false,
+            canNest: false,
+            canUnnest: false,
+            canMoveUp: false,
+            canMoveDown: false,
+        };
+    }
+    const canTurnInto = matches.every(m => Boolean(m.node.firstChild && TURN_INTO_COMPATIBLE_TYPES.has(m.node.firstChild.type.name)));
+    const first = matches[0];
+    const last = matches[matches.length - 1];
+    const $from = doc.resolve(first.pos + 1);
+    const $to = doc.resolve(last.pos + last.node.nodeSize - 1);
+    const range = $from.blockRange($to, node => node.childCount > 0 && (node.type.name === "blockGroup" || node.type.name === "column"));
+    const canNest = Boolean(range && range.startIndex > 0 && range.parent.child(range.startIndex - 1).type.name === "blockContainer");
+    const canUnnest = Boolean(range && range.depth >= 1 && range.$from.node(range.depth - 1).type.name === "blockContainer");
+    return {
+        exists: true,
+        canTurnInto,
+        canNest,
+        canUnnest,
+        canMoveUp: canPlaceAbove(doc, first),
+        canMoveDown: canPlaceBelow(doc, last),
+    };
+}
+/** Returns available row/column/cell actions when the selection is inside a table cell, else null. */
+export function getTableMenuContext(state) {
+    try {
+        const $cell = cellAround(state.selection.$from);
+        if (!$cell)
+            return null;
+        const table = $cell.node(-1);
+        const map = TableMap.get(table);
+        return {
+            canAddRowAbove: addRowBefore(state),
+            canAddRowBelow: addRowAfter(state),
+            canDeleteRow: map.height > 1 && deleteRow(state),
+            canAddColLeft: addColumnBefore(state),
+            canAddColRight: addColumnAfter(state),
+            canDeleteCol: map.width > 1 && deleteColumn(state),
+            canMergeCells: mergeCells(state),
+            canSplitCell: splitCell(state),
+        };
+    }
+    catch {
+        return null;
+    }
+}
+export function executeTableMenuAction(editor, // eslint-disable-line @typescript-eslint/no-explicit-any
+action) {
+    if (!editor.isEditable)
+        return false;
+    const cmdMap = {
+        "add-row-above": addRowBefore,
+        "add-row-below": addRowAfter,
+        "delete-row": deleteRow,
+        "add-col-left": addColumnBefore,
+        "add-col-right": addColumnAfter,
+        "delete-col": deleteColumn,
+        "merge-cells": mergeCells,
+        "split-cell": splitCell,
+    };
+    const cmd = cmdMap[action];
+    return editor.exec((state, dispatch) => cmd(state, dispatch));
 }

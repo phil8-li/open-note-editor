@@ -1,5 +1,5 @@
 import type { DictationProvider, VoiceCaptureError, VoiceCorrection, VoiceCorrectionBreakdown, VoiceDetectedLanguage, VoiceEngineStatus, VoiceFormattedBlock, VoiceLanguageMode, VoiceNoteRecord, VoiceProvider, VoiceRecordLiveState, VoiceTranscriptMeta } from "./voice.ts";
-export type VoicePhase = "idle" | "recording" | "finishing" | "transforming" | "review" | "error";
+export type VoicePhase = "idle" | "connecting" | "recording" | "finishing" | "transforming" | "review" | "error";
 export type VoiceReviewTab = "formatted" | "raw" | "split";
 export type VoiceNoteError = {
     code: VoiceCaptureError["code"] | "format-failed";
@@ -78,6 +78,8 @@ export type UseVoiceNoteController = {
     blueprintRunId: number;
     records: VoiceNoteRecord[];
     canUndoDiscard: boolean;
+    checkOverrides: Readonly<Record<string, boolean>>;
+    setCheckOverride: (blockId: string, checked: boolean) => void;
     open: () => void;
     close: () => void;
     startRecording: () => void;
