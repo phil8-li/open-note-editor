@@ -31,6 +31,129 @@
   min-inline-size: 0;
   color: var(--foreground);
 }
+/* === Design tokens ===========================================================================
+   The single source of truth for the refined editor (see one-design/SPEC.md). Every value is
+   derived from Open Design System roles with color-mix(), so light and dark follow the host theme;
+   the dark variant only retunes tint strengths. Packages read these tokens and never hard-code
+   literals; a package that needs a new value adds it to its own `pkg:` section below. */
+.one-editor {
+  /* Ink */
+  --one-ink: var(--foreground);
+  --one-ink-soft: color-mix(in srgb, var(--foreground) 80%, var(--background));
+  --one-ink-muted: var(--muted-foreground);
+  --one-ink-quiet: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
+  --one-ink-faint: color-mix(in srgb, var(--foreground) 38%, transparent);
+  /* Fills */
+  --one-tint-hover: color-mix(in srgb, var(--foreground) 6%, transparent);
+  --one-tint-press: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --one-tint-selected: color-mix(in srgb, var(--foreground) 8%, transparent);
+  --one-tint-surface: color-mix(in srgb, var(--foreground) 4%, var(--background));
+  /* Rules, accent, status */
+  --one-rule-strong: color-mix(in srgb, var(--foreground) 18%, transparent);
+  --one-accent: var(--one-link);
+  --one-accent-soft: color-mix(in srgb, var(--one-link) 45%, transparent);
+  --one-danger: var(--destructive);
+  --one-focus-ring: var(--ring);
+  --one-focus-width: 2px;
+  --one-focus-offset: 2px;
+  --one-disabled-opacity: .4;
+  --one-shadow-raised: var(--elev-1);
+  --one-shadow-popover: var(--elev-2);
+
+  /* Typography: body 16/26, headings on a ~1.25 ratio, one weight family. */
+  --one-font-sans: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+  --one-font-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace);
+  --one-text-body: var(--type-body-size, 1rem);
+  --one-leading-body: 1.625;
+  --one-text-h1: 1.875rem;
+  --one-leading-h1: 2.25rem;
+  --one-weight-h1: 650;
+  --one-tracking-h1: -.02em;
+  --one-text-h2: 1.5rem;
+  --one-leading-h2: 2rem;
+  --one-weight-h2: 650;
+  --one-tracking-h2: -.015em;
+  --one-text-h3: 1.25rem;
+  --one-leading-h3: 1.75rem;
+  --one-weight-h3: 600;
+  --one-tracking-h3: -.01em;
+  --one-text-code: .875rem;
+  --one-leading-code: 1.375rem;
+  --one-text-ui: .8125rem;
+  --one-text-ui-sm: .75rem;
+  --one-text-label: .6875rem;
+  --one-measure: 42rem;
+
+  /* Vertical rhythm (gaps between blocks' inline content). */
+  --one-gap-paragraph: 12px;
+  --one-gap-list: 4px;
+  --one-gap-block: 12px;
+  --one-gap-divider: 20px;
+  --one-space-before-h1: 32px;
+  --one-space-before-h2: 28px;
+  --one-space-before-h3: 20px;
+  --one-space-after-heading: 4px;
+
+  /* Control geometry */
+  --one-icon: 16px;
+  --one-icon-stroke: 1.75;
+  --one-side-btn-w: 20px;
+  --one-side-btn-h: 24px;
+  --one-side-hit-w: 24px;
+  --one-side-hit-h: 28px;
+  --one-side-gap: 2px;
+  --one-side-offset: 6px;
+  --one-menu-row: 32px;
+  --one-menu-pad: 4px;
+  --one-menu-width: 260px;
+  --one-menu-width-block: 240px;
+  --one-menu-max-block: min(360px, 50vh);
+  --one-toolbar-h: 36px;
+  --one-toolbar-btn: 28px;
+  --one-touch-target: 44px;
+  --one-radius-xs: 6px;
+  --one-radius-sm: 8px;
+  --one-radius-md: var(--radius-md, 10px);
+  --one-radius-lg: var(--radius-lg, 12px);
+  --one-radius-popover: 12px;
+  --one-radius-pill: 999px;
+
+  /* Motion: opacity/colour animate, layout never does. Mirrored in JS by MOTION (editor-ui.ts). */
+  --one-dur-instant: 0ms;
+  --one-dur-press: 90ms;
+  --one-dur-hover: 120ms;
+  --one-dur-in: 120ms;
+  --one-dur-out: 80ms;
+  --one-dur-exit: 150ms;
+  --one-dur-reveal: 220ms;
+  --one-dur-resize: 280ms;
+  --one-ease-standard: cubic-bezier(.2, 0, 0, 1);
+  --one-press-scale: .96;
+  --one-press-scale-text: .97;
+  --one-rise: 8px;
+}
+.one-editor[data-color-scheme="dark"] {
+  --one-ink-soft: color-mix(in srgb, var(--foreground) 82%, var(--background));
+  --one-ink-faint: color-mix(in srgb, var(--foreground) 40%, transparent);
+  --one-tint-hover: color-mix(in srgb, var(--foreground) 8%, transparent);
+  --one-tint-press: color-mix(in srgb, var(--foreground) 12%, transparent);
+  --one-tint-selected: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --one-tint-surface: color-mix(in srgb, var(--foreground) 6%, var(--background));
+  --one-rule-strong: color-mix(in srgb, var(--foreground) 22%, transparent);
+}
+/* Reduced motion: anything that moves, scales or resizes becomes instant; short opacity fades stay. */
+@media (prefers-reduced-motion: reduce) {
+  .one-editor {
+    --one-dur-press: 0ms;
+    --one-dur-reveal: 0ms;
+    --one-dur-resize: 0ms;
+    --one-press-scale: 1;
+    --one-press-scale-text: 1;
+    --one-rise: 0px;
+  }
+}
+/* === End design tokens ======================================================================= */
+
 /* Blueprint ink follows the note's link role in both themes. Transitions are content-only: they
    mount inside the format stage and move words, markers and rich elements, never the editor frame. */
 .one-editor,
@@ -86,6 +209,8 @@
   --bn-colors-side-menu: var(--muted-foreground);
   --bn-font-family: var(--font-sans);
   --bn-border-radius: var(--radius-lg);
+  --bn-shadow-light: var(--one-shadow-raised);
+  --bn-shadow-medium: var(--one-shadow-popover);
 }
 .one-note .bn-editor {
   padding-inline: 0 calc(var(--spacing, .25rem) * 3);
@@ -933,3 +1058,35 @@
   .one-tabs > [aria-selected="true"], .one-view-switch > [aria-pressed="true"] { outline: 2px solid Highlight; }
   .one-live-dot, .one-live-halo, .one-engine-dot, .one-meter span, .one-switch-thumb { forced-color-adjust: none; background: CanvasText; }
 }
+
+/* =================================================================================================
+   Package sections (one-design/SPEC.md §10). Each refinement package appends ONLY inside its own
+   section, keeps its own reduced-motion and forced-colors rules there, and reads values from the
+   design tokens above. Sections sit last so they win over the legacy rules above at equal
+   specificity. Do not reorder sections.
+   ================================================================================================= */
+
+/* === pkg:content === (content typography & reading: headings, rhythm, measure, links, code,
+   quote, divider, table cells, check items, placeholders, read-only, narrow widths) */
+
+/* === end pkg:content === */
+
+/* === pkg:block-handles === (side menu add/grip, first-line alignment, drag & drop feedback,
+   drop indicator, table handles, coarse-pointer block button) */
+
+/* === end pkg:block-handles === */
+
+/* === pkg:block-menu === (block actions menu layout: Turn-into grid, sections, Delete row;
+   block selection outline) */
+
+/* === end pkg:block-menu === */
+
+/* === pkg:menus === (shared popover/menu/tooltip look, insert/slash menu, selection bar,
+   link toolbar, color swatch grid, kbd labels) */
+
+/* === end pkg:menus === */
+
+/* === pkg:chrome === (top toolbar, AI suggestion affordance, undo chip/toasts, review dialog,
+   voice panel motion, chrome focus states) */
+
+/* === end pkg:chrome === */

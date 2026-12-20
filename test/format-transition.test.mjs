@@ -1014,14 +1014,19 @@ test("floating pills and the selection Auto-format button are wired as the v2 co
   // Scoped stage: only the changed blocks are hidden and cloned.
   assert.match(src, /stage\.setAttribute\("data-scope", "scoped"\)/)
   assert.match(src, /\.one-body\[data-format-scope\] > \.one-note-live \[data-node-type="blockOuter"\]\[data-id=/)
-  // Selection toolbar: BlockNote's own items, a hairline, then Auto-format; Mod+Shift+F.
-  assert.match(src, /formattingToolbar=\{!selectionFormatOn\}/)
-  assert.match(src, /<FormattingToolbarController formattingToolbar=\{SelectionFormattingToolbar\} \/>/)
-  assert.match(src, /getFormattingToolbarItems\(props\.blockTypeSelectItems\)/)
-  assert.match(src, /className="one-toolbar-sep" aria-hidden="true"/)
-  assert.match(src, /label="Auto-format selected text"/)
-  assert.match(src, /data-slot="selection-auto-format"/)
-  assert.match(src, /<SparklesIcon size=\{16\} \/>\s*<span>Auto-format<\/span>/)
+  // Selection toolbar (src/selection-toolbar.tsx, mounted explicitly): BlockNote's own items, a
+  // hairline, then Auto-format reading the shared note actions; Mod+Shift+F.
+  assert.match(src, /formattingToolbar=\{false\}/)
+  assert.match(src, /<NoteFormattingToolbarController \/>/)
+  assert.match(src, /<NoteActionsContext\.Provider value=\{noteActions\}>/)
+  const toolbar = await readFile(resolve(root, "src/selection-toolbar.tsx"), "utf8")
+  assert.match(toolbar, /<FormattingToolbarController formattingToolbar=\{SelectionFormattingToolbar\} \/>/)
+  assert.match(toolbar, /getFormattingToolbarItems\(props\.blockTypeSelectItems\)/)
+  assert.match(toolbar, /className="one-toolbar-sep" aria-hidden="true"/)
+  assert.match(toolbar, /label="Auto-format selected text"/)
+  assert.match(toolbar, /data-slot="selection-auto-format"/)
+  assert.match(toolbar, /<SparklesIcon size=\{16\} \/>\s*<span>Auto-format<\/span>/)
+  assert.match(toolbar, /api\.formatSelection\(/)
   assert.match(src, /event\.key\.toLowerCase\(\) !== "f"/)
   assert.match(src, /createSelectionNoteFormatTransaction\(current\.state, snapshotDoc, range!\.from, range!\.to, result\)/)
   assert.match(src, /"Selection is already formatted\."/)

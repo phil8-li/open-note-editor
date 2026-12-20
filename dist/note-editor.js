@@ -1,12 +1,19 @@
 "use client";
 import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
 import { BlockNoteEditor, createExtension, docToBlocks } from "@blocknote/core";
-import { FormattingToolbar, FormattingToolbarController, getFormattingToolbarItems, useBlockNoteEditor, useComponentsContext, useEditorSelectionChange, } from "@blocknote/react";
 import { NoteEditorSurface, useCreateNoteEditor } from "./surface.js";
+import { NOTE_DROP_CURSOR, NoteSideMenuController } from "./block-controls.js";
+import { noteContentOptions, useContentSemantics } from "./content-options.js";
+import { isApplePlatform } from "./editor-ui.js";
+import { NoteSlashMenuController } from "./insert-menu.js";
+import { noteKeyboardExtension } from "./keyboard.js";
+import { NoteLinkToolbarController } from "./link-toolbar.js";
+import { NoteActionsContext } from "./note-actions.js";
+import { NoteFormattingToolbarController } from "./selection-toolbar.js";
 import { Button } from "@phil8-li/open-design-system/react";
 import { LoaderCircle, SparklesIcon } from "@phil8-li/open-icon-library/react";
 import { closeHistory, undo } from "@tiptap/pm/history";
-import { createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, } from "react";
 import { noteFormatSources, noteSelectionFormatSources, readNoteFormatPlan, readNoteFormatSources, } from "./auto-format.js";
 import { createFastJustifyPlugin, FAST_JUSTIFY_PLUGIN_KEY, refreshFastJustify, setFastJustifyMode, } from "./fast-justify.js";
 import { detectFormatOpportunities, detectSelectionFormatOpportunity, } from "./format-detector.js";
@@ -267,17 +274,11 @@ function selectionOrigin(view) {
     }
     return undefined;
 }
-function isApplePlatform() {
-    if (typeof navigator === "undefined")
-        return false;
-    const platform = navigator.userAgentData?.platform ?? navigator.platform ?? "";
-    return /mac|iphone|ipad|ipod/i.test(platform);
-}
 export function NoteEditor(props) {
     const mounted = useSyncExternalStore(subscribe, clientSnapshot, serverSnapshot);
     const voiceOn = voiceIsOn(props);
     const editorRootRef = useRef(null);
-    return _jsx("section", { ref: editorRootRef, className: "one-editor", "data-editor-phase": mounted ? "ready" : "loading", "aria-label": props.label ?? "Note", children: mounted ? _jsx(EditorSession, { ...props, editorRootRef: editorRootRef }, props.noteId) : _jsxs(_Fragment, { children: [(props.editable !== false && (props.requestFormat || props.dictation || voiceOn)) && _jsxs("div", { className: "one-toolbar", children: [voiceOn ? _jsxs(Button, { type: "button", variant: "ghost", disabled: true, children: [_jsx(MicrophoneIcon, { size: 16 }), "Voice note"] })
+    return _jsx("section", { ref: editorRootRef, className: "one-editor", "data-editor-phase": mounted ? "ready" : "loading", "data-color-scheme": props.theme ?? "light", "aria-label": props.label ?? "Note", children: mounted ? _jsx(EditorSession, { ...props, editorRootRef: editorRootRef }, props.noteId) : _jsxs(_Fragment, { children: [(props.editable !== false && (props.requestFormat || props.dictation || voiceOn)) && _jsxs("div", { className: "one-toolbar", children: [voiceOn ? _jsxs(Button, { type: "button", variant: "ghost", disabled: true, children: [_jsx(MicrophoneIcon, { size: 16 }), "Voice note"] })
                             : props.dictation && _jsx(Button, { type: "button", variant: "ghost", disabled: true, children: "Start dictation" }), props.requestFormat && _jsx(Button, { type: "button", variant: "secondary", disabled: true, children: "Format with AI" })] }), _jsxs("div", { className: "one-body one-loading", role: "status", "aria-label": "Loading note", children: [_jsx("span", {}), _jsx("span", {}), _jsx("span", {})] })] }) });
 }
 function EditorSession(props) {
@@ -294,9 +295,11 @@ function EditorSession(props) {
     }), []);
     const editor = useCreateNoteEditor({
         initialContent: seed?.length ? seed : undefined,
-        domAttributes: { editor: { "aria-label": label + " body" } },
-        extensions: [fastJustifyExtension],
+        ...noteContentOptions({ label, editable }),
+        ...(NOTE_DROP_CURSOR ? { dropCursor: NOTE_DROP_CURSOR } : {}),
+        extensions: [fastJustifyExtension, noteKeyboardExtension],
     });
+    useContentSemantics(editor, { editable, textJustify });
     const uid = useId();
     const voiceOn = editable && voiceIsOn(props);
     const voiceOptions = voice && typeof voice === "object" && !isVoiceProvider(voice) ? voice : {};
@@ -1107,18 +1110,41 @@ function EditorSession(props) {
             beginAnticipation(event.currentTarget, event, view ? selectionBlockIds(view.state) : undefined);
         },
     };
-    const selectionBusy = scopedBusy !== null || phase.kind !== "idle";
-    const selectionApi = useMemo(() => ({
-        busy: selectionBusy,
-        format: trigger => selectionActionsRef.current.format(trigger),
-        pointerDown: event => selectionActionsRef.current.pointerDown(event),
-    }), [selectionBusy]);
     const onPillPointerDown = (opportunity, event) => {
         beginAnticipation(event.currentTarget, event, opportunity.blockIds);
     };
     const onPillActivate = (opportunity, button) => {
         void requestScoped({ kind: "block", opportunity, trigger: button });
     };
+    // Stable actions for every BlockNote-rendered surface (src/note-actions.tsx). Functions read the
+    // latest closures through a ref so the context value only changes with busy/editable state.
+    const noteActionsRef = useRef({
+        formatNote: (_trigger) => { },
+        formatBlock: (_opportunity, _trigger) => { },
+        pointerDownBlock: (_opportunity, _event) => { },
+        announce: (_message) => { },
+    });
+    noteActionsRef.current = {
+        formatNote: () => { if (phase.kind === "idle" && scopedBusy === null)
+            void request(); },
+        formatBlock: (opportunity, trigger) => onPillActivate(opportunity, trigger),
+        pointerDownBlock: (opportunity, event) => onPillPointerDown(opportunity, event),
+        announce: message => announceVoice(message),
+    };
+    const actionsBusy = scopedBusy !== null || phase.kind !== "idle";
+    const busyBlockId = scopedBusy?.kind === "block" ? scopedBusy.blockId : null;
+    const noteActions = useMemo(() => ({
+        editable,
+        ai: selectionFormatOn,
+        busy: actionsBusy,
+        busyBlockId,
+        formatNote: trigger => noteActionsRef.current.formatNote(trigger),
+        formatSelection: trigger => selectionActionsRef.current.format(trigger),
+        formatBlock: (opportunity, trigger) => noteActionsRef.current.formatBlock(opportunity, trigger),
+        pointerDownSelection: event => selectionActionsRef.current.pointerDown(event),
+        pointerDownBlock: (opportunity, event) => noteActionsRef.current.pointerDownBlock(opportunity, event),
+        announce: message => noteActionsRef.current.announce(message),
+    }), [editable, selectionFormatOn, actionsBusy, busyBlockId]);
     const dismiss = () => {
         pending.current?.abort();
         pending.current = null;
@@ -1272,7 +1298,7 @@ function EditorSession(props) {
                                     void request(); }, "aria-disabled": formatBusy ? true : undefined, "aria-busy": phase.kind === "requesting" ? true : undefined, children: [_jsx(SparklesIcon, { size: 16 }), _jsxs("span", { className: "one-swap", children: [_jsx("span", { "data-active": phase.kind !== "requesting" ? "" : undefined, "aria-hidden": phase.kind === "requesting" || undefined, children: "Format with AI" }), _jsx("span", { "data-active": phase.kind === "requesting" ? "" : undefined, "aria-hidden": phase.kind !== "requesting" || undefined, children: "Formatting" })] })] }), phase.kind === "requesting" && _jsx(Button, { type: "button", variant: "ghost", onClick: () => {
                                     dismiss();
                                     announce("Formatting cancelled.");
-                                }, children: "Cancel" })] }), records.length > 0 && _jsx("div", { className: "one-toolbar-end", children: _jsx(NoteViewSwitch, { view: showRaw ? "raw" : "formatted", count: records.length, onChange: setNoteView, controls: viewId }) })] }), voiceOn && voiceNote.isOpen && _jsx(VoiceMode, { id: voicePanelId, controller: voiceNote, returnFocusRef: voiceButton, samples: voiceSamples, pendingClip: pendingClip, notice: clipNotice, announce: announceVoice, formatTransition: transitionStyle, textJustify: textJustify, theme: theme, onCheckedChange: checks => { voiceChecks.current = checks; } }), _jsxs("div", { ref: bodyRef, id: showRaw ? undefined : viewId, className: "one-body", hidden: showRaw, children: [_jsx("div", { className: "one-note-live", children: _jsx(NoteEditorSurface, { editor: editor, editable: editable, theme: theme, className: "one-note", onChange: reportChange, formattingToolbar: !selectionFormatOn, children: selectionFormatOn && _jsx(SelectionFormatContext.Provider, { value: selectionApi, children: _jsx(FormattingToolbarController, { formattingToolbar: SelectionFormattingToolbar }) }) }) }), selectionFormatOn && _jsx(FormatPillLayer, { editor: editor, bodyRef: bodyRef, hidden: pillsHidden, busyBlockId: scopedBusy?.kind === "block" ? scopedBusy.blockId : null, onPillPointerDown: onPillPointerDown, onPillActivate: onPillActivate })] }), showRaw && _jsx(VoiceTranscriptView, { id: viewId, records: records, editable: editable && voiceOn, hasBlocks: hasBlocks, onCopy: record => { void copyRecord(record); }, onToggleMode: toggleRecord, onReopen: reopenRecord, onDelete: deleteRecord }), phase.kind === "review" && editable && requestFormat &&
+                                }, children: "Cancel" })] }), records.length > 0 && _jsx("div", { className: "one-toolbar-end", children: _jsx(NoteViewSwitch, { view: showRaw ? "raw" : "formatted", count: records.length, onChange: setNoteView, controls: viewId }) })] }), voiceOn && voiceNote.isOpen && _jsx(VoiceMode, { id: voicePanelId, controller: voiceNote, returnFocusRef: voiceButton, samples: voiceSamples, pendingClip: pendingClip, notice: clipNotice, announce: announceVoice, formatTransition: transitionStyle, textJustify: textJustify, theme: theme, onCheckedChange: checks => { voiceChecks.current = checks; } }), _jsxs("div", { ref: bodyRef, id: showRaw ? undefined : viewId, className: "one-body", hidden: showRaw, children: [_jsx("div", { className: "one-note-live", children: _jsx(NoteActionsContext.Provider, { value: noteActions, children: _jsxs(NoteEditorSurface, { editor: editor, editable: editable, theme: theme, className: "one-note", onChange: reportChange, formattingToolbar: false, linkToolbar: false, slashMenu: false, sideMenu: false, children: [_jsx(NoteFormattingToolbarController, {}), _jsx(NoteLinkToolbarController, {}), _jsx(NoteSlashMenuController, {}), _jsx(NoteSideMenuController, {})] }) }) }), selectionFormatOn && _jsx(FormatPillLayer, { editor: editor, bodyRef: bodyRef, hidden: pillsHidden, busyBlockId: scopedBusy?.kind === "block" ? scopedBusy.blockId : null, onPillPointerDown: onPillPointerDown, onPillActivate: onPillActivate })] }), showRaw && _jsx(VoiceTranscriptView, { id: viewId, records: records, editable: editable && voiceOn, hasBlocks: hasBlocks, onCopy: record => { void copyRecord(record); }, onToggleMode: toggleRecord, onReopen: reopenRecord, onDelete: deleteRecord }), phase.kind === "review" && editable && requestFormat &&
                 _jsx(FormatReview, { blocks: phase.preview, theme: theme, textJustify: textJustify, onApply: apply, onDismiss: dismiss }), _jsxs("div", { className: "one-toast-stack", children: [toast?.kind === "format" && _jsx(VoiceUndoToast, { message: toast.message, onAction: () => { undoFormat(); }, onDismiss: () => setToast(null) }, toast.key), toast?.kind === "discard" && _jsx(VoiceUndoToast, { message: "Voice draft discarded.", onAction: () => { setToast(null); voiceNote.undoDiscard(); }, onDismiss: () => setToast(null) }, toast.key), toast?.kind === "delete" && _jsx(VoiceUndoToast, { message: "Voice transcript deleted.", onAction: () => { setToast(null); voiceNote.restoreRecord(toast.id); }, onDismiss: () => setToast(null) }, toast.key), _jsx("output", { className: "one-status", role: "status", "aria-live": "polite", "aria-atomic": "true", children: notice?.message })] }), _jsx("output", { className: "one-sr-only", role: "status", "aria-live": "polite", "aria-atomic": "true", children: voiceStatus }), _jsx("div", { className: "one-sr-only", role: "alert", "aria-live": "assertive", "aria-atomic": "true", children: voiceAlert })] });
 }
 const WHOLE_TRANSITION_HIDE_CSS = ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}"
@@ -1700,28 +1726,7 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
     }, [editor, textJustify]);
     return _jsxs("dialog", { ref: dialog, className: "one-review", "aria-label": "Review format", onCancel: event => { event.preventDefault(); onDismiss(); }, children: [_jsx("header", { children: _jsx("h2", { children: "Review format" }) }), _jsx("div", { className: "one-preview", children: _jsx(NoteEditorSurface, { editor: editor, editable: false, theme: theme, className: "one-note", formattingToolbar: false, slashMenu: false, sideMenu: false }) }), _jsxs("footer", { className: "one-actions", children: [_jsx(Button, { type: "button", variant: "ghost", onClick: onDismiss, autoFocus: true, children: "Cancel" }), _jsx(Button, { type: "button", onClick: onApply, children: "Apply format" })] })] });
 }
-const SelectionFormatContext = createContext(null);
-/** Stable module-level toolbar so BlockNote's FormattingToolbarController never remounts it. */
-function SelectionFormattingToolbar(props) {
-    return _jsxs(FormattingToolbar, { ...props, children: [getFormattingToolbarItems(props.blockTypeSelectItems), _jsx(SelectionAutoFormatButton, {})] });
-}
-function SelectionAutoFormatButton() {
-    const api = useContext(SelectionFormatContext);
-    const editor = useBlockNoteEditor();
-    const Components = useComponentsContext();
-    const read = useCallback(() => Boolean(detectSelectionFormatOpportunity(editor.prosemirrorState)), [editor]);
-    const [canFormat, setCanFormat] = useState(read);
-    const onSelectionChange = useCallback(() => setCanFormat(read()), [read]);
-    useEditorSelectionChange(onSelectionChange, editor);
-    if (!api || !Components || !canFormat)
-        return null;
-    const apple = isApplePlatform();
-    // BlockNote's toolbar button forwards extra props (data-slot, pointer handlers) to its root button.
-    const ToolbarButton = Components.FormattingToolbar.Button;
-    return _jsxs(_Fragment, { children: [_jsx("span", { className: "one-toolbar-sep", "aria-hidden": "true" }), _jsxs(ToolbarButton, { className: "one-selection-format-btn", label: "Auto-format selected text", mainTooltip: "Auto-format selection", secondaryTooltip: apple ? "⌘⇧F" : "Ctrl+Shift+F", isDisabled: api.busy, "data-slot": "selection-auto-format", "aria-keyshortcuts": apple ? "Meta+Shift+F" : "Control+Shift+F", onPointerDown: (event) => api.pointerDown(event), onClick: (event) => {
-                    api.format(event.currentTarget instanceof HTMLElement ? event.currentTarget : null);
-                }, children: [_jsx(SparklesIcon, { size: 16 }), _jsx("span", { children: "Auto-format" })] })] });
-}
+// The selection toolbar lives in ./selection-toolbar.tsx (pkg:menus).
 // ---------------------------------------------------------------------------------------------
 // Floating Auto-format pills: one per detected opportunity, in a non-flow overlay (CLS = 0)
 // ---------------------------------------------------------------------------------------------

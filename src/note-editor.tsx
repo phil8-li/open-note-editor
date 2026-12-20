@@ -1,11 +1,15 @@
 "use client"
 
 import { BlockNoteEditor, createExtension, docToBlocks, type Block, type PartialBlock } from "@blocknote/core"
-import {
-  FormattingToolbar, FormattingToolbarController, getFormattingToolbarItems, useBlockNoteEditor, useComponentsContext,
-  useEditorSelectionChange, type FormattingToolbarProps,
-} from "@blocknote/react"
 import { NoteEditorSurface, useCreateNoteEditor } from "./surface.ts"
+import { NOTE_DROP_CURSOR, NoteSideMenuController } from "./block-controls.tsx"
+import { noteContentOptions, useContentSemantics } from "./content-options.ts"
+import { isApplePlatform } from "./editor-ui.ts"
+import { NoteSlashMenuController } from "./insert-menu.tsx"
+import { noteKeyboardExtension } from "./keyboard.ts"
+import { NoteLinkToolbarController } from "./link-toolbar.tsx"
+import { NoteActionsContext, type NoteActions } from "./note-actions.tsx"
+import { NoteFormattingToolbarController } from "./selection-toolbar.tsx"
 import { Button } from "@phil8-li/open-design-system/react"
 import { LoaderCircle, SparklesIcon } from "@phil8-li/open-icon-library/react"
 import { closeHistory, undo } from "@tiptap/pm/history"
@@ -13,9 +17,8 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
 import type { EditorState, Transaction } from "@tiptap/pm/state"
 import type { EditorView } from "@tiptap/pm/view"
 import {
-  createContext, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
-  useSyncExternalStore,
-  type ComponentType, type PointerEvent as ReactPointerEvent, type Ref, type RefObject,
+  useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  type PointerEvent as ReactPointerEvent, type Ref, type RefObject,
 } from "react"
 import {
   noteFormatSources, noteSelectionFormatSources, readNoteFormatPlan, readNoteFormatSources, type NoteFormatPlan, type NoteFormatSource,
@@ -441,17 +444,12 @@ function selectionOrigin(view: EditorView | null): FormatTransitionOrigin | unde
   return undefined
 }
 
-function isApplePlatform(): boolean {
-  if (typeof navigator === "undefined") return false
-  const platform = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.platform ?? ""
-  return /mac|iphone|ipad|ipod/i.test(platform)
-}
-
 export function NoteEditor(props: NoteEditorProps) {
   const mounted = useSyncExternalStore(subscribe, clientSnapshot, serverSnapshot)
   const voiceOn = voiceIsOn(props)
   const editorRootRef = useRef<HTMLElement>(null)
-  return <section ref={editorRootRef} className="one-editor" data-editor-phase={mounted ? "ready" : "loading"} aria-label={props.label ?? "Note"}>
+  return <section ref={editorRootRef} className="one-editor" data-editor-phase={mounted ? "ready" : "loading"}
+    data-color-scheme={props.theme ?? "light"} aria-label={props.label ?? "Note"}>
     {mounted ? <EditorSession key={props.noteId} {...props} editorRootRef={editorRootRef} /> : <>
       {(props.editable !== false && (props.requestFormat || props.dictation || voiceOn)) && <div className="one-toolbar">
         {voiceOn ? <Button type="button" variant="ghost" disabled><MicrophoneIcon size={16} />Voice note</Button>
@@ -487,9 +485,11 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   )
   const editor = useCreateNoteEditor({
     initialContent: seed?.length ? seed : undefined,
-    domAttributes: { editor: { "aria-label": label + " body" } },
-    extensions: [fastJustifyExtension],
+    ...noteContentOptions({ label, editable }),
+    ...(NOTE_DROP_CURSOR ? { dropCursor: NOTE_DROP_CURSOR } : {}),
+    extensions: [fastJustifyExtension, noteKeyboardExtension],
   })
+  useContentSemantics(editor, { editable, textJustify })
   const uid = useId()
   const voiceOn = editable && voiceIsOn(props)
   const voiceOptions: NoteEditorVoiceOptions = voice && typeof voice === "object" && !isVoiceProvider(voice) ? voice : {}
@@ -1281,19 +1281,41 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       beginAnticipation(event.currentTarget, event, view ? selectionBlockIds(view.state) : undefined)
     },
   }
-  const selectionBusy = scopedBusy !== null || phase.kind !== "idle"
-  const selectionApi = useMemo<SelectionFormatApi>(() => ({
-    busy: selectionBusy,
-    format: trigger => selectionActionsRef.current.format(trigger),
-    pointerDown: event => selectionActionsRef.current.pointerDown(event),
-  }), [selectionBusy])
-
-  const onPillPointerDown = (opportunity: FormatOpportunity, event: ReactPointerEvent<HTMLButtonElement>) => {
+  const onPillPointerDown = (opportunity: FormatOpportunity, event: ReactPointerEvent<HTMLElement>) => {
     beginAnticipation(event.currentTarget, event, opportunity.blockIds)
   }
-  const onPillActivate = (opportunity: FormatOpportunity, button: HTMLButtonElement) => {
+  const onPillActivate = (opportunity: FormatOpportunity, button: HTMLElement | null) => {
     void requestScoped({ kind: "block", opportunity, trigger: button })
   }
+
+  // Stable actions for every BlockNote-rendered surface (src/note-actions.tsx). Functions read the
+  // latest closures through a ref so the context value only changes with busy/editable state.
+  const noteActionsRef = useRef({
+    formatNote: (_trigger?: HTMLElement | null) => {},
+    formatBlock: (_opportunity: FormatOpportunity, _trigger: HTMLElement | null) => {},
+    pointerDownBlock: (_opportunity: FormatOpportunity, _event: ReactPointerEvent<HTMLElement>) => {},
+    announce: (_message: string) => {},
+  })
+  noteActionsRef.current = {
+    formatNote: () => { if (phase.kind === "idle" && scopedBusy === null) void request() },
+    formatBlock: (opportunity, trigger) => onPillActivate(opportunity, trigger),
+    pointerDownBlock: (opportunity, event) => onPillPointerDown(opportunity, event),
+    announce: message => announceVoice(message),
+  }
+  const actionsBusy = scopedBusy !== null || phase.kind !== "idle"
+  const busyBlockId = scopedBusy?.kind === "block" ? scopedBusy.blockId : null
+  const noteActions = useMemo<NoteActions>(() => ({
+    editable,
+    ai: selectionFormatOn,
+    busy: actionsBusy,
+    busyBlockId,
+    formatNote: trigger => noteActionsRef.current.formatNote(trigger),
+    formatSelection: trigger => selectionActionsRef.current.format(trigger),
+    formatBlock: (opportunity, trigger) => noteActionsRef.current.formatBlock(opportunity, trigger),
+    pointerDownSelection: event => selectionActionsRef.current.pointerDown(event),
+    pointerDownBlock: (opportunity, event) => noteActionsRef.current.pointerDownBlock(opportunity, event),
+    announce: message => noteActionsRef.current.announce(message),
+  }), [editable, selectionFormatOn, actionsBusy, busyBlockId])
 
   const dismiss = () => {
     pending.current?.abort()
@@ -1479,12 +1501,16 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       onCheckedChange={checks => { voiceChecks.current = checks }} />}
     <div ref={bodyRef} id={showRaw ? undefined : viewId} className="one-body" hidden={showRaw}>
       <div className="one-note-live">
-        <NoteEditorSurface editor={editor} editable={editable} theme={theme} className="one-note"
-          onChange={reportChange} formattingToolbar={!selectionFormatOn}>
-          {selectionFormatOn && <SelectionFormatContext.Provider value={selectionApi}>
-            <FormattingToolbarController formattingToolbar={SelectionFormattingToolbar} />
-          </SelectionFormatContext.Provider>}
-        </NoteEditorSurface>
+        {/* Floating surfaces are mounted explicitly (seams owned by the refinement packages). */}
+        <NoteActionsContext.Provider value={noteActions}>
+          <NoteEditorSurface editor={editor} editable={editable} theme={theme} className="one-note"
+            onChange={reportChange} formattingToolbar={false} linkToolbar={false} slashMenu={false} sideMenu={false}>
+            <NoteFormattingToolbarController />
+            <NoteLinkToolbarController />
+            <NoteSlashMenuController />
+            <NoteSideMenuController />
+          </NoteEditorSurface>
+        </NoteActionsContext.Provider>
       </div>
       {selectionFormatOn && <FormatPillLayer editor={editor} bodyRef={bodyRef} hidden={pillsHidden}
         busyBlockId={scopedBusy?.kind === "block" ? scopedBusy.blockId : null}
@@ -1990,58 +2016,7 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
   </dialog>
 }
 
-// ---------------------------------------------------------------------------------------------
-// Selection toolbar: BlockNote's own FormattingToolbar items, a hairline, then Auto-format
-// ---------------------------------------------------------------------------------------------
-
-type SelectionFormatApi = {
-  busy: boolean
-  format: (trigger: HTMLElement | null) => void
-  pointerDown: (event: ReactPointerEvent<HTMLElement>) => void
-}
-
-const SelectionFormatContext = createContext<SelectionFormatApi | null>(null)
-
-/** Stable module-level toolbar so BlockNote's FormattingToolbarController never remounts it. */
-function SelectionFormattingToolbar(props: FormattingToolbarProps) {
-  return <FormattingToolbar {...props}>
-    {getFormattingToolbarItems(props.blockTypeSelectItems)}
-    <SelectionAutoFormatButton />
-  </FormattingToolbar>
-}
-
-function SelectionAutoFormatButton() {
-  const api = useContext(SelectionFormatContext)
-  const editor = useBlockNoteEditor()
-  const Components = useComponentsContext()
-  const read = useCallback(() => Boolean(detectSelectionFormatOpportunity(editor.prosemirrorState)), [editor])
-  const [canFormat, setCanFormat] = useState(read)
-  const onSelectionChange = useCallback(() => setCanFormat(read()), [read])
-  useEditorSelectionChange(onSelectionChange, editor)
-  if (!api || !Components || !canFormat) return null
-  const apple = isApplePlatform()
-  // BlockNote's toolbar button forwards extra props (data-slot, pointer handlers) to its root button.
-  const ToolbarButton = Components.FormattingToolbar.Button as unknown as ComponentType<Record<string, unknown>>
-  return <>
-    <span className="one-toolbar-sep" aria-hidden="true" />
-    <ToolbarButton
-      className="one-selection-format-btn"
-      label="Auto-format selected text"
-      mainTooltip="Auto-format selection"
-      secondaryTooltip={apple ? "⌘⇧F" : "Ctrl+Shift+F"}
-      isDisabled={api.busy}
-      data-slot="selection-auto-format"
-      aria-keyshortcuts={apple ? "Meta+Shift+F" : "Control+Shift+F"}
-      onPointerDown={(event: ReactPointerEvent<HTMLElement>) => api.pointerDown(event)}
-      onClick={(event: { currentTarget: EventTarget | null }) => {
-        api.format(event.currentTarget instanceof HTMLElement ? event.currentTarget : null)
-      }}
-    >
-      <SparklesIcon size={16} />
-      <span>Auto-format</span>
-    </ToolbarButton>
-  </>
-}
+// The selection toolbar lives in ./selection-toolbar.tsx (pkg:menus).
 
 // ---------------------------------------------------------------------------------------------
 // Floating Auto-format pills: one per detected opportunity, in a non-flow overlay (CLS = 0)
