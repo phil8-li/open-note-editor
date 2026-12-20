@@ -11,7 +11,7 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   font-weight: 600;
 }
 .demo-note { padding-block: clamp(1.5rem, 5vw, 3.25rem); }
-.demo-note h1 {
+.demo-note > h1 {
   margin: calc(var(--spacing) * 4) 0 0;
   font-weight: var(--type-h1-weight, 650);
   font-size: var(--type-h1-size, 2.25rem);

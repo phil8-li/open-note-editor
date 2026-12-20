@@ -213,21 +213,14 @@
   --bn-shadow-medium: var(--one-shadow-popover);
 }
 .one-note .bn-editor {
+  box-sizing: border-box;
+  max-inline-size: var(--one-measure);
   padding-inline: 0 calc(var(--spacing, .25rem) * 3);
-  font-family: var(--font-sans);
-  font-size: var(--type-body-size, 1rem);
-  line-height: var(--type-body-leading, 1.625);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-body);
+  font-weight: 400;
+  line-height: var(--one-leading-body);
   overflow-wrap: anywhere;
-}
-.one-note .bn-block-content[data-content-type="heading"][data-level="2"] {
-  font-size: var(--type-h3-size, 1.5rem);
-}
-.one-note .bn-block-content[data-content-type="heading"][data-level="3"] {
-  font-size: var(--type-h4-size, 1.25rem);
-}
-.one-note [data-content-type="quote"] blockquote {
-  color: var(--muted-foreground);
-  border-inline-start-color: var(--one-rule);
 }
 .one-draft {
   display: grid;
@@ -602,29 +595,16 @@
 
 /* Formatted preview: the same type scale and rhythm as `.one-note .bn-editor`. */
 .one-voice-doc {
-  font-family: var(--font-sans);
-  font-size: var(--type-body-size, 1rem);
-  line-height: var(--type-body-leading, 1.625);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-body);
+  font-weight: 400;
+  line-height: var(--one-leading-body);
   overflow-wrap: anywhere;
-  color: var(--foreground);
+  color: var(--one-ink);
 }
 .one-voice-doc[hidden] { display: none; }
-.one-voice-doc > :first-child, .one-voice-doc > :first-child > li:first-child { padding-block-start: 0; }
 .one-voice-doc h2, .one-voice-doc h3, .one-voice-doc p, .one-voice-doc blockquote, .one-voice-doc ul, .one-voice-doc ol {
   margin: 0;
-}
-.one-voice-doc p, .one-voice-doc li, .one-voice-doc blockquote { padding-block: 3px; }
-.one-voice-doc h2, .one-voice-doc h3 {
-  padding-block: 18px 3px;
-  font-weight: 700;
-  line-height: inherit;
-}
-.one-voice-doc h2 { font-size: var(--type-h3-size, 1.5rem); }
-.one-voice-doc h3 { font-size: var(--type-h4-size, 1.25rem); }
-.one-voice-doc blockquote {
-  padding-inline-start: 1em;
-  border-inline-start: 2px solid var(--one-rule);
-  color: var(--muted-foreground);
 }
 .one-voice-doc ul, .one-voice-doc ol { padding: 0; list-style: none; counter-reset: one-step; }
 .one-voice-doc li { position: relative; display: flex; }
@@ -642,6 +622,7 @@
 .one-voice-doc [data-list="check"] label { display: flex; align-items: flex-start; cursor: pointer; }
 /* A token-drawn box, centred on the first text line in both themes. The native box ignores the
    theme (white on dark) and sizes from the input's own 13.33px font, so it sat above the line. */
+.one-note [data-content-type="checkListItem"] input[type="checkbox"],
 .one-voice-doc [data-list="check"] input {
   --one-check-size: 16px;
   appearance: none;
@@ -650,20 +631,25 @@
   box-sizing: border-box;
   inline-size: var(--one-check-size);
   block-size: var(--one-check-size);
-  margin: 0 8px 0 4px;
-  margin-block-start: calc((1em * var(--type-body-leading, 1.625) - var(--one-check-size)) / 2);
+  padding: 0;
+  margin: 0;
+  margin-inline-end: 8px;
+  margin-block-start: calc((1em * var(--one-leading-body) - var(--one-check-size)) / 2);
   margin-block-start: calc((1lh - var(--one-check-size)) / 2);
   border: 1px solid var(--muted-foreground);
-  border-radius: var(--radius-sm, 4px);
+  border-radius: var(--one-radius-inline);
   background: var(--background);
   font: inherit;
   line-height: inherit;
+  opacity: 1;
   cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition: background-color var(--one-dur-exit) ease, border-color var(--one-dur-exit) ease;
 }
+.one-note [data-content-type="checkListItem"] input[type="checkbox"]::after,
 .one-voice-doc [data-list="check"] input::after {
   content: "";
   position: absolute;
+  box-sizing: content-box;
   inset-inline-start: 4px;
   inset-block-start: 1.5px;
   inline-size: 4px;
@@ -673,14 +659,12 @@
   transform: rotate(45deg);
   opacity: 0;
 }
+.one-note [data-content-type="checkListItem"] input[type="checkbox"]:checked,
 .one-voice-doc [data-list="check"] input:checked { border-color: var(--foreground); background: var(--foreground); }
+.one-note [data-content-type="checkListItem"] input[type="checkbox"]:checked::after,
 .one-voice-doc [data-list="check"] input:checked::after { opacity: 1; }
+.one-note [data-content-type="checkListItem"] input[type="checkbox"]:focus-visible,
 .one-voice-doc [data-list="check"] input:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-@media (forced-colors: active) {
-  .one-voice-doc [data-list="check"] input { appearance: auto; border: 0; background: none; }
-  .one-voice-doc [data-list="check"] input::after { content: none; }
-}
-.one-voice-doc [data-checked="true"] span { text-decoration: line-through; color: var(--muted-foreground); }
 
 /* Split: raw transcript beside the formatted note, paired by block number. */
 .one-voice-split {
@@ -1068,6 +1052,250 @@
 
 /* === pkg:content === (content typography & reading: headings, rhythm, measure, links, code,
    quote, divider, table cells, check items, placeholders, read-only, narrow widths) */
+
+.one-editor {
+  --one-radius-inline: 4px;
+  --one-text-h4: max(1.0625rem, var(--one-text-body));
+}
+.one-note .bn-block-outer { line-height: var(--one-leading-body); }
+.one-note :is(.bn-block-outer, .bn-block-content),
+.one-note .bn-block-content::before,
+.one-note .bn-block-group .bn-block-group > .bn-block-outer::before { transition: none; }
+.one-note .bn-block-outer[data-prev-depth-change] { margin-left: 0; }
+/* Nested guides are decorative rules, not side-menu controls. */
+.one-note .bn-block-group .bn-block-group > .bn-block-outer::before {
+  --bn-colors-side-menu: var(--one-rule-strong);
+}
+
+.one-note .bn-block-content[data-content-type="paragraph"],
+.one-voice-doc p { padding-block: calc(var(--one-gap-paragraph) / 2); }
+.one-note .bn-block-content:is(
+  [data-content-type="bulletListItem"], [data-content-type="numberedListItem"],
+  [data-content-type="checkListItem"], [data-content-type="toggleListItem"]
+),
+.one-voice-doc li { padding-block: calc(var(--one-gap-list) / 2); }
+.one-note .bn-block-content:is([data-content-type="quote"], [data-content-type="table"], [data-file-block]) {
+  padding-block: var(--one-gap-block);
+}
+
+/* Previous-level decorations must never supply the geometry of the new block. */
+.one-note .bn-block-outer[data-prev-level] { --prev-level: var(--one-text-body); }
+.one-note .bn-block-outer[data-prev-type="heading"] > .bn-block > .bn-block-content:not([data-content-type="heading"]) {
+  font-size: inherit;
+  font-weight: inherit;
+}
+.one-note .bn-block-content[data-content-type="heading"]:not([data-level]),
+.one-note .bn-block-content[data-content-type="heading"][data-level="1"] {
+  --level: var(--one-text-h1);
+  --one-heading-leading: var(--one-leading-h1);
+  --one-heading-weight: var(--one-weight-h1);
+  --one-heading-tracking: var(--one-tracking-h1);
+  --one-heading-before: var(--one-space-before-h1);
+}
+.one-note .bn-block-content[data-content-type="heading"][data-level="2"],
+.one-voice-doc h2 {
+  --level: var(--one-text-h2);
+  --one-heading-leading: var(--one-leading-h2);
+  --one-heading-weight: var(--one-weight-h2);
+  --one-heading-tracking: var(--one-tracking-h2);
+  --one-heading-before: var(--one-space-before-h2);
+}
+.one-note .bn-block-content[data-content-type="heading"][data-level="3"],
+.one-voice-doc h3 {
+  --level: var(--one-text-h3);
+  --one-heading-leading: var(--one-leading-h3);
+  --one-heading-weight: var(--one-weight-h3);
+  --one-heading-tracking: var(--one-tracking-h3);
+  --one-heading-before: var(--one-space-before-h3);
+}
+.one-note .bn-block-content[data-content-type="heading"][data-level="4"] { --level: var(--one-text-h4); }
+.one-note .bn-block-content[data-content-type="heading"][data-level="5"],
+.one-note .bn-block-content[data-content-type="heading"][data-level="6"] { --level: var(--one-text-body); }
+.one-note .bn-block-content[data-content-type="heading"][data-level="6"]:not([data-text-color]) { color: var(--one-ink-muted); }
+
+/* Match BlockNote's heading specificity. The empty-line break and placeholder share this line box. */
+.one-note .bn-block-outer > .bn-block > .bn-block-content[data-content-type="heading"],
+.one-voice-doc :is(h2, h3) {
+  font-size: var(--level);
+  line-height: var(--one-heading-leading, var(--one-leading-body));
+  font-weight: var(--one-heading-weight, var(--one-weight-h3));
+  letter-spacing: var(--one-heading-tracking, normal);
+  padding-block: var(--one-heading-before, var(--one-space-before-h3)) var(--one-space-after-heading);
+}
+.one-note .bn-block-content[data-content-type="heading"] .bn-inline-content {
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+}
+/* Partial overlays contain only the captured blocks. Their first child is not
+   necessarily the document's first block. Whole-document copies retain normal flow. */
+.one-note .bn-editor > .bn-block-group:not(.one-scope-group, .one-landing-group) > .bn-block-outer:first-child > .bn-block > [data-content-type="heading"],
+.one-note .bn-editor > :is(.one-scope-group, .one-landing-group) > .bn-block-outer[data-one-document-start] > .bn-block > [data-content-type="heading"],
+.one-voice-doc > :first-child,
+.one-voice-doc > :first-child > li:first-child { padding-block-start: 0; }
+.one-voice-doc[data-split] :is(h2, h3, p, li, blockquote)[data-index]::after {
+  inset-block-start: 0;
+  padding-block-start: inherit;
+}
+.one-note .bn-block-content:has(.ProseMirror-trailingBreak:only-child)::after {
+  font-style: normal;
+  color: var(--one-ink-faint);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.one-note .bn-editor a {
+  color: var(--one-accent);
+  text-decoration: underline solid var(--one-accent-soft) 1px;
+  text-underline-offset: .18em;
+  transition: text-decoration-color var(--one-dur-hover) var(--one-ease-standard);
+}
+.one-note .bn-editor a:hover { text-decoration-color: currentColor; }
+.one-note .bn-inline-content code:not(pre code) {
+  font-family: var(--one-font-mono);
+  font-size: .875em;
+  padding: .1em .35em;
+  background: var(--one-tint-hover);
+  border-radius: var(--one-radius-inline);
+}
+
+.one-note [data-content-type="quote"] blockquote,
+.one-voice-doc blockquote {
+  color: var(--one-ink-soft);
+  border: 0;
+  border-inline-start: 3px solid var(--one-rule-strong);
+  padding: 0;
+  padding-inline-start: 14px;
+}
+.one-voice-doc blockquote { margin-block: var(--one-gap-block); }
+.one-note .bn-block-content[data-content-type="divider"] { padding-block: 0; }
+.one-note [data-content-type="divider"] hr {
+  border: 0;
+  border-top: 1px solid var(--one-rule-strong);
+  margin: var(--one-gap-divider) 0;
+}
+
+.one-note .bn-block-content[data-content-type="codeBlock"] {
+  box-sizing: border-box;
+  flex-direction: column;
+  margin-block: var(--one-gap-block);
+  padding: 0;
+  color: var(--one-ink);
+  background: var(--one-tint-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--one-radius-md);
+}
+.one-note .bn-block-content[data-content-type="codeBlock"] > pre {
+  box-sizing: border-box;
+  padding: 12px 16px;
+  font: var(--one-text-code) / var(--one-leading-code) var(--one-font-mono);
+  overflow-x: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.one-note [data-content-type="codeBlock"] pre code {
+  font: inherit;
+  white-space: inherit;
+}
+.one-note [data-content-type="codeBlock"] .shiki { color: var(--shiki-light, var(--one-ink)); }
+.one-note[data-color-scheme="dark"] [data-content-type="codeBlock"] .shiki { color: var(--shiki-dark, var(--one-ink)); }
+/* Reserve a row for the language control instead of covering the first code line on hover. */
+.one-note .bn-block-content[data-content-type="codeBlock"] > div:has(> select) {
+  order: -1;
+  display: flex;
+  min-inline-size: 0;
+}
+.one-note .bn-block-content[data-content-type="codeBlock"] > div > select {
+  position: static;
+  appearance: auto;
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: calc(100% - 32px);
+  margin: 8px 16px 0;
+  font: var(--one-text-ui-sm) / 1.5 var(--one-font-sans);
+  color: var(--one-ink-muted);
+  background: transparent;
+  opacity: 1;
+  transition: color var(--one-dur-hover) var(--one-ease-standard);
+}
+.one-note[data-color-scheme="dark"] [data-content-type="codeBlock"] > div > select {
+  color-scheme: dark;
+}
+.one-note .bn-block-content[data-content-type="codeBlock"] > div > select > option {
+  color: var(--one-ink);
+  background: var(--background);
+}
+.one-note .bn-block-content[data-content-type="codeBlock"] > div > select:focus-visible {
+  outline: var(--one-focus-width) solid var(--one-focus-ring) !important;
+  outline-offset: var(--one-focus-offset);
+}
+
+.one-note .bn-editor [data-content-type="table"] .tableWrapper {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  padding: 0;
+  overflow-x: auto;
+}
+/* Separate borders allow clipping at the radius; paint each shared edge exactly once. */
+.one-note .bn-editor [data-content-type="table"] table {
+  border-collapse: separate;
+  border-spacing: 0;
+  border-inline-end: 1px solid var(--border);
+  border-block-end: 1px solid var(--border);
+  border-radius: var(--one-radius-md);
+  overflow: hidden;
+}
+.one-note .bn-editor [data-content-type="table"] :is(th, td) {
+  border: 1px solid var(--border);
+  border-inline-end: 0;
+  border-block-end: 0;
+  padding: 6px 12px;
+}
+.one-note .bn-editor [data-content-type="table"] th {
+  background-color: var(--one-tint-surface);
+  font-weight: 600;
+}
+
+.one-note .bn-block-content[data-content-type="checkListItem"] > div:has(> input) {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  height: 1lh;
+}
+.one-note [data-content-type="checkListItem"] input[type="checkbox"]:disabled {
+  opacity: 1;
+  cursor: default;
+}
+.one-note [data-content-type="checkListItem"] .bn-inline-content,
+.one-voice-doc [data-list="check"] label > span {
+  transition: color var(--one-dur-exit) var(--one-ease-standard);
+}
+.one-note .bn-block-content[data-content-type="checkListItem"][data-checked="true"] .bn-inline-content,
+.one-voice-doc [data-checked="true"] span {
+  color: var(--one-ink-muted);
+  text-decoration-line: line-through;
+  text-decoration-color: color-mix(in srgb, var(--one-ink-muted) 50%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .one-note [data-content-type="checkListItem"] input[type="checkbox"],
+  .one-note [data-content-type="checkListItem"] .bn-inline-content,
+  .one-voice-doc [data-list="check"] input,
+  .one-voice-doc [data-list="check"] label > span { transition: none; }
+}
+@media (forced-colors: active) {
+  .one-note [data-content-type="checkListItem"] input[type="checkbox"],
+  .one-voice-doc [data-list="check"] input {
+    appearance: auto;
+    border: 0;
+    background: none;
+  }
+  .one-note [data-content-type="checkListItem"] input[type="checkbox"]::after,
+  .one-voice-doc [data-list="check"] input::after { content: none; }
+}
 
 /* === end pkg:content === */
 
