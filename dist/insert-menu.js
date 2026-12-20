@@ -8,11 +8,11 @@ import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
  */
 import { getDefaultSlashMenuItems, SuggestionMenu as SuggestionMenuExtension } from "@blocknote/core/extensions";
 import { SuggestionMenuController, useBlockNoteEditor, useExtension, useExtensionState, } from "@blocknote/react";
-import { ChevronDown, Smile, SparklesIcon } from "@phil8-li/open-icon-library/react";
+import { ChevronDown, LoaderCircle, Smile, SparklesIcon } from "@phil8-li/open-icon-library/react";
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BLOCK_TYPE_ICONS, Heading1Icon, Heading2Icon, Heading3Icon, TextIcon } from "./editor-icons.js";
-import { getEditorSurfaceStore } from "./editor-surface-state.js";
-import { AI_LABELS, formatShortcut, isApplePlatform, matchesBlockType, NOTE_BLOCK_TYPES, NOTE_ICON_SIZE, NOTE_ICON_STROKE, NOTE_SHORTCUTS, } from "./editor-ui.js";
+import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.js";
+import { AI_LABELS, formatShortcut, getAiCommandState, isApplePlatform, matchesBlockType, NOTE_BLOCK_TYPES, NOTE_ICON_SIZE, NOTE_ICON_STROKE, NOTE_SHORTCUTS, } from "./editor-ui.js";
 import { useFloatingTransition } from "./floating-position.js";
 import { MenuTooltip, noteSlashMiddleware } from "./link-toolbar.js";
 import { useNoteActions } from "./note-actions.js";
@@ -153,7 +153,7 @@ export function buildSlashMenuItems({ defaultItems, query, hasAi, onFormatNote, 
         items.push({
             key: ONE_MORE_BLOCKS_KEY,
             title: "More blocks…",
-            subtext: "Show headings 4–6, toggle headings and emoji",
+            subtext: "Headings 4–6, toggle headings, emoji",
             group: "More",
             iconKind: "extra",
             aliases: ["more", "all", "blocks"],
@@ -166,7 +166,7 @@ export function buildSlashMenuItems({ defaultItems, query, hasAi, onFormatNote, 
             items.push({
                 key: "one_format_ai",
                 title: AI_LABELS.insert,
-                subtext: "Structure raw notes into headings, paragraphs and lists",
+                subtext: "Structure notes into headings & lists",
                 group: "AI",
                 hint: formatShortcut(NOTE_SHORTCUTS.formatNote, isApple),
                 iconKind: "ai",
@@ -177,9 +177,11 @@ export function buildSlashMenuItems({ defaultItems, query, hasAi, onFormatNote, 
     }
     return items;
 }
-function renderSlashIcon(item) {
+function renderSlashIcon(item, aiBusy = false) {
     if (item.iconKind === "ai") {
-        return _jsx(SparklesIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-slash-ai-icon", "aria-hidden": "true" });
+        return aiBusy
+            ? _jsx(LoaderCircle, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-slash-ai-icon one-spin", "aria-hidden": "true" })
+            : _jsx(SparklesIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-slash-ai-icon", "aria-hidden": "true" });
     }
     if (item.key === ONE_MORE_BLOCKS_KEY) {
         return _jsx(ChevronDown, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" });
@@ -205,7 +207,8 @@ function NoteSlashMenu(props) {
     const itemRefs = useRef([]);
     const query = menuState?.query ?? "";
     const selectedItem = selectedIndex !== undefined ? items[selectedIndex] : undefined;
-    // Intercept Enter on "More blocks…" in capture phase so the catalog expands in place without closing /.
+    const aiState = getAiCommandState({ actions });
+    // Intercept Enter on "More blocks…" or a busy AI row cleanly before closing.
     useEffect(() => {
         const dom = editor.domElement;
         if (!dom || !menuState?.show)
@@ -213,15 +216,20 @@ function NoteSlashMenu(props) {
         const onKeyDown = (event) => {
             if (event.key !== "Enter" || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey)
                 return;
-            if (selectedItem?.key !== ONE_MORE_BLOCKS_KEY)
+            if (selectedItem?.key === ONE_MORE_BLOCKS_KEY) {
+                event.preventDefault();
+                event.stopPropagation();
+                expandCtx?.expandMore();
                 return;
-            event.preventDefault();
-            event.stopPropagation();
-            expandCtx?.expandMore();
+            }
+            if (selectedItem?.iconKind === "ai" && !aiState.enabled) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
         };
         dom.addEventListener("keydown", onKeyDown, true);
         return () => dom.removeEventListener("keydown", onKeyDown, true);
-    }, [editor.domElement, expandCtx, menuState?.show, selectedItem?.key]);
+    }, [aiState.enabled, editor.domElement, expandCtx, menuState?.show, selectedItem?.iconKind, selectedItem?.key]);
     useEffect(() => {
         if (selectedIndex === undefined)
             return;
@@ -237,33 +245,47 @@ function NoteSlashMenu(props) {
                 nodes.push(_jsx("div", { className: "bn-suggestion-menu-label one-slash-group", role: "presentation", children: currentGroup }, `g:${currentGroup}`));
             }
             const isSelected = index === selectedIndex;
-            nodes.push(_jsx(MenuTooltip, { mainTooltip: item.subtext || item.title, secondaryTooltip: item.hint, placement: "right", fullWidth: true, children: _jsxs("button", { ref: el => { itemRefs.current[index] = el; }, id: suggestionItemId(index), type: "button", role: "option", className: "bn-suggestion-menu-item one-slash-item", "aria-selected": isSelected || undefined, "aria-description": item.subtext || undefined, "data-ai": item.iconKind === "ai" ? "" : undefined, "data-more": item.key === ONE_MORE_BLOCKS_KEY ? "" : undefined, onMouseDown: event => event.preventDefault(), onClick: () => {
+            const isAi = item.iconKind === "ai";
+            const aiDisabled = isAi && !aiState.enabled;
+            const tooltipText = isAi && aiState.busy
+                ? AI_LABELS.noteBusy
+                : (item.subtext || item.title);
+            nodes.push(_jsx(MenuTooltip, { mainTooltip: tooltipText, secondaryTooltip: item.hint, placement: "right", fullWidth: true, children: _jsxs("button", { ref: el => { itemRefs.current[index] = el; }, id: suggestionItemId(index), type: "button", role: "option", className: "bn-suggestion-menu-item one-slash-item", "aria-selected": isSelected || undefined, "aria-disabled": aiDisabled || undefined, "aria-busy": isAi && aiState.busy ? true : undefined, "aria-description": item.subtext || undefined, "data-ai": isAi ? "" : undefined, "data-more": item.key === ONE_MORE_BLOCKS_KEY ? "" : undefined, onMouseDown: event => event.preventDefault(), onClick: () => {
                         if (item.key === ONE_MORE_BLOCKS_KEY) {
                             expandCtx?.expandMore();
                             return;
                         }
+                        if (aiDisabled)
+                            return;
                         onItemClick?.(item);
-                    }, children: [_jsx("span", { className: "one-slash-icon", children: renderSlashIcon(item) }), _jsx("span", { className: "one-slash-label", children: item.title }), item.hint && _jsx("kbd", { className: "one-kbd one-slash-hint", children: item.hint })] }) }, item.key));
+                    }, children: [_jsx("span", { className: "one-slash-icon", children: renderSlashIcon(item, isAi && aiState.busy) }), _jsx("span", { className: "one-slash-label", children: isAi && aiState.busy ? AI_LABELS.noteBusy : item.title }), item.hint && _jsx("kbd", { className: "one-kbd one-slash-hint", children: item.hint })] }) }, item.key));
         });
         return nodes;
-    }, [expandCtx, items, onItemClick, selectedIndex]);
+    }, [aiState.busy, aiState.enabled, expandCtx, items, onItemClick, selectedIndex]);
     const showEmpty = items.length === 0 && (loadingState === "loaded" || loadingState === "loading");
     const blockMenuShortcut = formatShortcut(NOTE_SHORTCUTS.blockMenu);
+    const captionText = selectedItem?.iconKind === "ai" && aiState.busy
+        ? AI_LABELS.noteBusy
+        : selectedItem?.subtext;
     return (_jsxs("div", { id: "bn-suggestion-menu", className: "bn-suggestion-menu one-slash-menu", role: "listbox", "aria-label": "Insert block", children: [_jsxs("div", { className: "one-slash-list", children: [groupedRows, showEmpty && (_jsxs("div", { className: "one-slash-empty", children: [_jsxs("div", { className: "one-slash-empty-title", children: ["No block named \u201C", query, "\u201D"] }), _jsxs("button", { type: "button", className: "bn-suggestion-menu-item one-slash-item", "aria-label": "Keep as text (Esc)", onMouseDown: event => event.preventDefault(), onClick: () => {
                                     suggestionMenu.closeMenu();
                                     editor.focus();
-                                }, children: [_jsx("span", { className: "one-slash-icon", children: _jsx(TextIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }) }), _jsx("span", { className: "one-slash-label", children: "Keep as text" }), _jsx("kbd", { className: "one-kbd one-slash-hint", children: "Esc" })] }), actions?.ai && actions.editable && (_jsxs("button", { type: "button", className: "bn-suggestion-menu-item one-slash-item", "data-ai": "", "aria-disabled": actions.busy || undefined, onMouseDown: event => event.preventDefault(), onClick: () => {
-                                    if (actions.busy)
+                                }, children: [_jsx("span", { className: "one-slash-icon", children: _jsx(TextIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }) }), _jsx("span", { className: "one-slash-label", children: "Keep as text" }), _jsx("kbd", { className: "one-kbd one-slash-hint", children: "Esc" })] }), aiState.visible && (_jsxs("button", { type: "button", className: "bn-suggestion-menu-item one-slash-item", "data-ai": "", "aria-disabled": !aiState.enabled || undefined, "aria-busy": aiState.busy || undefined, onMouseDown: event => event.preventDefault(), onClick: () => {
+                                    if (!aiState.enabled)
                                         return;
                                     suggestionMenu.closeMenu();
                                     suggestionMenu.clearQuery();
-                                    actions.formatNote();
-                                }, children: [_jsx("span", { className: "one-slash-icon", children: _jsx(SparklesIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-slash-ai-icon", "aria-hidden": "true" }) }), _jsx("span", { className: "one-slash-label", children: AI_LABELS.insert }), _jsx("kbd", { className: "one-kbd one-slash-hint", children: formatShortcut(NOTE_SHORTCUTS.formatNote) })] }))] }))] }), selectedItem?.subtext && (_jsx("div", { className: "one-slash-caption", "aria-hidden": "true", children: selectedItem.subtext })), _jsxs("div", { className: "one-slash-footer", "aria-hidden": "true", children: ["\u2191\u2193 move \u00B7 \u21B5 insert \u00B7 ", blockMenuShortcut, " menu \u00B7 Esc"] })] }));
+                                    actions?.formatNote();
+                                }, children: [_jsx("span", { className: "one-slash-icon", children: aiState.busy
+                                            ? _jsx(LoaderCircle, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-slash-ai-icon one-spin", "aria-hidden": "true" })
+                                            : _jsx(SparklesIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-slash-ai-icon", "aria-hidden": "true" }) }), _jsx("span", { className: "one-slash-label", children: aiState.busy ? AI_LABELS.noteBusy : AI_LABELS.insert }), _jsx("kbd", { className: "one-kbd one-slash-hint", children: formatShortcut(NOTE_SHORTCUTS.formatNote) })] }))] }))] }), captionText && (_jsx("div", { className: "one-slash-caption", "aria-hidden": "true", children: captionText })), _jsxs("div", { className: "one-slash-footer", "aria-hidden": "true", children: ["\u2191\u2193 \u00B7 \u21B5 insert \u00B7 ", formatShortcut("Alt-F10"), " bar \u00B7 ", blockMenuShortcut, " menu"] })] }));
 }
 /** Mounted inside `NoteEditorSurface` (which is rendered with `slashMenu={false}`). */
 export function NoteSlashMenuController() {
     const editor = useBlockNoteEditor(); // eslint-disable-line @typescript-eslint/no-explicit-any
     const surfaceStore = getEditorSurfaceStore(editor);
+    const surfaceState = useEditorSurfaceState(editor);
+    const suggestionMenu = useExtension(SuggestionMenuExtension);
     const actions = useNoteActions();
     const actionsRef = useRef(actions);
     actionsRef.current = actions;
@@ -272,15 +294,27 @@ export function NoteSlashMenuController() {
     });
     const menuTransition = useFloatingTransition("menu");
     const [showAll, setShowAll] = useState(false);
-    const showAllRef = useRef(false);
-    showAllRef.current = showAll;
+    const ownerTokenRef = useRef(undefined);
     useEffect(() => {
-        surfaceStore.setSurfaceOpen("slashOpen", Boolean(menuShown));
-        if (!menuShown && showAllRef.current)
-            setShowAll(false);
+        if (menuShown) {
+            ownerTokenRef.current = surfaceStore.acquireSurface("slashOpen");
+            return () => {
+                surfaceStore.releaseSurface("slashOpen", ownerTokenRef.current);
+                ownerTokenRef.current = undefined;
+            };
+        }
+        surfaceStore.releaseSurface("slashOpen", ownerTokenRef.current);
+        ownerTokenRef.current = undefined;
+        setShowAll(false);
+        return undefined;
     }, [menuShown, surfaceStore]);
+    useEffect(() => {
+        const liveOwner = surfaceStore.getState().activeOwner;
+        if (menuShown && liveOwner.kind !== null && liveOwner.kind !== "slashOpen") {
+            suggestionMenu?.closeMenu();
+        }
+    }, [menuShown, suggestionMenu, surfaceState.activeOwner.kind, surfaceStore]);
     const expandMore = useCallback(() => {
-        showAllRef.current = true;
         setShowAll(true);
     }, []);
     const expandCtxValue = useMemo(() => ({ expandMore }), [expandMore]);
@@ -291,14 +325,15 @@ export function NoteSlashMenuController() {
             defaultItems,
             query,
             hasAi: Boolean(current?.ai && current.editable),
-            includeAll: showAllRef.current,
-            includeMore: !showAllRef.current,
+            includeAll: showAll,
+            includeMore: !showAll,
             onFormatNote: () => {
-                if (!actionsRef.current?.busy)
+                const ai = getAiCommandState({ actions: actionsRef.current });
+                if (ai.enabled)
                     actionsRef.current?.formatNote();
             },
         });
-    }, [editor]);
+    }, [editor, showAll]);
     const floatingUIOptions = useMemo(() => ({
         useFloatingOptions: {
             placement: "bottom-start",
@@ -306,11 +341,16 @@ export function NoteSlashMenuController() {
         },
         useTransitionStylesProps: menuTransition,
     }), [editor, menuTransition]);
-    return (_jsx(SlashExpandContext.Provider, { value: expandCtxValue, children: _jsx(SuggestionMenuController, { triggerCharacter: showAll ? "/" : "/", getItems: getItems, onItemClick: item => {
+    return (_jsx(SlashExpandContext.Provider, { value: expandCtxValue, children: _jsx(SuggestionMenuController, { triggerCharacter: "/", getItems: getItems, onItemClick: item => {
                 if (item.key === ONE_MORE_BLOCKS_KEY) {
                     expandMore();
                     return;
                 }
+                if (item.iconKind === "ai") {
+                    const ai = getAiCommandState({ actions: actionsRef.current });
+                    if (!ai.enabled)
+                        return;
+                }
                 item.onItemClick();
-            }, suggestionMenuComponent: NoteSlashMenu, shouldOpen: state => !state.selection.$from.parent.type.isInGroup("tableContent"), floatingUIOptions: floatingUIOptions }, showAll ? "expanded" : "default") }));
+            }, suggestionMenuComponent: NoteSlashMenu, shouldOpen: state => !state.selection.$from.parent.type.isInGroup("tableContent"), floatingUIOptions: floatingUIOptions }) }));
 }

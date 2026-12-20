@@ -201,6 +201,8 @@ export function createFirstLineMiddleware(): FloatingFirstLineMiddleware {
     fn(state) {
       const refEl = resolveReferenceElement(state.elements.reference)
       if (!refEl) return { x: state.x, y: state.y }
+      const contentEl = ownBlockContent(refEl)
+      const isTable = contentEl?.getAttribute("data-content-type") === "table"
       const menuHeight = state.rects.floating.height
         || state.elements.floating?.getBoundingClientRect().height
         || DEFAULT_MENU_HEIGHT
@@ -212,11 +214,39 @@ export function createFirstLineMiddleware(): FloatingFirstLineMiddleware {
       if (winW > 0) {
         const floatingEl = state.elements.floating
         const isFixed = floatingEl ? resolveStyle(floatingEl)?.position === "fixed" : false
+        const refRect = refEl.getBoundingClientRect()
         // Translate Floating UI's local `x` into viewport coordinates before clamping to the viewport.
-        const originLeft = isFixed ? 0 : refEl.getBoundingClientRect().left - state.rects.reference.x
-        const floatingW = state.rects.floating.width
+        const originLeft = isFixed ? 0 : refRect.left - state.rects.reference.x
+        const initialW = state.rects.floating.width
           || floatingEl?.getBoundingClientRect().width
           || 0
+        let floatingW = initialW
+
+        // When left gutter cannot fit the full 42px two-button side menu plus its offset (and table
+        // handle clearance), toggle `data-compact` to hide the add button so the 20px grip stays
+        // clear of prose and table handles (e.g. 200% zoom or narrow panes).
+        if (!isRight && floatingEl) {
+          const sideMenuEl = floatingEl.matches?.(".bn-side-menu, .one-side-menu")
+            ? floatingEl
+            : floatingEl.querySelector<HTMLElement>(".bn-side-menu, .one-side-menu")
+          if (sideMenuEl) {
+            const wasCompact = sideMenuEl.getAttribute("data-compact") === "true"
+            const fullW = wasCompact ? 42 : Math.max(initialW, 42)
+            const needsCompact = (refRect.left - 4) < (fullW + mainAxis + (isTable ? 12 : 0))
+            if (needsCompact && !wasCompact) {
+              sideMenuEl.setAttribute("data-compact", "true")
+              if (sideMenuEl !== floatingEl) floatingEl.setAttribute("data-compact", "true")
+              floatingW = floatingEl.getBoundingClientRect().width || 20
+              nextX += initialW - floatingW
+            } else if (!needsCompact && wasCompact) {
+              sideMenuEl.removeAttribute("data-compact")
+              if (sideMenuEl !== floatingEl) floatingEl.removeAttribute("data-compact")
+              floatingW = floatingEl.getBoundingClientRect().width || fullW
+              nextX += initialW - floatingW
+            }
+          }
+        }
+
         const minX = 4 - originLeft
         const maxX = Math.max(minX, winW - floatingW - 4 - originLeft)
         nextX = Math.max(minX, Math.min(nextX, maxX))

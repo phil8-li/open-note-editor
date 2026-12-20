@@ -148,6 +148,8 @@ export type VoiceCaptureCallbacks = {
     onLevel?: (rms: number, bands?: readonly number[]) => void;
     onError: (error: VoiceCaptureError) => void;
     /** Called once when the capture session is over, after `onFinal` or `onError`. */
+    /** Called once active audio capture has actually started (after mic permission and setup succeed). */
+    onStarted?: () => void;
     onEnd?: () => void;
     /** The engine the session actually uses, e.g. after a fallback to browser speech. */
     onEngine?: (status: VoiceEngineStatus) => void;

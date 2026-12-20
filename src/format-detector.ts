@@ -318,6 +318,7 @@ export function detectSelectionFormatOpportunity(state: EditorState): SelectionF
   const matched: {
     id: string
     fullText: string
+    contentSize: number
     relStart: number
     relEnd: number
     selectedText: string
@@ -347,6 +348,7 @@ export function detectSelectionFormatOpportunity(state: EditorState): SelectionF
     matched.push({
       id: node.attrs.id,
       fullText: text,
+      contentSize: body.content.size,
       relStart,
       relEnd,
       selectedText,
@@ -358,8 +360,7 @@ export function detectSelectionFormatOpportunity(state: EditorState): SelectionF
 
   const isPartialBlock =
     matched.length === 1 &&
-    (matched[0].fullText.slice(0, matched[0].relStart).trim().length > 0 ||
-      matched[0].fullText.slice(matched[0].relEnd).trim().length > 0)
+    (matched[0].relStart > 0 || matched[0].relEnd < matched[0].contentSize)
 
   const selectedLength = matched.reduce((sum, item) => sum + item.selectedText.length, 0)
 

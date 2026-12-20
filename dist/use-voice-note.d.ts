@@ -18,6 +18,8 @@ export type VoiceSampleOptions = {
 export type VoiceRecordToggleResult = "replaced" | "inserted-copy" | "unavailable";
 export type UseVoiceNoteOptions = {
     noteId: string;
+    /** When false, voice capture, timers, and opening actions are disabled and any active session aborts immediately. */
+    enabled?: boolean;
     provider?: VoiceProvider;
     fallbackDictation?: DictationProvider;
     serverUrl?: string;
@@ -26,6 +28,7 @@ export type UseVoiceNoteOptions = {
     defaultAutoFormat?: boolean;
     hotwords?: readonly string[];
     existingNoteContext?: () => string;
+    onBeforeCaptureStart?: () => void;
     /** Insert formatted blocks into the note in one undoable step. Return the new block IDs. */
     onInsertFormatted: (blocks: VoiceFormattedBlock[], record: VoiceNoteRecord) => string[];
     /** Insert the raw transcript as literal paragraphs. Return the new block IDs. */
@@ -62,6 +65,7 @@ export type UseVoiceNoteController = {
     interimText: string;
     /** `rawOriginal` plus the live take, for display while recording. */
     liveTranscript: string;
+    isConnectionSlow: boolean;
     isRawDirty: boolean;
     /** True when formatted blocks exist but were made from a different raw text than `rawEdited`. */
     isFormatStale: boolean;

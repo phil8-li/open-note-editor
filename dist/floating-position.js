@@ -90,19 +90,47 @@ padding = 8) {
         }
         ancestor = ancestor.parentElement;
     }
-    // Push safe top below the editor's sticky toolbar (and top edge of .one-body if visible below).
+    // Push safe top below the editor's sticky toolbar and intersect vertically with .one-body.
     if (toolbar) {
         const tr = toolbar.getBoundingClientRect();
         if (tr.height > 0 && tr.bottom > 0) {
             top = Math.max(top, tr.bottom + 4);
         }
     }
-    else {
-        top = Math.max(top, bodyRect.top);
-    }
-    // If .one-body fits on screen and doesn't scroll independently, honor bodyRect.top when positive.
-    if (bodyRect.top > top && !toolbar) {
+    if (bodyRect.top > top) {
         top = bodyRect.top;
+    }
+    // Constrain bottom to the visible .one-body rectangle whenever the visible body region is tall
+    // enough to house a menu; for very short notes (e.g. a 1-block empty note), allow controlled
+    // fallback below .one-body while avoiding interactive sibling regions below .one-body/.one-editor.
+    const clippedBodyBottom = Math.min(bottom, bodyRect.bottom);
+    if (clippedBodyBottom - top >= 220) {
+        bottom = clippedBodyBottom;
+    }
+    else {
+        let siblingLimit = bottom;
+        const inspectSibling = (startEl) => {
+            let el = startEl?.nextElementSibling ?? null;
+            while (el) {
+                if (el instanceof HTMLElement && !el.hidden) {
+                    const sr = el.getBoundingClientRect();
+                    if (sr.height > 0
+                        && sr.top >= bodyRect.bottom - 2
+                        && !el.classList.contains("one-toast-stack")
+                        && !el.classList.contains("one-sr-only")
+                        && el.querySelector("button, a[href], input, select, textarea, [tabindex], [role='button']")) {
+                        siblingLimit = Math.min(siblingLimit, sr.top - padding);
+                        break;
+                    }
+                }
+                el = el.nextElementSibling;
+            }
+        };
+        inspectSibling(body);
+        inspectSibling(editorRoot);
+        if (siblingLimit - top >= 140) {
+            bottom = Math.min(bottom, siblingLimit);
+        }
     }
     if (right < left)
         right = left;
@@ -159,9 +187,7 @@ distance = 8, padding = 8, options) {
                 if (refEl?.getBoundingClientRect) {
                     const refRect = refEl.getBoundingClientRect();
                     const floatingRect = floating?.getBoundingClientRect();
-                    const desiredHeight = maxBlockVar
-                        ? Math.max(floatingRect?.height ?? 0, Number(state.rects?.floating?.height ?? 0), 260)
-                        : Math.max(floatingRect?.height ?? 0, Number(state.rects?.floating?.height ?? 0));
+                    const desiredHeight = Math.max(floatingRect?.height ?? 0, Number(state.rects?.floating?.height ?? 0));
                     const spaceBelow = Math.floor(safe.bottom - (refRect.bottom + distance));
                     const spaceAbove = Math.floor((refRect.top - distance) - safe.top);
                     const availableHere = side === "top" ? spaceAbove : spaceBelow;
@@ -276,7 +302,7 @@ export function clampMenuViewportPosition(params) {
     }
     const spaceBelow = Math.floor(safe.bottom - (anchorRect.bottom + gap));
     const spaceAbove = Math.floor((anchorRect.top - gap) - safe.top);
-    const useTop = spaceBelow < Math.min(menuHeight, 240) && spaceAbove > spaceBelow;
+    const useTop = spaceBelow < menuHeight && spaceAbove > spaceBelow;
     const chosenPlacement = useTop ? "top-start" : "bottom-start";
     const availH = Math.max(80, useTop ? spaceAbove : spaceBelow);
     const effH = Math.min(menuHeight, availH);

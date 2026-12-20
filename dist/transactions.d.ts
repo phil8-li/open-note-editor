@@ -41,6 +41,14 @@ export declare function createVoiceBlocksTransaction(state: EditorState, blocks:
 /** `createVoiceBlocksTransaction` under the name used by earlier drafts of the voice API. */
 export declare const createStructuredVoiceBlocksTransaction: typeof createVoiceBlocksTransaction;
 /**
+ * Insert voice blocks near `anchorPos` (captured when Voice Mode opened/started):
+ * - When `anchorPos` sits inside an empty paragraph block, replaces that block in place.
+ * - When `anchorPos` sits inside a non-empty block (or inside a table), inserts immediately after
+ *   the enclosing block at root level.
+ * - When no valid `anchorPos` is present, falls back to `createVoiceBlocksTransaction`.
+ */
+export declare function createVoiceInsertAtAnchorTransaction(state: EditorState, blocks: readonly VoiceFormattedBlock[], anchorPos?: number | null, newId?: () => string): VoiceBlocksTransaction | null;
+/**
  * Swap previously inserted voice blocks (by BlockNote ID) for `replacement` in
  * one history event: Revert to raw (a string becomes literal paragraphs) and
  * Restore formatted (voice blocks). The replacement lands where the first

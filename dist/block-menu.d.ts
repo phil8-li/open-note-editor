@@ -1,9 +1,10 @@
 import { type BlockMenuSurfaceState } from "./editor-surface-state.ts";
+type BlockMenuFocusMode = "restore-bookmark" | "restore-target-block" | "restore-block-selected" | "keep-selection" | "restore-if-lost" | "none";
 export type BlockActionsMenuProps = {
     blockMenu: BlockMenuSurfaceState;
     closing?: boolean;
     onDismiss: (options?: {
-        focusMode?: "restore-bookmark" | "restore-block-selected" | "keep-selection" | "none";
+        focusMode?: BlockMenuFocusMode;
     }) => void;
 };
 /**
@@ -17,3 +18,4 @@ export declare function BlockActionsMenu({ blockMenu, closing, onDismiss }: Bloc
  * for step-1 block selection.
  */
 export declare function NoteBlockMenuHost(): import("react").JSX.Element;
+export {};

@@ -3075,12 +3075,19 @@ export function measureHostCodeMetrics(hostEl: HTMLElement | null | undefined): 
 
   const wrap = doc.createElement("p")
   wrap.className = "bn-inline-content"
+  wrap.contentEditable = "false"
   wrap.setAttribute("aria-hidden", "true")
   wrap.style.cssText = "position:absolute;visibility:hidden;pointer-events:none;top:-99999px;left:-99999px;margin:0;"
   const probe = doc.createElement("code")
   probe.textContent = "x"
   wrap.appendChild(probe)
-  hostEl.appendChild(wrap)
+  // Prefer the non-editable container wrapper so we never append/remove DOM nodes inside live contenteditable.
+  const outerHost = (typeof hostEl.closest === "function" ? hostEl.closest<HTMLElement>(".one-note") : null)
+    ?? hostEl.parentElement
+  const probeParent = outerHost && typeof outerHost.appendChild === "function" && outerHost.isContentEditable !== true
+    ? outerHost
+    : hostEl
+  probeParent.appendChild(wrap)
   let edgePx = fallbackEdge
   let fontCss: string | null = null
   try {
@@ -3211,6 +3218,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
       let deferredBlockPos: number | null = null
       let lastEditorWidth = -1
       let lastFontSig = ""
+      let fontVersion = 0
 
       const preparedCache = new WeakMap<ProseMirrorNode, PreparedCacheEntry>()
       const measurer = createDomTextMeasurer(editorView.dom)
@@ -3266,7 +3274,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
         const editorW = getElementContentWidth(editorView.dom) || 560
         lastEditorWidth = editorW
 
-        const fontSig = readFontSignature(editorView.dom)
+        const fontSig = `${readFontSignature(editorView.dom)}#${fontVersion}`
         if (fontSig !== lastFontSig) {
           measurer.clear()
           codeMetricsCache.delete(editorView.dom)
@@ -3514,7 +3522,9 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
 
       const onFontsLoaded = () => {
         if (destroyed) return
+        fontVersion += 1
         measurer.clear()
+        codeMetricsCache.delete(editorView.dom)
         scheduleResizeRecompute()
       }
 

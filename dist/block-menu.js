@@ -1,16 +1,16 @@
 "use client";
 import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
 import { SuggestionMenu } from "@blocknote/core/extensions";
-import { useBlockNoteEditor, useDictionary, useExtension, useExtensionState } from "@blocknote/react";
+import { useBlockNoteEditor, useDictionary, useEditorState, useExtension, useExtensionState } from "@blocknote/react";
 import { closeHistory } from "@tiptap/pm/history";
-import { ArrowUp, ChevronRight, CopyIcon, FileTextIcon, PaletteIcon, Plus, SparklesIcon, Table2Icon, Trash2, } from "@phil8-li/open-icon-library/react";
+import { ArrowUp, ChevronRight, CopyIcon, FileTextIcon, LoaderCircle, PaletteIcon, Plus, SparklesIcon, Table2Icon, Trash2, } from "@phil8-li/open-icon-library/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, } from "react";
 import { createPortal } from "react-dom";
-import { anyBlockHasAlignment, canTurnIntoBlocks, computeBlockMenuCapabilities, createBlockAlignmentTransaction, createDeleteBlocksTransaction, createDuplicateBlocksTransaction, executeTableMenuAction, executeTurnIntoBlocks, findBlockInDoc, findBlockOpportunity, formatDeleteLabel, formatTurnIntoTooltip, getTableMenuContext, isTurnIntoMatch, resolveAlignmentState, resolveTargetBlocks, TURN_INTO_BLOCK_TYPES, turnIntoUpdateFor, } from "./block-actions.js";
+import { anyBlockHasAlignment, canTurnIntoBlocks, computeBlockMenuCapabilities, createBlockAlignmentTransaction, createDeleteBlocksTransaction, createDuplicateBlocksTransaction, dispatchEditableTransaction, executeTableMenuAction, executeTurnIntoBlocks, findBlockInDoc, findBlockOpportunity, formatDeleteLabel, formatTurnIntoTooltip, getTableMenuContext, isTurnIntoMatch, resolveAlignmentState, resolveTargetBlocks, TURN_INTO_BLOCK_TYPES, turnIntoUpdateFor, } from "./block-actions.js";
 import { ColorSwatchGrid } from "./color-menu.js";
 import { AlignCenterIcon, AlignJustifyIcon, AlignLeftIcon, AlignRightIcon, ArrowDownIcon, BLOCK_TYPE_ICONS, IndentIcon, OutdentIcon, } from "./editor-icons.js";
 import { getCachedFormatOpportunities, getEditorSurfaceStore, resolveSafeSelectionBookmark, useEditorSurfaceState, } from "./editor-surface-state.js";
-import { ariaKeyshortcuts, formatShortcut, isApplePlatform, MOTION, NOTE_ICON_SIZE, NOTE_ICON_STROKE, NOTE_SHORTCUTS, } from "./editor-ui.js";
+import { ariaKeyshortcuts, formatShortcut, getAiCommandState, isApplePlatform, MOTION, NOTE_ICON_SIZE, NOTE_ICON_STROKE, NOTE_SHORTCUTS, } from "./editor-ui.js";
 import { measureFirstLine, ownBlockContent } from "./first-line.js";
 import { clampMenuViewportPosition, getEditorSafeBoundaryRect, getViewportRect, usePrefersReducedMotion } from "./floating-position.js";
 import { createNoteKeyboardExtension, noteKeyboardPluginKey } from "./keyboard.js";
@@ -18,6 +18,7 @@ import { useNoteActions } from "./note-actions.js";
 const ALIGN_CHECK = "\u2713";
 const BLOCK_MENU_WIDTH = 240;
 const GRID_COLS = 5;
+const GRID_HOVER_TIP_DELAY_MS = 320;
 async function copyTextToClipboard(text) {
     try {
         if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -51,11 +52,13 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
     const editor = useBlockNoteEditor(); // eslint-disable-line @typescript-eslint/no-explicit-any
     const dict = useDictionary();
     const noteActions = useNoteActions();
+    const surfaceStore = getEditorSurfaceStore(editor);
     const suggestionMenu = useExtension(SuggestionMenu);
     const apple = isApplePlatform();
     const menuRef = useRef(null);
     const scrollRef = useRef(null);
     const submenuRef = useRef(null);
+    const hoverTipTimerRef = useRef(undefined);
     const triggerRefs = useRef({
         color: null,
         align: null,
@@ -65,6 +68,7 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
     const [focusedTipId, setFocusedTipId] = useState(null);
     const [openSubmenu, setOpenSubmenu] = useState(null);
     const [submenuOpenedByKeyboard, setSubmenuOpenedByKeyboard] = useState(false);
+    const [hasScrollMore, setHasScrollMore] = useState(false);
     const [menuPos, setMenuPos] = useState({
         left: 16,
         top: 48,
@@ -112,14 +116,30 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
     const hasAlignProp = useMemo(() => anyBlockHasAlignment(targetBlocks), [targetBlocks]);
     const noteTextJustify = noteActions?.textJustify ?? "left";
     const alignmentState = useMemo(() => (hasAlignProp ? resolveAlignmentState(targetBlocks, noteTextJustify, pmState.doc) : null), [hasAlignProp, noteTextJustify, pmState.doc, targetBlocks]);
-    const opportunities = useMemo(() => (noteActions?.formatBlock && capabilities.exists ? getCachedFormatOpportunities(pmState.doc) : []), [capabilities.exists, noteActions?.formatBlock, pmState.doc]);
+    const aiEligible = Boolean(noteActions?.ai
+        && noteActions?.editable
+        && capabilities.exists);
+    const opportunities = useMemo(() => (aiEligible ? getCachedFormatOpportunities(pmState.doc) : []), [aiEligible, pmState.doc]);
     const opportunity = useMemo(() => (opportunities.length ? findBlockOpportunity(opportunities, targetIds) : null), [opportunities, targetIds]);
+    const aiState = getAiCommandState({ actions: noteActions, eligible: Boolean(opportunity) });
     const isTable = targetBlocks.length === 1 && targetBlocks[0]?.type === "table";
-    const tableContext = useMemo(() => (isTable ? getTableMenuContext(pmState) : null), [isTable, pmState]);
+    const tableContext = useMemo(() => (isTable && anchorBlock ? getTableMenuContext(pmState, anchorBlock.id) : null), [anchorBlock, isTable, pmState]);
+    const syncScrollCue = useCallback(() => {
+        const scrollEl = scrollRef.current;
+        if (!scrollEl) {
+            setHasScrollMore(false);
+            return;
+        }
+        setHasScrollMore(scrollEl.scrollTop + scrollEl.clientHeight < scrollEl.scrollHeight - 2);
+    }, []);
     const updatePositions = useCallback(() => {
         const safe = getEditorSafeBoundaryRect(editor, 8) ?? getViewportRect(8);
         const menuEl = menuRef.current;
-        const naturalH = menuEl ? Math.min(360, menuEl.scrollHeight || 340) : 340;
+        const scrollEl = scrollRef.current;
+        const measuredW = menuEl?.offsetWidth || (blockMenu.source === "coarse" ? 248 : BLOCK_MENU_WIDTH);
+        const frameExtra = menuEl && scrollEl ? Math.max(0, menuEl.offsetHeight - scrollEl.clientHeight) : 10;
+        const innerH = scrollEl ? scrollEl.scrollHeight + frameExtra : 340;
+        const naturalH = Math.min(416, innerH || 340);
         let anchorRect = null;
         let placement = blockMenu.source === "keyboard" ? "right-start" : "bottom-start";
         if (blockMenu.anchorEl?.isConnected) {
@@ -136,7 +156,7 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
                 const lineBottom = firstLine ? firstLine.top + firstLine.height : Math.min(cRect.bottom, lineTop + 26);
                 anchorRect = { left: cRect.left, top: lineTop, right: cRect.right, bottom: lineBottom };
                 // Fall back to bottom-start when a narrow viewport has no room right of the block.
-                if (safe.right - (cRect.right + 8) < BLOCK_MENU_WIDTH && cRect.left - safe.left < BLOCK_MENU_WIDTH) {
+                if (safe.right - (cRect.right + 8) < measuredW && cRect.left - safe.left < measuredW) {
                     placement = "bottom-start";
                 }
             }
@@ -147,24 +167,30 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
         }
         const pos = clampMenuViewportPosition({
             anchorRect,
-            menuWidth: BLOCK_MENU_WIDTH,
+            menuWidth: measuredW,
             menuHeight: naturalH,
             safe,
             placement,
             gap: 6,
         });
         setMenuPos({ left: pos.left, top: pos.top, maxHeight: pos.maxHeight });
-        if (openSubmenu) {
+        if (openSubmenu && !closing) {
             const triggerEl = triggerRefs.current[openSubmenu];
             const subEl = submenuRef.current;
             if (triggerEl?.isConnected) {
                 const tr = triggerEl.getBoundingClientRect();
-                const subW = subEl?.offsetWidth || (openSubmenu === "color" ? 248 : 200);
-                const subH = subEl?.offsetHeight || 220;
+                const mr = menuEl?.getBoundingClientRect();
+                if (mr && (tr.bottom < mr.top - 2 || tr.top > mr.bottom + 2)) {
+                    setOpenSubmenu(null);
+                    return;
+                }
+                const subW = subEl?.offsetWidth || (openSubmenu === "color" ? 248 : 220);
+                const subH = subEl?.offsetHeight || 240;
                 let subLeft = tr.right + 6;
                 if (subLeft + subW > safe.right) {
                     subLeft = Math.max(safe.left, tr.left - subW - 6);
                 }
+                subLeft = Math.max(safe.left, Math.min(subLeft, Math.max(safe.left, safe.right - subW)));
                 const subTop = Math.max(safe.top, Math.min(tr.top - 4, Math.max(safe.top, safe.bottom - subH)));
                 setSubmenuPos({
                     left: subLeft,
@@ -173,7 +199,8 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
                 });
             }
         }
-    }, [blockId, blockMenu.anchorEl, blockMenu.source, editor, openSubmenu]);
+        syncScrollCue();
+    }, [blockId, blockMenu.anchorEl, blockMenu.source, closing, editor, openSubmenu, syncScrollCue]);
     useLayoutEffect(() => {
         updatePositions();
     }, [updatePositions, canTurnInto, opportunity, isTable, openSubmenu]);
@@ -187,23 +214,41 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
             win.removeEventListener("scroll", onResizeOrScroll, true);
         };
     }, [editor, updatePositions]);
-    // Move focus cleanly into the menu on open (does not run unless menu mounted).
+    // Keyboard open focuses the first interactive control; pointer/coarse opens focus the menu
+    // surface itself so keyboard shortcuts still work without showing a bogus first-cell focus ring
+    // or Turn-into tooltip at rest.
     useEffect(() => {
         if (closing)
             return;
         const frame = requestAnimationFrame(() => {
-            const firstFocusable = menuRef.current?.querySelector(".one-block-turn-cell, .one-block-menu-item");
-            firstFocusable?.focus({ preventScroll: true });
+            if (blockMenu.source === "keyboard") {
+                const firstFocusable = menuRef.current?.querySelector(".one-block-turn-cell, .one-block-menu-item");
+                firstFocusable?.focus({ preventScroll: true });
+            }
+            else {
+                menuRef.current?.focus({ preventScroll: true });
+            }
         });
         return () => cancelAnimationFrame(frame);
-    }, [closing, blockId]);
-    // Reset transient submenu if target block changes.
+    }, [closing, blockId, blockMenu.source]);
+    // Close transient submenus immediately when closing starts or target block changes.
     useEffect(() => {
+        if (closing)
+            setOpenSubmenu(null);
+    }, [closing]);
+    useEffect(() => {
+        clearTimeout(hoverTipTimerRef.current);
+        hoverTipTimerRef.current = undefined;
         setOpenSubmenu(null);
         setHoveredTipId(null);
         setFocusedTipId(null);
+        return () => {
+            clearTimeout(hoverTipTimerRef.current);
+            hoverTipTimerRef.current = undefined;
+        };
     }, [blockId]);
-    // Outside click closes without stealing focus/selection if user clicked inside another block or control.
+    // Outside click closes without stealing intentional focus on another control, while ensuring focus
+    // never drops to <body>.
     useEffect(() => {
         if (closing)
             return;
@@ -219,16 +264,27 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
             if (blockMenu.anchorEl?.contains(target))
                 return;
             const clickedInsideEditor = Boolean(editor.domElement?.contains(target));
-            onDismiss({ focusMode: clickedInsideEditor ? "keep-selection" : "none" });
+            const clickedInteractive = target instanceof Element && Boolean(target.closest("button, a[href], input, select, textarea, summary, [tabindex], [role='button'], [role='menuitem'], [role='tab'], [role='switch'], .one-toolbar, .one-voice"));
+            onDismiss({
+                focusMode: clickedInsideEditor
+                    ? "keep-selection"
+                    : clickedInteractive
+                        ? "none"
+                        : "restore-if-lost",
+            });
         };
         doc.addEventListener("pointerdown", onPointerDown, true);
         return () => doc.removeEventListener("pointerdown", onPointerDown, true);
     }, [blockMenu.anchorEl, closing, editor.domElement, onDismiss]);
     const closeFromEscape = useCallback(() => {
         onDismiss({
-            focusMode: blockMenu.selectedBlockIdBeforeOpen ? "restore-block-selected" : "restore-bookmark",
+            focusMode: blockMenu.selectedBlockIdBeforeOpen
+                ? "restore-block-selected"
+                : blockMenu.bookmark
+                    ? "restore-bookmark"
+                    : "restore-target-block",
         });
-    }, [blockMenu.selectedBlockIdBeforeOpen, onDismiss]);
+    }, [blockMenu.bookmark, blockMenu.selectedBlockIdBeforeOpen, onDismiss]);
     const openSubmenuPanel = useCallback((kind, byKeyboard) => {
         setSubmenuOpenedByKeyboard(byKeyboard);
         setOpenSubmenu(kind);
@@ -356,7 +412,7 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
                 event.preventDefault();
                 focusActionItem(actionItems.length - 1);
             }
-            else if (event.key === "ArrowRight") {
+            else if (event.key === "ArrowRight" || event.key === "Enter" || event.key === " ") {
                 const sub = activeEl?.getAttribute("data-submenu");
                 if (sub) {
                     event.preventDefault();
@@ -370,6 +426,10 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
             event.preventDefault();
             event.stopPropagation();
             closeSubmenuToTrigger(kind);
+            return;
+        }
+        if (event.key === "Tab") {
+            event.preventDefault();
             return;
         }
         if (kind === "color")
@@ -395,13 +455,29 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
             items[items.length - 1]?.focus();
         }
     };
+    const isActionCurrent = () => (!closing
+        && editor.isEditable
+        && surfaceStore.getState().blockMenu.ownerToken === blockMenu.ownerToken);
+    const scheduleHoverTip = (id) => {
+        clearTimeout(hoverTipTimerRef.current);
+        hoverTipTimerRef.current = setTimeout(() => {
+            setHoveredTipId(id);
+        }, GRID_HOVER_TIP_DELAY_MS);
+    };
+    const clearHoverTip = () => {
+        clearTimeout(hoverTipTimerRef.current);
+        hoverTipTimerRef.current = undefined;
+        setHoveredTipId(null);
+    };
     const handleTurnInto = (entry) => {
-        if (!canTurnInto)
+        if (!isActionCurrent() || !canTurnInto)
             return;
         executeTurnIntoBlocks(editor, targetIds, turnIntoUpdateFor(entry));
-        onDismiss({ focusMode: "restore-bookmark" });
+        onDismiss({ focusMode: "restore-target-block" });
     };
     const handleInsertBelow = () => {
+        if (!isActionCurrent())
+            return;
         onDismiss({ focusMode: "none" });
         const inserted = editor.insertBlocks([{ type: "paragraph" }], anchorBlock, "after")[0];
         if (inserted) {
@@ -416,12 +492,15 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
         }
     };
     const applyAlignment = (choice) => {
+        if (!isActionCurrent())
+            return;
         const tr = createBlockAlignmentTransaction(editor.prosemirrorState, targetIds, choice, noteTextJustify);
-        if (tr)
-            editor.prosemirrorView.dispatch(tr);
-        onDismiss({ focusMode: "restore-bookmark" });
+        dispatchEditableTransaction(editor, tr);
+        onDismiss({ focusMode: blockMenu.bookmark ? "restore-bookmark" : "restore-target-block" });
     };
     const handleNest = (direction) => {
+        if (!isActionCurrent())
+            return;
         if (direction === "in" ? !capabilities.canNest : !capabilities.canUnnest)
             return;
         if (targetBlocks.length === 1 && editor.getTextCursorPosition().block.id !== anchorBlock.id) {
@@ -431,17 +510,20 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
             editor.nestBlock();
         else
             editor.unnestBlock();
-        onDismiss({ focusMode: "restore-bookmark" });
+        onDismiss({ focusMode: "restore-target-block" });
     };
     const handleDuplicate = () => {
+        if (!isActionCurrent())
+            return;
         const result = createDuplicateBlocksTransaction(editor.prosemirrorState, targetIds);
-        if (result) {
-            editor.prosemirrorView.dispatch(result.transaction);
+        if (result && dispatchEditableTransaction(editor, result.transaction)) {
             editor.prosemirrorView.dispatch(closeHistory(editor.prosemirrorState.tr));
         }
         onDismiss({ focusMode: "keep-selection" });
     };
     const handleMove = (direction) => {
+        if (!isActionCurrent())
+            return;
         if (direction === "up" ? !capabilities.canMoveUp : !capabilities.canMoveDown)
             return;
         if (targetBlocks.length === 1 && editor.getTextCursorPosition().block.id !== anchorBlock.id) {
@@ -451,9 +533,11 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
             editor.moveBlocksUp();
         else
             editor.moveBlocksDown();
-        onDismiss({ focusMode: "restore-bookmark" });
+        onDismiss({ focusMode: "restore-target-block" });
     };
     const handleCopyMarkdown = async () => {
+        if (closing || surfaceStore.getState().blockMenu.ownerToken !== blockMenu.ownerToken)
+            return;
         const currentBlocks = targetIds
             .map(id => {
             try {
@@ -466,59 +550,103 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
             .filter((b) => Boolean(b)); // eslint-disable-line @typescript-eslint/no-explicit-any
         const markdown = currentBlocks.length ? editor.blocksToMarkdownLossy(currentBlocks) : "";
         await copyTextToClipboard(markdown);
-        onDismiss({ focusMode: "restore-bookmark" });
+        onDismiss({ focusMode: blockMenu.bookmark ? "restore-bookmark" : "restore-target-block" });
     };
     const handleDelete = () => {
+        if (!isActionCurrent())
+            return;
         const result = createDeleteBlocksTransaction(editor.prosemirrorState, targetIds);
-        if (result)
-            editor.prosemirrorView.dispatch(result.transaction);
+        dispatchEditableTransaction(editor, result?.transaction);
         onDismiss({ focusMode: "keep-selection" });
     };
     const handleTableAction = (action) => {
-        executeTableMenuAction(editor, action);
+        if (!isActionCurrent() || !tableContext)
+            return;
+        executeTableMenuAction(editor, action, {
+            tableBlockId: tableContext.tableBlockId,
+            expectedCellPos: tableContext.activeCellPos,
+        });
         onDismiss({ focusMode: "keep-selection" });
     };
     const blockHasLeftOverride = Boolean(findBlockInDoc(pmState.doc, targetIds[0] ?? "")?.node.firstChild?.attrs?.textAlignOverride);
-    return (_jsxs(_Fragment, { children: [_jsx("div", { ref: menuRef, role: "menu", "aria-label": "Block actions", "data-state": closing ? "closed" : "open", className: "bn-menu-dropdown bn-drag-handle-menu one-block-menu", style: {
+    const renderTableMenuSection = () => {
+        if (!isTable)
+            return null;
+        const tableContent = anchorBlock.content && !Array.isArray(anchorBlock.content) && anchorBlock.content.type === "tableContent"
+            ? anchorBlock.content
+            : undefined;
+        if (!tableContent)
+            return null;
+        const isHeaderRow = Boolean(tableContent.headerRows);
+        const isHeaderCol = Boolean(tableContent.headerCols);
+        return (_jsxs(_Fragment, { children: [_jsx("div", { className: "one-menu-divider", role: "separator" }), tableContext && (_jsxs("button", { ref: el => { triggerRefs.current.table = el; }, type: "button", role: "menuitem", "aria-haspopup": "true", "aria-expanded": !closing && openSubmenu === "table", "data-submenu": "table", className: "bn-menu-item one-block-menu-item", "data-menu-active": !closing && openSubmenu === "table" ? "" : undefined, onMouseDown: event => event.preventDefault(), onMouseEnter: () => {
+                        clearHoverTip();
+                        setOpenSubmenu("table");
+                    }, onClick: event => openSubmenuPanel("table", event.detail === 0), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(Table2Icon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Table rows & columns" }), _jsx(ChevronRight, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-block-menu-chevron" })] })] })), _jsxs("button", { type: "button", role: "menuitemcheckbox", "aria-checked": isHeaderRow, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onMouseEnter: () => {
+                        clearHoverTip();
+                        setOpenSubmenu(null);
+                    }, onClick: () => {
+                        if (!isActionCurrent())
+                            return;
+                        editor.updateBlock(anchorBlock, {
+                            content: { ...tableContent, headerRows: isHeaderRow ? undefined : 1 },
+                        });
+                        onDismiss({ focusMode: "restore-target-block" });
+                    }, children: [_jsx("span", { className: "one-block-menu-icon", children: isHeaderRow ? ALIGN_CHECK : "" }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: dict.drag_handle.header_row_menuitem }) })] }), _jsxs("button", { type: "button", role: "menuitemcheckbox", "aria-checked": isHeaderCol, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onMouseEnter: () => {
+                        clearHoverTip();
+                        setOpenSubmenu(null);
+                    }, onClick: () => {
+                        if (!isActionCurrent())
+                            return;
+                        editor.updateBlock(anchorBlock, {
+                            content: { ...tableContent, headerCols: isHeaderCol ? undefined : 1 },
+                        });
+                        onDismiss({ focusMode: "restore-target-block" });
+                    }, children: [_jsx("span", { className: "one-block-menu-icon", children: isHeaderCol ? ALIGN_CHECK : "" }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: dict.drag_handle.header_column_menuitem }) })] })] }));
+    };
+    return (_jsxs(_Fragment, { children: [_jsx("div", { ref: menuRef, role: "menu", tabIndex: -1, "aria-label": "Block actions", "data-state": closing ? "closed" : "open", "data-scroll-more": hasScrollMore ? "true" : undefined, className: "bn-menu-dropdown bn-drag-handle-menu one-block-menu", style: {
                     position: "fixed",
                     left: menuPos.left,
                     top: menuPos.top,
                     ["--one-block-menu-avail"]: `${menuPos.maxHeight}px`,
-                }, inert: closing ? true : undefined, onKeyDown: onMenuKeyDown, children: _jsxs("div", { ref: scrollRef, className: "one-block-menu-scroll", children: [canTurnInto && (_jsxs(_Fragment, { children: [_jsx("div", { className: "one-block-menu-label", children: "Turn into" }), _jsx("div", { className: "one-block-turn-grid", role: "group", "aria-label": "Turn into", onMouseLeave: () => setHoveredTipId(null), children: TURN_INTO_BLOCK_TYPES.map((entry, index) => {
+                }, inert: closing ? true : undefined, onKeyDown: onMenuKeyDown, children: _jsxs("div", { ref: scrollRef, className: "one-block-menu-scroll", onScroll: syncScrollCue, children: [canTurnInto && (_jsxs(_Fragment, { children: [_jsxs("div", { className: "one-block-menu-label-row", children: [_jsx("span", { className: "one-block-menu-label", children: "Turn into" }), activeTip && (_jsxs("span", { id: "one-block-grid-tooltip", role: "status", className: "one-block-grid-inline-hint", children: [_jsx("span", { children: activeTip.title }), activeTip.hint && _jsx("kbd", { className: "one-block-menu-kbd", children: activeTip.hint })] }))] }), _jsx("div", { className: "one-block-turn-grid", role: "group", "aria-label": "Turn into", onMouseLeave: clearHoverTip, children: TURN_INTO_BLOCK_TYPES.map((entry) => {
                                         const Icon = BLOCK_TYPE_ICONS[entry.id];
                                         const pressed = targetBlocks.length === 1 && isTurnIntoMatch(entry, targetBlocks[0]);
                                         const tip = formatTurnIntoTooltip(entry, apple);
                                         const isTipVisible = activeTip?.title === entry.title;
-                                        const tipCol = index % GRID_COLS;
-                                        const tipAlign = tipCol <= 1 ? "start" : tipCol >= 3 ? "end" : "center";
-                                        return (_jsxs("button", { type: "button", role: "menuitemradio", className: "one-block-turn-cell", "aria-label": tip.label, "aria-checked": pressed, "aria-pressed": pressed, "aria-describedby": isTipVisible ? "one-block-grid-tooltip" : undefined, onMouseDown: event => event.preventDefault(), onMouseEnter: () => {
+                                        return (_jsx("button", { type: "button", role: "menuitemradio", className: "one-block-turn-cell", "aria-label": tip.label, "aria-checked": pressed, "aria-pressed": pressed, "aria-describedby": isTipVisible ? "one-block-grid-tooltip" : undefined, onMouseDown: event => event.preventDefault(), onMouseEnter: () => {
                                                 setOpenSubmenu(null);
-                                                setHoveredTipId(entry.id);
-                                            }, onFocus: () => setFocusedTipId(entry.id), onBlur: () => setFocusedTipId(current => (current === entry.id ? null : current)), onClick: () => handleTurnInto(entry), children: [_jsx(Icon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }), isTipVisible && activeTip && (_jsxs("span", { id: "one-block-grid-tooltip", role: "tooltip", className: "one-block-grid-tip", "data-align": tipAlign, children: [_jsx("span", { children: activeTip.title }), activeTip.hint && _jsx("kbd", { className: "one-block-menu-kbd", children: activeTip.hint })] }))] }, entry.id));
-                                    }) }), _jsx("div", { className: "one-menu-divider", role: "separator" })] })), hasColorProp && (_jsxs("button", { ref: el => { triggerRefs.current.color = el; }, type: "button", role: "menuitem", "aria-haspopup": "true", "aria-expanded": openSubmenu === "color", "data-submenu": "color", className: "bn-menu-item one-block-menu-item", "data-menu-active": openSubmenu === "color" ? "" : undefined, onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu("color"), onClick: () => openSubmenuPanel("color", false), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(PaletteIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Color" }), _jsx(ChevronRight, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-block-menu-chevron" })] })] })), alignmentState && (_jsxs("button", { ref: el => { triggerRefs.current.align = el; }, type: "button", role: "menuitem", "aria-haspopup": "true", "aria-expanded": openSubmenu === "align", "data-submenu": "align", className: "bn-menu-item one-block-menu-item", "data-menu-active": openSubmenu === "align" ? "" : undefined, onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu("align"), onClick: () => openSubmenuPanel("align", false), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(AlignLeftIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Align" }), _jsx(ChevronRight, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-block-menu-chevron" })] })] })), opportunity && noteActions?.formatBlock && (_jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item one-block-menu-ai", onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => {
-                                const triggerEl = menuRef.current;
-                                onDismiss({ focusMode: "restore-bookmark" });
+                                                scheduleHoverTip(entry.id);
+                                            }, onFocus: event => {
+                                                if (event.currentTarget.matches?.(":focus-visible")) {
+                                                    setFocusedTipId(entry.id);
+                                                }
+                                            }, onBlur: () => setFocusedTipId(current => (current === entry.id ? null : current)), onClick: () => handleTurnInto(entry), children: _jsx(Icon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }, entry.id));
+                                    }) }), _jsx("div", { className: "one-menu-divider", role: "separator" })] })), hasColorProp && (_jsxs("button", { ref: el => { triggerRefs.current.color = el; }, type: "button", role: "menuitem", "aria-haspopup": "true", "aria-expanded": !closing && openSubmenu === "color", "data-submenu": "color", className: "bn-menu-item one-block-menu-item", "data-menu-active": !closing && openSubmenu === "color" ? "" : undefined, onMouseDown: event => event.preventDefault(), onMouseEnter: () => {
+                                clearHoverTip();
+                                setOpenSubmenu("color");
+                            }, onClick: event => openSubmenuPanel("color", event.detail === 0), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(PaletteIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Color" }), _jsx(ChevronRight, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-block-menu-chevron" })] })] })), alignmentState && (_jsxs("button", { ref: el => { triggerRefs.current.align = el; }, type: "button", role: "menuitem", "aria-haspopup": "true", "aria-expanded": !closing && openSubmenu === "align", "data-submenu": "align", className: "bn-menu-item one-block-menu-item", "data-menu-active": !closing && openSubmenu === "align" ? "" : undefined, onMouseDown: event => event.preventDefault(), onMouseEnter: () => {
+                                clearHoverTip();
+                                setOpenSubmenu("align");
+                            }, onClick: event => openSubmenuPanel("align", event.detail === 0), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(AlignLeftIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Align" }), _jsx(ChevronRight, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-block-menu-chevron" })] })] })), aiState.visible && opportunity && noteActions?.formatBlock && (_jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item one-block-menu-ai", "aria-disabled": !aiState.enabled, "aria-busy": aiState.busy || undefined, onPointerDown: event => {
+                                event.preventDefault();
+                                if (aiState.enabled)
+                                    noteActions.pointerDownBlock(opportunity, event);
+                            }, onMouseDown: event => event.preventDefault(), onMouseEnter: () => {
+                                clearHoverTip();
+                                setOpenSubmenu(null);
+                            }, onClick: event => {
+                                if (!isActionCurrent() || !aiState.enabled)
+                                    return;
+                                const triggerEl = event.currentTarget;
+                                onDismiss({ focusMode: "restore-target-block" });
                                 void noteActions.formatBlock(opportunity, triggerEl);
-                            }, children: [_jsx("span", { className: "one-block-menu-icon one-block-menu-ai-icon", children: _jsx(SparklesIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: opportunity.label }) })] })), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: handleInsertBelow, children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(Plus, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: "Insert block below" }) })] }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", "aria-disabled": !capabilities.canNest, "aria-keyshortcuts": ariaKeyshortcuts("Tab", apple), onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => handleNest("in"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(IndentIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Indent" }), _jsx("kbd", { className: "one-block-menu-kbd", children: formatShortcut("Tab", apple) })] })] }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", "aria-disabled": !capabilities.canUnnest, "aria-keyshortcuts": ariaKeyshortcuts("Shift-Tab", apple), onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => handleNest("out"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(OutdentIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Outdent" }), _jsx("kbd", { className: "one-block-menu-kbd", children: formatShortcut("Shift-Tab", apple) })] })] }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.duplicate, apple), onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: handleDuplicate, children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(CopyIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Duplicate" }), _jsx("kbd", { className: "one-block-menu-kbd", children: formatShortcut(NOTE_SHORTCUTS.duplicate, apple) })] })] }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", "aria-disabled": !capabilities.canMoveUp, "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.moveUp, apple), onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => handleMove("up"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(ArrowUp, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Move up" }), _jsx("kbd", { className: "one-block-menu-kbd", children: formatShortcut(NOTE_SHORTCUTS.moveUp, apple) })] })] }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", "aria-disabled": !capabilities.canMoveDown, "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.moveDown, apple), onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => handleMove("down"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(ArrowDownIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Move down" }), _jsx("kbd", { className: "one-block-menu-kbd", children: formatShortcut(NOTE_SHORTCUTS.moveDown, apple) })] })] }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => { void handleCopyMarkdown(); }, children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(FileTextIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: "Copy as Markdown" }) })] }), isTable && (() => {
-                            const tableContent = anchorBlock.content && !Array.isArray(anchorBlock.content) && anchorBlock.content.type === "tableContent"
-                                ? anchorBlock.content
-                                : undefined;
-                            if (!tableContent)
-                                return null;
-                            const isHeaderRow = Boolean(tableContent.headerRows);
-                            const isHeaderCol = Boolean(tableContent.headerCols);
-                            return (_jsxs(_Fragment, { children: [_jsx("div", { className: "one-menu-divider", role: "separator" }), tableContext && (_jsxs("button", { ref: el => { triggerRefs.current.table = el; }, type: "button", role: "menuitem", "aria-haspopup": "true", "aria-expanded": openSubmenu === "table", "data-submenu": "table", className: "bn-menu-item one-block-menu-item", "data-menu-active": openSubmenu === "table" ? "" : undefined, onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu("table"), onClick: () => openSubmenuPanel("table", false), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(Table2Icon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Table rows & columns" }), _jsx(ChevronRight, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-block-menu-chevron" })] })] })), _jsxs("button", { type: "button", role: "menuitemcheckbox", "aria-checked": isHeaderRow, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => {
-                                            editor.updateBlock(anchorBlock, {
-                                                content: { ...tableContent, headerRows: isHeaderRow ? undefined : 1 },
-                                            });
-                                            onDismiss({ focusMode: "restore-bookmark" });
-                                        }, children: [_jsx("span", { className: "one-block-menu-icon", children: isHeaderRow ? ALIGN_CHECK : "" }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: dict.drag_handle.header_row_menuitem }) })] }), _jsxs("button", { type: "button", role: "menuitemcheckbox", "aria-checked": isHeaderCol, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => {
-                                            editor.updateBlock(anchorBlock, {
-                                                content: { ...tableContent, headerCols: isHeaderCol ? undefined : 1 },
-                                            });
-                                            onDismiss({ focusMode: "restore-bookmark" });
-                                        }, children: [_jsx("span", { className: "one-block-menu-icon", children: isHeaderCol ? ALIGN_CHECK : "" }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: dict.drag_handle.header_column_menuitem }) })] })] }));
-                        })(), _jsx("div", { className: "one-menu-divider", role: "separator" }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item one-block-menu-delete", "aria-keyshortcuts": ariaKeyshortcuts("Delete", apple), onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: handleDelete, children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(Trash2, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: formatDeleteLabel(targetIds.length) }), _jsx("kbd", { className: "one-block-menu-kbd", children: formatShortcut("Delete", apple) })] })] })] }) }), openSubmenu === "color" && hasColorProp && (_jsx("div", { ref: submenuRef, role: "dialog", "aria-label": "Color", className: "bn-menu-dropdown one-block-submenu one-color-popover", style: {
+                            }, children: [_jsx("span", { className: "one-block-menu-icon one-block-menu-ai-icon", children: aiState.busy
+                                        ? _jsx(LoaderCircle, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-spin" })
+                                        : _jsx(SparklesIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: aiState.busy ? "Formatting…" : opportunity.label }) })] })), renderTableMenuSection(), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onMouseEnter: () => {
+                                clearHoverTip();
+                                setOpenSubmenu(null);
+                            }, onClick: handleInsertBelow, children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(Plus, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: "Insert block below" }) })] }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", "aria-disabled": !capabilities.canNest, "aria-keyshortcuts": ariaKeyshortcuts("Tab", apple), onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => handleNest("in"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(IndentIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Indent" }), _jsx("kbd", { className: "one-block-menu-kbd", children: formatShortcut("Tab", apple) })] })] }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", "aria-disabled": !capabilities.canUnnest, "aria-keyshortcuts": ariaKeyshortcuts("Shift-Tab", apple), onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => handleNest("out"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(OutdentIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Outdent" }), _jsx("kbd", { className: "one-block-menu-kbd", children: formatShortcut("Shift-Tab", apple) })] })] }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.duplicate, apple), onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: handleDuplicate, children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(CopyIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Duplicate" }), _jsx("kbd", { className: "one-block-menu-kbd", children: formatShortcut(NOTE_SHORTCUTS.duplicate, apple) })] })] }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", "aria-disabled": !capabilities.canMoveUp, "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.moveUp, apple), onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => handleMove("up"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(ArrowUp, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Move up" }), _jsx("kbd", { className: "one-block-menu-kbd", children: formatShortcut(NOTE_SHORTCUTS.moveUp, apple) })] })] }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", "aria-disabled": !capabilities.canMoveDown, "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.moveDown, apple), onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => handleMove("down"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(ArrowDownIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Move down" }), _jsx("kbd", { className: "one-block-menu-kbd", children: formatShortcut(NOTE_SHORTCUTS.moveDown, apple) })] })] }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: () => { void handleCopyMarkdown(); }, children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(FileTextIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: "Copy as Markdown" }) })] }), _jsx("div", { className: "one-menu-divider", role: "separator" }), _jsxs("button", { type: "button", role: "menuitem", className: "bn-menu-item one-block-menu-item one-block-menu-delete", "aria-keyshortcuts": ariaKeyshortcuts("Delete", apple), onMouseDown: event => event.preventDefault(), onMouseEnter: () => setOpenSubmenu(null), onClick: handleDelete, children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(Trash2, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: formatDeleteLabel(targetIds.length) }), _jsx("kbd", { className: "one-block-menu-kbd", children: formatShortcut("Delete", apple) })] })] })] }) }), !closing && openSubmenu === "color" && hasColorProp && (_jsx("div", { ref: submenuRef, role: "dialog", "aria-label": "Color", "data-state": "open", className: "bn-menu-dropdown one-block-submenu one-color-popover", style: {
                     position: "fixed",
                     left: submenuPos.left,
                     top: submenuPos.top,
@@ -527,28 +655,56 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
                         if (opts?.restoreTrigger)
                             closeSubmenuToTrigger("color");
                         else
-                            onDismiss({ focusMode: "restore-bookmark" });
-                    } }) })), openSubmenu === "align" && alignmentState && (_jsxs("div", { ref: submenuRef, role: "menu", "aria-label": "Align", className: "bn-menu-dropdown one-block-submenu", style: {
+                            onDismiss({ focusMode: "restore-target-block" });
+                    } }) })), !closing && openSubmenu === "align" && alignmentState && (_jsxs("div", { ref: submenuRef, role: "menu", "aria-label": "Align", "data-state": "open", className: "bn-menu-dropdown one-block-submenu", style: {
                     position: "fixed",
                     left: submenuPos.left,
                     top: submenuPos.top,
                     maxBlockSize: submenuPos.maxHeight,
-                }, onKeyDown: event => onSubmenuKeyDown("align", event), children: [noteTextJustify !== "left" && (_jsxs("button", { type: "button", role: "menuitemradio", "aria-checked": alignmentState.justify && !blockHasLeftOverride, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onClick: () => applyAlignment("justify"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(AlignJustifyIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Justify (note default)" }), alignmentState.justify && !blockHasLeftOverride && (_jsx("kbd", { className: "one-block-menu-kbd", children: ALIGN_CHECK }))] })] })), _jsxs("button", { type: "button", role: "menuitemradio", "aria-checked": alignmentState.left, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onClick: () => applyAlignment("left"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(AlignLeftIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Left" }), alignmentState.left && _jsx("kbd", { className: "one-block-menu-kbd", children: ALIGN_CHECK })] })] }), _jsxs("button", { type: "button", role: "menuitemradio", "aria-checked": alignmentState.center, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onClick: () => applyAlignment("center"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(AlignCenterIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Center" }), alignmentState.center && _jsx("kbd", { className: "one-block-menu-kbd", children: ALIGN_CHECK })] })] }), _jsxs("button", { type: "button", role: "menuitemradio", "aria-checked": alignmentState.right, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onClick: () => applyAlignment("right"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(AlignRightIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Right" }), alignmentState.right && _jsx("kbd", { className: "one-block-menu-kbd", children: ALIGN_CHECK })] })] })] })), openSubmenu === "table" && tableContext && (_jsx("div", { ref: submenuRef, role: "menu", "aria-label": "Table rows and columns", className: "bn-menu-dropdown one-block-submenu", style: {
+                }, onKeyDown: event => onSubmenuKeyDown("align", event), children: [noteTextJustify !== "left" && (_jsxs("button", { type: "button", role: "menuitemradio", "aria-checked": alignmentState.justify && !blockHasLeftOverride, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onClick: () => applyAlignment("justify"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(AlignJustifyIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Justify (note default)" }), alignmentState.justify && !blockHasLeftOverride && (_jsx("kbd", { className: "one-block-menu-kbd", children: ALIGN_CHECK }))] })] })), _jsxs("button", { type: "button", role: "menuitemradio", "aria-checked": alignmentState.left, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onClick: () => applyAlignment("left"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(AlignLeftIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Left" }), alignmentState.left && _jsx("kbd", { className: "one-block-menu-kbd", children: ALIGN_CHECK })] })] }), _jsxs("button", { type: "button", role: "menuitemradio", "aria-checked": alignmentState.center, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onClick: () => applyAlignment("center"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(AlignCenterIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Center" }), alignmentState.center && _jsx("kbd", { className: "one-block-menu-kbd", children: ALIGN_CHECK })] })] }), _jsxs("button", { type: "button", role: "menuitemradio", "aria-checked": alignmentState.right, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onClick: () => applyAlignment("right"), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(AlignRightIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Right" }), alignmentState.right && _jsx("kbd", { className: "one-block-menu-kbd", children: ALIGN_CHECK })] })] })] })), !closing && openSubmenu === "table" && tableContext && (_jsxs("div", { ref: submenuRef, role: "menu", "aria-label": `Table rows and columns (${tableContext.targetLabel})`, "data-state": "open", className: "bn-menu-dropdown one-block-submenu", style: {
                     position: "fixed",
                     left: submenuPos.left,
                     top: submenuPos.top,
                     maxBlockSize: submenuPos.maxHeight,
-                }, onKeyDown: event => onSubmenuKeyDown("table", event), children: [
-                    ["add-row-above", dict.table_handle.add_above_menuitem, tableContext.canAddRowAbove],
-                    ["add-row-below", dict.table_handle.add_below_menuitem, tableContext.canAddRowBelow],
-                    ["add-col-left", dict.table_handle.add_left_menuitem, tableContext.canAddColLeft],
-                    ["add-col-right", dict.table_handle.add_right_menuitem, tableContext.canAddColRight],
-                    ["split-cell", "Split cell", tableContext.canSplitCell],
-                    ["merge-cells", "Merge cells", tableContext.canMergeCells],
-                    ["delete-row", dict.table_handle.delete_row_menuitem, tableContext.canDeleteRow],
-                    ["delete-col", dict.table_handle.delete_column_menuitem, tableContext.canDeleteCol],
-                ].map(([action, text, enabled]) => (_jsx("button", { type: "button", role: "menuitem", "aria-disabled": !enabled, className: `bn-menu-item one-block-menu-item${action.startsWith("delete-") ? " one-block-menu-delete" : ""}`, onMouseDown: event => event.preventDefault(), onClick: () => { if (enabled)
-                        handleTableAction(action); }, children: _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: text }) }) }, action))) }))] }));
+                }, onKeyDown: event => onSubmenuKeyDown("table", event), children: [_jsxs("div", { className: "one-block-menu-subcaption", children: [tableContext.targetLabel, !tableContext.hasActiveCell && " · Select cell to edit/delete"] }), [
+                        [
+                            "add-row-above",
+                            tableContext.hasActiveCell ? dict.table_handle.add_above_menuitem : "Add row at top",
+                            tableContext.canAddRowAbove,
+                        ],
+                        [
+                            "add-row-below",
+                            tableContext.hasActiveCell ? dict.table_handle.add_below_menuitem : "Add row at bottom",
+                            tableContext.canAddRowBelow,
+                        ],
+                        [
+                            "add-col-left",
+                            tableContext.hasActiveCell ? dict.table_handle.add_left_menuitem : "Add column at start",
+                            tableContext.canAddColLeft,
+                        ],
+                        [
+                            "add-col-right",
+                            tableContext.hasActiveCell ? dict.table_handle.add_right_menuitem : "Add column at end",
+                            tableContext.canAddColRight,
+                        ],
+                        ["split-cell", "Split cell", tableContext.canSplitCell],
+                        ["merge-cells", "Merge cells", tableContext.canMergeCells],
+                        [
+                            "delete-row",
+                            tableContext.hasActiveCell && tableContext.rowIndex !== null
+                                ? `Delete row ${tableContext.rowIndex + 1}`
+                                : dict.table_handle.delete_row_menuitem,
+                            tableContext.canDeleteRow,
+                        ],
+                        [
+                            "delete-col",
+                            tableContext.hasActiveCell && tableContext.colIndex !== null
+                                ? `Delete column ${String.fromCharCode(65 + (tableContext.colIndex % 26))}`
+                                : dict.table_handle.delete_column_menuitem,
+                            tableContext.canDeleteCol,
+                        ],
+                    ].map(([action, text, enabled]) => (_jsx("button", { type: "button", role: "menuitem", "aria-disabled": !enabled, title: !enabled && !tableContext.hasActiveCell ? "Select a cell in this table" : undefined, className: `bn-menu-item one-block-menu-item${action.startsWith("delete-") ? " one-block-menu-delete" : ""}`, onMouseDown: event => event.preventDefault(), onClick: () => { if (enabled)
+                            handleTableAction(action); }, children: _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: text }) }) }, action)))] }))] }));
 }
 /**
  * Mounted inside `NoteEditorSurface`. Owns the single portaled `BlockActionsMenu` for grip clicks,
@@ -559,6 +715,7 @@ export function NoteBlockMenuHost() {
     const editor = useBlockNoteEditor(); // eslint-disable-line @typescript-eslint/no-explicit-any
     const surfaceStore = getEditorSurfaceStore(editor);
     const surfaceState = useEditorSurfaceState(editor);
+    const isEditable = useEditorState({ editor, selector: ({ editor: ed }) => ed.isEditable });
     const reducedMotion = usePrefersReducedMotion();
     const keyboardExt = useMemo(() => {
         try {
@@ -572,29 +729,43 @@ export function NoteBlockMenuHost() {
         selector: state => state?.selectedBlockId ?? null,
     });
     const [renderedState, setRenderedState] = useState(null);
+    const renderedStateRef = useRef(null);
     const [closing, setClosing] = useState(false);
     const closeTimerRef = useRef(undefined);
     useLayoutEffect(() => {
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = undefined;
+        if (!isEditable) {
+            surfaceStore.closeBlockMenu();
+            keyboardExt?.closeBlockMenu();
+            renderedStateRef.current = null;
+            setClosing(false);
+            setRenderedState(null);
+            return;
+        }
         if (surfaceState.blockMenu.open) {
+            renderedStateRef.current = surfaceState.blockMenu;
             setRenderedState(surfaceState.blockMenu);
             setClosing(false);
             return;
         }
-        setRenderedState(current => {
-            if (!current)
-                return null;
-            if (reducedMotion)
-                return null;
-            setClosing(true);
-            closeTimerRef.current = setTimeout(() => {
-                setClosing(false);
-                setRenderedState(null);
-            }, MOTION.exit + 24);
-            return current;
-        });
-    }, [surfaceState.blockMenu, reducedMotion]);
+        if (!renderedStateRef.current) {
+            setClosing(false);
+            return;
+        }
+        if (reducedMotion || surfaceState.activeOwner.kind !== null) {
+            renderedStateRef.current = null;
+            setClosing(false);
+            setRenderedState(null);
+            return;
+        }
+        setClosing(true);
+        closeTimerRef.current = setTimeout(() => {
+            renderedStateRef.current = null;
+            setClosing(false);
+            setRenderedState(null);
+        }, MOTION.exit + 24);
+    }, [isEditable, keyboardExt, reducedMotion, surfaceState.activeOwner.kind, surfaceState.blockMenu, surfaceStore]);
     useEffect(() => () => clearTimeout(closeTimerRef.current), []);
     const onDismiss = useCallback((options) => {
         const active = renderedState ?? surfaceState.blockMenu;
@@ -613,6 +784,20 @@ export function NoteBlockMenuHost() {
             }
             catch {
                 // Fall back to focus below.
+            }
+        }
+        if (focusMode === "restore-target-block") {
+            try {
+                const view = editor.prosemirrorView;
+                const targetBlockId = active.blockId;
+                if (targetBlockId && findBlockInDoc(view.state.doc, targetBlockId)) {
+                    editor.focus();
+                    editor.setTextCursorPosition(targetBlockId, "end");
+                    return;
+                }
+            }
+            catch {
+                // Fall back to bookmark/focus.
             }
         }
         if (focusMode === "restore-bookmark") {
@@ -642,6 +827,20 @@ export function NoteBlockMenuHost() {
             catch {
                 // Ignore.
             }
+        }
+        else if (focusMode === "restore-if-lost") {
+            requestAnimationFrame(() => {
+                try {
+                    const doc = editor.domElement?.ownerDocument ?? document;
+                    const activeEl = doc.activeElement;
+                    if (!activeEl || activeEl === doc.body || activeEl === doc.documentElement) {
+                        editor.focus();
+                    }
+                }
+                catch {
+                    // Ignore.
+                }
+            });
         }
     }, [editor, keyboardExt, renderedState, surfaceState.blockMenu, surfaceStore]);
     const portalTarget = editor.portalElement ?? (typeof document !== "undefined" ? document.body : null);

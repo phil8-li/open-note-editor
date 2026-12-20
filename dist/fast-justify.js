@@ -2562,12 +2562,19 @@ export function measureHostCodeMetrics(hostEl) {
     }
     const wrap = doc.createElement("p");
     wrap.className = "bn-inline-content";
+    wrap.contentEditable = "false";
     wrap.setAttribute("aria-hidden", "true");
     wrap.style.cssText = "position:absolute;visibility:hidden;pointer-events:none;top:-99999px;left:-99999px;margin:0;";
     const probe = doc.createElement("code");
     probe.textContent = "x";
     wrap.appendChild(probe);
-    hostEl.appendChild(wrap);
+    // Prefer the non-editable container wrapper so we never append/remove DOM nodes inside live contenteditable.
+    const outerHost = (typeof hostEl.closest === "function" ? hostEl.closest(".one-note") : null)
+        ?? hostEl.parentElement;
+    const probeParent = outerHost && typeof outerHost.appendChild === "function" && outerHost.isContentEditable !== true
+        ? outerHost
+        : hostEl;
+    probeParent.appendChild(wrap);
     let edgePx = fallbackEdge;
     let fontCss = null;
     try {
@@ -2690,6 +2697,7 @@ export function createFastJustifyPlugin(config) {
             let deferredBlockPos = null;
             let lastEditorWidth = -1;
             let lastFontSig = "";
+            let fontVersion = 0;
             const preparedCache = new WeakMap();
             const measurer = createDomTextMeasurer(editorView.dom);
             const dispatchDecorations = (decorations, mode) => {
@@ -2738,7 +2746,7 @@ export function createFastJustifyPlugin(config) {
                 const blocks = collectEligibleBlocks(doc);
                 const editorW = getElementContentWidth(editorView.dom) || 560;
                 lastEditorWidth = editorW;
-                const fontSig = readFontSignature(editorView.dom);
+                const fontSig = `${readFontSignature(editorView.dom)}#${fontVersion}`;
                 if (fontSig !== lastFontSig) {
                     measurer.clear();
                     codeMetricsCache.delete(editorView.dom);
@@ -2970,7 +2978,9 @@ export function createFastJustifyPlugin(config) {
             const onFontsLoaded = () => {
                 if (destroyed)
                     return;
+                fontVersion += 1;
                 measurer.clear();
+                codeMetricsCache.delete(editorView.dom);
                 scheduleResizeRecompute();
             };
             const dom = editorView.dom;

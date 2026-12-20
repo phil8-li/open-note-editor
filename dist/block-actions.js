@@ -6,7 +6,7 @@
 import { BlockNoteSchema, defaultBlockSpecs, } from "@blocknote/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { Fragment } from "@tiptap/pm/model";
-import { NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
+import { EditorState, NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
 import { TableMap, addColumnAfter, addColumnBefore, addRowAfter, addRowBefore, cellAround, deleteColumn, deleteRow, mergeCells, splitCell, } from "@tiptap/pm/tables";
 import { formatShortcut, isApplePlatform, NOTE_BLOCK_TYPES } from "./editor-ui.js";
 const TURN_INTO_COMPATIBLE_TYPES = new Set([
@@ -623,43 +623,217 @@ export function computeBlockMenuCapabilities(doc, targetBlockIds) {
         canMoveDown: canPlaceBelow(doc, last),
     };
 }
-/** Returns available row/column/cell actions when the selection is inside a table cell, else null. */
-export function getTableMenuContext(state) {
+/**
+ * Enforces editability before dispatching any mutation transaction through the editor view.
+ * Prevents read-only mutation bypasses even when UI surfaces dispatch raw ProseMirror commands.
+ */
+export function dispatchEditableTransaction(editor, // eslint-disable-line @typescript-eslint/no-explicit-any
+tr) {
+    if (!editor.isEditable || !tr)
+        return false;
+    editor.prosemirrorView.dispatch(tr);
+    return true;
+}
+function enclosingBlockId($pos) {
+    for (let d = $pos.depth; d >= 0; d--) {
+        const node = $pos.node(d);
+        if (node.type.name === "blockContainer" && typeof node.attrs?.id === "string" && node.attrs.id) {
+            return node.attrs.id;
+        }
+    }
+    return null;
+}
+function columnLetters(colIndex) {
+    let n = colIndex + 1;
+    let out = "";
+    while (n > 0) {
+        const rem = (n - 1) % 26;
+        out = String.fromCharCode(65 + rem) + out;
+        n = Math.floor((n - 1) / 26);
+    }
+    return out || "A";
+}
+function resolveTableBlockTarget(doc, tableBlockId) {
+    const located = findBlockInDoc(doc, tableBlockId);
+    if (!located)
+        return null;
+    const tableNode = located.node.firstChild;
+    if (!tableNode || tableNode.type.name !== "table")
+        return null;
+    return {
+        blockPos: located.pos,
+        blockNode: located.node,
+        tablePos: located.pos + 1,
+        tableNode,
+    };
+}
+/**
+ * Resolves table row/column/cell actions scoped strictly to `tableBlockId` (or the enclosing
+ * selected table when omitted). When the selection lies outside `tableBlockId` (e.g. another
+ * table or a paragraph), only genuinely table-wide boundary adds are offered; destructive or
+ * cell-specific actions remain disabled until a cell in that table is active.
+ */
+export function resolveTableTargetContext(state, tableBlockId) {
     try {
         const $cell = cellAround(state.selection.$from);
-        if (!$cell)
+        const activeTableId = $cell ? enclosingBlockId($cell) : null;
+        const resolvedId = tableBlockId ?? activeTableId;
+        if (!resolvedId)
             return null;
-        const table = $cell.node(-1);
-        const map = TableMap.get(table);
+        const target = resolveTableBlockTarget(state.doc, resolvedId);
+        if (!target)
+            return null;
+        const map = TableMap.get(target.tableNode);
+        if (map.width <= 0 || map.height <= 0)
+            return null;
+        if ($cell && activeTableId === resolvedId) {
+            const tableStart = $cell.start(-1);
+            const rect = map.findCell($cell.pos - tableStart);
+            const rowIndex = rect.top;
+            const colIndex = rect.left;
+            return {
+                tableBlockId: resolvedId,
+                hasActiveCell: true,
+                activeCellPos: $cell.pos,
+                rowIndex,
+                colIndex,
+                rowCount: map.height,
+                colCount: map.width,
+                targetLabel: `Row ${rowIndex + 1} · Col ${columnLetters(colIndex)}`,
+                canAddRowAbove: addRowBefore(state),
+                canAddRowBelow: addRowAfter(state),
+                canDeleteRow: map.height > 1 && deleteRow(state),
+                canAddColLeft: addColumnBefore(state),
+                canAddColRight: addColumnAfter(state),
+                canDeleteCol: map.width > 1 && deleteColumn(state),
+                canMergeCells: mergeCells(state),
+                canSplitCell: splitCell(state),
+            };
+        }
         return {
-            canAddRowAbove: addRowBefore(state),
-            canAddRowBelow: addRowAfter(state),
-            canDeleteRow: map.height > 1 && deleteRow(state),
-            canAddColLeft: addColumnBefore(state),
-            canAddColRight: addColumnAfter(state),
-            canDeleteCol: map.width > 1 && deleteColumn(state),
-            canMergeCells: mergeCells(state),
-            canSplitCell: splitCell(state),
+            tableBlockId: resolvedId,
+            hasActiveCell: false,
+            activeCellPos: null,
+            rowIndex: null,
+            colIndex: null,
+            rowCount: map.height,
+            colCount: map.width,
+            targetLabel: `Whole table (${map.height}×${map.width})`,
+            canAddRowAbove: true,
+            canAddRowBelow: true,
+            canDeleteRow: false,
+            canAddColLeft: true,
+            canAddColRight: true,
+            canDeleteCol: false,
+            canMergeCells: false,
+            canSplitCell: false,
         };
     }
     catch {
         return null;
     }
 }
+/** Returns available row/column/cell actions for the enclosing table, or for `tableBlockId` when given. */
+export function getTableMenuContext(state, tableBlockId) {
+    return resolveTableTargetContext(state, tableBlockId);
+}
+const TABLE_COMMAND_MAP = {
+    "add-row-above": addRowBefore,
+    "add-row-below": addRowAfter,
+    "delete-row": deleteRow,
+    "add-col-left": addColumnBefore,
+    "add-col-right": addColumnAfter,
+    "delete-col": deleteColumn,
+    "merge-cells": mergeCells,
+    "split-cell": splitCell,
+};
+function isTableActionAllowed(ctx, action) {
+    switch (action) {
+        case "add-row-above": return ctx.canAddRowAbove;
+        case "add-row-below": return ctx.canAddRowBelow;
+        case "delete-row": return ctx.canDeleteRow;
+        case "add-col-left": return ctx.canAddColLeft;
+        case "add-col-right": return ctx.canAddColRight;
+        case "delete-col": return ctx.canDeleteCol;
+        case "merge-cells": return ctx.canMergeCells;
+        case "split-cell": return ctx.canSplitCell;
+    }
+}
 export function executeTableMenuAction(editor, // eslint-disable-line @typescript-eslint/no-explicit-any
-action) {
+action, options) {
     if (!editor.isEditable)
         return false;
-    const cmdMap = {
-        "add-row-above": addRowBefore,
-        "add-row-below": addRowAfter,
-        "delete-row": deleteRow,
-        "add-col-left": addColumnBefore,
-        "add-col-right": addColumnAfter,
-        "delete-col": deleteColumn,
-        "merge-cells": mergeCells,
-        "split-cell": splitCell,
-    };
-    const cmd = cmdMap[action];
-    return editor.exec((state, dispatch) => cmd(state, dispatch));
+    const state = editor.prosemirrorState;
+    const cmd = TABLE_COMMAND_MAP[action];
+    const ctx = resolveTableTargetContext(state, options?.tableBlockId);
+    if (!ctx || !isTableActionAllowed(ctx, action))
+        return false;
+    if (options?.tableBlockId && ctx.tableBlockId !== options.tableBlockId)
+        return false;
+    if (ctx.hasActiveCell) {
+        if (options?.expectedCellPos != null && ctx.activeCellPos !== options.expectedCellPos)
+            return false;
+        const $cell = cellAround(state.selection.$from);
+        if (!$cell || enclosingBlockId($cell) !== ctx.tableBlockId)
+            return false;
+        return editor.exec((s, dispatch) => cmd(s, dispatch));
+    }
+    // Table-wide boundary addition when caret sits outside this table: run the table command in a
+    // synthetic EditorState selecting the table's boundary cell, validate all step ranges stay inside
+    // `ctx.tableBlockId`, and replay those steps atomically while mapping the real user selection.
+    if (action !== "add-row-above"
+        && action !== "add-row-below"
+        && action !== "add-col-left"
+        && action !== "add-col-right") {
+        return false;
+    }
+    const target = resolveTableBlockTarget(state.doc, ctx.tableBlockId);
+    if (!target)
+        return false;
+    const map = TableMap.get(target.tableNode);
+    const targetRow = action === "add-row-below" ? map.height - 1 : 0;
+    const targetCol = action === "add-col-right" ? map.width - 1 : 0;
+    const cellRel = map.positionAt(targetRow, targetCol, target.tableNode);
+    const tableContentStart = target.tablePos + 1;
+    const $boundaryPos = state.doc.resolve(Math.min(state.doc.content.size, tableContentStart + cellRel + 1));
+    if (enclosingBlockId($boundaryPos) !== ctx.tableBlockId)
+        return false;
+    const synthetic = EditorState.create({
+        schema: state.schema,
+        doc: state.doc,
+        selection: TextSelection.near($boundaryPos),
+    });
+    let capturedTr = null;
+    const ran = cmd(synthetic, tr => { capturedTr = tr; });
+    if (!ran || !capturedTr)
+        return false;
+    const steps = capturedTr.steps;
+    if (!steps.length)
+        return false;
+    const tableMin = target.tablePos;
+    let tableMax = target.tablePos + target.tableNode.nodeSize;
+    for (const step of steps) {
+        const raw = step;
+        if (typeof raw.from === "number" && (raw.from < tableMin || raw.from > tableMax))
+            return false;
+        if (typeof raw.to === "number" && (raw.to < tableMin || raw.to > tableMax))
+            return false;
+        tableMax = step.getMap().map(tableMax);
+    }
+    return editor.exec((liveState, dispatch) => {
+        if (!editor.isEditable || !dispatch)
+            return false;
+        const liveTr = closeHistory(liveState.tr);
+        for (const step of steps) {
+            liveTr.step(step);
+        }
+        try {
+            liveTr.setSelection(liveState.selection.map(liveTr.doc, liveTr.mapping));
+        }
+        catch {
+            // Keep mapped selection fallback if needed.
+        }
+        dispatch(liveTr);
+        return true;
+    });
 }

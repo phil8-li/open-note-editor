@@ -527,7 +527,9 @@ export function VoiceMode({ controller: voice, returnFocusRef, samples, sampleMo
         const final = voice.rawOriginal;
         stage = _jsxs("div", { className: "one-voice-live", "aria-live": "off", children: [final || voice.interimText ? _jsxs("p", { children: [final && _jsxs("span", { children: [final, voice.interimText ? "\n" : ""] }), voice.interimText && _jsx("span", { className: "one-voice-interim", children: voice.interimText })] }) : _jsx("p", { className: "one-voice-hint", children: connecting
                         ? "Connecting to microphone…"
-                        : phase === "finishing" ? "Finishing the transcript." : "Listening. Speak in English, 中文, or both." }), slowFinish && _jsx("p", { className: "one-voice-hint one-voice-slow", children: "This is taking longer than usual. Keep waiting, or select Cancel and record again." })] });
+                        : phase === "finishing" ? "Finishing the transcript." : "Listening. Speak in English, 中文, or both." }), (slowFinish || (connecting && voice.isConnectionSlow)) && (_jsx("p", { className: "one-voice-hint one-voice-slow", children: connecting
+                        ? "Waiting for the browser microphone prompt. Allow microphone access or select Cancel."
+                        : "This is taking longer than usual. Keep waiting, or select Cancel and record again." }))] });
     }
     else if (transforming) {
         stage = _jsxs("div", { className: "one-voice-transforming", children: [_jsxs("p", { className: "one-voice-progress", children: [_jsx(LoaderCircle, { size: 16, className: "one-spin" }), voice.engineStatus?.formatterMode === "local-llm" && voice.engineStatus.formatterModel
@@ -557,12 +559,13 @@ export function VoiceMode({ controller: voice, returnFocusRef, samples, sampleMo
     }
     else if (reviewing) {
         const needsTransform = !hasBlocks || voice.isFormatStale;
+        const formattedDisabled = busyPrimary || voice.isFormatStale;
         footer = _jsxs(_Fragment, { children: [_jsx(Button, { type: "button", variant: "ghost", onClick: discard, children: "Discard" }), _jsxs("span", { className: "one-voice-footer-end", children: [hasBlocks && needsTransform && _jsxs(Button, { type: "button", variant: "secondary", "aria-disabled": transforming || undefined, onClick: () => { if (!transforming) {
                                 settleDraft();
                                 voice.transformNow();
-                            } }, children: [_jsx(Sparkles, { size: 16 }), "Format again"] }), _jsx(Button, { type: "button", variant: hasBlocks ? "ghost" : "secondary", "aria-disabled": transforming || undefined, onClick: () => { if (!transforming)
+                            } }, children: [_jsx(Sparkles, { size: 16 }), "Format again"] }), _jsx(Button, { type: "button", variant: hasBlocks && !voice.isFormatStale ? "ghost" : "secondary", "aria-disabled": transforming || undefined, onClick: () => { if (!transforming)
                                 commit("raw"); }, children: "Insert raw text" }), hasBlocks
-                            ? _jsxs(Button, { type: "button", ref: primaryRef, "aria-busy": transforming || undefined, "aria-disabled": busyPrimary || undefined, onClick: () => { if (!busyPrimary)
+                            ? _jsxs(Button, { type: "button", ref: primaryRef, "aria-busy": transforming || undefined, "aria-disabled": formattedDisabled || undefined, title: voice.isFormatStale ? "Format again to include your raw edits before inserting" : undefined, onClick: () => { if (!formattedDisabled)
                                     commit("formatted"); }, children: [transforming ? _jsx(LoaderCircle, { size: 16, className: "one-spin" }) : _jsx(Check, { size: 16 }), "Insert formatted note"] })
                             : _jsxs(Button, { type: "button", ref: primaryRef, "aria-busy": transforming || undefined, "aria-disabled": transforming || undefined, onClick: () => { if (!transforming)
                                     voice.transformNow(); }, children: [transforming ? _jsx(LoaderCircle, { size: 16, className: "one-spin" }) : _jsx(Sparkles, { size: 16 }), _jsx(Swap, { active: transforming ? 1 : 0, children: ["Format", "Formatting…"] })] })] })] });

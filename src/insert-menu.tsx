@@ -10,12 +10,12 @@ import { getDefaultSlashMenuItems, SuggestionMenu as SuggestionMenuExtension, ty
 import {
   SuggestionMenuController, useBlockNoteEditor, useExtension, useExtensionState, type SuggestionMenuProps,
 } from "@blocknote/react"
-import { ChevronDown, Smile, SparklesIcon } from "@phil8-li/open-icon-library/react"
+import { ChevronDown, LoaderCircle, Smile, SparklesIcon } from "@phil8-li/open-icon-library/react"
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType } from "react"
 import { BLOCK_TYPE_ICONS, Heading1Icon, Heading2Icon, Heading3Icon, TextIcon } from "./editor-icons.tsx"
-import { getEditorSurfaceStore } from "./editor-surface-state.ts"
+import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.ts"
 import {
-  AI_LABELS, formatShortcut, isApplePlatform, matchesBlockType, NOTE_BLOCK_TYPES, NOTE_ICON_SIZE,
+  AI_LABELS, formatShortcut, getAiCommandState, isApplePlatform, matchesBlockType, NOTE_BLOCK_TYPES, NOTE_ICON_SIZE,
   NOTE_ICON_STROKE, NOTE_SHORTCUTS, type NoteBlockTypeGroup, type NoteBlockTypeId,
 } from "./editor-ui.ts"
 import { useFloatingTransition } from "./floating-position.ts"
@@ -202,7 +202,7 @@ export function buildSlashMenuItems({
     items.push({
       key: ONE_MORE_BLOCKS_KEY,
       title: "More blocks…",
-      subtext: "Show headings 4–6, toggle headings and emoji",
+      subtext: "Headings 4–6, toggle headings, emoji",
       group: "More",
       iconKind: "extra",
       aliases: ["more", "all", "blocks"],
@@ -216,7 +216,7 @@ export function buildSlashMenuItems({
       items.push({
         key: "one_format_ai",
         title: AI_LABELS.insert,
-        subtext: "Structure raw notes into headings, paragraphs and lists",
+        subtext: "Structure notes into headings & lists",
         group: "AI",
         hint: formatShortcut(NOTE_SHORTCUTS.formatNote, isApple),
         iconKind: "ai",
@@ -229,9 +229,11 @@ export function buildSlashMenuItems({
   return items
 }
 
-function renderSlashIcon(item: SlashMenuItem) {
+function renderSlashIcon(item: SlashMenuItem, aiBusy = false) {
   if (item.iconKind === "ai") {
-    return <SparklesIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-slash-ai-icon" aria-hidden="true" />
+    return aiBusy
+      ? <LoaderCircle size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-slash-ai-icon one-spin" aria-hidden="true" />
+      : <SparklesIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-slash-ai-icon" aria-hidden="true" />
   }
   if (item.key === ONE_MORE_BLOCKS_KEY) {
     return <ChevronDown size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
@@ -261,21 +263,28 @@ function NoteSlashMenu(props: SuggestionMenuProps<SlashMenuItem>) {
 
   const query = menuState?.query ?? ""
   const selectedItem = selectedIndex !== undefined ? items[selectedIndex] : undefined
+  const aiState = getAiCommandState({ actions })
 
-  // Intercept Enter on "More blocks…" in capture phase so the catalog expands in place without closing /.
+  // Intercept Enter on "More blocks…" or a busy AI row cleanly before closing.
   useEffect(() => {
     const dom = editor.domElement
     if (!dom || !menuState?.show) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Enter" || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return
-      if (selectedItem?.key !== ONE_MORE_BLOCKS_KEY) return
-      event.preventDefault()
-      event.stopPropagation()
-      expandCtx?.expandMore()
+      if (selectedItem?.key === ONE_MORE_BLOCKS_KEY) {
+        event.preventDefault()
+        event.stopPropagation()
+        expandCtx?.expandMore()
+        return
+      }
+      if (selectedItem?.iconKind === "ai" && !aiState.enabled) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
     }
     dom.addEventListener("keydown", onKeyDown, true)
     return () => dom.removeEventListener("keydown", onKeyDown, true)
-  }, [editor.domElement, expandCtx, menuState?.show, selectedItem?.key])
+  }, [aiState.enabled, editor.domElement, expandCtx, menuState?.show, selectedItem?.iconKind, selectedItem?.key])
 
   useEffect(() => {
     if (selectedIndex === undefined) return
@@ -296,10 +305,15 @@ function NoteSlashMenu(props: SuggestionMenuProps<SlashMenuItem>) {
         )
       }
       const isSelected = index === selectedIndex
+      const isAi = item.iconKind === "ai"
+      const aiDisabled = isAi && !aiState.enabled
+      const tooltipText = isAi && aiState.busy
+        ? AI_LABELS.noteBusy
+        : (item.subtext || item.title)
       nodes.push(
         <MenuTooltip
           key={item.key}
-          mainTooltip={item.subtext || item.title}
+          mainTooltip={tooltipText}
           secondaryTooltip={item.hint}
           placement="right"
           fullWidth={true}
@@ -311,8 +325,10 @@ function NoteSlashMenu(props: SuggestionMenuProps<SlashMenuItem>) {
             role="option"
             className="bn-suggestion-menu-item one-slash-item"
             aria-selected={isSelected || undefined}
+            aria-disabled={aiDisabled || undefined}
+            aria-busy={isAi && aiState.busy ? true : undefined}
             aria-description={item.subtext || undefined}
-            data-ai={item.iconKind === "ai" ? "" : undefined}
+            data-ai={isAi ? "" : undefined}
             data-more={item.key === ONE_MORE_BLOCKS_KEY ? "" : undefined}
             onMouseDown={event => event.preventDefault()}
             onClick={() => {
@@ -320,21 +336,25 @@ function NoteSlashMenu(props: SuggestionMenuProps<SlashMenuItem>) {
                 expandCtx?.expandMore()
                 return
               }
+              if (aiDisabled) return
               onItemClick?.(item)
             }}
           >
-            <span className="one-slash-icon">{renderSlashIcon(item)}</span>
-            <span className="one-slash-label">{item.title}</span>
+            <span className="one-slash-icon">{renderSlashIcon(item, isAi && aiState.busy)}</span>
+            <span className="one-slash-label">{isAi && aiState.busy ? AI_LABELS.noteBusy : item.title}</span>
             {item.hint && <kbd className="one-kbd one-slash-hint">{item.hint}</kbd>}
           </button>
         </MenuTooltip>,
       )
     })
     return nodes
-  }, [expandCtx, items, onItemClick, selectedIndex])
+  }, [aiState.busy, aiState.enabled, expandCtx, items, onItemClick, selectedIndex])
 
   const showEmpty = items.length === 0 && (loadingState === "loaded" || loadingState === "loading")
   const blockMenuShortcut = formatShortcut(NOTE_SHORTCUTS.blockMenu)
+  const captionText = selectedItem?.iconKind === "ai" && aiState.busy
+    ? AI_LABELS.noteBusy
+    : selectedItem?.subtext
 
   return (
     <div id="bn-suggestion-menu" className="bn-suggestion-menu one-slash-menu" role="listbox" aria-label="Insert block">
@@ -359,35 +379,38 @@ function NoteSlashMenu(props: SuggestionMenuProps<SlashMenuItem>) {
               <span className="one-slash-label">Keep as text</span>
               <kbd className="one-kbd one-slash-hint">Esc</kbd>
             </button>
-            {actions?.ai && actions.editable && (
+            {aiState.visible && (
               <button
                 type="button"
                 className="bn-suggestion-menu-item one-slash-item"
                 data-ai=""
-                aria-disabled={actions.busy || undefined}
+                aria-disabled={!aiState.enabled || undefined}
+                aria-busy={aiState.busy || undefined}
                 onMouseDown={event => event.preventDefault()}
                 onClick={() => {
-                  if (actions.busy) return
+                  if (!aiState.enabled) return
                   suggestionMenu.closeMenu()
                   suggestionMenu.clearQuery()
-                  actions.formatNote()
+                  actions?.formatNote()
                 }}
               >
                 <span className="one-slash-icon">
-                  <SparklesIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-slash-ai-icon" aria-hidden="true" />
+                  {aiState.busy
+                    ? <LoaderCircle size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-slash-ai-icon one-spin" aria-hidden="true" />
+                    : <SparklesIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-slash-ai-icon" aria-hidden="true" />}
                 </span>
-                <span className="one-slash-label">{AI_LABELS.insert}</span>
+                <span className="one-slash-label">{aiState.busy ? AI_LABELS.noteBusy : AI_LABELS.insert}</span>
                 <kbd className="one-kbd one-slash-hint">{formatShortcut(NOTE_SHORTCUTS.formatNote)}</kbd>
               </button>
             )}
           </div>
         )}
       </div>
-      {selectedItem?.subtext && (
-        <div className="one-slash-caption" aria-hidden="true">{selectedItem.subtext}</div>
+      {captionText && (
+        <div className="one-slash-caption" aria-hidden="true">{captionText}</div>
       )}
       <div className="one-slash-footer" aria-hidden="true">
-        ↑↓ move · ↵ insert · {blockMenuShortcut} menu · Esc
+        ↑↓ · ↵ insert · {formatShortcut("Alt-F10")} bar · {blockMenuShortcut} menu
       </div>
     </div>
   )
@@ -397,6 +420,8 @@ function NoteSlashMenu(props: SuggestionMenuProps<SlashMenuItem>) {
 export function NoteSlashMenuController() {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
   const surfaceStore = getEditorSurfaceStore(editor)
+  const surfaceState = useEditorSurfaceState(editor)
+  const suggestionMenu = useExtension(SuggestionMenuExtension)
   const actions = useNoteActions()
   const actionsRef = useRef(actions)
   actionsRef.current = actions
@@ -407,16 +432,30 @@ export function NoteSlashMenuController() {
   const menuTransition = useFloatingTransition("menu")
 
   const [showAll, setShowAll] = useState(false)
-  const showAllRef = useRef(false)
-  showAllRef.current = showAll
+  const ownerTokenRef = useRef<number | undefined>(undefined)
 
   useEffect(() => {
-    surfaceStore.setSurfaceOpen("slashOpen", Boolean(menuShown))
-    if (!menuShown && showAllRef.current) setShowAll(false)
+    if (menuShown) {
+      ownerTokenRef.current = surfaceStore.acquireSurface("slashOpen")
+      return () => {
+        surfaceStore.releaseSurface("slashOpen", ownerTokenRef.current)
+        ownerTokenRef.current = undefined
+      }
+    }
+    surfaceStore.releaseSurface("slashOpen", ownerTokenRef.current)
+    ownerTokenRef.current = undefined
+    setShowAll(false)
+    return undefined
   }, [menuShown, surfaceStore])
 
+  useEffect(() => {
+    const liveOwner = surfaceStore.getState().activeOwner
+    if (menuShown && liveOwner.kind !== null && liveOwner.kind !== "slashOpen") {
+      suggestionMenu?.closeMenu()
+    }
+  }, [menuShown, suggestionMenu, surfaceState.activeOwner.kind, surfaceStore])
+
   const expandMore = useCallback(() => {
-    showAllRef.current = true
     setShowAll(true)
   }, [])
 
@@ -429,13 +468,14 @@ export function NoteSlashMenuController() {
       defaultItems,
       query,
       hasAi: Boolean(current?.ai && current.editable),
-      includeAll: showAllRef.current,
-      includeMore: !showAllRef.current,
+      includeAll: showAll,
+      includeMore: !showAll,
       onFormatNote: () => {
-        if (!actionsRef.current?.busy) actionsRef.current?.formatNote()
+        const ai = getAiCommandState({ actions: actionsRef.current })
+        if (ai.enabled) actionsRef.current?.formatNote()
       },
     })
-  }, [editor])
+  }, [editor, showAll])
 
   const floatingUIOptions = useMemo(() => ({
     useFloatingOptions: {
@@ -448,13 +488,16 @@ export function NoteSlashMenuController() {
   return (
     <SlashExpandContext.Provider value={expandCtxValue}>
       <SuggestionMenuController
-        triggerCharacter={showAll ? "/" : "/"}
-        key={showAll ? "expanded" : "default"}
+        triggerCharacter="/"
         getItems={getItems}
         onItemClick={item => {
           if (item.key === ONE_MORE_BLOCKS_KEY) {
             expandMore()
             return
+          }
+          if (item.iconKind === "ai") {
+            const ai = getAiCommandState({ actions: actionsRef.current })
+            if (!ai.enabled) return
           }
           item.onItemClick()
         }}

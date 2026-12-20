@@ -299,6 +299,7 @@ export function detectSelectionFormatOpportunity(state) {
         matched.push({
             id: node.attrs.id,
             fullText: text,
+            contentSize: body.content.size,
             relStart,
             relEnd,
             selectedText,
@@ -308,8 +309,7 @@ export function detectSelectionFormatOpportunity(state) {
     if (!matched.length)
         return null;
     const isPartialBlock = matched.length === 1 &&
-        (matched[0].fullText.slice(0, matched[0].relStart).trim().length > 0 ||
-            matched[0].fullText.slice(matched[0].relEnd).trim().length > 0);
+        (matched[0].relStart > 0 || matched[0].relEnd < matched[0].contentSize);
     const selectedLength = matched.reduce((sum, item) => sum + item.selectedText.length, 0);
     return {
         from,

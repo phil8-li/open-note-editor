@@ -69,9 +69,25 @@ export declare const NOTE_SHORTCUTS: {
     readonly undo: "Mod-z";
 };
 export declare const NOTE_ICON_SIZE = 16;
+/** Intentional compact icon size for dense inline chevrons and badges (16px stays standard for all controls). */
 export declare const NOTE_ICON_COMPACT = 14;
+/** Intentional micro icon size for table handle grips, extend `+` buttons, and inline submenu carets. */
 export declare const NOTE_ICON_MICRO = 12;
 export declare const NOTE_ICON_STROKE = 1.75;
+export interface AiCommandState {
+    visible: boolean;
+    enabled: boolean;
+    busy: boolean;
+}
+/** Canonical AI command availability shared by discovery, execution, tooltips, and busy indicators. */
+export declare function getAiCommandState(params: {
+    actions?: {
+        ai?: boolean;
+        editable?: boolean;
+        busy?: boolean;
+    } | null;
+    eligible?: boolean;
+}): AiCommandState;
 /** Millisecond mirrors of the `--one-dur-*` tokens in editor.css. Keep in sync. */
 export declare const MOTION: {
     readonly instant: 0;
@@ -82,6 +98,7 @@ export declare const MOTION: {
     readonly exit: 150;
     readonly reveal: 220;
     readonly resize: 280;
+    readonly reducedFade: 120;
     readonly easeReveal: "cubic-bezier(.22, 1, .36, 1)";
     readonly easeExit: "cubic-bezier(.4, 0, 1, 1)";
     readonly easeStandard: "cubic-bezier(.2, 0, 0, 1)";
@@ -90,7 +107,7 @@ export type FloatingMotionKind = "affordance" | "toolbar" | "menu";
 /**
  * `useTransitionStylesProps` for BlockNote controllers. Affordances (side menu, AI suggestion,
  * table handles) fade 120ms in / 80ms out; toolbars add a .98 scale (dropped under reduced
- * motion); menus open instantly and fade out over 150ms (--one-dur-exit). Closing clones never
- * take the pointer. Uses the standalone CSS `scale` property: floating-ui positions with `transform`.
+ * motion); menus open instantly and fade out over 150ms (--one-dur-exit, capped at 120ms
+ * under reduced motion). Closing clones never take the pointer.
  */
 export declare function floatingTransition(kind: FloatingMotionKind, reduced?: boolean): NonNullable<FloatingUIOptions["useTransitionStylesProps"]>;

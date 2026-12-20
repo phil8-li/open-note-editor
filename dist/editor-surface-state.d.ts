@@ -4,6 +4,11 @@ import { type Selection, type SelectionBookmark } from "@tiptap/pm/state";
 import { type FormatOpportunity } from "./format-detector.ts";
 export type BlockMenuSource = "grip" | "keyboard" | "coarse";
 export type BlockMenuSubmenu = "color" | "align" | null;
+export type ContextualSurfaceKind = "blockMenu" | "slashOpen" | "selectionOpen" | "linkOpen" | "linkDraftOpen" | "tableMenuOpen";
+export interface ActiveSurfaceOwner {
+    kind: ContextualSurfaceKind | null;
+    token: number;
+}
 export interface BlockMenuSurfaceState {
     open: boolean;
     blockId: string | null;
@@ -13,12 +18,15 @@ export interface BlockMenuSurfaceState {
     bookmark: SelectionBookmark | null;
     selectedBlockIdBeforeOpen: string | null;
     submenu: BlockMenuSubmenu;
+    ownerToken: number;
 }
 export interface EditorSurfaceState {
+    activeOwner: ActiveSurfaceOwner;
     blockMenu: BlockMenuSurfaceState;
     slashOpen: boolean;
     selectionOpen: boolean;
     linkOpen: boolean;
+    linkDraftOpen: boolean;
     tableMenuOpen: boolean;
     toolbarFocusTick: number;
 }
@@ -32,10 +40,12 @@ export interface EditorSurfaceStore {
         anchorEl?: HTMLElement | null;
         bookmark?: SelectionBookmark | null;
         selectedBlockIdBeforeOpen?: string | null;
-    }) => void;
-    closeBlockMenu: () => void;
-    setBlockMenuSubmenu: (submenu: BlockMenuSubmenu) => void;
-    setSurfaceOpen: (surface: "slashOpen" | "selectionOpen" | "linkOpen" | "tableMenuOpen", open: boolean) => void;
+    }) => number;
+    closeBlockMenu: (expectedToken?: number) => void;
+    setBlockMenuSubmenu: (submenu: BlockMenuSubmenu, expectedToken?: number) => void;
+    acquireSurface: (surface: Exclude<ContextualSurfaceKind, "blockMenu">) => number;
+    releaseSurface: (surface: Exclude<ContextualSurfaceKind, "blockMenu">, token?: number) => void;
+    setSurfaceOpen: (surface: Exclude<ContextualSurfaceKind, "blockMenu">, open: boolean, token?: number) => void;
     requestToolbarFocus: () => void;
 }
 export declare function getEditorSurfaceStore(editor: object): EditorSurfaceStore;

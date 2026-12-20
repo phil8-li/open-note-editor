@@ -382,8 +382,11 @@ export function createLocalVoiceProvider(options = {}) {
                 });
                 if (aborted)
                     fallback.abort();
-                else if (stopRequested)
-                    fallback.stop();
+                else {
+                    callbacks.onStarted?.();
+                    if (stopRequested)
+                        fallback.stop();
+                }
             }
             catch {
                 fail({ code: "unsupported", message: "Speech recognition is not available in this browser." });
@@ -515,6 +518,7 @@ export function createLocalVoiceProvider(options = {}) {
             startedAt = Date.now();
             recorder.start(250);
             recording = true;
+            callbacks.onStarted?.();
             scheduleInterim(interval);
             if (stopRequested)
                 stopRecorder();

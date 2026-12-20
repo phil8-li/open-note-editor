@@ -7,6 +7,8 @@ import { closeHistory } from "@tiptap/pm/history"
 import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state"
 import { Decoration, DecorationSet } from "@tiptap/pm/view"
 import {
+  canMoveBlocksDownInDoc,
+  canMoveBlocksUpInDoc,
   createDeleteBlocksTransaction,
   createDuplicateBlocksTransaction,
   findBlockInDoc,
@@ -183,19 +185,39 @@ export const createNoteKeyboardExtension = createExtension(({ editor }) => {
     setPluginSelectedBlockId(null)
   }
 
-  const moveSelectedBlock = (direction: "up" | "down", blockId: string): boolean => {
-    if (!editor.isEditable) return false
-    preservingSelectedId = true
+  const moveBlocks = (direction: "up" | "down", blockIdOverride?: string): boolean => {
+    if (!editor.isEditable || editor.prosemirrorView?.composing) return false
+    if (hasBlockingOverlayOpen(editor, store.state.menuBlockId)) return false
+    const selectedId = blockIdOverride ?? noteKeyboardPluginKey.getState(editor.prosemirrorState) ?? null
+    const selection = editor.getSelection()
+    const targetIds = selectedId
+      ? [selectedId]
+      : selection?.blocks?.length
+        ? selection.blocks.map(b => b.id)
+        : (() => {
+          try {
+            const caret = editor.getTextCursorPosition().block
+            return caret?.id ? [caret.id] : []
+          } catch {
+            return []
+          }
+        })()
+    if (!targetIds.length) return false
+    const canMove = direction === "up"
+      ? canMoveBlocksUpInDoc(editor.prosemirrorState.doc, targetIds)
+      : canMoveBlocksDownInDoc(editor.prosemirrorState.doc, targetIds)
+    if (!canMove) return false
+
+    preservingSelectedId = Boolean(selectedId)
     try {
-      const selection = editor.getSelection()
       const caretBlock = editor.getTextCursorPosition().block
-      if (!selection && caretBlock.id === blockId) {
+      if (selectedId && (selection || caretBlock?.id !== selectedId)) {
+        if (direction === "up") editor.moveBlocksUp(selectedId)
+        else editor.moveBlocksDown(selectedId)
+        if (editor.getBlock(selectedId)) editor.setTextCursorPosition(selectedId, "end")
+      } else {
         if (direction === "up") editor.moveBlocksUp()
         else editor.moveBlocksDown()
-      } else {
-        if (direction === "up") editor.moveBlocksUp(blockId)
-        else editor.moveBlocksDown(blockId)
-        if (editor.getBlock(blockId)) editor.setTextCursorPosition(blockId, "end")
       }
       return true
     } finally {
@@ -273,6 +295,17 @@ export const createNoteKeyboardExtension = createExtension(({ editor }) => {
           return true
         }
 
+        const mod = isApplePlatform() ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey)
+        if (mod && event.shiftKey && !event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+          if (event.isComposing) return false
+          if (!editor.isEditable) return true
+          if (moveBlocks(event.key === "ArrowUp" ? "up" : "down", selectedId ?? undefined)) {
+            event.preventDefault()
+            return true
+          }
+          return false
+        }
+
         if (!selectedId) return false
 
         const noMods = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
@@ -288,13 +321,6 @@ export const createNoteKeyboardExtension = createExtension(({ editor }) => {
           setPluginSelectedBlockId(null)
           safeDeleteBlockIds(editor, [selectedId])
           return true
-        }
-
-        const mod = isApplePlatform() ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey)
-        if (mod && event.shiftKey && !event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-          if (!editor.isEditable) return false
-          event.preventDefault()
-          return moveSelectedBlock(event.key === "ArrowUp" ? "up" : "down", selectedId)
         }
 
         const isNav = event.key === "ArrowUp" || event.key === "ArrowDown" || event.key === "ArrowLeft" || event.key === "ArrowRight" ||
@@ -361,6 +387,14 @@ export const createNoteKeyboardExtension = createExtension(({ editor }) => {
     prosemirrorPlugins: [plugin],
     keyboardShortcuts: {
       "Mod-/": () => openBlockMenu(),
+      "Mod-Shift-ArrowUp": () => {
+        if (!editor.isEditable) return true
+        return moveBlocks("up")
+      },
+      "Mod-Shift-ArrowDown": () => {
+        if (!editor.isEditable) return true
+        return moveBlocks("down")
+      },
       F10: () => focusContextualToolbar(),
       "Alt-F10": () => focusContextualToolbar(),
       Tab: () => {

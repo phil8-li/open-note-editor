@@ -13,7 +13,7 @@ import {
   FormattingToolbarController, TableCellMergeButton, useBlockNoteEditor, useComponentsContext, useEditorState, useExtension,
   type FloatingUIOptions, type FormattingToolbarProps,
 } from "@blocknote/react"
-import { Check, ChevronDown, Code2, Link2, SparklesIcon, Table2Icon } from "@phil8-li/open-icon-library/react"
+import { Check, ChevronDown, Code2, Link2, LoaderCircle, SparklesIcon, Table2Icon } from "@phil8-li/open-icon-library/react"
 import {
   useCallback, useEffect, useMemo, useRef, useState,
   type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
@@ -25,8 +25,8 @@ import {
 } from "./editor-icons.tsx"
 import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.ts"
 import {
-  AI_LABELS, ariaKeyshortcuts, blockTypeOf, formatShortcut, NOTE_BLOCK_TYPES, NOTE_ICON_COMPACT, NOTE_ICON_MICRO,
-  NOTE_ICON_SIZE, NOTE_ICON_STROKE, NOTE_SHORTCUTS,
+  AI_LABELS, ariaKeyshortcuts, blockTypeOf, formatShortcut, getAiCommandState, NOTE_BLOCK_TYPES,
+  NOTE_ICON_COMPACT, NOTE_ICON_MICRO, NOTE_ICON_SIZE, NOTE_ICON_STROKE, NOTE_SHORTCUTS,
 } from "./editor-ui.ts"
 import { useFloatingTransition } from "./floating-position.ts"
 import { detectExecutableSelectionFormat, type ExecutableSelectionFormat } from "./format-detector.ts"
@@ -321,10 +321,11 @@ function SelectionColorButton({
 
 function SelectionAutoFormatButton({ eligibility }: { eligibility: ExecutableSelectionFormat }) {
   const api = useNoteActions()
-  if (!api?.ai || !api.editable) return null
+  const ai = getAiCommandState({ actions: api, eligible: eligibility.eligible })
+  if (!ai.visible || !api) return null
 
-  const disabled = api.busy || !eligibility.eligible
-  const tooltip = api.busy
+  const disabled = !ai.enabled
+  const tooltip = ai.busy
     ? AI_LABELS.selectionBusy
     : eligibility.eligible
       ? `${AI_LABELS.selectionLong} · ${formatShortcut(NOTE_SHORTCUTS.formatSelection)}`
@@ -340,18 +341,20 @@ function SelectionAutoFormatButton({ eligibility }: { eligibility: ExecutableSel
           aria-label={AI_LABELS.selectionLong}
           data-disabled={disabled || undefined}
           aria-disabled={disabled || undefined}
+          aria-busy={ai.busy || undefined}
           data-slot="selection-auto-format"
           aria-keyshortcuts={ariaKeyshortcuts(NOTE_SHORTCUTS.formatSelection)}
           onMouseDown={event => event.preventDefault()}
           onPointerDown={(event: ReactPointerEvent<HTMLButtonElement>) => {
-            if (!disabled) api.pointerDownSelection(event)
+            if (ai.enabled) api.pointerDownSelection(event)
           }}
           onClick={event => {
-            if (!disabled) api.formatSelection(event.currentTarget)
+            if (ai.enabled) api.formatSelection(event.currentTarget)
           }}
         >
-          <SparklesIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
-          <span>{AI_LABELS.selection}</span>
+          {ai.busy
+            ? <><LoaderCircle size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-spin" aria-hidden="true" /><span>Formatting…</span></>
+            : <><SparklesIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" /><span>{AI_LABELS.selection}</span></>}
         </button>
       </MenuTooltip>
     </>
@@ -367,10 +370,16 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
   const subOpenRef = useRef(false)
   const lastFocusTick = useRef(surfaceState.toolbarFocusTick)
 
+  const getToolbarButtons = (root: HTMLElement | null): HTMLButtonElement[] => {
+    if (!root) return []
+    return Array.from(root.querySelectorAll<HTMLButtonElement>("button"))
+      .filter(btn => btn.offsetParent !== null && !btn.disabled)
+  }
+
   useEffect(() => {
     if (surfaceState.toolbarFocusTick === lastFocusTick.current) return
     lastFocusTick.current = surfaceState.toolbarFocusTick
-    const firstBtn = barRef.current?.querySelector<HTMLButtonElement>("button.one-tb-btn")
+    const firstBtn = getToolbarButtons(barRef.current)[0]
     firstBtn?.focus()
   }, [surfaceState.toolbarFocusTick])
 
@@ -409,10 +418,7 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
     if (subOpenRef.current) return
     const key = event.key
     if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return
-    const bar = barRef.current
-    if (!bar) return
-    const buttons = Array.from(bar.querySelectorAll<HTMLButtonElement>("button.one-tb-btn"))
-      .filter(btn => btn.offsetParent !== null)
+    const buttons = getToolbarButtons(barRef.current)
     if (!buttons.length) return
     const idx = event.target instanceof HTMLButtonElement ? buttons.indexOf(event.target) : -1
     if (idx < 0) return
@@ -425,7 +431,10 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
 
   return (
     <div ref={barRef} className="one-selection-bar-wrap" onKeyDown={onBarKeyDown}>
-      <Components.FormattingToolbar.Root className="bn-toolbar bn-formatting-toolbar one-selection-bar">
+      <Components.FormattingToolbar.Root
+        className="bn-toolbar bn-formatting-toolbar one-selection-bar"
+        aria-keyshortcuts="F10 Alt+F10"
+      >
         {snapshot.hasInline && (
           <>
             <TurnIntoButton
@@ -461,6 +470,9 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
         <FileDeleteButton />
         <FileDownloadButton />
         <FilePreviewButton />
+        <span className="one-selection-bar-hint" aria-hidden="true">
+          <kbd className="one-kbd">F10</kbd>
+        </span>
       </Components.FormattingToolbar.Root>
     </div>
   )
@@ -470,7 +482,9 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
 export function NoteFormattingToolbarController() {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
   const surfaceStore = getEditorSurfaceStore(editor)
+  const surfaceState = useEditorSurfaceState(editor)
   const toolbarTransition = useFloatingTransition("toolbar")
+  const ownerTokenRef = useRef<number | undefined>(undefined)
 
   const formattingExt = useMemo(() => {
     try { return editor.getExtension(FormattingToolbarExtension) } catch { return undefined }
@@ -478,11 +492,34 @@ export function NoteFormattingToolbarController() {
 
   useEffect(() => {
     if (!formattingExt?.store) return
-    surfaceStore.setSurfaceOpen("selectionOpen", Boolean(formattingExt.store.state))
-    return formattingExt.store.subscribe(() => {
-      surfaceStore.setSurfaceOpen("selectionOpen", Boolean(formattingExt.store.state))
-    })
+    const sync = () => {
+      const open = Boolean(formattingExt.store.state)
+      if (open) {
+        ownerTokenRef.current = surfaceStore.acquireSurface("selectionOpen")
+      } else {
+        surfaceStore.releaseSurface("selectionOpen", ownerTokenRef.current)
+        ownerTokenRef.current = undefined
+      }
+    }
+    sync()
+    const stop = formattingExt.store.subscribe(sync)
+    return () => {
+      stop()
+      surfaceStore.releaseSurface("selectionOpen", ownerTokenRef.current)
+      ownerTokenRef.current = undefined
+    }
   }, [formattingExt, surfaceStore])
+
+  useEffect(() => {
+    const liveOwner = surfaceStore.getState().activeOwner
+    if (
+      formattingExt?.store?.state
+      && liveOwner.kind !== null
+      && liveOwner.kind !== "selectionOpen"
+    ) {
+      formattingExt.store.setState(false)
+    }
+  }, [formattingExt, surfaceState.activeOwner.kind, surfaceStore])
 
   const floatingUIOptions = useMemo<FloatingUIOptions>(() => ({
     useFloatingOptions: {

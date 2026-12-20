@@ -6,6 +6,18 @@ import { detectFormatOpportunities, type FormatOpportunity } from "./format-dete
 
 export type BlockMenuSource = "grip" | "keyboard" | "coarse"
 export type BlockMenuSubmenu = "color" | "align" | null
+export type ContextualSurfaceKind =
+  | "blockMenu"
+  | "slashOpen"
+  | "selectionOpen"
+  | "linkOpen"
+  | "linkDraftOpen"
+  | "tableMenuOpen"
+
+export interface ActiveSurfaceOwner {
+  kind: ContextualSurfaceKind | null
+  token: number
+}
 
 export interface BlockMenuSurfaceState {
   open: boolean
@@ -16,13 +28,16 @@ export interface BlockMenuSurfaceState {
   bookmark: SelectionBookmark | null
   selectedBlockIdBeforeOpen: string | null
   submenu: BlockMenuSubmenu
+  ownerToken: number
 }
 
 export interface EditorSurfaceState {
+  activeOwner: ActiveSurfaceOwner
   blockMenu: BlockMenuSurfaceState
   slashOpen: boolean
   selectionOpen: boolean
   linkOpen: boolean
+  linkDraftOpen: boolean
   tableMenuOpen: boolean
   toolbarFocusTick: number
 }
@@ -36,13 +51,21 @@ const INITIAL_BLOCK_MENU: BlockMenuSurfaceState = {
   bookmark: null,
   selectedBlockIdBeforeOpen: null,
   submenu: null,
+  ownerToken: 0,
+}
+
+const INITIAL_OWNER: ActiveSurfaceOwner = {
+  kind: null,
+  token: 0,
 }
 
 const INITIAL_STATE: EditorSurfaceState = {
+  activeOwner: INITIAL_OWNER,
   blockMenu: INITIAL_BLOCK_MENU,
   slashOpen: false,
   selectionOpen: false,
   linkOpen: false,
+  linkDraftOpen: false,
   tableMenuOpen: false,
   toolbarFocusTick: 0,
 }
@@ -57,21 +80,68 @@ export interface EditorSurfaceStore {
     anchorEl?: HTMLElement | null
     bookmark?: SelectionBookmark | null
     selectedBlockIdBeforeOpen?: string | null
-  }) => void
-  closeBlockMenu: () => void
-  setBlockMenuSubmenu: (submenu: BlockMenuSubmenu) => void
-  setSurfaceOpen: (surface: "slashOpen" | "selectionOpen" | "linkOpen" | "tableMenuOpen", open: boolean) => void
+  }) => number
+  closeBlockMenu: (expectedToken?: number) => void
+  setBlockMenuSubmenu: (submenu: BlockMenuSubmenu, expectedToken?: number) => void
+  acquireSurface: (surface: Exclude<ContextualSurfaceKind, "blockMenu">) => number
+  releaseSurface: (surface: Exclude<ContextualSurfaceKind, "blockMenu">, token?: number) => void
+  setSurfaceOpen: (surface: Exclude<ContextualSurfaceKind, "blockMenu">, open: boolean, token?: number) => void
   requestToolbarFocus: () => void
+}
+
+function clearExclusiveFlags(state: EditorSurfaceState): Pick<
+  EditorSurfaceState,
+  "blockMenu" | "slashOpen" | "selectionOpen" | "linkOpen" | "linkDraftOpen" | "tableMenuOpen" | "toolbarFocusTick"
+> {
+  return {
+    blockMenu: INITIAL_BLOCK_MENU,
+    slashOpen: false,
+    selectionOpen: false,
+    linkOpen: false,
+    linkDraftOpen: false,
+    tableMenuOpen: false,
+    toolbarFocusTick: state.toolbarFocusTick,
+  }
 }
 
 function createEditorSurfaceStore(): EditorSurfaceStore {
   let state: EditorSurfaceState = INITIAL_STATE
+  let nextToken = 0
   const listeners = new Set<() => void>()
 
   const emit = (next: EditorSurfaceState) => {
     if (next === state) return
     state = next
     for (const listener of listeners) listener()
+  }
+
+  const acquireExclusive = (
+    kind: Exclude<ContextualSurfaceKind, "blockMenu">,
+  ): number => {
+    nextToken += 1
+    const token = nextToken
+    emit({
+      ...clearExclusiveFlags(state),
+      activeOwner: { kind, token },
+      [kind]: true,
+    })
+    return token
+  }
+
+  const releaseExclusive = (
+    kind: Exclude<ContextualSurfaceKind, "blockMenu">,
+    expectedToken?: number,
+  ) => {
+    if (expectedToken !== undefined) {
+      if (state.activeOwner.kind !== kind || state.activeOwner.token !== expectedToken) return
+    } else if (!state[kind] && state.activeOwner.kind !== kind) {
+      return
+    }
+    emit({
+      ...state,
+      activeOwner: state.activeOwner.kind === kind ? INITIAL_OWNER : state.activeOwner,
+      [kind]: false,
+    })
   }
 
   return {
@@ -83,8 +153,11 @@ function createEditorSurfaceStore(): EditorSurfaceStore {
       }
     },
     openBlockMenu({ blockId, targetIds, source, anchorEl = null, bookmark = null, selectedBlockIdBeforeOpen = null }) {
+      nextToken += 1
+      const token = nextToken
       emit({
-        ...state,
+        ...clearExclusiveFlags(state),
+        activeOwner: { kind: "blockMenu", token },
         blockMenu: {
           open: true,
           blockId,
@@ -94,29 +167,36 @@ function createEditorSurfaceStore(): EditorSurfaceStore {
           bookmark,
           selectedBlockIdBeforeOpen,
           submenu: null,
+          ownerToken: token,
         },
       })
+      return token
     },
-    closeBlockMenu() {
+    closeBlockMenu(expectedToken) {
+      if (expectedToken !== undefined && state.blockMenu.ownerToken !== expectedToken) return
       if (!state.blockMenu.open && state.blockMenu.blockId === null) return
       emit({
         ...state,
+        activeOwner: state.activeOwner.kind === "blockMenu" ? INITIAL_OWNER : state.activeOwner,
         blockMenu: INITIAL_BLOCK_MENU,
       })
     },
-    setBlockMenuSubmenu(submenu) {
+    setBlockMenuSubmenu(submenu, expectedToken) {
       if (!state.blockMenu.open || state.blockMenu.submenu === submenu) return
+      if (expectedToken !== undefined && state.blockMenu.ownerToken !== expectedToken) return
       emit({
         ...state,
         blockMenu: { ...state.blockMenu, submenu },
       })
     },
-    setSurfaceOpen(surface, open) {
-      if (state[surface] === open) return
-      emit({
-        ...state,
-        [surface]: open,
-      })
+    acquireSurface: acquireExclusive,
+    releaseSurface: releaseExclusive,
+    setSurfaceOpen(surface, open, token) {
+      if (open) {
+        acquireExclusive(surface)
+        return
+      }
+      releaseExclusive(surface, token)
     },
     requestToolbarFocus() {
       emit({
@@ -146,23 +226,19 @@ export function useEditorSurfaceState(editor: BlockNoteEditor<any, any, any>): E
 /** True when any surface that suppresses hover/idle affordances is currently open for this editor. */
 export function hasEditorOverlayOpen(state: EditorSurfaceState): boolean {
   return (
-    state.blockMenu.open
+    state.activeOwner.kind !== null
+    || state.blockMenu.open
     || state.slashOpen
     || state.selectionOpen
     || state.linkOpen
+    || state.linkDraftOpen
     || state.tableMenuOpen
   )
 }
 
 /** Checks for any open contextual overlay scoped strictly to this editor instance (plus optional portal DOM). */
 export function isSurfaceBlockingAiForEditor(state: EditorSurfaceState): boolean {
-  return (
-    state.blockMenu.open
-    || state.slashOpen
-    || state.selectionOpen
-    || state.linkOpen
-    || state.tableMenuOpen
-  )
+  return hasEditorOverlayOpen(state)
 }
 
 // Immutable ProseMirror doc cache for format opportunity detection (avoids repeated full-doc scans on hover).

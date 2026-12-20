@@ -10,17 +10,36 @@ const INITIAL_BLOCK_MENU = {
     bookmark: null,
     selectedBlockIdBeforeOpen: null,
     submenu: null,
+    ownerToken: 0,
+};
+const INITIAL_OWNER = {
+    kind: null,
+    token: 0,
 };
 const INITIAL_STATE = {
+    activeOwner: INITIAL_OWNER,
     blockMenu: INITIAL_BLOCK_MENU,
     slashOpen: false,
     selectionOpen: false,
     linkOpen: false,
+    linkDraftOpen: false,
     tableMenuOpen: false,
     toolbarFocusTick: 0,
 };
+function clearExclusiveFlags(state) {
+    return {
+        blockMenu: INITIAL_BLOCK_MENU,
+        slashOpen: false,
+        selectionOpen: false,
+        linkOpen: false,
+        linkDraftOpen: false,
+        tableMenuOpen: false,
+        toolbarFocusTick: state.toolbarFocusTick,
+    };
+}
 function createEditorSurfaceStore() {
     let state = INITIAL_STATE;
+    let nextToken = 0;
     const listeners = new Set();
     const emit = (next) => {
         if (next === state)
@@ -28,6 +47,30 @@ function createEditorSurfaceStore() {
         state = next;
         for (const listener of listeners)
             listener();
+    };
+    const acquireExclusive = (kind) => {
+        nextToken += 1;
+        const token = nextToken;
+        emit({
+            ...clearExclusiveFlags(state),
+            activeOwner: { kind, token },
+            [kind]: true,
+        });
+        return token;
+    };
+    const releaseExclusive = (kind, expectedToken) => {
+        if (expectedToken !== undefined) {
+            if (state.activeOwner.kind !== kind || state.activeOwner.token !== expectedToken)
+                return;
+        }
+        else if (!state[kind] && state.activeOwner.kind !== kind) {
+            return;
+        }
+        emit({
+            ...state,
+            activeOwner: state.activeOwner.kind === kind ? INITIAL_OWNER : state.activeOwner,
+            [kind]: false,
+        });
     };
     return {
         getState: () => state,
@@ -38,8 +81,11 @@ function createEditorSurfaceStore() {
             };
         },
         openBlockMenu({ blockId, targetIds, source, anchorEl = null, bookmark = null, selectedBlockIdBeforeOpen = null }) {
+            nextToken += 1;
+            const token = nextToken;
             emit({
-                ...state,
+                ...clearExclusiveFlags(state),
+                activeOwner: { kind: "blockMenu", token },
                 blockMenu: {
                     open: true,
                     blockId,
@@ -49,32 +95,40 @@ function createEditorSurfaceStore() {
                     bookmark,
                     selectedBlockIdBeforeOpen,
                     submenu: null,
+                    ownerToken: token,
                 },
             });
+            return token;
         },
-        closeBlockMenu() {
+        closeBlockMenu(expectedToken) {
+            if (expectedToken !== undefined && state.blockMenu.ownerToken !== expectedToken)
+                return;
             if (!state.blockMenu.open && state.blockMenu.blockId === null)
                 return;
             emit({
                 ...state,
+                activeOwner: state.activeOwner.kind === "blockMenu" ? INITIAL_OWNER : state.activeOwner,
                 blockMenu: INITIAL_BLOCK_MENU,
             });
         },
-        setBlockMenuSubmenu(submenu) {
+        setBlockMenuSubmenu(submenu, expectedToken) {
             if (!state.blockMenu.open || state.blockMenu.submenu === submenu)
+                return;
+            if (expectedToken !== undefined && state.blockMenu.ownerToken !== expectedToken)
                 return;
             emit({
                 ...state,
                 blockMenu: { ...state.blockMenu, submenu },
             });
         },
-        setSurfaceOpen(surface, open) {
-            if (state[surface] === open)
+        acquireSurface: acquireExclusive,
+        releaseSurface: releaseExclusive,
+        setSurfaceOpen(surface, open, token) {
+            if (open) {
+                acquireExclusive(surface);
                 return;
-            emit({
-                ...state,
-                [surface]: open,
-            });
+            }
+            releaseExclusive(surface, token);
         },
         requestToolbarFocus() {
             emit({
@@ -99,19 +153,17 @@ export function useEditorSurfaceState(editor) {
 }
 /** True when any surface that suppresses hover/idle affordances is currently open for this editor. */
 export function hasEditorOverlayOpen(state) {
-    return (state.blockMenu.open
+    return (state.activeOwner.kind !== null
+        || state.blockMenu.open
         || state.slashOpen
         || state.selectionOpen
         || state.linkOpen
+        || state.linkDraftOpen
         || state.tableMenuOpen);
 }
 /** Checks for any open contextual overlay scoped strictly to this editor instance (plus optional portal DOM). */
 export function isSurfaceBlockingAiForEditor(state) {
-    return (state.blockMenu.open
-        || state.slashOpen
-        || state.selectionOpen
-        || state.linkOpen
-        || state.tableMenuOpen);
+    return hasEditorOverlayOpen(state);
 }
 // Immutable ProseMirror doc cache for format opportunity detection (avoids repeated full-doc scans on hover).
 const opportunityCache = new WeakMap();

@@ -38,6 +38,8 @@ export type VoiceRecordToggleResult = "replaced" | "inserted-copy" | "unavailabl
 
 export type UseVoiceNoteOptions = {
   noteId: string
+  /** When false, voice capture, timers, and opening actions are disabled and any active session aborts immediately. */
+  enabled?: boolean
   provider?: VoiceProvider
   fallbackDictation?: DictationProvider
   serverUrl?: string
@@ -46,6 +48,7 @@ export type UseVoiceNoteOptions = {
   defaultAutoFormat?: boolean
   hotwords?: readonly string[]
   existingNoteContext?: () => string
+  onBeforeCaptureStart?: () => void
   /** Insert formatted blocks into the note in one undoable step. Return the new block IDs. */
   onInsertFormatted: (blocks: VoiceFormattedBlock[], record: VoiceNoteRecord) => string[]
   /** Insert the raw transcript as literal paragraphs. Return the new block IDs. */
@@ -83,6 +86,7 @@ export type UseVoiceNoteController = {
   interimText: string
   /** `rawOriginal` plus the live take, for display while recording. */
   liveTranscript: string
+  isConnectionSlow: boolean
   isRawDirty: boolean
   /** True when formatted blocks exist but were made from a different raw text than `rawEdited`. */
   isFormatStale: boolean
@@ -148,6 +152,7 @@ type State = {
   languageMode: VoiceLanguageMode
   autoFormat: boolean
   elapsedMs: number
+  isConnectionSlow: boolean
   engineStatus: VoiceEngineStatus | null
   rawOriginal: string
   rawEdited: string
@@ -186,6 +191,7 @@ function initialState(options: UseVoiceNoteOptions, previous?: State): State {
     languageMode: previous?.languageMode ?? options.defaultLanguage ?? "auto",
     autoFormat: previous?.autoFormat ?? options.defaultAutoFormat ?? true,
     elapsedMs: 0,
+    isConnectionSlow: false,
     engineStatus: previous?.engineStatus ?? null,
     blueprintRunId: 0,
     records: [...(options.initialRecords ?? [])],
@@ -279,6 +285,7 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
 
   const actions = useMemo(() => {
     const read = () => stateRef.current!
+    const isEnabled = () => optionsRef.current.enabled !== false
     const update = (patch: Partial<State> | ((state: State) => Partial<State>)) => {
       const current = read()
       const next = { ...current, ...(typeof patch === "function" ? patch(current) : patch) }
@@ -431,9 +438,11 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
     }
 
     const startRecording = () => {
+      if (!isEnabled()) return
       const state = read()
       if (state.phase === "connecting" || state.phase === "recording" || state.phase === "finishing" || state.phase === "transforming") return
       abortAll()
+      optionsRef.current.onBeforeCaptureStart?.()
       const active: Active = { kind: "mic", noteId: state.noteId, base: state.rawOriginal, baseEdited: state.rawEdited }
       activeRef.current = active
       discardedRef.current = null
@@ -445,17 +454,22 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
       }
       const confirmConnected = () => {
         clearConnectTimer()
+        if (!isEnabled()) return
         if (activeRef.current !== active || read().noteId !== active.noteId) return
         if (read().phase !== "connecting") return
-        update({ phase: "recording" })
+        update({ phase: "recording", isConnectionSlow: false })
         startClock()
         announce(`Listening in ${LANGUAGE_LABEL[read().languageMode]}.`)
       }
-      update({ isOpen: true, phase: "connecting", interimText: "", error: null, elapsedMs: 0, canUndoDiscard: false })
+      update({ isOpen: true, phase: "connecting", interimText: "", error: null, elapsedMs: 0, isConnectionSlow: false, canUndoDiscard: false })
       announce("Connecting to microphone.")
-      const live = () => activeRef.current === active && read().noteId === active.noteId
+      const live = () => isEnabled() && activeRef.current === active && read().noteId === active.noteId
       try {
         const session = providerRef.current.startCapture({
+          onStarted: () => {
+            if (!live()) return
+            confirmConnected()
+          },
           onInterim: text => {
             if (!live()) return
             confirmConnected()
@@ -469,7 +483,6 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
           onEngine: status => {
             if (!live()) return
             update({ engineStatus: status, engine: status.model ?? status.label })
-            if (status.kind !== "offline") confirmConnected()
             if (status.kind === "browser-on-device" || status.kind === "browser-managed") announce("Local speech model unavailable. Switched to browser speech.")
           },
           onFinal: result => {
@@ -486,14 +499,16 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
             if (activeRef.current === active) { stopClock(); emitLevel(0) }
           },
         }, { language: state.languageMode, hotwords: optionsRef.current.hotwords })
-        if (activeRef.current === active) {
+        if (activeRef.current === active && isEnabled()) {
           active.session = {
             stop: () => { clearConnectTimer(); session.stop() },
             abort: () => { clearConnectTimer(); session.abort() },
           }
-          // Promote providers that start synchronously without emitting an early engine/level callback.
+          // After a grace delay, explain slow microphone setup instead of asserting recording has begun.
           if (read().phase === "connecting") {
-            timers.connect = setTimeout(confirmConnected, 120)
+            timers.connect = setTimeout(() => {
+              if (live() && read().phase === "connecting") update({ isConnectionSlow: true })
+            }, 2200)
           }
         } else {
           clearConnectTimer()
@@ -555,17 +570,50 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
 
     const close = () => {
       const state = read()
+      // Hiding while finishing or transforming lets the active upload/format finish invisibly
+      // and retain its result in draft state without aborting in-flight work.
+      if (state.phase === "finishing" || state.phase === "transforming") {
+        update({ isOpen: false })
+        return
+      }
+      if (state.phase === "recording") {
+        stopRecording()
+        update({ isOpen: false })
+        return
+      }
+      const partial = state.interimText.trim()
+      abortAll()
+      if (state.phase === "connecting") {
+        if (partial || state.rawOriginal) {
+          const rawOriginal = joinVoiceTranscripts(state.rawOriginal, partial)
+          update({ rawOriginal, rawEdited: state.rawEdited !== state.rawOriginal ? joinVoiceTranscripts(state.rawEdited, partial) : rawOriginal,
+            interimText: "", isConnectionSlow: false, phase: "review", reviewTab: "raw", isOpen: false })
+        } else update({ interimText: "", isConnectionSlow: false, phase: "idle", isOpen: false })
+        return
+      }
+      update({ isOpen: false, isConnectionSlow: false })
+    }
+
+    const disableAndCleanup = () => {
+      const state = read()
       const partial = state.interimText.trim()
       abortAll()
       if (state.phase === "connecting" || state.phase === "recording" || state.phase === "finishing") {
         if (partial || state.rawOriginal) {
           const rawOriginal = joinVoiceTranscripts(state.rawOriginal, partial)
           update({ rawOriginal, rawEdited: state.rawEdited !== state.rawOriginal ? joinVoiceTranscripts(state.rawEdited, partial) : rawOriginal,
-            interimText: "", phase: "review", reviewTab: "raw", isOpen: false })
-        } else update({ interimText: "", phase: "idle", isOpen: false })
+            interimText: "", isConnectionSlow: false, phase: "review", reviewTab: "raw", isOpen: false })
+        } else {
+          update({ interimText: "", isConnectionSlow: false, phase: "idle", isOpen: false })
+        }
         return
       }
-      update({ isOpen: false, phase: state.phase === "transforming" ? "review" : state.phase, ...(state.phase === "transforming" ? { reviewTab: "raw" as const } : {}) })
+      update({
+        isOpen: false,
+        isConnectionSlow: false,
+        phase: state.phase === "transforming" ? "review" : state.phase,
+        ...(state.phase === "transforming" ? { reviewTab: "raw" as const } : {}),
+      })
     }
 
     const refreshHealth = async () => {
@@ -588,14 +636,18 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
     }
 
     const open = () => {
+      if (!isEnabled()) return
+      optionsRef.current.onBeforeCaptureStart?.()
       update({ isOpen: true })
       void refreshHealth()
     }
 
     const loadSampleTranscript = (text: string, sampleOptions: VoiceSampleOptions = {}) => {
+      if (!isEnabled()) return
       const sample = text.trim()
       if (!sample) return
       abortAll()
+      optionsRef.current.onBeforeCaptureStart?.()
       const state = read()
       const meta: VoiceTranscriptMeta = { engine: "sample", model: "sample", ...sampleOptions.meta }
       const active: Active = { kind: "sample", noteId: state.noteId, base: "", baseEdited: "" }
@@ -682,25 +734,33 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
       }))
     }
 
+    const effectiveBlocksOf = (state: State): VoiceFormattedBlock[] => state.formattedBlocks.map(block => (
+      block.type === "checkListItem" && Object.hasOwn(state.checkOverrides, block.id)
+        ? { ...block, checked: state.checkOverrides[block.id] }
+        : block
+    ))
+
+    const isStaleFormat = (state: State): boolean => (
+      state.formattedBlocks.length > 0 && state.formattedFrom !== state.rawEdited
+    )
+
     const commitFormatted = () => {
+      if (!isEnabled()) return null
       const state = read()
-      if (busy(state.phase) || !state.formattedBlocks.length) return null
-      const effectiveBlocks = state.formattedBlocks.map(block => (
-        block.type === "checkListItem" && Object.hasOwn(state.checkOverrides, block.id)
-          ? { ...block, checked: state.checkOverrides[block.id] }
-          : block
-      ))
+      if (busy(state.phase) || !state.formattedBlocks.length || isStaleFormat(state)) return null
+      const effectiveBlocks = effectiveBlocksOf(state)
       const record = buildRecord(state, "formatted", effectiveBlocks, state.corrections)
       return commit(record, () => optionsRef.current.onInsertFormatted([...effectiveBlocks], record))
     }
 
     const commitRaw = () => {
+      if (!isEnabled()) return null
       const state = read()
       const raw = state.rawEdited.trim() || state.rawOriginal.trim()
       if (busy(state.phase) || !raw) return null
-      // Keep a formatted version on the record so "Restore formatted" works later.
+      // Keep a formatted version (including live check overrides) on the record so "Restore formatted" works cleanly.
       const formatted = state.formattedBlocks.length && state.formattedFrom === state.rawEdited
-        ? { formattedBlocks: state.formattedBlocks, corrections: state.corrections }
+        ? { formattedBlocks: effectiveBlocksOf(state), corrections: state.corrections }
         : formatVoiceTranscriptHeuristic({ rawTranscript: raw, language: state.languageMode })
       const record = buildRecord(state, "raw", formatted.formattedBlocks, formatted.corrections)
       return commit(record, () => optionsRef.current.onInsertRaw(raw, record))
@@ -849,6 +909,7 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
         return () => { listenersRef.current.delete(listener) }
       },
       abortAll,
+      disableAndCleanup,
       start: startRecording,
       stop: stopRecording,
       cancel: discardDraft,
@@ -867,8 +928,15 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
   // A different note (or unmount) ends every capture, request and timer of the previous one.
   useEffect(() => () => actions.abortAll(), [options.noteId, actions])
 
+  // Revoking voice/editing availability terminates live mic/requests while preserving any recoverable draft.
+  useEffect(() => {
+    if (options.enabled === false) {
+      actions.disableAndCleanup()
+    }
+  }, [options.enabled, actions])
+
   const state = stateRef.current
-  const { abortAll: _abortAll, ...controllerActions } = actions
+  const { abortAll: _abortAll, disableAndCleanup: _disableAndCleanup, ...controllerActions } = actions
   return {
     ...controllerActions,
     isOpen: state.isOpen,
@@ -877,6 +945,7 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
     languageMode: state.languageMode,
     autoFormat: state.autoFormat,
     elapsedMs: state.elapsedMs,
+    isConnectionSlow: state.isConnectionSlow,
     audioLevel: levelRef.current,
     engineStatus: state.engineStatus,
     rawOriginal: state.rawOriginal,

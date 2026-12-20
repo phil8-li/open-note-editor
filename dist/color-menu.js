@@ -32,19 +32,34 @@ function describeCell(index) {
     const kindLabel = row === 0 ? "Text" : "Highlight";
     return `${kindLabel}: ${colorLabel(NOTE_COLORS[col])}`;
 }
-/** Computes the next flat cell index (0..19) for 2×10 roving arrow-key navigation, or null if unhandled. */
-export function moveSwatchFocus(index, key) {
+/** Computes the next flat cell index (0..19) for roving arrow-key navigation (default 2×10, or 4×5 on coarse screens). */
+export function moveSwatchFocus(index, key, cols = COLS) {
+    const safeCols = Math.max(1, Math.min(COLS, cols));
     const safe = ((index % TOTAL_CELLS) + TOTAL_CELLS) % TOTAL_CELLS;
-    const row = Math.floor(safe / COLS);
-    const col = safe % COLS;
+    const visualRows = Math.ceil(TOTAL_CELLS / safeCols);
+    const vRow = Math.floor(safe / safeCols);
+    const vCol = safe % safeCols;
     switch (key) {
-        case "ArrowRight": return row * COLS + ((col + 1) % COLS);
-        case "ArrowLeft": return row * COLS + ((col - 1 + COLS) % COLS);
-        case "ArrowDown": return ((row + 1) % COLOR_KINDS.length) * COLS + col;
-        case "ArrowUp": return ((row - 1 + COLOR_KINDS.length) % COLOR_KINDS.length) * COLS + col;
-        case "Home": return row * COLS;
-        case "End": return row * COLS + (COLS - 1);
-        default: return null;
+        case "ArrowRight": {
+            const nextCol = (vCol + 1) % safeCols;
+            const nextIdx = vRow * safeCols + nextCol;
+            return nextIdx < TOTAL_CELLS ? nextIdx : vRow * safeCols;
+        }
+        case "ArrowLeft": {
+            const prevCol = (vCol - 1 + safeCols) % safeCols;
+            const prevIdx = vRow * safeCols + prevCol;
+            return prevIdx < TOTAL_CELLS ? prevIdx : Math.min(TOTAL_CELLS - 1, vRow * safeCols + safeCols - 1);
+        }
+        case "ArrowDown":
+            return ((vRow + 1) % visualRows) * safeCols + vCol;
+        case "ArrowUp":
+            return ((vRow - 1 + visualRows) % visualRows) * safeCols + vCol;
+        case "Home":
+            return vRow * safeCols;
+        case "End":
+            return Math.min(TOTAL_CELLS - 1, vRow * safeCols + safeCols - 1);
+        default:
+            return null;
     }
 }
 export function ColorSwatchGrid({ scope, autoFocus = false, onDone, }) {
@@ -104,6 +119,8 @@ export function ColorSwatchGrid({ scope, autoFocus = false, onDone, }) {
         return () => cancelAnimationFrame(frame);
     }, [autoFocus, initialFocusIndex]);
     const apply = useCallback((kind, color) => {
+        if (!editor.isEditable)
+            return;
         if (scope.kind === "selection") {
             if (color === "default")
                 editor.removeStyles({ [kind]: color });
@@ -129,7 +146,10 @@ export function ColorSwatchGrid({ scope, autoFocus = false, onDone, }) {
             onDone?.({ restoreTrigger: true });
             return;
         }
-        const next = moveSwatchFocus(index, event.key);
+        const coarse = typeof window !== "undefined"
+            && typeof window.matchMedia === "function"
+            && window.matchMedia("(pointer: coarse)").matches;
+        const next = moveSwatchFocus(index, event.key, coarse ? 5 : COLS);
         if (next === null)
             return;
         event.preventDefault();
@@ -150,7 +170,7 @@ export function ColorSwatchGrid({ scope, autoFocus = false, onDone, }) {
                                 return (_jsx("button", { ref: el => { cellRefs.current[flatIndex] = el; }, type: "button", className: "one-swatch", tabIndex: flatIndex === focusedIndex ? 0 : -1, "aria-label": `${isText ? "Text" : "Highlight"}: ${colorLabel(color)}`, "aria-pressed": pressed, "data-none": isNone ? "" : undefined, "data-forced-code": COLOR_FORCED_CODE[color], ...(isText ? { "data-text-color": color } : { "data-background-color": color }), onMouseEnter: () => setPreviewIndex(flatIndex), onMouseLeave: () => setPreviewIndex(null), onFocus: () => {
                                         setFocusedIndex(flatIndex);
                                         setPreviewIndex(flatIndex);
-                                    }, onMouseDown: event => event.preventDefault(), onKeyDown: event => onCellKeyDown(flatIndex, event), onClick: () => apply(kind, color), children: isNone ? null : isText ? "A" : null }, color));
+                                    }, onMouseDown: event => event.preventDefault(), onKeyDown: event => onCellKeyDown(flatIndex, event), onClick: () => apply(kind, color), children: isNone ? null : isText ? _jsx("span", { children: "A" }) : null }, color));
                             }) })] }, kind));
             })] }));
 }

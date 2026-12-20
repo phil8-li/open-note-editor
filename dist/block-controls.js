@@ -13,7 +13,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from "react-dom";
 import { resolveTargetBlocks } from "./block-actions.js";
 import { GripVerticalIcon } from "./editor-icons.js";
-import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.js";
+import { getEditorSurfaceStore, resolveActiveCursorBlockId, useEditorSurfaceState } from "./editor-surface-state.js";
 import { NOTE_ICON_COMPACT, NOTE_ICON_MICRO, NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.js";
 import { createFirstLineMiddleware, measureFirstLine } from "./first-line.js";
 import { getEditorSafeBoundaryRect, getViewportRect, useFloatingTransition } from "./floating-position.js";
@@ -220,25 +220,46 @@ function NoteGripButton({ block }) {
             sideMenu.unfreezeMenu();
         };
     }, [menuOpen, sideMenu]);
+    const pointerDownPosRef = useRef(null);
+    const dragStartedRef = useRef(false);
+    const lastDragEndAtRef = useRef(0);
     const tooltip = useDelayedTooltip({
         label: "Drag to move · Click for actions",
         disabled: menuOpen || dragging,
         portalRoot: editor.portalElement,
     });
-    const handleClick = () => {
+    const handleClick = (event) => {
         tooltip.clearTooltip();
+        if (!editor.isEditable)
+            return;
+        if (dragStartedRef.current || dragging || (Date.now() - lastDragEndAtRef.current < 150)) {
+            dragStartedRef.current = false;
+            return;
+        }
+        const downPos = pointerDownPosRef.current;
+        pointerDownPosRef.current = null;
+        if (downPos
+            && event.detail > 0
+            && Math.hypot(event.clientX - downPos.x, event.clientY - downPos.y) > POINTER_REVEAL_DISTANCE_PX) {
+            return;
+        }
         if (menuOpen) {
             surfaceStore.closeBlockMenu();
             return;
         }
         const sel = editor.getSelection();
         const targets = resolveTargetBlocks(block, sel?.blocks);
+        const activeBlockId = resolveActiveCursorBlockId(editor.prosemirrorState.doc, editor.prosemirrorState.selection.$from);
+        const selectionIntersectsTarget = targets.some(item => item.id === activeBlockId)
+            || Boolean(sel?.blocks?.some((item) => item.id === block.id));
         let bookmark = null;
-        try {
-            bookmark = editor.prosemirrorState.selection.getBookmark();
-        }
-        catch {
-            bookmark = null;
+        if (selectionIntersectsTarget) {
+            try {
+                bookmark = editor.prosemirrorState.selection.getBookmark();
+            }
+            catch {
+                bookmark = null;
+            }
         }
         surfaceStore.openBlockMenu({
             blockId: block.id,
@@ -249,6 +270,7 @@ function NoteGripButton({ block }) {
         });
     };
     const handleDragStart = (event) => {
+        dragStartedRef.current = true;
         tooltip.clearTooltip();
         surfaceStore.closeBlockMenu();
         setDragging(true);
@@ -257,9 +279,13 @@ function NoteGripButton({ block }) {
         setBodyDraggingState(body, true, collectDraggedBlockIds(editor, block.id));
     };
     const handleDragEnd = (event) => {
+        lastDragEndAtRef.current = Date.now();
         setDragging(false);
         setBodyDraggingState(event.currentTarget.closest(".one-body"), false);
         sideMenu.blockDragEnd();
+        setTimeout(() => {
+            dragStartedRef.current = false;
+        }, 0);
         // Match BlockNote's closeDropCursor pattern so Escape-cancelled drags do not linger 5s.
         const dom = editor.domElement;
         if (dom) {
@@ -268,9 +294,10 @@ function NoteGripButton({ block }) {
             dom.dispatchEvent(evt);
         }
     };
-    return (_jsxs(_Fragment, { children: [_jsx("button", { ref: tooltip.buttonRef, type: "button", tabIndex: -1, draggable: true, className: "bn-button one-side-btn one-side-grip", "aria-label": "Block actions", "aria-expanded": menuOpen, "aria-haspopup": "menu", "data-menu-open": menuOpen ? "true" : undefined, "data-menu-placement": BLOCK_MENU_PLACEMENT, "aria-describedby": tooltip.tooltipId, "data-test": "dragHandle", onMouseDown: event => {
+    return (_jsxs(_Fragment, { children: [_jsx("button", { ref: tooltip.buttonRef, type: "button", tabIndex: -1, draggable: editor.isEditable, className: "bn-button one-side-btn one-side-grip", "aria-label": "Block actions", "aria-expanded": menuOpen, "aria-haspopup": "menu", "data-menu-open": menuOpen ? "true" : undefined, "data-menu-placement": BLOCK_MENU_PLACEMENT, "aria-describedby": tooltip.tooltipId, "data-test": "dragHandle", onMouseDown: event => {
+                    pointerDownPosRef.current = { x: event.clientX, y: event.clientY };
+                    dragStartedRef.current = false;
                     tooltip.triggerProps.onPointerDown();
-                    event.preventDefault();
                 }, onClick: handleClick, onDragStart: handleDragStart, onDragEnd: handleDragEnd, onMouseEnter: tooltip.triggerProps.onMouseEnter, onMouseLeave: tooltip.triggerProps.onMouseLeave, onFocus: tooltip.triggerProps.onFocus, onBlur: tooltip.triggerProps.onBlur, children: _jsx(GripVerticalIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, style: { pointerEvents: "none" } }) }), tooltip.tooltipNode] }));
 }
 function NoteSideMenu() {
@@ -322,6 +349,19 @@ function CoarseBlockActionTrigger() {
             setCoords(null);
             return;
         }
+        const doc = editor.domElement.ownerDocument;
+        const activeEl = doc.activeElement;
+        const hasCoarseMenuOpen = surfaceState.blockMenu.open && surfaceState.blockMenu.source === "coarse";
+        const focusInVoice = Boolean(activeEl?.closest?.(".one-voice"));
+        const editorHasFocus = typeof editor.isFocused === "function" ? editor.isFocused() : Boolean(editor.isFocused);
+        const ownsFocus = Boolean(!focusInVoice
+            && (hasCoarseMenuOpen
+                || (activeEl && (editor.domElement.contains(activeEl) || btnRef.current?.contains(activeEl)))
+                || ((!activeEl || activeEl === doc.body) && editorHasFocus)));
+        if (!ownsFocus) {
+            setCoords(null);
+            return;
+        }
         let activeBlock;
         try {
             activeBlock = editor.getTextCursorPosition().block;
@@ -342,7 +382,13 @@ function CoarseBlockActionTrigger() {
         const vp = getViewportRect(4);
         const bRect = blockEl.getBoundingClientRect();
         const firstLine = measureFirstLine(blockEl);
-        const lineCenterY = firstLine ? firstLine.top + firstLine.height / 2 : bRect.top + 13;
+        const lineTop = firstLine ? firstLine.top : bRect.top;
+        const lineBottom = firstLine ? firstLine.top + firstLine.height : bRect.top + 26;
+        const lineCenterY = lineTop + (lineBottom - lineTop) / 2;
+        if (lineBottom < safe.top || lineTop > safe.bottom || lineCenterY < safe.top - 4 || lineCenterY > safe.bottom + 4) {
+            setCoords(null);
+            return;
+        }
         const rawTop = Math.round(lineCenterY - COARSE_TOUCH_SIZE / 2);
         const top = Math.max(safe.top, Math.min(rawTop, Math.max(safe.top, safe.bottom - COARSE_TOUCH_SIZE)));
         let left;
@@ -357,20 +403,31 @@ function CoarseBlockActionTrigger() {
         }
         left = Math.max(vp.left, Math.min(left, vp.right - COARSE_TOUCH_SIZE));
         setCoords({ left, top, blockId: activeBlock.id });
-    }, [blocked, editor]);
+    }, [blocked, editor, surfaceState.blockMenu.open, surfaceState.blockMenu.source]);
     useLayoutEffect(() => {
         measure();
     }, [measure, surfaceState.blockMenu.open]);
     useEffect(() => {
-        const win = editor.domElement?.ownerDocument?.defaultView ?? window;
+        const doc = editor.domElement?.ownerDocument ?? document;
+        const win = doc.defaultView ?? window;
+        let rafId = 0;
         const onUpdate = () => measure();
+        const onDeferredUpdate = () => {
+            cancelAnimationFrame(rafId);
+            rafId = requestAnimationFrame(onUpdate);
+        };
         const stopSel = editor.onSelectionChange(onUpdate);
         const stopChg = editor.onChange(onUpdate);
+        doc.addEventListener("focusin", onUpdate);
+        doc.addEventListener("focusout", onDeferredUpdate);
         win.addEventListener("resize", onUpdate);
         win.addEventListener("scroll", onUpdate, true);
         return () => {
+            cancelAnimationFrame(rafId);
             stopSel();
             stopChg();
+            doc.removeEventListener("focusin", onUpdate);
+            doc.removeEventListener("focusout", onDeferredUpdate);
             win.removeEventListener("resize", onUpdate);
             win.removeEventListener("scroll", onUpdate, true);
         };
@@ -552,13 +609,14 @@ export function NoteSideMenuController() {
 // Table handles & table handle menu
 // ---------------------------------------------------------------------------------------------
 function NoteTableHandleMenu(props) {
+    const editor = useBlockNoteEditor();
     const Components = useComponentsContext();
     const dict = useDictionary();
     const tableHandles = useExtension(TableHandlesExtension);
     const index = useExtensionState(TableHandlesExtension, {
         selector: state => (props.orientation === "column" ? state?.colIndex : state?.rowIndex),
     });
-    if (tableHandles === undefined || index === undefined)
+    if (!editor.isEditable || tableHandles === undefined || index === undefined)
         return null;
     const beforeSide = props.orientation === "row" ? "above" : "left";
     const afterSide = props.orientation === "row" ? "below" : "right";
@@ -568,6 +626,8 @@ function NoteTableHandleMenu(props) {
         ? dict.table_handle.delete_row_menuitem
         : dict.table_handle.delete_column_menuitem;
     const add = (side) => {
+        if (!editor.isEditable)
+            return;
         if (props.orientation === "row" && (side === "above" || side === "below")) {
             tableHandles.addRowOrColumn(index, { orientation: "row", side });
         }
@@ -575,7 +635,11 @@ function NoteTableHandleMenu(props) {
             tableHandles.addRowOrColumn(index, { orientation: "column", side });
         }
     };
-    return (_jsxs(Components.Generic.Menu.Dropdown, { className: "bn-menu-dropdown bn-table-handle-menu", children: [_jsx(Components.Generic.Menu.Item, { className: "bn-menu-item", onClick: () => add(beforeSide), children: beforeLabel }), _jsx(Components.Generic.Menu.Item, { className: "bn-menu-item", onClick: () => add(afterSide), children: afterLabel }), _jsx(Components.Generic.Menu.Divider, {}), _jsx(Components.Generic.Menu.Item, { className: "bn-menu-item one-menu-item-danger", onClick: () => tableHandles.removeRowOrColumn(index, props.orientation), children: deleteLabel })] }));
+    return (_jsxs(Components.Generic.Menu.Dropdown, { className: "bn-menu-dropdown bn-table-handle-menu", children: [_jsx(Components.Generic.Menu.Item, { className: "bn-menu-item", onClick: () => add(beforeSide), children: beforeLabel }), _jsx(Components.Generic.Menu.Item, { className: "bn-menu-item", onClick: () => add(afterSide), children: afterLabel }), _jsx(Components.Generic.Menu.Divider, {}), _jsx(Components.Generic.Menu.Item, { className: "bn-menu-item one-menu-item-danger", onClick: () => {
+                    if (!editor.isEditable)
+                        return;
+                    tableHandles.removeRowOrColumn(index, props.orientation);
+                }, children: deleteLabel })] }));
 }
 function getColspanSafe(cell) {
     if (!cell || typeof cell !== "object")
@@ -594,10 +658,19 @@ function NoteTableHandle(props) {
     const editor = useBlockNoteEditor();
     const tableHandles = useExtension(TableHandlesExtension);
     const surfaceStore = getEditorSurfaceStore(editor);
+    const surfaceState = useEditorSurfaceState(editor);
     const state = useExtensionState(TableHandlesExtension);
     const motionStyle = useTableHandleMotionStyle();
     const [isDragging, setIsDragging] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
+    const ownerTokenRef = useRef(undefined);
+    useEffect(() => {
+        const liveOwner = surfaceStore.getState().activeOwner;
+        if (menuOpen && liveOwner.kind !== "tableMenuOpen") {
+            setMenuOpen(false);
+            ownerTokenRef.current = undefined;
+        }
+    }, [menuOpen, surfaceState.activeOwner.kind, surfaceStore]);
     const isDraggable = useMemo(() => {
         if (!tableHandles || !state?.block || state.block.type !== "table")
             return false;
@@ -610,7 +683,9 @@ function NoteTableHandle(props) {
             return false;
         return tableHandles.getCellsAtRowHandle(state.block, state.rowIndex).every(({ cell }) => getRowspanSafe(cell) === 1);
     }, [props.orientation, state, tableHandles]);
-    if (!state)
+    if (!editor.isEditable || !state)
+        return null;
+    if (surfaceState.activeOwner.kind !== null && surfaceState.activeOwner.kind !== "tableMenuOpen")
         return null;
     const label = props.orientation === "row"
         ? `Row ${(state.rowIndex ?? 0) + 1} options`
@@ -618,17 +693,19 @@ function NoteTableHandle(props) {
     const MenuComponent = props.tableHandleMenu || TableHandleMenu;
     return (_jsxs(Components.Generic.Menu.Root, { onOpenChange: open => {
             setMenuOpen(open);
-            surfaceStore.setSurfaceOpen("tableMenuOpen", open);
             if (open) {
+                ownerTokenRef.current = surfaceStore.acquireSurface("tableMenuOpen");
                 tableHandles.freezeHandles();
                 props.hideOtherElements(true);
             }
             else {
+                surfaceStore.releaseSurface("tableMenuOpen", ownerTokenRef.current);
+                ownerTokenRef.current = undefined;
                 tableHandles.unfreezeHandles();
                 props.hideOtherElements(false);
                 editor.focus();
             }
-        }, position: props.orientation === "row" ? "right-start" : "bottom-start", children: [_jsx(Components.Generic.Menu.Trigger, { children: _jsx("button", { type: "button", "aria-label": label, "aria-expanded": menuOpen, "data-orientation": props.orientation, "data-test": "tableHandle", className: [
+        }, position: props.orientation === "row" ? "right-start" : "bottom-start", children: [_jsx(Components.Generic.Menu.Trigger, { children: _jsx("button", { type: "button", tabIndex: -1, "aria-label": label, "aria-expanded": menuOpen, "data-orientation": props.orientation, "data-test": "tableHandle", className: [
                         "bn-table-handle",
                         "one-table-handle",
                         isDragging ? "bn-table-handle-dragging" : "",
@@ -739,7 +816,7 @@ function NoteTableExtendButton(props) {
     }, [editingState, editor, hideOtherElements, isColumns, tableHandles]);
     if (!editor.isEditable)
         return null;
-    return (_jsx("button", { type: "button", "aria-label": isColumns ? "Add or remove columns" : "Add or remove rows", "data-test": "extendButton", className: [
+    return (_jsx("button", { type: "button", tabIndex: -1, "aria-label": isColumns ? "Add or remove columns" : "Add or remove rows", "data-test": "extendButton", className: [
             "bn-extend-button",
             isColumns ? "bn-extend-button-add-remove-columns" : "bn-extend-button-add-remove-rows",
             editingState !== undefined ? "bn-extend-button-editing" : "",
@@ -750,34 +827,51 @@ function NoteTableCellButton(props) {
     const editor = useBlockNoteEditor();
     const tableHandles = useExtension(TableHandlesExtension);
     const surfaceStore = getEditorSurfaceStore(editor);
+    const surfaceState = useEditorSurfaceState(editor);
     const motionStyle = useTableHandleMotionStyle();
     const [menuOpen, setMenuOpen] = useState(false);
-    if (!editor.settings.tables.splitCells
-        && !editor.settings.tables.cellBackgroundColor
-        && !editor.settings.tables.cellTextColor) {
+    const ownerTokenRef = useRef(undefined);
+    useEffect(() => {
+        const liveOwner = surfaceStore.getState().activeOwner;
+        if (menuOpen && liveOwner.kind !== "tableMenuOpen") {
+            setMenuOpen(false);
+            ownerTokenRef.current = undefined;
+        }
+    }, [menuOpen, surfaceState.activeOwner.kind, surfaceStore]);
+    if (!editor.isEditable
+        || (surfaceState.activeOwner.kind !== null && surfaceState.activeOwner.kind !== "tableMenuOpen")
+        || (!editor.settings.tables.splitCells
+            && !editor.settings.tables.cellBackgroundColor
+            && !editor.settings.tables.cellTextColor)) {
         return null;
     }
     const MenuComponent = props.tableCellMenu || TableCellMenu;
     return (_jsxs(Components.Generic.Menu.Root, { onOpenChange: open => {
             setMenuOpen(open);
-            surfaceStore.setSurfaceOpen("tableMenuOpen", open);
             if (open) {
+                ownerTokenRef.current = surfaceStore.acquireSurface("tableMenuOpen");
                 tableHandles.freezeHandles();
                 props.hideOtherElements(true);
             }
             else {
+                surfaceStore.releaseSurface("tableMenuOpen", ownerTokenRef.current);
+                ownerTokenRef.current = undefined;
                 tableHandles.unfreezeHandles();
                 props.hideOtherElements(false);
                 editor.focus();
             }
-        }, position: "right-start", children: [_jsx(Components.Generic.Menu.Trigger, { children: _jsx("button", { type: "button", "aria-label": "Cell options", "aria-expanded": menuOpen, "data-test": "tableCellHandle", className: "bn-table-cell-handle one-table-cell-handle", style: motionStyle, children: _jsx(ChevronDown, { size: NOTE_ICON_MICRO, strokeWidth: NOTE_ICON_STROKE, style: { pointerEvents: "none" } }) }) }), _jsx(MenuComponent, {})] }));
+        }, position: "right-start", children: [_jsx(Components.Generic.Menu.Trigger, { children: _jsx("button", { type: "button", tabIndex: -1, "aria-label": "Cell options", "aria-expanded": menuOpen, "data-test": "tableCellHandle", className: "bn-table-cell-handle one-table-cell-handle", style: motionStyle, children: _jsx(ChevronDown, { size: NOTE_ICON_MICRO, strokeWidth: NOTE_ICON_STROKE, style: { pointerEvents: "none" } }) }) }), _jsx(MenuComponent, {})] }));
 }
 /** Shared affordance transition token hook applied to custom table handles (`TableHandlesController` lacks `floatingUIOptions`). */
 function useTableHandleMotionStyle() {
     const affordance = useFloatingTransition("affordance");
     const duration = affordance.duration;
     const enterMs = typeof duration === "number" ? duration : (duration?.open ?? 0);
-    return useMemo(() => ({ "--one-table-enter-dur": `${enterMs}ms` }), [enterMs]);
+    const exitMs = typeof duration === "number" ? duration : (duration?.close ?? 80);
+    return useMemo(() => ({
+        "--one-table-enter-dur": `${enterMs}ms`,
+        "--one-table-exit-dur": `${exitMs}ms`,
+    }), [enterMs, exitMs]);
 }
 /** Mounted inside `NoteEditorSurface` (which is rendered with `tableHandles={false}`). */
 export function NoteTableHandlesController() {

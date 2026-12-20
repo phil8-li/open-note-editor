@@ -681,7 +681,13 @@ export function VoiceMode({
           ? "Connecting to microphone…"
           : phase === "finishing" ? "Finishing the transcript." : "Listening. Speak in English, 中文, or both."}
       </p>}
-      {slowFinish && <p className="one-voice-hint one-voice-slow">This is taking longer than usual. Keep waiting, or select Cancel and record again.</p>}
+      {(slowFinish || (connecting && voice.isConnectionSlow)) && (
+        <p className="one-voice-hint one-voice-slow">
+          {connecting
+            ? "Waiting for the browser microphone prompt. Allow microphone access or select Cancel."
+            : "This is taking longer than usual. Keep waiting, or select Cancel and record again."}
+        </p>
+      )}
     </div>
   } else if (transforming) {
     stage = <div className="one-voice-transforming">
@@ -746,16 +752,18 @@ export function VoiceMode({
     </>
   } else if (reviewing) {
     const needsTransform = !hasBlocks || voice.isFormatStale
+    const formattedDisabled = busyPrimary || voice.isFormatStale
     footer = <>
       <Button type="button" variant="ghost" onClick={discard}>Discard</Button>
       <span className="one-voice-footer-end">
         {hasBlocks && needsTransform && <Button type="button" variant="secondary" aria-disabled={transforming || undefined}
           onClick={() => { if (!transforming) { settleDraft(); voice.transformNow() } }}><Sparkles size={16} />Format again</Button>}
-        <Button type="button" variant={hasBlocks ? "ghost" : "secondary"} aria-disabled={transforming || undefined}
+        <Button type="button" variant={hasBlocks && !voice.isFormatStale ? "ghost" : "secondary"} aria-disabled={transforming || undefined}
           onClick={() => { if (!transforming) commit("raw") }}>Insert raw text</Button>
         {hasBlocks
-          ? <Button type="button" ref={primaryRef} aria-busy={transforming || undefined} aria-disabled={busyPrimary || undefined}
-            onClick={() => { if (!busyPrimary) commit("formatted") }}>
+          ? <Button type="button" ref={primaryRef} aria-busy={transforming || undefined} aria-disabled={formattedDisabled || undefined}
+            title={voice.isFormatStale ? "Format again to include your raw edits before inserting" : undefined}
+            onClick={() => { if (!formattedDisabled) commit("formatted") }}>
             {transforming ? <LoaderCircle size={16} className="one-spin" /> : <Check size={16} />}Insert formatted note
           </Button>
           : <Button type="button" ref={primaryRef} aria-busy={transforming || undefined} aria-disabled={transforming || undefined}

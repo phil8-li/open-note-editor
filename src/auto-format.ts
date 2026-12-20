@@ -71,6 +71,7 @@ export function noteSelectionFormatSources(doc: ProseMirrorNode, from: number, t
     kind: string
     level?: number
     text: string
+    contentSize: number
     relStart: number
     relEnd: number
   }[] = []
@@ -102,6 +103,7 @@ export function noteSelectionFormatSources(doc: ProseMirrorNode, from: number, t
       kind: body.type.name,
       ...(body.type.name === "heading" ? { level: body.attrs.level as number } : {}),
       text,
+      contentSize: body.content.size,
       relStart,
       relEnd,
     })
@@ -112,9 +114,7 @@ export function noteSelectionFormatSources(doc: ProseMirrorNode, from: number, t
 
   if (matched.length === 1) {
     const item = matched[0]
-    const before = item.text.slice(0, item.relStart)
-    const after = item.text.slice(item.relEnd)
-    const isPartialBlock = before.trim().length > 0 || after.trim().length > 0
+    const isPartialBlock = item.relStart > 0 || item.relEnd < item.contentSize
     if (isPartialBlock) {
       return {
         sources: [{
@@ -132,9 +132,7 @@ export function noteSelectionFormatSources(doc: ProseMirrorNode, from: number, t
   } else {
     const partialBlocks: Record<string, { relStart: number; relEnd: number }> = {}
     for (const item of matched) {
-      const hasBefore = item.text.slice(0, item.relStart).trim().length > 0
-      const hasAfter = item.text.slice(item.relEnd).trim().length > 0
-      if (hasBefore || hasAfter) {
+      if (item.relStart > 0 || item.relEnd < item.contentSize) {
         partialBlocks[item.id] = { relStart: item.relStart, relEnd: item.relEnd }
       }
     }
@@ -271,8 +269,10 @@ export function formatNoteBlockPartialSelection(
   const body = node.firstChild!
   const prefixContent = relStart > 0 ? body.content.cut(0, relStart) : Fragment.empty
   const suffixContent = relEnd < body.content.size ? body.content.cut(relEnd, body.content.size) : Fragment.empty
-  const keepPrefix = extractInlineText(prefixContent).text.replaceAll("\uFFFC", "").trim().length > 0
-  const keepSuffix = extractInlineText(suffixContent).text.replaceAll("\uFFFC", "").trim().length > 0
+  // Determine partial preservation from native fragment size so unselected inline objects (\uFFFC),
+  // hard breaks, and marked whitespace survive verbatim.
+  const keepPrefix = prefixContent.size > 0
+  const keepSuffix = suffixContent.size > 0
   const nestedChildren = node.content.cut(body.nodeSize)
 
   const nodes: ProseMirrorNode[] = []

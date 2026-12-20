@@ -8,7 +8,7 @@ import { getNoteBlockSchema } from "./block-actions.ts"
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.ts"
 import { measureFirstLine } from "./first-line.ts"
 import { isApplePlatform } from "./editor-ui.ts"
-import { getCachedFormatOpportunities, isSurfaceBlockingAiForEditor, useEditorSurfaceState } from "./editor-surface-state.ts"
+import { getCachedFormatOpportunities, isSurfaceBlockingAiForEditor, resolveSafeSelectionBookmark, useEditorSurfaceState } from "./editor-surface-state.ts"
 import { NoteSlashMenuController } from "./insert-menu.tsx"
 import { noteKeyboardExtension } from "./keyboard.ts"
 import { NoteLinkToolbarController } from "./link-toolbar.tsx"
@@ -18,7 +18,7 @@ import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from
 import { LoaderCircle, SparklesIcon, X } from "@phil8-li/open-icon-library/react"
 import { closeHistory, undo } from "@tiptap/pm/history"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
-import type { EditorState, Transaction } from "@tiptap/pm/state"
+import type { EditorState, SelectionBookmark, Transaction } from "@tiptap/pm/state"
 import type { EditorView } from "@tiptap/pm/view"
 import {
   useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
@@ -46,7 +46,7 @@ import {
 } from "./local-voice-provider.ts"
 import {
   createNoteFormatTransaction, createNoteTranscriptTransaction, createScopedNoteFormatTransaction, createSelectionNoteFormatTransaction,
-  createVoiceBlocksTransaction, createVoiceReplaceBlocksTransaction, type ScopedNoteFormatResult,
+  createVoiceInsertAtAnchorTransaction, createVoiceReplaceBlocksTransaction, type ScopedNoteFormatResult,
 } from "./transactions.ts"
 import { buildInertEditorShell } from "./inert-editor-shell.ts"
 import { useVoiceNote, type VoiceSampleOptions } from "./use-voice-note.ts"
@@ -120,6 +120,8 @@ export type NoteFormatRequestContext = {
   precedingHeading?: string
   /** True when the selection covers only part of one block: the single source is that fragment. */
   partial?: boolean
+  /** Block IDs whose sent source text is a partial selection fragment (e.g. partial multi-block selection). */
+  partialBlockIds?: readonly string[]
 }
 
 export type NoteEditorProps = ({ initialBlocks?: PartialBlock[]; initialMarkdown?: never }
@@ -474,7 +476,8 @@ export function NoteEditor(props: NoteEditorProps) {
   const voiceOn = voiceIsOn(props)
   const editorRootRef = useRef<HTMLElement>(null)
   return <section ref={editorRootRef} className="one-editor" data-editor-phase={mounted ? "ready" : "loading"}
-    data-color-scheme={props.theme ?? "light"} aria-label={props.label ?? "Note"}>
+    data-color-scheme={props.theme ?? "light"} data-editable={props.editable !== false ? "true" : "false"}
+    aria-label={props.label ?? "Note"}>
     {mounted ? <EditorSession key={props.noteId} {...props} editorRootRef={editorRootRef} /> : <>
       {(props.editable !== false && (props.requestFormat || props.dictation || voiceOn)) && <div className="one-toolbar">
         {voiceOn ? <Button type="button" variant="ghost" disabled><MicrophoneIcon size={16} /><span className="one-toolbar-label">Record voice</span></Button>
@@ -576,7 +579,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   const voiceButton = useRef<HTMLButtonElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const voiceCollapseRef = useRef<HTMLDivElement>(null)
-  const voiceChecks = useRef<Readonly<Record<string, boolean>>>({})
+  const lastEditorBookmarkRef = useRef<SelectionBookmark | null>(null)
+  const voiceAnchorBookmarkRef = useRef<SelectionBookmark | null>(null)
   const pendingLanding = useRef<Landing | null>(null)
   const landingRun = useRef<ActiveTransitionRun | null>(null)
   const pendingFormatRun = useRef<PendingFormatRun | null>(null)
@@ -783,15 +787,51 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     .map(text => ({ id: "", type: "paragraph", text }))
   const insertVoiceBlocks = (blocks: readonly VoiceFormattedBlock[]) => {
     if (!editable || !editor.isEditable) throw new Error("The note is read-only.")
-    return dispatchVoice(createVoiceBlocksTransaction(editor.prosemirrorView.state, blocks)) ?? []
+    const state = editor.prosemirrorView.state
+    const bookmark = voiceAnchorBookmarkRef.current ?? lastEditorBookmarkRef.current
+    const resolved = resolveSafeSelectionBookmark(state.doc, bookmark)
+    voiceAnchorBookmarkRef.current = null
+    return dispatchVoice(createVoiceInsertAtAnchorTransaction(state, blocks, resolved?.$from.pos)) ?? []
   }
   const queueLanding = (landing: Landing) => {
     pendingLanding.current = landing
     setLandingTick(tick => tick + 1)
   }
 
+  useEffect(() => {
+    return editor.onSelectionChange(() => {
+      const focused = typeof editor.isFocused === "function" ? editor.isFocused() : Boolean(editor.isFocused)
+      if (!focused) return
+      try {
+        lastEditorBookmarkRef.current = editor.prosemirrorState.selection.getBookmark()
+      } catch {
+        // Ignore transient invalid selection state.
+      }
+    })
+  }, [editor])
+
+  useEffect(() => {
+    if (voiceOn) return
+    clipRequest.current?.abort()
+    clipRequest.current = null
+    setPendingClip(null)
+  }, [voiceOn])
+
+  const captureVoiceInsertionAnchor = () => {
+    if (lastEditorBookmarkRef.current) {
+      voiceAnchorBookmarkRef.current = lastEditorBookmarkRef.current
+      return
+    }
+    try {
+      voiceAnchorBookmarkRef.current = editor.prosemirrorState.selection.getBookmark()
+    } catch {
+      voiceAnchorBookmarkRef.current = null
+    }
+  }
+
   const voiceNote = useVoiceNote({
     noteId,
+    enabled: voiceOn,
     provider,
     serverUrl,
     initialRecords: recordsRef.current,
@@ -799,12 +839,11 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     defaultAutoFormat: voiceOptions.defaultAutoFormat,
     hotwords: voiceOptions.hotwords,
     existingNoteContext: () => editor.blocksToMarkdownLossy().slice(-1500),
+    onBeforeCaptureStart: captureVoiceInsertionAnchor,
     onInsertFormatted: (blocks, record) => {
-      const checks = voiceChecks.current
-      const ticked = blocks.map(block => block.type === "checkListItem" && block.id in checks ? { ...block, checked: checks[block.id] } : block)
-      const ids = insertVoiceBlocks(ticked)
+      const ids = insertVoiceBlocks(blocks)
       queueLanding({
-        ids, blocks: voiceLanding ? ticked : [], raw: record.editedRawTranscript ?? record.rawTranscript, languages: record.detectedLanguages,
+        ids, blocks: voiceLanding ? blocks : [], raw: record.editedRawTranscript ?? record.rawTranscript, languages: record.detectedLanguages,
       })
       return ids
     },
@@ -1107,9 +1146,23 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   }
 
   useImperativeHandle(voiceHandleRef, () => ({
-    open: () => { setNoteView("formatted"); voiceNote.open() },
-    startRecording: () => { setNoteView("formatted"); setClipNotice(null); voiceNote.startRecording() },
-    loadSample: (text, options) => { setNoteView("formatted"); setClipNotice(null); voiceNote.loadSampleTranscript(text, options) },
+    open: () => {
+      if (!voiceOn) return
+      setNoteView("formatted")
+      voiceNote.open()
+    },
+    startRecording: () => {
+      if (!voiceOn) return
+      setNoteView("formatted")
+      setClipNotice(null)
+      voiceNote.startRecording()
+    },
+    loadSample: (text, options) => {
+      if (!voiceOn) return
+      setNoteView("formatted")
+      setClipNotice(null)
+      voiceNote.loadSampleTranscript(text, options)
+    },
     transcribeClip,
     showView: view => setNoteView(view === "raw" && voiceNote.records.length ? "raw" : "formatted"),
   }))
@@ -1391,9 +1444,14 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
         announce("Selection is already formatted.")
         return false
       }
-      context = selection.isPartialBlock || Boolean(selection.partialBlocks)
+      const partialIds = selection.partialBlocks ? Object.keys(selection.partialBlocks) : undefined
+      context = selection.isPartialBlock
         ? { scope: "selection", partial: true }
-        : { scope: "selection", ...precedingHeadingContext(snapshotDoc, sources[0]?.id) }
+        : {
+            scope: "selection",
+            ...(partialIds?.length ? { partialBlockIds: partialIds } : {}),
+            ...precedingHeadingContext(snapshotDoc, sources[0]?.id),
+          }
     }
     if (!sources.length) {
       announce(target.kind === "selection" ? "Select text to format." : "This block has no text to format.")
@@ -1683,6 +1741,76 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     left?: number
     top?: number
   }>({ mode: "toast" })
+  const [toastDock, setToastDock] = useState<{ edge: "top" | "bottom"; offsetPx: number }>({
+    edge: "bottom",
+    offsetPx: 16,
+  })
+
+  useLayoutEffect(() => {
+    const hasBottomStack = Boolean((formatChip && chipPlacement.mode === "toast") || toast?.open || notice?.message)
+    if (!hasBottomStack || showRaw) return
+    const updateToastDock = () => {
+      const win = typeof window === "undefined" ? null : window
+      if (!win) return
+      const vv = win.visualViewport
+      const vvTop = vv?.offsetTop ?? 0
+      const vvHeight = vv?.height ?? win.innerHeight
+      const vvBottom = vvTop + vvHeight
+      const kbHeight = Math.max(0, win.innerHeight - vvHeight)
+      const narrow = win.innerWidth < PILL_DESKTOP_MIN_WIDTH
+      const topSafe = Math.round(vvTop + 8)
+
+      let overlapsBottom = kbHeight > 100
+      if (!overlapsBottom && narrow) {
+        const body = bodyRef.current
+        const live = body?.querySelector<HTMLElement>(".one-note-live")
+        const blockId = formatChip?.blockIds[0]
+        const targetBlockEl = blockId ? blockOuterOf(live, blockId) : null
+        const view = getEditorView(editor)
+        let activeTop = Infinity
+        let activeBottom = -Infinity
+        if (targetBlockEl) {
+          const r = targetBlockEl.getBoundingClientRect()
+          activeTop = r.top
+          activeBottom = r.bottom
+        } else if (view) {
+          try {
+            const c = view.coordsAtPos(view.state.selection.from)
+            activeTop = c.top
+            activeBottom = c.bottom
+          } catch {
+            // Ignore detached selection.
+          }
+        }
+        const bodyRect = body?.getBoundingClientRect()
+        const bottomBandTop = vvBottom - 76
+        const bottomHitsActive = activeBottom >= bottomBandTop && activeTop <= vvBottom
+        const bodyReachesBottom = Boolean(bodyRect && bodyRect.bottom >= bottomBandTop)
+        if (bottomHitsActive || bodyReachesBottom) {
+          overlapsBottom = true
+        }
+      }
+
+      if (overlapsBottom) {
+        setToastDock({ edge: "top", offsetPx: topSafe })
+      } else {
+        setToastDock({ edge: "bottom", offsetPx: Math.max(16, Math.round(win.innerHeight - vvBottom + 16)) })
+      }
+    }
+    updateToastDock()
+    const win = typeof window === "undefined" ? null : window
+    const vv = win?.visualViewport
+    win?.addEventListener("resize", updateToastDock)
+    win?.addEventListener("scroll", updateToastDock, true)
+    vv?.addEventListener("resize", updateToastDock)
+    vv?.addEventListener("scroll", updateToastDock)
+    return () => {
+      win?.removeEventListener("resize", updateToastDock)
+      win?.removeEventListener("scroll", updateToastDock, true)
+      vv?.removeEventListener("resize", updateToastDock)
+      vv?.removeEventListener("scroll", updateToastDock)
+    }
+  }, [chipPlacement.mode, editor, editorRootRef, formatChip, notice?.message, showRaw, toast?.open])
 
   useLayoutEffect(() => {
     if (!formatChip || showRaw) {
@@ -1692,12 +1820,16 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     const resolve = () => {
       const win = typeof window === "undefined" ? null : window
       const vw = win?.innerWidth ?? 0
-      if (vw < PILL_DESKTOP_MIN_WIDTH) {
-        setChipPlacement({ mode: "toast" })
-        return
-      }
       if (formatChip.scope === "note") {
         if (voiceNote.isOpen || voiceClosing) {
+          setChipPlacement({ mode: "toast" })
+          return
+        }
+        if (vw < PILL_DESKTOP_MIN_WIDTH) {
+          if (formatButton.current) {
+            setChipPlacement({ mode: "note" })
+            return
+          }
           setChipPlacement({ mode: "toast" })
           return
         }
@@ -1708,6 +1840,10 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
           setChipPlacement({ mode: "note" })
           return
         }
+        setChipPlacement({ mode: "toast" })
+        return
+      }
+      if (vw < PILL_DESKTOP_MIN_WIDTH) {
         setChipPlacement({ mode: "toast" })
         return
       }
@@ -1816,8 +1952,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       <div className="one-voice-collapse-inner">
         <VoiceMode id={voicePanelId} controller={voiceNote} returnFocusRef={voiceButton}
           samples={voiceSamples} pendingClip={pendingClip} notice={clipNotice} announce={announceVoice}
-          formatTransition={transitionStyle} textJustify={textJustify} theme={theme}
-          onCheckedChange={checks => { voiceChecks.current = checks }} />
+          formatTransition={transitionStyle} textJustify={textJustify} theme={theme} />
       </div>
     </div>}
     <div ref={bodyRef} id={showRaw ? undefined : viewId} className="one-body" hidden={showRaw}>
@@ -1845,7 +1980,11 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       onCopy={record => { void copyRecord(record) }} onToggleMode={toggleRecord} onReopen={reopenRecord} onDelete={deleteRecord} />}
     {phase.kind === "review" && editable && requestFormat &&
       <FormatReview blocks={phase.preview} theme={theme} textJustify={textJustify} onApply={apply} onDismiss={dismiss} />}
-    <div className="one-toast-stack">
+    <div
+      className="one-toast-stack"
+      data-toast-edge={toastDock.edge}
+      style={toastDock.edge === "top" ? { top: `${toastDock.offsetPx}px`, bottom: "auto" } : { bottom: `calc(${toastDock.offsetPx}px + env(safe-area-inset-bottom, 0px))` }}
+    >
       {renderFormatChip("toast")}
       {toast?.kind === "discard" && <VoiceUndoToast key={toast.key} open={toast.open} message="Voice draft discarded."
         onAction={() => { closeVoiceToast("discard"); voiceNote.undoDiscard() }}
@@ -2579,20 +2718,28 @@ function resolveBlockIdAtPointer(body: HTMLElement, target: EventTarget | null, 
     const direct = target.closest('[data-node-type="blockOuter"][data-id]')
     if (direct && body.contains(direct)) return direct.getAttribute("data-id")
   }
+  const doc = body.ownerDocument
   const live = body.querySelector<HTMLElement>(".one-note-live")
   if (!live) return null
   const bodyBox = body.getBoundingClientRect()
   if (clientX < bodyBox.left || clientX > bodyBox.right || clientY < bodyBox.top || clientY > bodyBox.bottom) return null
-  let bestId: string | null = null
-  let bestHeight = Infinity
-  for (const outer of Array.from(live.querySelectorAll<HTMLElement>('[data-node-type="blockOuter"][data-id]'))) {
-    const rect = outer.getBoundingClientRect()
-    if (clientY >= rect.top && clientY <= rect.bottom && rect.height < bestHeight) {
-      bestHeight = rect.height
-      bestId = outer.getAttribute("data-id")
+  if (typeof doc.elementFromPoint === "function") {
+    const liveBox = live.getBoundingClientRect()
+    const probeX = Math.max(liveBox.left + 8, Math.min(liveBox.right - 8, clientX))
+    const hitEl = doc.elementFromPoint(probeX, clientY)
+    const hitOuter = hitEl?.closest?.('[data-node-type="blockOuter"][data-id]')
+    if (hitOuter && live.contains(hitOuter)) return hitOuter.getAttribute("data-id")
+  }
+  const group = live.querySelector<HTMLElement>(".bn-block-group")
+  const candidates = group ? Array.from(group.children) : []
+  for (const child of candidates) {
+    if (child.getAttribute?.("data-node-type") !== "blockOuter") continue
+    const rect = child.getBoundingClientRect()
+    if (clientY >= rect.top && clientY <= rect.bottom) {
+      return child.getAttribute("data-id")
     }
   }
-  return bestId
+  return null
 }
 
 /**
@@ -2609,10 +2756,8 @@ function computeSingleSuggestionSlot(
   if (!live) return null
   const bodyBox = body.getBoundingClientRect()
   if (bodyBox.width <= 0 || bodyBox.height <= 0) return null
-  const outers = Array.from(live.querySelectorAll<HTMLElement>('[data-node-type="blockOuter"][data-id]'))
-  const index = outers.findIndex(el => el.getAttribute("data-id") === opportunity.blockId)
-  if (index < 0) return null
-  const outer = outers[index]
+  const outer = blockOuterOf(live, opportunity.blockId)
+  if (!outer) return null
   const contentEl = outer.querySelector<HTMLElement>(".bn-block-content")
   if (!contentEl) return null
   const content = toBox(contentEl.getBoundingClientRect())
@@ -2653,8 +2798,9 @@ function computeSingleSuggestionSlot(
   }
 
   // Narrow fallback: place only on the first line box trailing space, never falling back to the last line.
-  const neighbors = [index - 1, index].filter(idx => idx >= 0 && idx < outers.length)
-  const neighborObstacles = neighbors.flatMap(idx => blockObstacles(outers[idx]))
+  const prev = outer.previousElementSibling instanceof HTMLElement ? outer.previousElementSibling : null
+  const neighbors = prev ? [prev, outer] : [outer]
+  const neighborObstacles = neighbors.flatMap(el => blockObstacles(el))
   const columnEnd = rtl ? content.left : content.right
   const circleLeft = rtl ? columnEnd : columnEnd - SUGGESTION_REST_SIZE
   const topViewport = Math.round((first.top + first.bottom) / 2 - SUGGESTION_REST_SIZE / 2)
@@ -2918,10 +3064,18 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
       setHoveredBlockId(null)
     }
 
-    // Observe overlay mounts/unmounts inside this editor's root and data-dragging on .one-body.
+    // Observe overlay mounts/unmounts inside this editor's root and data-dragging on .one-body,
+    // ignoring voice panel / live audio meter / toast / pill animations so recording never causes relayouts.
+    const ignoredMutationTarget = (target: Node): boolean => {
+      if (!(target instanceof Element)) return false
+      if (dom?.contains(target) && target !== dom) return true
+      return Boolean(
+        target.closest(".one-voice, .one-voice-collapse, .one-meter, .one-toast-stack, .one-block-format-pill, .one-format-stage, .one-landing"),
+      )
+    }
     const rootObserver = typeof MutationObserver === "function" && root
       ? new MutationObserver(records => {
-        if (records.every(record => dom?.contains(record.target) && record.target !== dom)) return
+        if (records.every(record => ignoredMutationTarget(record.target))) return
         syncOverlays()
         relayout()
       })
@@ -2970,11 +3124,10 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
     }
   }, [editor, detect, bodyRef])
 
-  // Choose at most 1 active opportunity: busy block -> hovered block -> caret block after 600ms idle.
+  // Choose at most 1 active opportunity: active overlays/drags suppress even busy pills cleanly.
   const activeOpportunity = useMemo(() => {
-    if (hidden) return null
+    if (hidden || composing || !selectionEmpty || overlayOpen || surfaceBlocked || dragging) return null
     if (busyBlockId) return opportunities.find(entry => entry.blockId === busyBlockId) ?? null
-    if (composing || !selectionEmpty || overlayOpen || surfaceBlocked || dragging) return null
     if (!typingHidden && hoveredBlockId) {
       const hoveredOpp = opportunities.find(entry => entry.blockId === hoveredBlockId || entry.blockIds.includes(hoveredBlockId))
       if (hoveredOpp) return hoveredOpp
@@ -3101,7 +3254,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
       }}
       onPointerDown={event => { if (!busy && shown) onPillPointerDown(opportunity, event) }}
       onClick={event => { if (!busy && shown) onPillActivate(opportunity, event.currentTarget) }}>
-      {/* Busy swaps the sparkle for a same-size spinner, so the expanded pill never changes width. */}
+      {/* Busy swaps the sparkle for a same-size spinner; 14px intentional compact icon inside 24px pill circle. */}
       {busy ? <LoaderCircle size={14} className="one-spin" /> : <SparklesIcon size={14} />}
       <span>{opportunity.label}</span>
     </button>}

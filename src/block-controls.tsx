@@ -23,7 +23,7 @@ import {
 import { createPortal } from "react-dom"
 import { resolveTargetBlocks } from "./block-actions.ts"
 import { GripVerticalIcon } from "./editor-icons.tsx"
-import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.ts"
+import { getEditorSurfaceStore, resolveActiveCursorBlockId, useEditorSurfaceState } from "./editor-surface-state.ts"
 import { NOTE_ICON_COMPACT, NOTE_ICON_MICRO, NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.ts"
 import { createFirstLineMiddleware, measureFirstLine } from "./first-line.ts"
 import { getEditorSafeBoundaryRect, getViewportRect, useFloatingTransition } from "./floating-position.ts"
@@ -292,25 +292,48 @@ function NoteGripButton({ block }: { block: Block<any, any, any> }) {
     }
   }, [menuOpen, sideMenu])
 
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null)
+  const dragStartedRef = useRef(false)
+  const lastDragEndAtRef = useRef(0)
+
   const tooltip = useDelayedTooltip({
     label: "Drag to move · Click for actions",
     disabled: menuOpen || dragging,
     portalRoot: editor.portalElement,
   })
 
-  const handleClick = () => {
+  const handleClick = (event: React.MouseEvent<HTMLButtonElement>) => {
     tooltip.clearTooltip()
+    if (!editor.isEditable) return
+    if (dragStartedRef.current || dragging || (Date.now() - lastDragEndAtRef.current < 150)) {
+      dragStartedRef.current = false
+      return
+    }
+    const downPos = pointerDownPosRef.current
+    pointerDownPosRef.current = null
+    if (
+      downPos
+      && event.detail > 0
+      && Math.hypot(event.clientX - downPos.x, event.clientY - downPos.y) > POINTER_REVEAL_DISTANCE_PX
+    ) {
+      return
+    }
     if (menuOpen) {
       surfaceStore.closeBlockMenu()
       return
     }
     const sel = editor.getSelection()
     const targets = resolveTargetBlocks(block, sel?.blocks as Block<any, any, any>[] | undefined)
+    const activeBlockId = resolveActiveCursorBlockId(editor.prosemirrorState.doc, editor.prosemirrorState.selection.$from)
+    const selectionIntersectsTarget = targets.some(item => item.id === activeBlockId)
+      || Boolean(sel?.blocks?.some((item: { id: string }) => item.id === block.id))
     let bookmark = null
-    try {
-      bookmark = editor.prosemirrorState.selection.getBookmark()
-    } catch {
-      bookmark = null
+    if (selectionIntersectsTarget) {
+      try {
+        bookmark = editor.prosemirrorState.selection.getBookmark()
+      } catch {
+        bookmark = null
+      }
     }
     surfaceStore.openBlockMenu({
       blockId: block.id,
@@ -322,6 +345,7 @@ function NoteGripButton({ block }: { block: Block<any, any, any> }) {
   }
 
   const handleDragStart = (event: ReactDragEvent<HTMLButtonElement>) => {
+    dragStartedRef.current = true
     tooltip.clearTooltip()
     surfaceStore.closeBlockMenu()
     setDragging(true)
@@ -331,9 +355,13 @@ function NoteGripButton({ block }: { block: Block<any, any, any> }) {
   }
 
   const handleDragEnd = (event: ReactDragEvent<HTMLButtonElement>) => {
+    lastDragEndAtRef.current = Date.now()
     setDragging(false)
     setBodyDraggingState(event.currentTarget.closest(".one-body"), false)
     sideMenu.blockDragEnd()
+    setTimeout(() => {
+      dragStartedRef.current = false
+    }, 0)
     // Match BlockNote's closeDropCursor pattern so Escape-cancelled drags do not linger 5s.
     const dom = editor.domElement
     if (dom) {
@@ -349,7 +377,7 @@ function NoteGripButton({ block }: { block: Block<any, any, any> }) {
         ref={tooltip.buttonRef}
         type="button"
         tabIndex={-1}
-        draggable={true}
+        draggable={editor.isEditable}
         className="bn-button one-side-btn one-side-grip"
         aria-label="Block actions"
         aria-expanded={menuOpen}
@@ -359,8 +387,9 @@ function NoteGripButton({ block }: { block: Block<any, any, any> }) {
         aria-describedby={tooltip.tooltipId}
         data-test="dragHandle"
         onMouseDown={event => {
+          pointerDownPosRef.current = { x: event.clientX, y: event.clientY }
+          dragStartedRef.current = false
           tooltip.triggerProps.onPointerDown()
-          event.preventDefault()
         }}
         onClick={handleClick}
         onDragStart={handleDragStart}
@@ -437,6 +466,24 @@ function CoarseBlockActionTrigger() {
       setCoords(null)
       return
     }
+    const doc = editor.domElement.ownerDocument
+    const activeEl = doc.activeElement
+    const hasCoarseMenuOpen = surfaceState.blockMenu.open && surfaceState.blockMenu.source === "coarse"
+    const focusInVoice = Boolean(activeEl?.closest?.(".one-voice"))
+    const editorHasFocus = typeof editor.isFocused === "function" ? editor.isFocused() : Boolean(editor.isFocused)
+    const ownsFocus = Boolean(
+      !focusInVoice
+      && (
+        hasCoarseMenuOpen
+        || (activeEl && (editor.domElement.contains(activeEl) || btnRef.current?.contains(activeEl)))
+        || ((!activeEl || activeEl === doc.body) && editorHasFocus)
+      ),
+    )
+    if (!ownsFocus) {
+      setCoords(null)
+      return
+    }
+
     let activeBlock: Block<any, any, any> | undefined
     try {
       activeBlock = editor.getTextCursorPosition().block as Block<any, any, any>
@@ -458,7 +505,13 @@ function CoarseBlockActionTrigger() {
     const vp = getViewportRect(4)
     const bRect = blockEl.getBoundingClientRect()
     const firstLine = measureFirstLine(blockEl)
-    const lineCenterY = firstLine ? firstLine.top + firstLine.height / 2 : bRect.top + 13
+    const lineTop = firstLine ? firstLine.top : bRect.top
+    const lineBottom = firstLine ? firstLine.top + firstLine.height : bRect.top + 26
+    const lineCenterY = lineTop + (lineBottom - lineTop) / 2
+    if (lineBottom < safe.top || lineTop > safe.bottom || lineCenterY < safe.top - 4 || lineCenterY > safe.bottom + 4) {
+      setCoords(null)
+      return
+    }
     const rawTop = Math.round(lineCenterY - COARSE_TOUCH_SIZE / 2)
     const top = Math.max(safe.top, Math.min(rawTop, Math.max(safe.top, safe.bottom - COARSE_TOUCH_SIZE)))
 
@@ -472,22 +525,33 @@ function CoarseBlockActionTrigger() {
     }
     left = Math.max(vp.left, Math.min(left, vp.right - COARSE_TOUCH_SIZE))
     setCoords({ left, top, blockId: activeBlock.id })
-  }, [blocked, editor])
+  }, [blocked, editor, surfaceState.blockMenu.open, surfaceState.blockMenu.source])
 
   useLayoutEffect(() => {
     measure()
   }, [measure, surfaceState.blockMenu.open])
 
   useEffect(() => {
-    const win = editor.domElement?.ownerDocument?.defaultView ?? window
+    const doc = editor.domElement?.ownerDocument ?? document
+    const win = doc.defaultView ?? window
+    let rafId = 0
     const onUpdate = () => measure()
+    const onDeferredUpdate = () => {
+      cancelAnimationFrame(rafId)
+      rafId = requestAnimationFrame(onUpdate)
+    }
     const stopSel = editor.onSelectionChange(onUpdate)
     const stopChg = editor.onChange(onUpdate)
+    doc.addEventListener("focusin", onUpdate)
+    doc.addEventListener("focusout", onDeferredUpdate)
     win.addEventListener("resize", onUpdate)
     win.addEventListener("scroll", onUpdate, true)
     return () => {
+      cancelAnimationFrame(rafId)
       stopSel()
       stopChg()
+      doc.removeEventListener("focusin", onUpdate)
+      doc.removeEventListener("focusout", onDeferredUpdate)
       win.removeEventListener("resize", onUpdate)
       win.removeEventListener("scroll", onUpdate, true)
     }
@@ -688,6 +752,7 @@ export function NoteSideMenuController() {
 // ---------------------------------------------------------------------------------------------
 
 function NoteTableHandleMenu(props: TableHandleMenuProps) {
+  const editor = useBlockNoteEditor<any, any, any>()
   const Components = useComponentsContext()!
   const dict = useDictionary()
   const tableHandles = useExtension(TableHandlesExtension)
@@ -695,7 +760,7 @@ function NoteTableHandleMenu(props: TableHandleMenuProps) {
     selector: state => (props.orientation === "column" ? state?.colIndex : state?.rowIndex),
   })
 
-  if (tableHandles === undefined || index === undefined) return null
+  if (!editor.isEditable || tableHandles === undefined || index === undefined) return null
 
   const beforeSide = props.orientation === "row" ? "above" : "left"
   const afterSide = props.orientation === "row" ? "below" : "right"
@@ -706,6 +771,7 @@ function NoteTableHandleMenu(props: TableHandleMenuProps) {
     : dict.table_handle.delete_column_menuitem
 
   const add = (side: "above" | "below" | "left" | "right") => {
+    if (!editor.isEditable) return
     if (props.orientation === "row" && (side === "above" || side === "below")) {
       tableHandles.addRowOrColumn(index, { orientation: "row", side })
     } else if (props.orientation === "column" && (side === "left" || side === "right")) {
@@ -724,7 +790,10 @@ function NoteTableHandleMenu(props: TableHandleMenuProps) {
       <Components.Generic.Menu.Divider />
       <Components.Generic.Menu.Item
         className="bn-menu-item one-menu-item-danger"
-        onClick={() => tableHandles.removeRowOrColumn(index, props.orientation)}
+        onClick={() => {
+          if (!editor.isEditable) return
+          tableHandles.removeRowOrColumn(index, props.orientation)
+        }}
       >
         {deleteLabel}
       </Components.Generic.Menu.Item>
@@ -749,10 +818,20 @@ function NoteTableHandle(props: TableHandleProps) {
   const editor = useBlockNoteEditor<any, any, any>()
   const tableHandles = useExtension(TableHandlesExtension)
   const surfaceStore = getEditorSurfaceStore(editor)
+  const surfaceState = useEditorSurfaceState(editor)
   const state = useExtensionState(TableHandlesExtension)
   const motionStyle = useTableHandleMotionStyle()
   const [isDragging, setIsDragging] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const ownerTokenRef = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    const liveOwner = surfaceStore.getState().activeOwner
+    if (menuOpen && liveOwner.kind !== "tableMenuOpen") {
+      setMenuOpen(false)
+      ownerTokenRef.current = undefined
+    }
+  }, [menuOpen, surfaceState.activeOwner.kind, surfaceStore])
 
   const isDraggable = useMemo(() => {
     if (!tableHandles || !state?.block || state.block.type !== "table") return false
@@ -764,7 +843,8 @@ function NoteTableHandle(props: TableHandleProps) {
     return tableHandles.getCellsAtRowHandle(state.block, state.rowIndex).every(({ cell }) => getRowspanSafe(cell) === 1)
   }, [props.orientation, state, tableHandles])
 
-  if (!state) return null
+  if (!editor.isEditable || !state) return null
+  if (surfaceState.activeOwner.kind !== null && surfaceState.activeOwner.kind !== "tableMenuOpen") return null
 
   const label = props.orientation === "row"
     ? `Row ${(state.rowIndex ?? 0) + 1} options`
@@ -776,11 +856,13 @@ function NoteTableHandle(props: TableHandleProps) {
     <Components.Generic.Menu.Root
       onOpenChange={open => {
         setMenuOpen(open)
-        surfaceStore.setSurfaceOpen("tableMenuOpen", open)
         if (open) {
+          ownerTokenRef.current = surfaceStore.acquireSurface("tableMenuOpen")
           tableHandles.freezeHandles()
           props.hideOtherElements(true)
         } else {
+          surfaceStore.releaseSurface("tableMenuOpen", ownerTokenRef.current)
+          ownerTokenRef.current = undefined
           tableHandles.unfreezeHandles()
           props.hideOtherElements(false)
           editor.focus()
@@ -791,6 +873,7 @@ function NoteTableHandle(props: TableHandleProps) {
       <Components.Generic.Menu.Trigger>
         <button
           type="button"
+          tabIndex={-1}
           aria-label={label}
           aria-expanded={menuOpen}
           data-orientation={props.orientation}
@@ -927,6 +1010,7 @@ function NoteTableExtendButton(props: ExtendButtonProps) {
   return (
     <button
       type="button"
+      tabIndex={-1}
       aria-label={isColumns ? "Add or remove columns" : "Add or remove rows"}
       data-test="extendButton"
       className={[
@@ -948,13 +1032,25 @@ function NoteTableCellButton(props: TableCellButtonProps) {
   const editor = useBlockNoteEditor<any, any, any>()
   const tableHandles = useExtension(TableHandlesExtension)
   const surfaceStore = getEditorSurfaceStore(editor)
+  const surfaceState = useEditorSurfaceState(editor)
   const motionStyle = useTableHandleMotionStyle()
   const [menuOpen, setMenuOpen] = useState(false)
+  const ownerTokenRef = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    const liveOwner = surfaceStore.getState().activeOwner
+    if (menuOpen && liveOwner.kind !== "tableMenuOpen") {
+      setMenuOpen(false)
+      ownerTokenRef.current = undefined
+    }
+  }, [menuOpen, surfaceState.activeOwner.kind, surfaceStore])
 
   if (
-    !editor.settings.tables.splitCells
-    && !editor.settings.tables.cellBackgroundColor
-    && !editor.settings.tables.cellTextColor
+    !editor.isEditable
+    || (surfaceState.activeOwner.kind !== null && surfaceState.activeOwner.kind !== "tableMenuOpen")
+    || (!editor.settings.tables.splitCells
+      && !editor.settings.tables.cellBackgroundColor
+      && !editor.settings.tables.cellTextColor)
   ) {
     return null
   }
@@ -965,11 +1061,13 @@ function NoteTableCellButton(props: TableCellButtonProps) {
     <Components.Generic.Menu.Root
       onOpenChange={open => {
         setMenuOpen(open)
-        surfaceStore.setSurfaceOpen("tableMenuOpen", open)
         if (open) {
+          ownerTokenRef.current = surfaceStore.acquireSurface("tableMenuOpen")
           tableHandles.freezeHandles()
           props.hideOtherElements(true)
         } else {
+          surfaceStore.releaseSurface("tableMenuOpen", ownerTokenRef.current)
+          ownerTokenRef.current = undefined
           tableHandles.unfreezeHandles()
           props.hideOtherElements(false)
           editor.focus()
@@ -980,6 +1078,7 @@ function NoteTableCellButton(props: TableCellButtonProps) {
       <Components.Generic.Menu.Trigger>
         <button
           type="button"
+          tabIndex={-1}
           aria-label="Cell options"
           aria-expanded={menuOpen}
           data-test="tableCellHandle"
@@ -999,7 +1098,14 @@ function useTableHandleMotionStyle(): CSSProperties {
   const affordance = useFloatingTransition("affordance")
   const duration = affordance.duration
   const enterMs = typeof duration === "number" ? duration : (duration?.open ?? 0)
-  return useMemo(() => ({ "--one-table-enter-dur": `${enterMs}ms` } as CSSProperties), [enterMs])
+  const exitMs = typeof duration === "number" ? duration : (duration?.close ?? 80)
+  return useMemo(
+    () => ({
+      "--one-table-enter-dur": `${enterMs}ms`,
+      "--one-table-exit-dur": `${exitMs}ms`,
+    } as CSSProperties),
+    [enterMs, exitMs],
+  )
 }
 
 /** Mounted inside `NoteEditorSurface` (which is rendered with `tableHandles={false}`). */

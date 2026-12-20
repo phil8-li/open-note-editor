@@ -62,6 +62,8 @@ export type NoteFormatRequestContext = {
     precedingHeading?: string;
     /** True when the selection covers only part of one block: the single source is that fragment. */
     partial?: boolean;
+    /** Block IDs whose sent source text is a partial selection fragment (e.g. partial multi-block selection). */
+    partialBlockIds?: readonly string[];
 };
 export type NoteEditorProps = ({
     initialBlocks?: PartialBlock[];

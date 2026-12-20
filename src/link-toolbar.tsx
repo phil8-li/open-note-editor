@@ -8,7 +8,7 @@
  */
 import type { BlockNoteEditor } from "@blocknote/core"
 import {
-  DEFAULT_LINK_PROTOCOL, FormattingToolbarExtension, LinkToolbarExtension, ShowSelectionExtension, VALID_LINK_PROTOCOLS,
+  DEFAULT_LINK_PROTOCOL, FormattingToolbarExtension, ShowSelectionExtension, VALID_LINK_PROTOCOLS,
 } from "@blocknote/core/extensions"
 import {
   LinkToolbarController, PositionPopover, useBlockNoteEditor, useComponentsContext, useEditorDOMElement,
@@ -72,6 +72,33 @@ export function normalizeLinkUrl(raw: string): string {
   return `${DEFAULT_LINK_PROTOCOL}://${trimmed}`
 }
 
+/**
+ * Validates raw link input, distinguishing an empty value (intended to unlink an existing link)
+ * from malformed or disallowed protocols so invalid submissions stay open with inline validation.
+ */
+export function validateLinkUrl(raw: string):
+  | { kind: "empty" }
+  | { kind: "invalid"; reason: string }
+  | { kind: "valid"; url: string } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { kind: "empty" }
+  if (/^(?:javascript|vbscript|data):/i.test(trimmed)) {
+    return { kind: "invalid", reason: "Unsupported link protocol. Use https://, http://, mailto:, /path, or #anchor." }
+  }
+  if (/\s/.test(trimmed)) {
+    return { kind: "invalid", reason: "Links cannot contain spaces." }
+  }
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(trimmed)
+  if (schemeMatch && !VALID_LINK_PROTOCOLS.includes(schemeMatch[1]!.toLowerCase())) {
+    return { kind: "invalid", reason: "Unsupported link protocol." }
+  }
+  const normalized = normalizeLinkUrl(trimmed)
+  if (!normalized) {
+    return { kind: "invalid", reason: "Enter a valid link address." }
+  }
+  return { kind: "valid", url: normalized }
+}
+
 function safeExternalUrl(inputUrl: string): string {
   try {
     const base = typeof window !== "undefined" ? window.location.href : "https://localhost"
@@ -129,8 +156,8 @@ function handleToolbarRovingKeyDown(container: HTMLElement | null, event: ReactK
   if (!container) return
   const key = event.key
   if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return
-  const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button.one-tb-btn"))
-    .filter(el => el.offsetParent !== null)
+  const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+    .filter(el => el.offsetParent !== null && !el.disabled)
   if (buttons.length < 2) return
   const idx = event.target instanceof HTMLButtonElement ? buttons.indexOf(event.target) : -1
   if (idx < 0) return
@@ -335,9 +362,19 @@ export function MenuTooltip({
 
 const OPEN_LINK_EVENT = "one:open-link-editor"
 
-/** Opens the anchored link popover for the current selection (used by Selection bar's link button). */
-export function requestSelectionLinkPopover(editor: BlockNoteEditor<any, any, any>): void { // eslint-disable-line @typescript-eslint/no-explicit-any
-  editor.domElement?.dispatchEvent(new CustomEvent(OPEN_LINK_EVENT, { bubbles: false }))
+type OpenLinkEventDetail = {
+  range: { from: number; to: number }
+  url: string
+  text: string
+  restoreEl?: HTMLElement | null
+}
+
+/** Opens the anchored link popover for the current selection (used by Selection bar's link button and Edit link). */
+export function requestSelectionLinkPopover(
+  editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
+  detail?: OpenLinkEventDetail,
+): void {
+  editor.domElement?.dispatchEvent(new CustomEvent(OPEN_LINK_EVENT, { bubbles: false, detail }))
 }
 
 const UnlinkIcon = ({ size = NOTE_ICON_SIZE, strokeWidth = NOTE_ICON_STROKE }: { size?: number; strokeWidth?: number }) =>
@@ -366,6 +403,8 @@ function LinkFormFields({
   initialText,
   showTextField,
   isExisting,
+  error,
+  onClearError,
   onSubmit,
   onCancel,
 }: {
@@ -373,6 +412,8 @@ function LinkFormFields({
   initialText: string
   showTextField: boolean
   isExisting: boolean
+  error?: string | null
+  onClearError?: () => void
   onSubmit: (url: string, text: string) => void
   onCancel: () => void
 }) {
@@ -435,12 +476,21 @@ function LinkFormFields({
           name="url"
           className="one-link-input"
           aria-label="URL"
+          aria-invalid={Boolean(error) || undefined}
           placeholder={isExisting ? "Edit link" : "Paste or type a link"}
           value={url}
-          onChange={(e: ChangeEvent<HTMLInputElement>) => setUrl(e.currentTarget.value)}
+          onChange={(e: ChangeEvent<HTMLInputElement>) => {
+            onClearError?.()
+            setUrl(e.currentTarget.value)
+          }}
           onKeyDown={handleKeyDown}
         />
       </label>
+      {error && (
+        <div className="one-link-error" role="alert">
+          {error}
+        </div>
+      )}
     </div>
   )
 }
@@ -452,32 +502,19 @@ function LinkFormFields({
 function NoteLinkToolbar(props: LinkToolbarProps) {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
   const Components = useComponentsContext()
-  const { editLink, deleteLink } = useExtension(LinkToolbarExtension)
   const surfaceStore = getEditorSurfaceStore(editor)
   const surfaceState = useEditorSurfaceState(editor)
   const isEditable = useEditorState({ editor, selector: ({ editor: ed }) => ed.isEditable })
-  const [editing, setEditing] = useState(false)
   const toolbarElRef = useRef<HTMLDivElement | null>(null)
   const editTriggerRef = useRef<HTMLButtonElement | null>(null)
-  const mountedDocRef = useRef<ProseMirrorNode | null>(null)
-  mountedDocRef.current = editor.prosemirrorState.doc
-
-  const setOpen = useCallback((open: boolean) => {
-    if (open && !editor.isEditable) return
-    setEditing(open)
-    props.setToolbarPositionFrozen?.(open)
-  }, [editor, props])
+  const ownerTokenRef = useRef<number | undefined>(undefined)
 
   useEffect(() => {
-    if (!isEditable && editing) {
-      setEditing(false)
-      props.setToolbarPositionFrozen?.(false)
+    ownerTokenRef.current = surfaceStore.acquireSurface("linkOpen")
+    return () => {
+      surfaceStore.releaseSurface("linkOpen", ownerTokenRef.current)
+      ownerTokenRef.current = undefined
     }
-  }, [isEditable, editing, props])
-
-  useEffect(() => {
-    surfaceStore.setSurfaceOpen("linkOpen", true)
-    return () => surfaceStore.setSurfaceOpen("linkOpen", false)
   }, [surfaceStore])
 
   const lastFocusTick = useRef(surfaceState.toolbarFocusTick)
@@ -488,65 +525,48 @@ function NoteLinkToolbar(props: LinkToolbarProps) {
     first?.focus()
   }, [surfaceState.toolbarFocusTick])
 
-  const restoreCaret = useCallback(() => {
-    setOpen(false)
-    requestAnimationFrame(() => editTriggerRef.current?.focus() ?? editor.focus())
-  }, [editor, setOpen])
-
   if (!Components) return null
 
   const canModify = isEditable && linkSchemaEnabled(editor)
+  const snappedRange = { from: props.range.from, to: props.range.to }
+  const snappedDoc = editor.prosemirrorState.doc
+  const snappedText = (() => {
+    try {
+      return snappedDoc.textBetween(snappedRange.from, snappedRange.to)
+    } catch {
+      return props.text
+    }
+  })()
 
   return (
     <div
       ref={toolbarElRef}
       className="one-toolbar-roving"
-      onKeyDown={event => {
-        if (!editing) handleToolbarRovingKeyDown(toolbarElRef.current, event)
-      }}
+      onKeyDown={event => handleToolbarRovingKeyDown(toolbarElRef.current, event)}
     >
       <Components.LinkToolbar.Root className="bn-toolbar bn-link-toolbar one-link-toolbar">
         {canModify && (
-          <Components.Generic.Popover.Root open={editing} onOpenChange={setOpen}>
-            <MenuTooltip mainTooltip="Edit link" disabled={editing}>
-              <Components.Generic.Popover.Trigger>
-                <button
-                  ref={editTriggerRef}
-                  type="button"
-                  className="one-tb-btn one-link-edit-btn"
-                  aria-label="Edit link"
-                  aria-expanded={editing}
-                  onClick={() => setOpen(!editing)}
-                >
-                  <Pencil size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
-                  <span>Edit link</span>
-                </button>
-              </Components.Generic.Popover.Trigger>
-            </MenuTooltip>
-            <Components.Generic.Popover.Content className="bn-popover-content bn-form-popover one-link-popover" variant="form-popover">
-              <LinkFormFields
-                initialUrl={props.url}
-                initialText={props.text}
-                showTextField={true}
-                isExisting={true}
-                onSubmit={(nextUrl, nextText) => {
-                  if (!editor.isEditable || !linkSchemaEnabled(editor)) {
-                    setOpen(false)
-                    return
-                  }
-                  const normalized = normalizeLinkUrl(nextUrl)
-                  if (!normalized) {
-                    deleteLink(props.range.from)
-                  } else {
-                    editLink(normalized, nextText || normalized, props.range.from)
-                  }
-                  setOpen(false)
-                  props.setToolbarOpen?.(false)
-                }}
-                onCancel={restoreCaret}
-              />
-            </Components.Generic.Popover.Content>
-          </Components.Generic.Popover.Root>
+          <MenuTooltip mainTooltip="Edit link">
+            <button
+              ref={editTriggerRef}
+              type="button"
+              className="one-tb-btn one-link-edit-btn"
+              aria-label="Edit link"
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => {
+                props.setToolbarOpen?.(false)
+                requestSelectionLinkPopover(editor, {
+                  range: snappedRange,
+                  url: props.url,
+                  text: props.text,
+                  restoreEl: editTriggerRef.current,
+                })
+              }}
+            >
+              <Pencil size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />
+              <span>Edit link</span>
+            </button>
+          </MenuTooltip>
         )}
 
         <MenuTooltip mainTooltip="Open in new tab">
@@ -582,9 +602,17 @@ function NoteLinkToolbar(props: LinkToolbarProps) {
               className="one-tb-btn"
               aria-label="Remove link"
               onClick={() => {
-                if (!editor.isEditable) return
-                deleteLink(props.range.from)
+                if (!editor.isEditable || !linkSchemaEnabled(editor)) return
+                const state = editor.prosemirrorState
+                if (!state.doc.eq(snappedDoc)) return
+                if (snappedRange.from < 0 || snappedRange.to > state.doc.content.size || snappedRange.from > snappedRange.to) return
+                if (state.doc.textBetween(snappedRange.from, snappedRange.to) !== snappedText) return
+                editor.transact(tr => {
+                  const linkMarkType = editor.pmSchema.marks.link
+                  if (linkMarkType) tr.removeMark(snappedRange.from, snappedRange.to, linkMarkType).setMeta("preventAutolink", true)
+                })
                 props.setToolbarOpen?.(false)
+                editor.focus()
               }}
             >
               <span aria-hidden="true"><UnlinkIcon /></span>
@@ -671,6 +699,7 @@ function ReadOnlyLinkToolbarHost({ editor }: { editor: BlockNoteEditor<any, any,
   const [hovered, setHovered] = useState<{ url: string; anchorEl: HTMLAnchorElement; pos: { left: number; top: number } } | null>(null)
   const barRef = useRef<HTMLDivElement | null>(null)
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const ownerTokenRef = useRef<number | undefined>(undefined)
 
   const clearClose = () => {
     clearTimeout(closeTimerRef.current)
@@ -726,8 +755,16 @@ function ReadOnlyLinkToolbarHost({ editor }: { editor: BlockNoteEditor<any, any,
   }, [editor, scheduleClose])
 
   useEffect(() => {
-    surfaceStore.setSurfaceOpen("linkOpen", Boolean(hovered))
-    return () => surfaceStore.setSurfaceOpen("linkOpen", false)
+    if (hovered) {
+      ownerTokenRef.current = surfaceStore.acquireSurface("linkOpen")
+      return () => {
+        surfaceStore.releaseSurface("linkOpen", ownerTokenRef.current)
+        ownerTokenRef.current = undefined
+      }
+    }
+    surfaceStore.releaseSurface("linkOpen", ownerTokenRef.current)
+    ownerTokenRef.current = undefined
+    return undefined
   }, [hovered, surfaceStore])
 
   const portalTarget = editor.portalElement ?? (typeof document !== "undefined" ? document.body : null)
@@ -782,25 +819,66 @@ export function NoteLinkToolbarController() {
   const formattingToolbar = useExtension(FormattingToolbarExtension)
   const { showSelection } = useExtension(ShowSelectionExtension)
   const surfaceStore = getEditorSurfaceStore(editor)
+  const surfaceState = useEditorSurfaceState(editor)
   const isEditable = useEditorState({ editor, selector: ({ editor: ed }) => ed.isEditable })
   const toolbarTransition = useFloatingTransition("toolbar")
   const [draft, setDraft] = useState<LinkDraft | null>(null)
+  const [draftError, setDraftError] = useState<string | null>(null)
+  const ownerTokenRef = useRef<number | undefined>(undefined)
 
-  const openDraft = useCallback(() => {
+  const openDraft = useCallback((explicitDetail?: OpenLinkEventDetail) => {
+    setDraftError(null)
+    if (explicitDetail) {
+      if (!editor.isEditable || !linkSchemaEnabled(editor)) return
+      const state = editor.prosemirrorState
+      const { from, to } = explicitDetail.range
+      if (from < 0 || to > state.doc.content.size || from > to) return
+      const next: LinkDraft = {
+        url: explicitDetail.url,
+        text: explicitDetail.text,
+        twoFields: true,
+        isExisting: true,
+        range: { from, to },
+        snapshotDoc: state.doc,
+        capturedText: state.doc.textBetween(from, to),
+        restoreSelection: { from: state.selection.from, to: state.selection.to },
+      }
+      formattingToolbar?.store.setState(false)
+      ownerTokenRef.current = surfaceStore.acquireSurface("linkDraftOpen")
+      setDraft(next)
+      return
+    }
     const next = captureLinkDraft(editor)
     if (!next) return
     formattingToolbar?.store.setState(false)
+    ownerTokenRef.current = surfaceStore.acquireSurface("linkDraftOpen")
     setDraft(next)
-  }, [editor, formattingToolbar])
+  }, [editor, formattingToolbar, surfaceStore])
 
   useEffect(() => {
-    showSelection(Boolean(draft), "oneLinkPopover")
-    surfaceStore.setSurfaceOpen("linkOpen", Boolean(draft))
-    return () => {
-      showSelection(false, "oneLinkPopover")
-      surfaceStore.setSurfaceOpen("linkOpen", false)
+    const active = Boolean(draft)
+    showSelection(active, "oneLinkPopover")
+    if (active) {
+      if (ownerTokenRef.current === undefined) {
+        ownerTokenRef.current = surfaceStore.acquireSurface("linkDraftOpen")
+      }
+      return () => {
+        showSelection(false, "oneLinkPopover")
+        surfaceStore.releaseSurface("linkDraftOpen", ownerTokenRef.current)
+        ownerTokenRef.current = undefined
+      }
     }
+    surfaceStore.releaseSurface("linkDraftOpen", ownerTokenRef.current)
+    ownerTokenRef.current = undefined
+    return undefined
   }, [draft, showSelection, surfaceStore])
+
+  useEffect(() => {
+    const liveOwner = surfaceStore.getState().activeOwner
+    if (draft && liveOwner.kind !== null && liveOwner.kind !== "linkDraftOpen") {
+      setDraft(null)
+    }
+  }, [draft, surfaceState.activeOwner.kind, surfaceStore])
 
   // Close editing immediately if note becomes read-only or document changes externally behind the popover.
   useEffect(() => {
@@ -818,7 +896,7 @@ export function NoteLinkToolbarController() {
     return stopChange
   }, [draft, editor])
 
-  // Mod-K (Cmd+K on Apple, Ctrl+K elsewhere) and selection-bar link button trigger.
+  // Mod-K (Cmd+K on Apple, Ctrl+K elsewhere) and selection-bar / Edit-link triggers.
   useEffect(() => {
     if (!editorDOMElement) return
     const apple = isApplePlatform()
@@ -831,8 +909,9 @@ export function NoteLinkToolbarController() {
       event.stopPropagation()
       openDraft()
     }
-    const onOpenEvent = () => {
-      openDraft()
+    const onOpenEvent = (event: Event) => {
+      const custom = event as CustomEvent<OpenLinkEventDetail | undefined>
+      openDraft(custom.detail)
     }
     editorDOMElement.addEventListener("keydown", onKeyDown, true)
     editorDOMElement.addEventListener(OPEN_LINK_EVENT, onOpenEvent)
@@ -844,6 +923,7 @@ export function NoteLinkToolbarController() {
 
   const restoreCaret = useCallback((target: LinkDraft) => {
     setDraft(null)
+    setDraftError(null)
     try {
       const state = editor.prosemirrorState
       if (!state.doc.eq(target.snapshotDoc)) return
@@ -860,6 +940,12 @@ export function NoteLinkToolbarController() {
   }, [editor])
 
   const applyDraft = useCallback((target: LinkDraft, rawUrl: string, rawText: string) => {
+    const validation = validateLinkUrl(rawUrl)
+    if (validation.kind === "invalid") {
+      setDraftError(validation.reason)
+      return
+    }
+    setDraftError(null)
     setDraft(null)
     // Revalidate editability, schema capability, snapshot doc identity, range bounds, and non-code context.
     if (!editor.isEditable || !linkSchemaEnabled(editor)) return
@@ -872,8 +958,7 @@ export function NoteLinkToolbarController() {
     const liveSliceText = state.doc.textBetween(target.range.from, target.range.to)
     if (liveSliceText !== target.capturedText) return
 
-    const normalized = normalizeLinkUrl(rawUrl)
-    if (!normalized) {
+    if (validation.kind === "empty") {
       if (target.isExisting) {
         editor.transact(tr => {
           const linkMarkType = editor.pmSchema.marks.link
@@ -883,6 +968,7 @@ export function NoteLinkToolbarController() {
       requestAnimationFrame(() => editor.focus())
       return
     }
+    const normalized = validation.url
     const linkMark = editor.pmSchema.mark("link", { href: normalized })
     const displayText = rawText.trim() ? rawText : normalized
     editor.transact(tr => {
@@ -917,7 +1003,10 @@ export function NoteLinkToolbarController() {
       onOpenChange: (open, _event, reason) => {
         if (open) return
         if (reason === "escape-key" && draft) restoreCaret(draft)
-        else setDraft(null)
+        else {
+          setDraft(null)
+          setDraftError(null)
+        }
       },
       placement: "bottom-start",
       middleware: noteToolbarMiddleware(editor),
@@ -940,6 +1029,8 @@ export function NoteLinkToolbarController() {
               initialText={draft.text}
               showTextField={draft.twoFields}
               isExisting={draft.isExisting}
+              error={draftError}
+              onClearError={() => setDraftError(null)}
               onSubmit={(u, t) => applyDraft(draft, u, t)}
               onCancel={() => restoreCaret(draft)}
             />

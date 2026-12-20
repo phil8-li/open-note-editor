@@ -460,6 +460,7 @@ export function draftStructure(sources: NoteFormatSource[], hint: DraftHint = {}
 
   let hasSection = false
   let sectionIntent: SectionIntent = intentOfHeading(hint.precedingHeading)
+  const partialSet = hint.partialBlockIds ? new Set(hint.partialBlockIds) : null
 
   return {
     blocks: sources.map(source => {
@@ -483,7 +484,8 @@ export function draftStructure(sources: NoteFormatSource[], hint: DraftHint = {}
         }
       }
 
-      if (isShortHeadingCandidate(source.text)) {
+      const isPartialSource = Boolean(partialSet?.has(source.id))
+      if (!isPartialSource && isShortHeadingCandidate(source.text)) {
         const level: 2 | 3 = hasSection && SUBSECTION_RE.test(source.text) ? 3 : 2
         hasSection = true
         sectionIntent = intentOfHeading(source.text)

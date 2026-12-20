@@ -8,7 +8,7 @@ import { getNoteBlockSchema } from "./block-actions.js";
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.js";
 import { measureFirstLine } from "./first-line.js";
 import { isApplePlatform } from "./editor-ui.js";
-import { getCachedFormatOpportunities, isSurfaceBlockingAiForEditor, useEditorSurfaceState } from "./editor-surface-state.js";
+import { getCachedFormatOpportunities, isSurfaceBlockingAiForEditor, resolveSafeSelectionBookmark, useEditorSurfaceState } from "./editor-surface-state.js";
 import { NoteSlashMenuController } from "./insert-menu.js";
 import { noteKeyboardExtension } from "./keyboard.js";
 import { NoteLinkToolbarController } from "./link-toolbar.js";
@@ -26,7 +26,7 @@ import { createFastJustifyPlugin, FAST_JUSTIFY_PLUGIN_KEY, refreshFastJustify, s
 import { detectExecutableSelectionFormat, detectFormatOpportunities, } from "./format-detector.js";
 import { isSiriWaveStyle, normalizeFormatTransitionStyle, runFormatTransition, startSiriWaveAnticipation, } from "./format-transition.js";
 import { createLocalVoiceProvider, DEFAULT_LOCAL_VOICE_SERVER_URL, LocalVoiceServerError, transcribeAudioBlob, } from "./local-voice-provider.js";
-import { createNoteFormatTransaction, createNoteTranscriptTransaction, createScopedNoteFormatTransaction, createSelectionNoteFormatTransaction, createVoiceBlocksTransaction, createVoiceReplaceBlocksTransaction, } from "./transactions.js";
+import { createNoteFormatTransaction, createNoteTranscriptTransaction, createScopedNoteFormatTransaction, createSelectionNoteFormatTransaction, createVoiceInsertAtAnchorTransaction, createVoiceReplaceBlocksTransaction, } from "./transactions.js";
 import { buildInertEditorShell } from "./inert-editor-shell.js";
 import { useVoiceNote } from "./use-voice-note.js";
 import { detectVoiceLanguages } from "./voice-format.js";
@@ -295,7 +295,7 @@ export function NoteEditor(props) {
     const mounted = useSyncExternalStore(subscribe, clientSnapshot, serverSnapshot);
     const voiceOn = voiceIsOn(props);
     const editorRootRef = useRef(null);
-    return _jsx("section", { ref: editorRootRef, className: "one-editor", "data-editor-phase": mounted ? "ready" : "loading", "data-color-scheme": props.theme ?? "light", "aria-label": props.label ?? "Note", children: mounted ? _jsx(EditorSession, { ...props, editorRootRef: editorRootRef }, props.noteId) : _jsxs(_Fragment, { children: [(props.editable !== false && (props.requestFormat || props.dictation || voiceOn)) && _jsxs("div", { className: "one-toolbar", children: [voiceOn ? _jsxs(Button, { type: "button", variant: "ghost", disabled: true, children: [_jsx(MicrophoneIcon, { size: 16 }), _jsx("span", { className: "one-toolbar-label", children: "Record voice" })] })
+    return _jsx("section", { ref: editorRootRef, className: "one-editor", "data-editor-phase": mounted ? "ready" : "loading", "data-color-scheme": props.theme ?? "light", "data-editable": props.editable !== false ? "true" : "false", "aria-label": props.label ?? "Note", children: mounted ? _jsx(EditorSession, { ...props, editorRootRef: editorRootRef }, props.noteId) : _jsxs(_Fragment, { children: [(props.editable !== false && (props.requestFormat || props.dictation || voiceOn)) && _jsxs("div", { className: "one-toolbar", children: [voiceOn ? _jsxs(Button, { type: "button", variant: "ghost", disabled: true, children: [_jsx(MicrophoneIcon, { size: 16 }), _jsx("span", { className: "one-toolbar-label", children: "Record voice" })] })
                             : props.dictation && _jsx(Button, { type: "button", variant: "ghost", disabled: true, children: "Start dictation" }), props.requestFormat && _jsxs(Button, { type: "button", variant: "ghost", className: "one-format-btn", disabled: true, children: [_jsx(SparklesIcon, { size: 16, className: "one-ai-sparkle" }), _jsx("span", { className: "one-toolbar-label", children: AI_LABELS.note })] })] }), _jsxs("div", { className: "one-body one-loading", role: "status", "aria-label": "Loading note", children: [_jsx("span", {}), _jsx("span", {}), _jsx("span", {})] })] }) });
 }
 function EditorSession(props) {
@@ -378,7 +378,8 @@ function EditorSession(props) {
     const voiceButton = useRef(null);
     const bodyRef = useRef(null);
     const voiceCollapseRef = useRef(null);
-    const voiceChecks = useRef({});
+    const lastEditorBookmarkRef = useRef(null);
+    const voiceAnchorBookmarkRef = useRef(null);
     const pendingLanding = useRef(null);
     const landingRun = useRef(null);
     const pendingFormatRun = useRef(null);
@@ -585,14 +586,51 @@ function EditorSession(props) {
     const insertVoiceBlocks = (blocks) => {
         if (!editable || !editor.isEditable)
             throw new Error("The note is read-only.");
-        return dispatchVoice(createVoiceBlocksTransaction(editor.prosemirrorView.state, blocks)) ?? [];
+        const state = editor.prosemirrorView.state;
+        const bookmark = voiceAnchorBookmarkRef.current ?? lastEditorBookmarkRef.current;
+        const resolved = resolveSafeSelectionBookmark(state.doc, bookmark);
+        voiceAnchorBookmarkRef.current = null;
+        return dispatchVoice(createVoiceInsertAtAnchorTransaction(state, blocks, resolved?.$from.pos)) ?? [];
     };
     const queueLanding = (landing) => {
         pendingLanding.current = landing;
         setLandingTick(tick => tick + 1);
     };
+    useEffect(() => {
+        return editor.onSelectionChange(() => {
+            const focused = typeof editor.isFocused === "function" ? editor.isFocused() : Boolean(editor.isFocused);
+            if (!focused)
+                return;
+            try {
+                lastEditorBookmarkRef.current = editor.prosemirrorState.selection.getBookmark();
+            }
+            catch {
+                // Ignore transient invalid selection state.
+            }
+        });
+    }, [editor]);
+    useEffect(() => {
+        if (voiceOn)
+            return;
+        clipRequest.current?.abort();
+        clipRequest.current = null;
+        setPendingClip(null);
+    }, [voiceOn]);
+    const captureVoiceInsertionAnchor = () => {
+        if (lastEditorBookmarkRef.current) {
+            voiceAnchorBookmarkRef.current = lastEditorBookmarkRef.current;
+            return;
+        }
+        try {
+            voiceAnchorBookmarkRef.current = editor.prosemirrorState.selection.getBookmark();
+        }
+        catch {
+            voiceAnchorBookmarkRef.current = null;
+        }
+    };
     const voiceNote = useVoiceNote({
         noteId,
+        enabled: voiceOn,
         provider,
         serverUrl,
         initialRecords: recordsRef.current,
@@ -600,12 +638,11 @@ function EditorSession(props) {
         defaultAutoFormat: voiceOptions.defaultAutoFormat,
         hotwords: voiceOptions.hotwords,
         existingNoteContext: () => editor.blocksToMarkdownLossy().slice(-1500),
+        onBeforeCaptureStart: captureVoiceInsertionAnchor,
         onInsertFormatted: (blocks, record) => {
-            const checks = voiceChecks.current;
-            const ticked = blocks.map(block => block.type === "checkListItem" && block.id in checks ? { ...block, checked: checks[block.id] } : block);
-            const ids = insertVoiceBlocks(ticked);
+            const ids = insertVoiceBlocks(blocks);
             queueLanding({
-                ids, blocks: voiceLanding ? ticked : [], raw: record.editedRawTranscript ?? record.rawTranscript, languages: record.detectedLanguages,
+                ids, blocks: voiceLanding ? blocks : [], raw: record.editedRawTranscript ?? record.rawTranscript, languages: record.detectedLanguages,
             });
             return ids;
         },
@@ -940,9 +977,26 @@ function EditorSession(props) {
         }
     };
     useImperativeHandle(voiceHandleRef, () => ({
-        open: () => { setNoteView("formatted"); voiceNote.open(); },
-        startRecording: () => { setNoteView("formatted"); setClipNotice(null); voiceNote.startRecording(); },
-        loadSample: (text, options) => { setNoteView("formatted"); setClipNotice(null); voiceNote.loadSampleTranscript(text, options); },
+        open: () => {
+            if (!voiceOn)
+                return;
+            setNoteView("formatted");
+            voiceNote.open();
+        },
+        startRecording: () => {
+            if (!voiceOn)
+                return;
+            setNoteView("formatted");
+            setClipNotice(null);
+            voiceNote.startRecording();
+        },
+        loadSample: (text, options) => {
+            if (!voiceOn)
+                return;
+            setNoteView("formatted");
+            setClipNotice(null);
+            voiceNote.loadSampleTranscript(text, options);
+        },
         transcribeClip,
         showView: view => setNoteView(view === "raw" && voiceNote.records.length ? "raw" : "formatted"),
     }));
@@ -1206,9 +1260,14 @@ function EditorSession(props) {
                 announce("Selection is already formatted.");
                 return false;
             }
-            context = selection.isPartialBlock || Boolean(selection.partialBlocks)
+            const partialIds = selection.partialBlocks ? Object.keys(selection.partialBlocks) : undefined;
+            context = selection.isPartialBlock
                 ? { scope: "selection", partial: true }
-                : { scope: "selection", ...precedingHeadingContext(snapshotDoc, sources[0]?.id) };
+                : {
+                    scope: "selection",
+                    ...(partialIds?.length ? { partialBlockIds: partialIds } : {}),
+                    ...precedingHeadingContext(snapshotDoc, sources[0]?.id),
+                };
         }
         if (!sources.length) {
             announce(target.kind === "selection" ? "Select text to format." : "This block has no text to format.");
@@ -1502,6 +1561,78 @@ function EditorSession(props) {
         : hasDraft ? "Resume" : "Record";
     const formatTooltip = `${AI_LABELS.noteTooltip} · ${formatShortcut(NOTE_SHORTCUTS.formatNote)}`;
     const [chipPlacement, setChipPlacement] = useState({ mode: "toast" });
+    const [toastDock, setToastDock] = useState({
+        edge: "bottom",
+        offsetPx: 16,
+    });
+    useLayoutEffect(() => {
+        const hasBottomStack = Boolean((formatChip && chipPlacement.mode === "toast") || toast?.open || notice?.message);
+        if (!hasBottomStack || showRaw)
+            return;
+        const updateToastDock = () => {
+            const win = typeof window === "undefined" ? null : window;
+            if (!win)
+                return;
+            const vv = win.visualViewport;
+            const vvTop = vv?.offsetTop ?? 0;
+            const vvHeight = vv?.height ?? win.innerHeight;
+            const vvBottom = vvTop + vvHeight;
+            const kbHeight = Math.max(0, win.innerHeight - vvHeight);
+            const narrow = win.innerWidth < PILL_DESKTOP_MIN_WIDTH;
+            const topSafe = Math.round(vvTop + 8);
+            let overlapsBottom = kbHeight > 100;
+            if (!overlapsBottom && narrow) {
+                const body = bodyRef.current;
+                const live = body?.querySelector(".one-note-live");
+                const blockId = formatChip?.blockIds[0];
+                const targetBlockEl = blockId ? blockOuterOf(live, blockId) : null;
+                const view = getEditorView(editor);
+                let activeTop = Infinity;
+                let activeBottom = -Infinity;
+                if (targetBlockEl) {
+                    const r = targetBlockEl.getBoundingClientRect();
+                    activeTop = r.top;
+                    activeBottom = r.bottom;
+                }
+                else if (view) {
+                    try {
+                        const c = view.coordsAtPos(view.state.selection.from);
+                        activeTop = c.top;
+                        activeBottom = c.bottom;
+                    }
+                    catch {
+                        // Ignore detached selection.
+                    }
+                }
+                const bodyRect = body?.getBoundingClientRect();
+                const bottomBandTop = vvBottom - 76;
+                const bottomHitsActive = activeBottom >= bottomBandTop && activeTop <= vvBottom;
+                const bodyReachesBottom = Boolean(bodyRect && bodyRect.bottom >= bottomBandTop);
+                if (bottomHitsActive || bodyReachesBottom) {
+                    overlapsBottom = true;
+                }
+            }
+            if (overlapsBottom) {
+                setToastDock({ edge: "top", offsetPx: topSafe });
+            }
+            else {
+                setToastDock({ edge: "bottom", offsetPx: Math.max(16, Math.round(win.innerHeight - vvBottom + 16)) });
+            }
+        };
+        updateToastDock();
+        const win = typeof window === "undefined" ? null : window;
+        const vv = win?.visualViewport;
+        win?.addEventListener("resize", updateToastDock);
+        win?.addEventListener("scroll", updateToastDock, true);
+        vv?.addEventListener("resize", updateToastDock);
+        vv?.addEventListener("scroll", updateToastDock);
+        return () => {
+            win?.removeEventListener("resize", updateToastDock);
+            win?.removeEventListener("scroll", updateToastDock, true);
+            vv?.removeEventListener("resize", updateToastDock);
+            vv?.removeEventListener("scroll", updateToastDock);
+        };
+    }, [chipPlacement.mode, editor, editorRootRef, formatChip, notice?.message, showRaw, toast?.open]);
     useLayoutEffect(() => {
         if (!formatChip || showRaw) {
             setChipPlacement({ mode: "toast" });
@@ -1510,12 +1641,16 @@ function EditorSession(props) {
         const resolve = () => {
             const win = typeof window === "undefined" ? null : window;
             const vw = win?.innerWidth ?? 0;
-            if (vw < PILL_DESKTOP_MIN_WIDTH) {
-                setChipPlacement({ mode: "toast" });
-                return;
-            }
             if (formatChip.scope === "note") {
                 if (voiceNote.isOpen || voiceClosing) {
+                    setChipPlacement({ mode: "toast" });
+                    return;
+                }
+                if (vw < PILL_DESKTOP_MIN_WIDTH) {
+                    if (formatButton.current) {
+                        setChipPlacement({ mode: "note" });
+                        return;
+                    }
                     setChipPlacement({ mode: "toast" });
                     return;
                 }
@@ -1526,6 +1661,10 @@ function EditorSession(props) {
                     setChipPlacement({ mode: "note" });
                     return;
                 }
+                setChipPlacement({ mode: "toast" });
+                return;
+            }
+            if (vw < PILL_DESKTOP_MIN_WIDTH) {
                 setChipPlacement({ mode: "toast" });
                 return;
             }
@@ -1578,8 +1717,8 @@ function EditorSession(props) {
                         voiceCollapseTimer.current = undefined;
                         setVoiceClosing(false);
                     }
-                }, children: _jsx("div", { className: "one-voice-collapse-inner", children: _jsx(VoiceMode, { id: voicePanelId, controller: voiceNote, returnFocusRef: voiceButton, samples: voiceSamples, pendingClip: pendingClip, notice: clipNotice, announce: announceVoice, formatTransition: transitionStyle, textJustify: textJustify, theme: theme, onCheckedChange: checks => { voiceChecks.current = checks; } }) }) }), _jsxs("div", { ref: bodyRef, id: showRaw ? undefined : viewId, className: "one-body", hidden: showRaw, children: [_jsx("div", { className: "one-note-live", children: _jsx(NoteActionsContext.Provider, { value: noteActions, children: _jsxs(NoteEditorSurface, { editor: editor, editable: editable, theme: theme, className: "one-note", onChange: reportChange, formattingToolbar: false, linkToolbar: false, slashMenu: false, sideMenu: false, tableHandles: false, children: [_jsx(NoteFormattingToolbarController, {}), _jsx(NoteLinkToolbarController, {}), _jsx(NoteSlashMenuController, {}), _jsx(NoteSideMenuController, {}), _jsx(NoteTableHandlesController, {}), _jsx(NoteBlockMenuHost, {})] }) }) }), selectionFormatOn && _jsx(FormatPillLayer, { editor: editor, bodyRef: bodyRef, hidden: pillsHidden, busyBlockId: scopedBusy?.kind === "block" ? scopedBusy.blockId : null, onPillPointerDown: onPillPointerDown, onPillActivate: onPillActivate }), renderFormatChip("block")] }), showRaw && _jsx(VoiceTranscriptView, { id: viewId, records: records, editable: editable && voiceOn, hasBlocks: hasBlocks, onCopy: record => { void copyRecord(record); }, onToggleMode: toggleRecord, onReopen: reopenRecord, onDelete: deleteRecord }), phase.kind === "review" && editable && requestFormat &&
-                _jsx(FormatReview, { blocks: phase.preview, theme: theme, textJustify: textJustify, onApply: apply, onDismiss: dismiss }), _jsxs("div", { className: "one-toast-stack", children: [renderFormatChip("toast"), toast?.kind === "discard" && _jsx(VoiceUndoToast, { open: toast.open, message: "Voice draft discarded.", onAction: () => { closeVoiceToast("discard"); voiceNote.undoDiscard(); }, onDismiss: () => setToast(current => current?.key === toast.key ? null : current) }, toast.key), toast?.kind === "delete" && _jsx(VoiceUndoToast, { open: toast.open, message: "Voice transcript deleted.", onAction: () => { closeVoiceToast("delete"); voiceNote.restoreRecord(toast.id); }, onDismiss: () => setToast(current => current?.key === toast.key ? null : current) }, toast.key), _jsx("output", { className: "one-status", role: "status", "aria-live": "polite", "aria-atomic": "true", children: notice?.message })] }), _jsx("output", { className: "one-sr-only", role: "status", "aria-live": "polite", "aria-atomic": "true", children: voiceStatus }), _jsx("div", { className: "one-sr-only", role: "alert", "aria-live": "assertive", "aria-atomic": "true", children: voiceAlert })] });
+                }, children: _jsx("div", { className: "one-voice-collapse-inner", children: _jsx(VoiceMode, { id: voicePanelId, controller: voiceNote, returnFocusRef: voiceButton, samples: voiceSamples, pendingClip: pendingClip, notice: clipNotice, announce: announceVoice, formatTransition: transitionStyle, textJustify: textJustify, theme: theme }) }) }), _jsxs("div", { ref: bodyRef, id: showRaw ? undefined : viewId, className: "one-body", hidden: showRaw, children: [_jsx("div", { className: "one-note-live", children: _jsx(NoteActionsContext.Provider, { value: noteActions, children: _jsxs(NoteEditorSurface, { editor: editor, editable: editable, theme: theme, className: "one-note", onChange: reportChange, formattingToolbar: false, linkToolbar: false, slashMenu: false, sideMenu: false, tableHandles: false, children: [_jsx(NoteFormattingToolbarController, {}), _jsx(NoteLinkToolbarController, {}), _jsx(NoteSlashMenuController, {}), _jsx(NoteSideMenuController, {}), _jsx(NoteTableHandlesController, {}), _jsx(NoteBlockMenuHost, {})] }) }) }), selectionFormatOn && _jsx(FormatPillLayer, { editor: editor, bodyRef: bodyRef, hidden: pillsHidden, busyBlockId: scopedBusy?.kind === "block" ? scopedBusy.blockId : null, onPillPointerDown: onPillPointerDown, onPillActivate: onPillActivate }), renderFormatChip("block")] }), showRaw && _jsx(VoiceTranscriptView, { id: viewId, records: records, editable: editable && voiceOn, hasBlocks: hasBlocks, onCopy: record => { void copyRecord(record); }, onToggleMode: toggleRecord, onReopen: reopenRecord, onDelete: deleteRecord }), phase.kind === "review" && editable && requestFormat &&
+                _jsx(FormatReview, { blocks: phase.preview, theme: theme, textJustify: textJustify, onApply: apply, onDismiss: dismiss }), _jsxs("div", { className: "one-toast-stack", "data-toast-edge": toastDock.edge, style: toastDock.edge === "top" ? { top: `${toastDock.offsetPx}px`, bottom: "auto" } : { bottom: `calc(${toastDock.offsetPx}px + env(safe-area-inset-bottom, 0px))` }, children: [renderFormatChip("toast"), toast?.kind === "discard" && _jsx(VoiceUndoToast, { open: toast.open, message: "Voice draft discarded.", onAction: () => { closeVoiceToast("discard"); voiceNote.undoDiscard(); }, onDismiss: () => setToast(current => current?.key === toast.key ? null : current) }, toast.key), toast?.kind === "delete" && _jsx(VoiceUndoToast, { open: toast.open, message: "Voice transcript deleted.", onAction: () => { closeVoiceToast("delete"); voiceNote.restoreRecord(toast.id); }, onDismiss: () => setToast(current => current?.key === toast.key ? null : current) }, toast.key), _jsx("output", { className: "one-status", role: "status", "aria-live": "polite", "aria-atomic": "true", children: notice?.message })] }), _jsx("output", { className: "one-sr-only", role: "status", "aria-live": "polite", "aria-atomic": "true", children: voiceStatus }), _jsx("div", { className: "one-sr-only", role: "alert", "aria-live": "assertive", "aria-atomic": "true", children: voiceAlert })] });
 }
 const WHOLE_TRANSITION_HIDE_CSS = ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}"
     + ".one-body[data-format-transition] .bn-block-outer,.one-body[data-format-transition] .bn-block-content,"
@@ -2187,22 +2326,32 @@ function resolveBlockIdAtPointer(body, target, clientX, clientY) {
         if (direct && body.contains(direct))
             return direct.getAttribute("data-id");
     }
+    const doc = body.ownerDocument;
     const live = body.querySelector(".one-note-live");
     if (!live)
         return null;
     const bodyBox = body.getBoundingClientRect();
     if (clientX < bodyBox.left || clientX > bodyBox.right || clientY < bodyBox.top || clientY > bodyBox.bottom)
         return null;
-    let bestId = null;
-    let bestHeight = Infinity;
-    for (const outer of Array.from(live.querySelectorAll('[data-node-type="blockOuter"][data-id]'))) {
-        const rect = outer.getBoundingClientRect();
-        if (clientY >= rect.top && clientY <= rect.bottom && rect.height < bestHeight) {
-            bestHeight = rect.height;
-            bestId = outer.getAttribute("data-id");
+    if (typeof doc.elementFromPoint === "function") {
+        const liveBox = live.getBoundingClientRect();
+        const probeX = Math.max(liveBox.left + 8, Math.min(liveBox.right - 8, clientX));
+        const hitEl = doc.elementFromPoint(probeX, clientY);
+        const hitOuter = hitEl?.closest?.('[data-node-type="blockOuter"][data-id]');
+        if (hitOuter && live.contains(hitOuter))
+            return hitOuter.getAttribute("data-id");
+    }
+    const group = live.querySelector(".bn-block-group");
+    const candidates = group ? Array.from(group.children) : [];
+    for (const child of candidates) {
+        if (child.getAttribute?.("data-node-type") !== "blockOuter")
+            continue;
+        const rect = child.getBoundingClientRect();
+        if (clientY >= rect.top && clientY <= rect.bottom) {
+            return child.getAttribute("data-id");
         }
     }
-    return bestId;
+    return null;
 }
 /**
  * Seats the single AI suggestion as a 24px circle centered on the block's first line box (±1px)
@@ -2217,11 +2366,9 @@ function computeSingleSuggestionSlot(body, opportunity, expandedWidth) {
     const bodyBox = body.getBoundingClientRect();
     if (bodyBox.width <= 0 || bodyBox.height <= 0)
         return null;
-    const outers = Array.from(live.querySelectorAll('[data-node-type="blockOuter"][data-id]'));
-    const index = outers.findIndex(el => el.getAttribute("data-id") === opportunity.blockId);
-    if (index < 0)
+    const outer = blockOuterOf(live, opportunity.blockId);
+    if (!outer)
         return null;
-    const outer = outers[index];
     const contentEl = outer.querySelector(".bn-block-content");
     if (!contentEl)
         return null;
@@ -2259,8 +2406,9 @@ function computeSingleSuggestionSlot(body, opportunity, expandedWidth) {
             : { opportunity, placement: "gutter", right: Math.round(bodyBox.right - (gutterCircleX + SUGGESTION_REST_SIZE)), top, compact: true };
     }
     // Narrow fallback: place only on the first line box trailing space, never falling back to the last line.
-    const neighbors = [index - 1, index].filter(idx => idx >= 0 && idx < outers.length);
-    const neighborObstacles = neighbors.flatMap(idx => blockObstacles(outers[idx]));
+    const prev = outer.previousElementSibling instanceof HTMLElement ? outer.previousElementSibling : null;
+    const neighbors = prev ? [prev, outer] : [outer];
+    const neighborObstacles = neighbors.flatMap(el => blockObstacles(el));
     const columnEnd = rtl ? content.left : content.right;
     const circleLeft = rtl ? columnEnd : columnEnd - SUGGESTION_REST_SIZE;
     const topViewport = Math.round((first.top + first.bottom) / 2 - SUGGESTION_REST_SIZE / 2);
@@ -2513,10 +2661,18 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
             pendingPointer = null;
             setHoveredBlockId(null);
         };
-        // Observe overlay mounts/unmounts inside this editor's root and data-dragging on .one-body.
+        // Observe overlay mounts/unmounts inside this editor's root and data-dragging on .one-body,
+        // ignoring voice panel / live audio meter / toast / pill animations so recording never causes relayouts.
+        const ignoredMutationTarget = (target) => {
+            if (!(target instanceof Element))
+                return false;
+            if (dom?.contains(target) && target !== dom)
+                return true;
+            return Boolean(target.closest(".one-voice, .one-voice-collapse, .one-meter, .one-toast-stack, .one-block-format-pill, .one-format-stage, .one-landing"));
+        };
         const rootObserver = typeof MutationObserver === "function" && root
             ? new MutationObserver(records => {
-                if (records.every(record => dom?.contains(record.target) && record.target !== dom))
+                if (records.every(record => ignoredMutationTarget(record.target)))
                     return;
                 syncOverlays();
                 relayout();
@@ -2565,14 +2721,12 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
                 cancelAnimationFrame(pointerFrame);
         };
     }, [editor, detect, bodyRef]);
-    // Choose at most 1 active opportunity: busy block -> hovered block -> caret block after 600ms idle.
+    // Choose at most 1 active opportunity: active overlays/drags suppress even busy pills cleanly.
     const activeOpportunity = useMemo(() => {
-        if (hidden)
+        if (hidden || composing || !selectionEmpty || overlayOpen || surfaceBlocked || dragging)
             return null;
         if (busyBlockId)
             return opportunities.find(entry => entry.blockId === busyBlockId) ?? null;
-        if (composing || !selectionEmpty || overlayOpen || surfaceBlocked || dragging)
-            return null;
         if (!typingHidden && hoveredBlockId) {
             const hoveredOpp = opportunities.find(entry => entry.blockId === hoveredBlockId || entry.blockIds.includes(hoveredBlockId));
             if (hoveredOpp)

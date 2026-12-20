@@ -5,7 +5,7 @@
  */
 import { BlockNoteSchema, type BlockNoteEditor } from "@blocknote/core";
 import { type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model";
-import { type EditorState, type Transaction } from "@tiptap/pm/state";
+import { EditorState, type Transaction } from "@tiptap/pm/state";
 import { type NoteBlockType } from "./editor-ui.ts";
 import type { TextJustifyMode } from "./fast-justify.ts";
 import type { FormatOpportunity } from "./format-detector.ts";
@@ -382,7 +382,21 @@ export type BlockMenuCapabilities = {
 };
 /** Single-pass eligibility summary for the Block actions menu. */
 export declare function computeBlockMenuCapabilities(doc: ProseMirrorNode, targetBlockIds: readonly string[]): BlockMenuCapabilities;
+/**
+ * Enforces editability before dispatching any mutation transaction through the editor view.
+ * Prevents read-only mutation bypasses even when UI surfaces dispatch raw ProseMirror commands.
+ */
+export declare function dispatchEditableTransaction(editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
+tr: Transaction | null | undefined): boolean;
 export type TableMenuContext = {
+    tableBlockId: string;
+    hasActiveCell: boolean;
+    activeCellPos: number | null;
+    rowIndex: number | null;
+    colIndex: number | null;
+    rowCount: number;
+    colCount: number;
+    targetLabel: string;
     canAddRowAbove: boolean;
     canAddRowBelow: boolean;
     canDeleteRow: boolean;
@@ -393,7 +407,17 @@ export type TableMenuContext = {
     canSplitCell: boolean;
 };
 export type TableMenuAction = "add-row-above" | "add-row-below" | "delete-row" | "add-col-left" | "add-col-right" | "delete-col" | "merge-cells" | "split-cell";
-/** Returns available row/column/cell actions when the selection is inside a table cell, else null. */
-export declare function getTableMenuContext(state: EditorState): TableMenuContext | null;
+/**
+ * Resolves table row/column/cell actions scoped strictly to `tableBlockId` (or the enclosing
+ * selected table when omitted). When the selection lies outside `tableBlockId` (e.g. another
+ * table or a paragraph), only genuinely table-wide boundary adds are offered; destructive or
+ * cell-specific actions remain disabled until a cell in that table is active.
+ */
+export declare function resolveTableTargetContext(state: EditorState, tableBlockId?: string): TableMenuContext | null;
+/** Returns available row/column/cell actions for the enclosing table, or for `tableBlockId` when given. */
+export declare function getTableMenuContext(state: EditorState, tableBlockId?: string): TableMenuContext | null;
 export declare function executeTableMenuAction(editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
-action: TableMenuAction): boolean;
+action: TableMenuAction, options?: {
+    tableBlockId?: string;
+    expectedCellPos?: number | null;
+}): boolean;

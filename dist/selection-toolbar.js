@@ -9,13 +9,13 @@ import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-run
 import { editorHasBlockWithType, isTableCellSelection } from "@blocknote/core";
 import { FormattingToolbarExtension } from "@blocknote/core/extensions";
 import { FileCaptionButton, FileDeleteButton, FileDownloadButton, FilePreviewButton, FileRenameButton, FileReplaceButton, FormattingToolbarController, TableCellMergeButton, useBlockNoteEditor, useComponentsContext, useEditorState, } from "@blocknote/react";
-import { Check, ChevronDown, Code2, Link2, SparklesIcon, Table2Icon } from "@phil8-li/open-icon-library/react";
+import { Check, ChevronDown, Code2, Link2, LoaderCircle, SparklesIcon, Table2Icon } from "@phil8-li/open-icon-library/react";
 import { useCallback, useEffect, useMemo, useRef, useState, } from "react";
 import { canTurnIntoBlocks, executeTurnIntoBlocks, turnIntoUpdateFor } from "./block-actions.js";
 import { ColorSwatchGrid } from "./color-menu.js";
 import { BaselineIcon, BLOCK_TYPE_ICONS, BoldIcon, ItalicIcon, StrikethroughIcon, TextIcon, UnderlineIcon, } from "./editor-icons.js";
 import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.js";
-import { AI_LABELS, ariaKeyshortcuts, blockTypeOf, formatShortcut, NOTE_BLOCK_TYPES, NOTE_ICON_COMPACT, NOTE_ICON_MICRO, NOTE_ICON_SIZE, NOTE_ICON_STROKE, NOTE_SHORTCUTS, } from "./editor-ui.js";
+import { AI_LABELS, ariaKeyshortcuts, blockTypeOf, formatShortcut, getAiCommandState, NOTE_BLOCK_TYPES, NOTE_ICON_COMPACT, NOTE_ICON_MICRO, NOTE_ICON_SIZE, NOTE_ICON_STROKE, NOTE_SHORTCUTS, } from "./editor-ui.js";
 import { useFloatingTransition } from "./floating-position.js";
 import { detectExecutableSelectionFormat } from "./format-detector.js";
 import { MenuTooltip, noteToolbarMiddleware, requestSelectionLinkPopover } from "./link-toolbar.js";
@@ -152,21 +152,24 @@ function SelectionColorButton({ textColor, backgroundColor, onSubOpenChange, }) 
 }
 function SelectionAutoFormatButton({ eligibility }) {
     const api = useNoteActions();
-    if (!api?.ai || !api.editable)
+    const ai = getAiCommandState({ actions: api, eligible: eligibility.eligible });
+    if (!ai.visible || !api)
         return null;
-    const disabled = api.busy || !eligibility.eligible;
-    const tooltip = api.busy
+    const disabled = !ai.enabled;
+    const tooltip = ai.busy
         ? AI_LABELS.selectionBusy
         : eligibility.eligible
             ? `${AI_LABELS.selectionLong} · ${formatShortcut(NOTE_SHORTCUTS.formatSelection)}`
             : eligibility.reason || AI_LABELS.selectionUnavailable;
-    return (_jsxs(_Fragment, { children: [_jsx("span", { className: "one-toolbar-sep", "aria-hidden": "true" }), _jsx(MenuTooltip, { mainTooltip: tooltip, children: _jsxs("button", { type: "button", className: "one-tb-btn one-selection-format-btn", "aria-label": AI_LABELS.selectionLong, "data-disabled": disabled || undefined, "aria-disabled": disabled || undefined, "data-slot": "selection-auto-format", "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.formatSelection), onMouseDown: event => event.preventDefault(), onPointerDown: (event) => {
-                        if (!disabled)
+    return (_jsxs(_Fragment, { children: [_jsx("span", { className: "one-toolbar-sep", "aria-hidden": "true" }), _jsx(MenuTooltip, { mainTooltip: tooltip, children: _jsx("button", { type: "button", className: "one-tb-btn one-selection-format-btn", "aria-label": AI_LABELS.selectionLong, "data-disabled": disabled || undefined, "aria-disabled": disabled || undefined, "aria-busy": ai.busy || undefined, "data-slot": "selection-auto-format", "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.formatSelection), onMouseDown: event => event.preventDefault(), onPointerDown: (event) => {
+                        if (ai.enabled)
                             api.pointerDownSelection(event);
                     }, onClick: event => {
-                        if (!disabled)
+                        if (ai.enabled)
                             api.formatSelection(event.currentTarget);
-                    }, children: [_jsx(SparklesIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }), _jsx("span", { children: AI_LABELS.selection })] }) })] }));
+                    }, children: ai.busy
+                        ? _jsxs(_Fragment, { children: [_jsx(LoaderCircle, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-spin", "aria-hidden": "true" }), _jsx("span", { children: "Formatting\u2026" })] })
+                        : _jsxs(_Fragment, { children: [_jsx(SparklesIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }), _jsx("span", { children: AI_LABELS.selection })] }) }) })] }));
 }
 /** Stable module-level toolbar so BlockNote's FormattingToolbarController never remounts it. */
 function SelectionFormattingToolbar(_props) {
@@ -176,11 +179,17 @@ function SelectionFormattingToolbar(_props) {
     const barRef = useRef(null);
     const subOpenRef = useRef(false);
     const lastFocusTick = useRef(surfaceState.toolbarFocusTick);
+    const getToolbarButtons = (root) => {
+        if (!root)
+            return [];
+        return Array.from(root.querySelectorAll("button"))
+            .filter(btn => btn.offsetParent !== null && !btn.disabled);
+    };
     useEffect(() => {
         if (surfaceState.toolbarFocusTick === lastFocusTick.current)
             return;
         lastFocusTick.current = surfaceState.toolbarFocusTick;
-        const firstBtn = barRef.current?.querySelector("button.one-tb-btn");
+        const firstBtn = getToolbarButtons(barRef.current)[0];
         firstBtn?.focus();
     }, [surfaceState.toolbarFocusTick]);
     const snapshot = useEditorState({
@@ -219,11 +228,7 @@ function SelectionFormattingToolbar(_props) {
         const key = event.key;
         if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End")
             return;
-        const bar = barRef.current;
-        if (!bar)
-            return;
-        const buttons = Array.from(bar.querySelectorAll("button.one-tb-btn"))
-            .filter(btn => btn.offsetParent !== null);
+        const buttons = getToolbarButtons(barRef.current);
         if (!buttons.length)
             return;
         const idx = event.target instanceof HTMLButtonElement ? buttons.indexOf(event.target) : -1;
@@ -239,13 +244,15 @@ function SelectionFormattingToolbar(_props) {
         else
             buttons[buttons.length - 1]?.focus();
     };
-    return (_jsx("div", { ref: barRef, className: "one-selection-bar-wrap", onKeyDown: onBarKeyDown, children: _jsxs(Components.FormattingToolbar.Root, { className: "bn-toolbar bn-formatting-toolbar one-selection-bar", children: [snapshot.hasInline && (_jsxs(_Fragment, { children: [_jsx(TurnIntoButton, { selectedBlocks: snapshot.selectedBlocks, onSubOpenChange: o => { subOpenRef.current = o; } }), _jsx("span", { className: "one-toolbar-sep", "aria-hidden": "true" }), TEXT_STYLES.map(({ style, label, shortcut, Icon }) => (_jsx(BasicFormatButton, { style: style, label: label, shortcut: shortcut, Icon: Icon, active: snapshot.styles[style] }, style))), _jsx("span", { className: "one-toolbar-sep", "aria-hidden": "true" }), _jsx(SelectionLinkButton, { active: snapshot.linkActive, disabled: snapshot.linkDisabled }), _jsx("span", { className: "one-toolbar-sep", "aria-hidden": "true" }), _jsx(SelectionColorButton, { textColor: snapshot.styles.textColor, backgroundColor: snapshot.styles.backgroundColor, onSubOpenChange: o => { subOpenRef.current = o; } }), _jsx(SelectionAutoFormatButton, { eligibility: snapshot.formatEligibility })] })), _jsx(TableCellMergeButton, {}), _jsx(FileCaptionButton, {}), _jsx(FileReplaceButton, {}), _jsx(FileRenameButton, {}), _jsx(FileDeleteButton, {}), _jsx(FileDownloadButton, {}), _jsx(FilePreviewButton, {})] }) }));
+    return (_jsx("div", { ref: barRef, className: "one-selection-bar-wrap", onKeyDown: onBarKeyDown, children: _jsxs(Components.FormattingToolbar.Root, { className: "bn-toolbar bn-formatting-toolbar one-selection-bar", "aria-keyshortcuts": "F10 Alt+F10", children: [snapshot.hasInline && (_jsxs(_Fragment, { children: [_jsx(TurnIntoButton, { selectedBlocks: snapshot.selectedBlocks, onSubOpenChange: o => { subOpenRef.current = o; } }), _jsx("span", { className: "one-toolbar-sep", "aria-hidden": "true" }), TEXT_STYLES.map(({ style, label, shortcut, Icon }) => (_jsx(BasicFormatButton, { style: style, label: label, shortcut: shortcut, Icon: Icon, active: snapshot.styles[style] }, style))), _jsx("span", { className: "one-toolbar-sep", "aria-hidden": "true" }), _jsx(SelectionLinkButton, { active: snapshot.linkActive, disabled: snapshot.linkDisabled }), _jsx("span", { className: "one-toolbar-sep", "aria-hidden": "true" }), _jsx(SelectionColorButton, { textColor: snapshot.styles.textColor, backgroundColor: snapshot.styles.backgroundColor, onSubOpenChange: o => { subOpenRef.current = o; } }), _jsx(SelectionAutoFormatButton, { eligibility: snapshot.formatEligibility })] })), _jsx(TableCellMergeButton, {}), _jsx(FileCaptionButton, {}), _jsx(FileReplaceButton, {}), _jsx(FileRenameButton, {}), _jsx(FileDeleteButton, {}), _jsx(FileDownloadButton, {}), _jsx(FilePreviewButton, {}), _jsx("span", { className: "one-selection-bar-hint", "aria-hidden": "true", children: _jsx("kbd", { className: "one-kbd", children: "F10" }) })] }) }));
 }
 /** Mounted inside `NoteEditorSurface` (which is rendered with `formattingToolbar={false}`). */
 export function NoteFormattingToolbarController() {
     const editor = useBlockNoteEditor(); // eslint-disable-line @typescript-eslint/no-explicit-any
     const surfaceStore = getEditorSurfaceStore(editor);
+    const surfaceState = useEditorSurfaceState(editor);
     const toolbarTransition = useFloatingTransition("toolbar");
+    const ownerTokenRef = useRef(undefined);
     const formattingExt = useMemo(() => {
         try {
             return editor.getExtension(FormattingToolbarExtension);
@@ -257,11 +264,32 @@ export function NoteFormattingToolbarController() {
     useEffect(() => {
         if (!formattingExt?.store)
             return;
-        surfaceStore.setSurfaceOpen("selectionOpen", Boolean(formattingExt.store.state));
-        return formattingExt.store.subscribe(() => {
-            surfaceStore.setSurfaceOpen("selectionOpen", Boolean(formattingExt.store.state));
-        });
+        const sync = () => {
+            const open = Boolean(formattingExt.store.state);
+            if (open) {
+                ownerTokenRef.current = surfaceStore.acquireSurface("selectionOpen");
+            }
+            else {
+                surfaceStore.releaseSurface("selectionOpen", ownerTokenRef.current);
+                ownerTokenRef.current = undefined;
+            }
+        };
+        sync();
+        const stop = formattingExt.store.subscribe(sync);
+        return () => {
+            stop();
+            surfaceStore.releaseSurface("selectionOpen", ownerTokenRef.current);
+            ownerTokenRef.current = undefined;
+        };
     }, [formattingExt, surfaceStore]);
+    useEffect(() => {
+        const liveOwner = surfaceStore.getState().activeOwner;
+        if (formattingExt?.store?.state
+            && liveOwner.kind !== null
+            && liveOwner.kind !== "selectionOpen") {
+            formattingExt.store.setState(false);
+        }
+    }, [formattingExt, surfaceState.activeOwner.kind, surfaceStore]);
     const floatingUIOptions = useMemo(() => ({
         useFloatingOptions: {
             middleware: noteToolbarMiddleware(editor),

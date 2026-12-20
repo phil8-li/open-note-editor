@@ -160,9 +160,32 @@ export const NOTE_SHORTCUTS = {
 // ---------------------------------------------------------------------------------------------
 
 export const NOTE_ICON_SIZE = 16
+/** Intentional compact icon size for dense inline chevrons and badges (16px stays standard for all controls). */
 export const NOTE_ICON_COMPACT = 14
+/** Intentional micro icon size for table handle grips, extend `+` buttons, and inline submenu carets. */
 export const NOTE_ICON_MICRO = 12
 export const NOTE_ICON_STROKE = 1.75
+
+export interface AiCommandState {
+  visible: boolean
+  enabled: boolean
+  busy: boolean
+}
+
+/** Canonical AI command availability shared by discovery, execution, tooltips, and busy indicators. */
+export function getAiCommandState(params: {
+  actions?: { ai?: boolean; editable?: boolean; busy?: boolean } | null
+  eligible?: boolean
+}): AiCommandState {
+  const visible = Boolean(params.actions?.ai && params.actions?.editable)
+  const busy = Boolean(params.actions?.busy)
+  const eligible = params.eligible ?? true
+  return {
+    visible,
+    enabled: visible && !busy && eligible,
+    busy,
+  }
+}
 
 /** Millisecond mirrors of the `--one-dur-*` tokens in editor.css. Keep in sync. */
 export const MOTION = {
@@ -174,6 +197,7 @@ export const MOTION = {
   exit: 150,
   reveal: 220,
   resize: 280,
+  reducedFade: 120,
   easeReveal: "cubic-bezier(.22, 1, .36, 1)",
   easeExit: "cubic-bezier(.4, 0, 1, 1)",
   easeStandard: "cubic-bezier(.2, 0, 0, 1)",
@@ -184,15 +208,16 @@ export type FloatingMotionKind = "affordance" | "toolbar" | "menu"
 /**
  * `useTransitionStylesProps` for BlockNote controllers. Affordances (side menu, AI suggestion,
  * table handles) fade 120ms in / 80ms out; toolbars add a .98 scale (dropped under reduced
- * motion); menus open instantly and fade out over 150ms (--one-dur-exit). Closing clones never
- * take the pointer. Uses the standalone CSS `scale` property: floating-ui positions with `transform`.
+ * motion); menus open instantly and fade out over 150ms (--one-dur-exit, capped at 120ms
+ * under reduced motion). Closing clones never take the pointer.
  */
 export function floatingTransition(
   kind: FloatingMotionKind,
   reduced = prefersReducedMotion(),
 ): NonNullable<FloatingUIOptions["useTransitionStylesProps"]> {
   const scale = kind === "toolbar" && !reduced ? { scale: "0.98" } : {}
-  const closeDuration = kind === "menu" ? MOTION.exit : MOTION.out
+  const baseClose = kind === "menu" ? MOTION.exit : MOTION.out
+  const closeDuration = reduced ? Math.min(baseClose, MOTION.out) : baseClose
   return {
     duration: { open: kind === "menu" ? MOTION.instant : MOTION.in, close: closeDuration },
     initial: { opacity: 0, ...scale },

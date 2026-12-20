@@ -323,6 +323,57 @@ export function createVoiceBlocksTransaction(state, blocks, newId = defaultBlock
 /** `createVoiceBlocksTransaction` under the name used by earlier drafts of the voice API. */
 export const createStructuredVoiceBlocksTransaction = createVoiceBlocksTransaction;
 /**
+ * Insert voice blocks near `anchorPos` (captured when Voice Mode opened/started):
+ * - When `anchorPos` sits inside an empty paragraph block, replaces that block in place.
+ * - When `anchorPos` sits inside a non-empty block (or inside a table), inserts immediately after
+ *   the enclosing block at root level.
+ * - When no valid `anchorPos` is present, falls back to `createVoiceBlocksTransaction`.
+ */
+export function createVoiceInsertAtAnchorTransaction(state, blocks, anchorPos, newId = defaultBlockId) {
+    if (anchorPos === null || anchorPos === undefined || anchorPos < 0 || anchorPos > state.doc.content.size) {
+        return createVoiceBlocksTransaction(state, blocks, newId);
+    }
+    const { schema, doc } = state;
+    const group = doc.firstChild;
+    if (group?.type !== schema.nodes.blockGroup)
+        return createVoiceBlocksTransaction(state, blocks, newId);
+    const nodes = voiceNodes(schema, blocks, newId);
+    if (!nodes.length)
+        return null;
+    const $pos = doc.resolve(anchorPos);
+    // Find the top-level or deepest enclosing blockContainer (table insertion lands outside table container).
+    let targetPos = -1;
+    let targetNode = null;
+    for (let d = $pos.depth; d >= 1; d--) {
+        const n = $pos.node(d);
+        if (n.type.name === "blockContainer") {
+            if (targetNode === null || n.firstChild?.type.name === "table") {
+                targetPos = $pos.before(d);
+                targetNode = n;
+            }
+            if (n.firstChild?.type.name === "table")
+                break;
+        }
+    }
+    if (!targetNode || targetPos < 0) {
+        return createVoiceBlocksTransaction(state, blocks, newId);
+    }
+    let from;
+    let to;
+    if (isEmptyParagraph(targetNode)) {
+        from = targetPos;
+        to = targetPos + targetNode.nodeSize;
+    }
+    else {
+        from = targetPos + targetNode.nodeSize;
+        to = from;
+    }
+    const transaction = closeHistory(state.tr).replaceWith(from, to, nodes);
+    const endPos = Math.min(from + totalSize(nodes) - 1, transaction.doc.content.size);
+    transaction.setSelection(TextSelection.near(transaction.doc.resolve(endPos), -1));
+    return { transaction, insertedBlockIds: nodes.map(node => String(node.attrs.id)) };
+}
+/**
  * Swap previously inserted voice blocks (by BlockNote ID) for `replacement` in
  * one history event: Revert to raw (a string becomes literal paragraphs) and
  * Restore formatted (voice blocks). The replacement lands where the first

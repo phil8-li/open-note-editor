@@ -976,8 +976,8 @@ test("F4 and F5: voice preview CSS draws checkboxes from tokens and stacks Split
   assert.ok(declarations('.one-voice-doc [data-list="check"] input:focus-visible').some(([prop, value]) => prop === "outline" && value.includes("var(--ring)")))
 })
 
-test("ASTRA-F13 & ASTRA-F25: voice draft preserves checklist overrides across hide/resume and promotes connecting -> recording", async () => {
-  const { provider } = fakeProvider()
+test("ASTRA-F12, ASTRA-F13 & ASTRA-F25: voice draft preserves checklist overrides across hide/resume and requires readiness to enter recording", async () => {
+  const { provider, sessions } = fakeProvider()
   const inserted = []
   const hook = await renderVoiceHook({
     noteId: "note-checks",
@@ -1005,10 +1005,15 @@ test("ASTRA-F13 & ASTRA-F25: voice draft preserves checklist overrides across hi
     const committedTodo = inserted.find(block => block.type === "checkListItem")
     assert.equal(committedTodo?.checked, true)
 
-    // Verify 120ms automatic promotion from connecting -> recording if capture is silent at startup.
+    // Silent provider stays in connecting even past 150ms until explicit readiness (onStarted/audio) fires.
     await hook.run(voice => voice.startRecording())
+    const active = sessions.at(-1)
     assert.equal(hook.current.phase, "connecting")
-    await hook.wait(150)
+    await hook.wait(160)
+    assert.equal(hook.current.phase, "connecting")
+    await hook.run(() => active.callbacks.onEngine?.({ kind: "local-mlx", label: "Qwen3-ASR" }))
+    assert.equal(hook.current.phase, "connecting", "engine discovery alone must not claim recording before capture starts")
+    await hook.run(() => active.callbacks.onStarted?.())
     assert.equal(hook.current.phase, "recording")
   } finally {
     await hook.unmount()
