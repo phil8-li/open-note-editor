@@ -201,14 +201,20 @@
   --bn-colors-menu-text: var(--popover-foreground);
   --bn-colors-tooltip-background: var(--popover);
   --bn-colors-tooltip-text: var(--popover-foreground);
-  --bn-colors-hovered-background: var(--muted);
-  --bn-colors-hovered-text: var(--foreground);
-  --bn-colors-selected-background: var(--secondary);
-  --bn-colors-selected-text: var(--secondary-foreground);
+  --bn-colors-hovered-background: var(--one-tint-hover);
+  --bn-colors-hovered-text: var(--one-ink);
+  --bn-colors-selected-background: var(--one-tint-selected);
+  --bn-colors-selected-text: var(--one-ink);
+  --bn-colors-disabled-background: transparent;
+  --bn-colors-disabled-text: var(--one-ink);
   --bn-colors-border: var(--border);
   --bn-colors-side-menu: var(--muted-foreground);
-  --bn-font-family: var(--font-sans);
-  --bn-border-radius: var(--radius-lg);
+  --bn-font-family: var(--one-font-sans);
+  --bn-border-radius: var(--one-radius-popover);
+  --bn-border-radius-small: var(--one-radius-sm);
+  --bn-border-radius-medium: var(--one-radius-popover);
+  --bn-border-radius-large: var(--one-radius-popover);
+  --bn-border: 1px solid var(--border);
   --bn-shadow-light: var(--one-shadow-raised);
   --bn-shadow-medium: var(--one-shadow-popover);
 }
@@ -964,28 +970,27 @@
   align-self: stretch;
   flex: none;
   inline-size: 1px;
-  margin-block: 6px;
-  margin-inline: 2px;
+  margin-block: 5px;
+  margin-inline: -1px;
   background: var(--border);
 }
 .bn-toolbar .one-selection-format-btn {
-  gap: 6px;
-  padding-inline: 8px 10px;
-  color: var(--popover-foreground, var(--foreground));
-  font-family: var(--font-sans);
-  font-size: 13px;
+  inline-size: auto;
+  gap: 4px;
+  padding-inline: 6px 7px;
+  color: var(--popover-foreground);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-ui);
   font-weight: 500;
-}
-.bn-toolbar .one-selection-format-btn .mantine-Button-label {
-  gap: 6px;
+  white-space: nowrap;
 }
 .bn-toolbar .one-selection-format-btn svg {
   flex: none;
-  color: var(--one-link);
+  color: var(--one-accent);
 }
 .bn-toolbar .one-selection-format-btn:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
+  outline: var(--one-focus-width) solid var(--one-focus-ring);
+  outline-offset: 1px;
 }
 
 /* ---- Interaction, touch and preferences ------------------------------------------------------ */
@@ -1647,7 +1652,517 @@
 
 /* === pkg:menus === (shared popover/menu/tooltip look, insert/slash menu, selection bar,
    link toolbar, color swatch grid, kbd labels) */
+.one-editor {
+  --one-text-menu: .875rem;
+  --one-leading-menu: 1.25rem;
+  --one-link-field-w: 320px;
+  --one-swatch: 20px;
+  --one-swatch-gap: 4px;
+}
+.one-editor .bn-mantine[data-mantine-color-scheme] {
+  --mantine-color-text: var(--popover-foreground);
+  --mantine-color-dimmed: var(--one-ink-muted);
+  --mantine-color-body: var(--popover);
+  --mantine-color-default-border: var(--border);
+  --mantine-font-family: var(--one-font-sans);
+}
 
+/* Shared panel look across menus, toolbars, popovers and tooltips */
+.one-editor :is(.bn-menu-dropdown, .bn-suggestion-menu, .bn-toolbar, .bn-formatting-toolbar, .bn-link-toolbar, .bn-form-popover) {
+  box-sizing: border-box;
+  padding: var(--one-menu-pad);
+  border: 1px solid var(--border);
+  border-radius: var(--one-radius-popover);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--one-shadow-popover);
+  font-family: var(--one-font-sans);
+}
+.one-editor :is(.bn-toolbar, .bn-formatting-toolbar, .bn-link-toolbar) {
+  min-block-size: var(--one-toolbar-h);
+  block-size: var(--one-toolbar-h);
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  width: fit-content;
+  max-width: calc(100vw - 16px);
+  overflow: visible;
+}
+
+/* Shared menu rows (32px single-line, 16px icon, 14/20 label, no boxed icon) */
+.one-editor :is(.bn-menu-item, .bn-suggestion-menu-item) {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: var(--one-menu-row);
+  block-size: var(--one-menu-row);
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--one-radius-sm);
+  background: transparent;
+  color: var(--popover-foreground);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-menu);
+  line-height: var(--one-leading-menu);
+  font-weight: 400;
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--one-dur-hover) var(--one-ease-standard), color var(--one-dur-hover) var(--one-ease-standard);
+}
+.one-editor :is(.bn-menu-item, .bn-suggestion-menu-item) svg {
+  inline-size: var(--one-icon);
+  block-size: var(--one-icon);
+  flex: none;
+}
+.one-editor .bn-menu-item .mantine-Menu-itemSection[data-position="left"] {
+  margin-inline-end: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--one-ink-muted);
+}
+.one-editor .bn-menu-item .mantine-Menu-itemSection[data-position="right"] {
+  margin-inline-start: 0;
+}
+.one-editor .bn-menu-item .mantine-Menu-itemLabel {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+.one-editor :is(.bn-menu-item, .bn-suggestion-menu-item):where([aria-selected="true"], [data-hovered], :hover):not(:disabled, [data-disabled]) {
+  background: var(--one-tint-selected);
+  color: var(--one-ink);
+}
+.one-editor :is(.bn-menu-item, .bn-suggestion-menu-item):where([aria-selected="true"], [data-hovered], :hover):not(:disabled, [data-disabled]) :is(.one-slash-icon, .mantine-Menu-itemSection[data-position="left"]) {
+  color: var(--one-ink);
+}
+.one-editor .bn-suggestion-menu-item .bn-mt-suggestion-menu-item-section[data-position="left"] {
+  background: transparent;
+  padding: 0;
+}
+.one-editor :is(.bn-menu-item, .bn-suggestion-menu-item):where(:disabled, [data-disabled]) {
+  opacity: var(--one-disabled-opacity);
+  cursor: default;
+}
+
+/* Group labels & dividers */
+.one-editor :is(.bn-suggestion-menu-label, .mantine-Menu-label) {
+  padding: 6px 8px 2px;
+  background: transparent;
+  color: var(--one-ink-muted);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-label);
+  font-weight: 600;
+  line-height: 1rem;
+}
+.one-editor .one-slash-group:first-child {
+  padding-block-start: 2px;
+}
+.one-editor .mantine-Menu-divider {
+  margin-block: 4px;
+  border-color: var(--border);
+}
+
+/* Shortcut kbd labels: --one-text-ui-sm muted, never uppercase */
+.one-editor :is(.bn-menu-dropdown, .bn-suggestion-menu, .bn-tooltip, .one-tooltip) kbd,
+.one-editor .one-kbd {
+  flex: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--one-ink-muted);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-ui-sm);
+  font-weight: 400;
+  line-height: 1;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+/* Focus ring inside menus & toolbars: 1px offset */
+.one-editor :is(.bn-menu-dropdown, .bn-suggestion-menu, .bn-toolbar, .bn-formatting-toolbar, .bn-link-toolbar, .bn-form-popover) :is(button, [role="option"], [role="menuitem"], input):focus-visible {
+  outline: var(--one-focus-width) solid var(--one-focus-ring);
+  outline-offset: 1px;
+}
+
+/* Tooltips (Mantine tooltips + MenuTooltip) */
+.one-editor .mantine-Tooltip-tooltip {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.one-editor .bn-tooltip,
+.one-editor .one-tooltip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--one-radius-xs);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--one-shadow-popover);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-ui-sm);
+  line-height: 1rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.one-editor .one-tooltip {
+  position: fixed;
+  z-index: 200;
+}
+.one-editor .one-tooltip[data-placement="top"] { transform: translate(-50%, -100%); }
+.one-editor .one-tooltip[data-placement="bottom"] { transform: translate(-50%, 0); }
+.one-editor .one-tooltip[data-placement="right"] { transform: translate(0, -50%); }
+.one-editor .one-tooltip[data-placement="left"] { transform: translate(-100%, -50%); }
+.one-editor .bn-tooltip p {
+  margin: 0;
+  font-size: var(--one-text-ui-sm);
+  line-height: 1rem;
+  color: var(--popover-foreground);
+}
+.one-editor .bn-tooltip p:nth-child(2),
+.one-editor .one-tooltip-shortcut {
+  color: var(--one-ink-muted);
+  font-size: var(--one-text-ui-sm);
+}
+.one-editor .one-tooltip-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.one-editor .one-tooltip-wrap-block {
+  display: block;
+  inline-size: 100%;
+}
+
+/* Insert / slash menu */
+.one-editor .bn-suggestion-menu.one-slash-menu {
+  display: flex;
+  flex-direction: column;
+  inline-size: var(--one-menu-width);
+  max-inline-size: var(--one-menu-width);
+  max-block-size: min(var(--one-menu-max-block), var(--one-slash-max-h, 100dvh));
+  padding: var(--one-menu-pad);
+  overflow: hidden;
+}
+.one-editor .one-slash-list {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.one-editor .one-slash-item {
+  gap: 6px;
+  padding-inline: 7px;
+}
+.one-editor .one-slash-item[data-ai] {
+  gap: 3px;
+  padding-inline: 4px;
+}
+.one-editor .one-slash-item[data-ai] .one-slash-label {
+  letter-spacing: -0.03em;
+}
+.one-editor .one-slash-item[data-ai] .one-slash-hint {
+  letter-spacing: -0.05em;
+}
+.one-editor .one-slash-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--one-ink-muted);
+}
+.one-editor .one-slash-ai-icon {
+  color: var(--one-accent);
+}
+.one-editor .one-slash-label {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.one-editor .one-slash-item:not(:has(.one-slash-desc)) .one-slash-label {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.one-editor .one-slash-desc {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--one-text-ui-sm);
+  line-height: 1rem;
+  color: var(--one-ink-muted);
+}
+.one-editor .one-slash-hint {
+  margin-inline-start: auto;
+}
+.one-editor .one-slash-empty-title {
+  padding: 6px 8px 4px;
+  font-size: var(--one-text-ui-sm);
+  line-height: 1rem;
+  color: var(--one-ink-muted);
+}
+.one-editor .one-slash-footer {
+  flex: none;
+  margin-block-start: 2px;
+  padding: 4px 8px 2px;
+  border-block-start: 1px solid var(--border);
+  font-size: var(--one-text-label);
+  line-height: 1rem;
+  color: var(--one-ink-muted);
+  white-space: nowrap;
+}
+/* Hide caret block placeholder while slash menu is open */
+.one-editor .ProseMirror[aria-expanded="true"][aria-controls="bn-suggestion-menu"] .bn-block-content[data-is-empty-and-focused]:has(.ProseMirror-trailingBreak:only-child)::after,
+.one-editor .ProseMirror[aria-expanded="true"][aria-controls="bn-suggestion-menu"] .bn-block-content:has(.ProseMirror-trailingBreak:only-child)::after,
+.one-editor .bn-block-outer.bn-suggestion-decorator .bn-block-content:has(.ProseMirror-trailingBreak:only-child)::after {
+  content: none;
+  opacity: 0;
+}
+
+/* Selection bar & Link toolbar buttons */
+.one-editor .one-tb-btn,
+.one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root) {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-inline-size: var(--one-toolbar-btn);
+  inline-size: var(--one-toolbar-btn);
+  block-size: var(--one-toolbar-btn);
+  padding: 0;
+  border: none;
+  border-radius: var(--one-radius-sm);
+  background: transparent;
+  color: var(--popover-foreground);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-ui);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--one-dur-hover) var(--one-ease-standard), color var(--one-dur-hover) var(--one-ease-standard), scale var(--one-dur-press) var(--one-ease-standard);
+}
+.one-editor .one-tb-btn svg,
+.one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root) svg {
+  flex: none;
+}
+.one-editor .one-tb-btn.one-tb-turn-into {
+  inline-size: 36px;
+  padding: 0 4px;
+  gap: 2px;
+}
+.one-editor .one-tb-btn.one-tb-color {
+  inline-size: 28px;
+  padding: 0 1px;
+  gap: 0;
+}
+
+.one-editor .one-tb-btn.one-selection-format-btn {
+  inline-size: auto;
+  gap: 3px;
+  padding-inline: 3px 5px;
+}
+.one-editor .one-tb-chevron {
+  color: var(--one-ink-muted);
+}
+.one-editor .one-tb-color-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: 4px;
+}
+.one-editor .one-tb-btn.one-link-edit-btn {
+  inline-size: auto;
+  padding-inline: 8px;
+  gap: 5px;
+}
+.one-editor .one-tb-btn:hover:not(:disabled, [data-disabled], [aria-disabled="true"], [aria-pressed="true"], [data-selected]),
+.one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root):hover:not(:disabled, [data-disabled], [data-selected]) {
+  background: var(--one-tint-hover);
+  color: var(--one-ink);
+}
+.one-editor .one-tb-btn:active:not(:disabled, [data-disabled], [aria-disabled="true"]),
+.one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root):active:not(:disabled, [data-disabled]) {
+  background: var(--one-tint-press);
+  scale: var(--one-press-scale);
+}
+.one-editor .one-tb-btn:where([aria-pressed="true"], [data-selected]),
+.one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root)[data-selected] {
+  background: var(--one-tint-selected);
+  color: var(--one-ink);
+}
+.one-editor .one-tb-btn:where(:disabled, [data-disabled], [aria-disabled="true"]),
+.one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root):where(:disabled, [data-disabled]) {
+  background: transparent;
+  color: var(--popover-foreground);
+  opacity: var(--one-disabled-opacity);
+  cursor: default;
+}
+
+/* Turn-into dropdown menu */
+.one-editor .one-turn-into-menu {
+  min-inline-size: 240px;
+  max-block-size: var(--one-menu-max-block);
+  overflow-y: auto;
+}
+.one-editor .one-turn-into-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+}
+.one-editor .one-turn-into-label {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+.one-editor .one-turn-into-check {
+  inline-size: 14px;
+  block-size: 14px;
+  color: var(--one-ink);
+}
+
+/* Link form popover (320px field) */
+.one-editor .bn-form-popover.one-link-popover {
+  padding: var(--one-menu-pad);
+  min-inline-size: 0;
+}
+.one-editor .one-link-form {
+  display: grid;
+  gap: 4px;
+  inline-size: min(var(--one-link-field-w), calc(100vw - 24px));
+}
+.one-editor .one-link-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.one-editor .one-link-field-icon {
+  position: absolute;
+  inset-inline-start: 8px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--one-ink-muted);
+  pointer-events: none;
+}
+.one-editor .one-link-input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  block-size: var(--one-menu-row);
+  padding-block: 0;
+  padding-inline: 30px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--one-radius-sm);
+  background: var(--background);
+  color: var(--popover-foreground);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-ui);
+  line-height: 1.25rem;
+}
+.one-editor .one-link-input::placeholder {
+  color: var(--one-ink-muted);
+}
+
+/* ColorSwatchGrid: 2x10 swatches (20px cells, 4px gaps, ~236x76) */
+.one-editor .bn-menu-dropdown.bn-color-picker-dropdown,
+.one-editor .one-color-popover {
+  min-inline-size: 0;
+  inline-size: max-content;
+  overflow: visible;
+  padding: var(--one-menu-pad);
+}
+.one-editor .one-swatches {
+  display: grid;
+  gap: 6px;
+  inline-size: calc(var(--one-swatch) * 10 + var(--one-swatch-gap) * 9);
+}
+.one-editor .one-swatch-group {
+  display: grid;
+  gap: 2px;
+}
+.one-editor .one-swatch-label {
+  font-size: var(--one-text-label);
+  font-weight: 600;
+  line-height: 12px;
+  color: var(--one-ink-muted);
+}
+.one-editor .one-swatch-row {
+  display: grid;
+  grid-template-columns: repeat(10, var(--one-swatch));
+  gap: var(--one-swatch-gap);
+}
+.one-editor .one-swatch {
+  position: relative;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--one-swatch);
+  block-size: var(--one-swatch);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--one-radius-xs);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-ui-sm);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: scale var(--one-dur-press) var(--one-ease-standard), border-color var(--one-dur-hover) var(--one-ease-standard);
+}
+.one-editor .one-swatch:where([data-text-color], [data-background-color="default"]) {
+  background-color: var(--one-tint-surface);
+}
+.one-editor .one-swatch[data-text-color="default"] {
+  color: var(--one-ink);
+}
+.one-editor .one-swatch[data-background-color="default"]::after {
+  content: "";
+  position: absolute;
+  inline-size: 12px;
+  block-size: 1.5px;
+  background: var(--one-ink-muted);
+  transform: rotate(-45deg);
+}
+.one-editor .one-swatch:hover {
+  border-color: var(--one-rule-strong);
+}
+.one-editor .one-swatch:active {
+  scale: var(--one-press-scale);
+}
+.one-editor .one-swatch[aria-pressed="true"] {
+  outline: 2px solid var(--one-ink);
+  outline-offset: -1px;
+}
+.one-editor .one-swatch:focus-visible {
+  outline: var(--one-focus-width) solid var(--one-focus-ring);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .one-editor :is(.bn-menu-item, .bn-suggestion-menu-item, .one-tb-btn, .bn-toolbar .mantine-Button-root, .bn-toolbar .mantine-ActionIcon-root, .one-swatch) {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .one-editor :is(.bn-menu-dropdown, .bn-suggestion-menu, .bn-toolbar, .bn-formatting-toolbar, .bn-link-toolbar, .bn-form-popover, .bn-tooltip, .one-tooltip, .one-swatch) {
+    border: 1px solid CanvasText;
+  }
+  .one-editor :is(.bn-menu-item, .bn-suggestion-menu-item, .one-tb-btn, .one-swatch):where([aria-selected="true"], [aria-pressed="true"], [data-selected]) {
+    outline: 2px solid Highlight;
+  }
+}
 /* === end pkg:menus === */
 
 /* === pkg:chrome === (top toolbar, AI suggestion affordance, undo chip/toasts, review dialog,

@@ -6,6 +6,8 @@ export type ColorScope = {
     kind: "block";
     blockIds: readonly string[];
 };
+/** Computes the next flat cell index (0..19) for 2×10 roving arrow-key navigation, or null if unhandled. */
+export declare function moveSwatchFocus(index: number, key: string): number | null;
 export declare function ColorSwatchGrid({ scope, onDone }: {
     scope: ColorScope;
     onDone?: () => void;
