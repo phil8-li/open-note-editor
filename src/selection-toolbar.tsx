@@ -430,11 +430,13 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
   }
 
   return (
-    <div ref={barRef} className="one-selection-bar-wrap" onKeyDown={onBarKeyDown}>
-      <Components.FormattingToolbar.Root
-        className="bn-toolbar bn-formatting-toolbar one-selection-bar"
-        aria-keyshortcuts="F10 Alt+F10"
-      >
+    <div
+      ref={barRef}
+      className="one-selection-bar-wrap"
+      aria-keyshortcuts="F10 Alt+F10"
+      onKeyDown={onBarKeyDown}
+    >
+      <Components.FormattingToolbar.Root className="bn-toolbar bn-formatting-toolbar one-selection-bar">
         {snapshot.hasInline && (
           <>
             <TurnIntoButton

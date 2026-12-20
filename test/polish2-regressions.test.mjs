@@ -515,3 +515,14 @@ test("HOLIS-HOLIS2-3: createFirstLineMiddleware toggles data-compact on .bn-side
   }
 })
 
+test("selection-toolbar: Components.FormattingToolbar.Root passes only allowed Toolbar props (no assertEmpty throw)", async () => {
+  const src = await readFile(new URL("../src/selection-toolbar.tsx", import.meta.url), "utf8")
+  const rootMatch = src.match(/<Components\.FormattingToolbar\.Root([\s\S]*?)>/)
+  assert.ok(rootMatch, "FormattingToolbar.Root usage should exist")
+  assert.doesNotMatch(rootMatch[1], /aria-keyshortcuts/, "aria-keyshortcuts must sit on .one-selection-bar-wrap, not FormattingToolbar.Root")
+  const wrapMatch = src.match(/<div\s+ref=\{barRef\}([\s\S]*?)>/)
+  assert.ok(wrapMatch)
+  assert.match(wrapMatch[1], /aria-keyshortcuts="F10 Alt\+F10"/)
+})
+
+
