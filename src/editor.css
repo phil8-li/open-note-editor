@@ -1079,6 +1079,292 @@
 /* === pkg:block-menu === (block actions menu layout: Turn-into grid, sections, Delete row;
    block selection outline) */
 
+.one-editor .one-block-menu-host {
+  position: relative;
+  display: inline-flex;
+}
+.one-editor .one-block-menu-anchor {
+  position: absolute;
+  inset: 0;
+  inline-size: 1px;
+  block-size: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.one-editor .bn-mantine .one-block-menu-host > .one-block-menu {
+  position: static !important;
+  inset: auto !important;
+  max-height: none !important;
+  transform: none !important;
+  opacity: 1 !important;
+  transition: none !important;
+}
+
+.one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) {
+  padding: var(--one-menu-pad);
+  border: 1px solid var(--border);
+  border-radius: var(--one-radius-popover);
+  background: var(--popover);
+  color: var(--popover-foreground, var(--one-ink));
+  box-shadow: var(--one-shadow-popover);
+  font-family: var(--one-font-sans);
+  overflow: visible;
+}
+.one-editor .bn-mantine .one-block-menu {
+  inline-size: var(--one-menu-width-block);
+  min-inline-size: var(--one-menu-width-block);
+}
+.one-editor .bn-mantine .one-block-submenu {
+  inline-size: max-content;
+  min-inline-size: 180px;
+}
+
+.one-editor .one-block-menu .one-block-menu-label {
+  padding: 4px 8px;
+  background: transparent;
+  color: var(--one-ink-muted);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-label);
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.one-editor .one-block-turn-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 36px);
+  justify-content: space-between;
+  row-gap: 4px;
+  padding: 2px 8px 4px;
+}
+.one-editor .one-block-turn-cell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 36px;
+  block-size: 32px;
+  padding: 0;
+  border: none;
+  border-radius: var(--one-radius-sm);
+  background: transparent;
+  color: var(--popover-foreground, var(--one-ink));
+  cursor: pointer;
+  transition: background-color var(--one-dur-hover) var(--one-ease-standard), color var(--one-dur-hover) var(--one-ease-standard);
+}
+.one-editor .one-block-turn-cell > svg {
+  flex: none;
+  inline-size: var(--one-icon);
+  block-size: var(--one-icon);
+  color: currentColor;
+  pointer-events: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .one-editor .one-block-turn-cell:hover {
+    background: var(--one-tint-hover);
+    color: var(--one-ink);
+  }
+}
+.one-editor .one-block-turn-cell:active {
+  background: var(--one-tint-press);
+  scale: var(--one-press-scale);
+  transition-duration: var(--one-dur-press);
+}
+.one-editor .one-block-turn-cell[aria-pressed="true"] {
+  background: var(--one-tint-selected);
+  color: var(--one-ink);
+}
+.one-editor .one-block-turn-cell:focus-visible {
+  outline: var(--one-focus-width) solid var(--one-focus-ring);
+  outline-offset: 1px;
+}
+
+.one-editor .one-block-grid-tip {
+  position: absolute;
+  inset-block-end: calc(100% + 6px);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--one-radius-sm);
+  background: var(--popover);
+  color: var(--popover-foreground, var(--one-ink));
+  box-shadow: var(--one-shadow-popover);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-ui-sm);
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.one-editor .one-block-grid-tip[data-align="center"] {
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+}
+.one-editor .one-block-grid-tip[data-align="start"] {
+  inset-inline-start: 0;
+}
+.one-editor .one-block-grid-tip[data-align="end"] {
+  inset-inline-end: 0;
+}
+
+.one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .mantine-Menu-divider {
+  margin-block: var(--one-menu-pad);
+  margin-inline: 0;
+  border-block-start: 1px solid var(--border);
+  border-color: var(--border);
+}
+
+.one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .bn-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  block-size: var(--one-menu-row);
+  min-block-size: var(--one-menu-row);
+  padding-block: 0;
+  padding-inline: 8px;
+  border: none;
+  border-radius: var(--one-radius-sm);
+  background: transparent;
+  color: var(--popover-foreground, var(--one-ink));
+  font-family: var(--one-font-sans);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--one-dur-hover) var(--one-ease-standard), color var(--one-dur-hover) var(--one-ease-standard);
+}
+.one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .bn-menu-item .mantine-Menu-itemSection {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  flex: none;
+}
+.one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .bn-menu-item .mantine-Menu-itemSection[data-position="left"] {
+  inline-size: var(--one-icon);
+  block-size: var(--one-icon);
+  color: var(--one-ink-muted);
+}
+.one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .bn-menu-item .mantine-Menu-itemSection[data-position="left"] > svg {
+  inline-size: var(--one-icon);
+  block-size: var(--one-icon);
+}
+.one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .bn-menu-item .mantine-Menu-itemSection[data-position="right"] {
+  color: var(--one-ink-muted);
+}
+.one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .bn-menu-item .mantine-Menu-itemLabel {
+  flex: 1;
+  min-inline-size: 0;
+}
+.one-editor .bn-mantine .one-block-menu .bn-menu-item:not(:has(.mantine-Menu-itemSection[data-position="left"])) .mantine-Menu-itemLabel {
+  padding-inline-start: calc(var(--one-icon) + 8px);
+}
+.one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .bn-menu-item:where(:hover, :focus-visible, [data-menu-active]):not(:disabled, [data-disabled]) {
+  background: var(--one-tint-selected);
+  color: var(--one-ink);
+}
+.one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .bn-menu-item:where(:hover, :focus-visible, [data-menu-active]):not(:disabled, [data-disabled]) .mantine-Menu-itemSection[data-position="left"] {
+  color: var(--one-ink);
+}
+.one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .bn-menu-item:focus-visible {
+  outline: var(--one-focus-width) solid var(--one-focus-ring);
+  outline-offset: 1px;
+}
+.one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .bn-menu-item:where(:disabled, [data-disabled]) {
+  opacity: var(--one-disabled-opacity);
+  color: var(--one-ink-muted);
+  background: transparent;
+  cursor: default;
+}
+.one-editor .bn-mantine .one-block-submenu .bn-menu-item[aria-pressed="true"] {
+  background: var(--one-tint-selected);
+  color: var(--one-ink);
+  font-weight: 500;
+}
+
+.one-editor .one-block-menu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+.one-editor .one-block-menu-kbd {
+  flex: none;
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-ui-sm);
+  font-weight: 400;
+  line-height: 1;
+  color: var(--one-ink-muted);
+  text-transform: none;
+}
+
+.one-editor .bn-mantine .one-block-menu .bn-menu-item.one-block-menu-ai .mantine-Menu-itemSection[data-position="left"],
+.one-editor .one-block-menu-ai-icon {
+  color: var(--one-accent);
+}
+
+.one-editor .bn-mantine .one-block-menu .bn-menu-item.one-block-menu-delete,
+.one-editor .bn-mantine .one-block-menu .bn-menu-item.one-block-menu-delete .mantine-Menu-itemSection[data-position="left"] {
+  color: var(--one-danger);
+}
+.one-editor .bn-mantine .one-block-menu .bn-menu-item.one-block-menu-delete .one-block-menu-kbd {
+  color: color-mix(in srgb, var(--one-danger) 75%, transparent);
+}
+.one-editor .bn-mantine .one-block-menu .bn-menu-item.one-block-menu-delete:where(:hover, :focus-visible, [data-menu-active]):not(:disabled, [data-disabled]) {
+  background: color-mix(in srgb, var(--one-danger) 10%, transparent);
+  color: var(--one-danger);
+}
+.one-editor .bn-mantine .one-block-menu .bn-menu-item.one-block-menu-delete:where(:hover, :focus-visible, [data-menu-active]):not(:disabled, [data-disabled]) .mantine-Menu-itemSection[data-position="left"] {
+  color: var(--one-danger);
+}
+
+.one-editor .bn-block-outer[data-one-block-selected] {
+  outline: var(--one-focus-width) solid var(--one-focus-ring);
+  outline-offset: 0;
+  border-radius: var(--one-radius-xs);
+}
+.one-editor:focus-visible {
+  outline: var(--one-focus-width) solid var(--one-focus-ring);
+  outline-offset: var(--one-focus-offset);
+  border-radius: var(--one-radius-xs);
+}
+
+@media (pointer: coarse) {
+  .one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .bn-menu-item {
+    min-block-size: var(--one-touch-target);
+  }
+  .one-editor .one-block-turn-cell {
+    min-block-size: var(--one-touch-target);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .one-editor .one-block-turn-cell,
+  .one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) .bn-menu-item {
+    transition: none;
+  }
+  .one-editor .one-block-turn-cell:active {
+    scale: 1;
+  }
+}
+@media (forced-colors: active) {
+  .one-editor .bn-mantine :is(.one-block-menu, .one-block-submenu) {
+    border: 1px solid CanvasText;
+  }
+  .one-editor .one-block-turn-cell[aria-pressed="true"],
+  .one-editor .bn-block-outer[data-one-block-selected],
+  .one-editor:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
+
 /* === end pkg:block-menu === */
 
 /* === pkg:menus === (shared popover/menu/tooltip look, insert/slash menu, selection bar,

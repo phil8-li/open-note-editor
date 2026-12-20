@@ -1,11 +1,357 @@
 /**
  * Editor keyboard model: Tab/Shift+Tab always consumed, two-step Escape, Mod+/ block menu,
- * Mod+Enter toggles to-dos. SEAM owned by pkg:block-menu (one-design/SPEC.md §7).
- * Foundation stub: no shortcuts (BlockNote defaults apply).
+ * Mod+Enter toggles to-dos, Mod+D duplicates. SEAM owned by pkg:block-menu (one-design/SPEC.md §2, §7).
  */
-import { createExtension } from "@blocknote/core"
+import { createExtension, createStore, SuggestionMenu, type BlockNoteEditor } from "@blocknote/core"
+import { closeHistory } from "@tiptap/pm/history"
+import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state"
+import { Decoration, DecorationSet } from "@tiptap/pm/view"
+import {
+  createDuplicateBlocksTransaction,
+  findBlockInDoc,
+  findDeletionFallbackBlockId,
+  toggleCheckItemsTransaction,
+} from "./block-actions.ts"
+import { isApplePlatform } from "./editor-ui.ts"
 
-export const noteKeyboardExtension = createExtension({
-  key: "one-keyboard",
-  keyboardShortcuts: {},
+export type NoteKeyboardState = {
+  /** Block ID whose block menu was opened via Mod+/ or Enter on a selected block, else null. */
+  menuBlockId: string | null
+  /** Block ID in the step-1 Escape "block selected" outline state, else null. */
+  selectedBlockId: string | null
+}
+
+type KeyboardPluginMeta = {
+  selectedBlockId?: string | null
+  preserveSelectedBlockId?: boolean
+}
+
+export const noteKeyboardPluginKey = new PluginKey<string | null>("one-keyboard")
+
+function isCursorInTable(state: EditorState): boolean {
+  const { $from } = state.selection
+  for (let d = $from.depth; d > 0; d--) {
+    const name = $from.node(d).type.name
+    if (name === "tableCell" || name === "tableHeader" || name === "table") return true
+  }
+  return false
+}
+
+function isVisibleFloating(el: Element | null): boolean {
+  if (!el) return false
+  if (el instanceof HTMLElement && el.style.pointerEvents === "none") return false
+  const rect = el.getBoundingClientRect()
+  return rect.width > 0 && rect.height > 0
+}
+
+function hasBlockingOverlayOpen(editor: BlockNoteEditor<any, any, any>, menuBlockId: string | null): boolean {
+  if (menuBlockId !== null) return true
+  try {
+    if (editor.getExtension(SuggestionMenu)?.shown()) return true
+  } catch {
+    // Ignore when suggestion menu extension is absent.
+  }
+  const selector = ".bn-suggestion-menu, .bn-menu-dropdown, .bn-formatting-toolbar, .bn-link-toolbar, .bn-form-popover, .bn-panel"
+  const rootEl = editor.domElement?.closest(".one-editor")
+  const portal = editor.portalElement
+  for (const container of [rootEl, portal]) {
+    if (!container) continue
+    for (const match of Array.from(container.querySelectorAll(selector))) {
+      if (isVisibleFloating(match)) return true
+    }
+  }
+  return false
+}
+
+function dismissTransientSurfaces(editor: BlockNoteEditor<any, any, any>) {
+  try {
+    const sideMenu = editor.getExtension("sideMenu") as { hideMenuIfNotFrozen?: () => void } | undefined
+    sideMenu?.hideMenuIfNotFrozen?.()
+  } catch {
+    // Ignore if absent.
+  }
+  try {
+    const formattingToolbar = editor.getExtension("formattingToolbar") as { store?: { setState: (v: boolean) => void } } | undefined
+    formattingToolbar?.store?.setState(false)
+  } catch {
+    // Ignore if absent.
+  }
+  try {
+    editor.getExtension(SuggestionMenu)?.closeMenu()
+  } catch {
+    // Ignore if absent.
+  }
+}
+
+function safeDeleteBlockIds(editor: BlockNoteEditor<any, any, any>, blockIds: readonly string[]) {
+  const doc = editor.prosemirrorState.doc
+  const fallbackId = findDeletionFallbackBlockId(doc, blockIds)
+  if (fallbackId) {
+    const blocks = blockIds.map(id => editor.getBlock(id)).filter((b): b is NonNullable<typeof b> => Boolean(b))
+    if (blocks.length) editor.removeBlocks(blocks)
+    if (editor.getBlock(fallbackId)) {
+      editor.setTextCursorPosition(fallbackId, "end")
+    }
+    editor.focus()
+    return
+  }
+  // Deleting every top-level block: replace with a fresh empty paragraph so BlockNote's doc stays valid.
+  editor.replaceBlocks(editor.document, [{ type: "paragraph" }])
+  const first = editor.document[0]
+  if (first) editor.setTextCursorPosition(first, "start")
+  editor.focus()
+}
+
+export const createNoteKeyboardExtension = createExtension(({ editor }) => {
+  const store = createStore<NoteKeyboardState>({
+    menuBlockId: null,
+    selectedBlockId: null,
+  })
+  const cancelledFormatEvents = new WeakSet<KeyboardEvent>()
+  let preservingSelectedId = false
+
+  const setPluginSelectedBlockId = (selectedBlockId: string | null) => {
+    const view = editor.prosemirrorView
+    if (!view) return
+    const current = noteKeyboardPluginKey.getState(view.state) ?? null
+    if (current === selectedBlockId) {
+      if (store.state.selectedBlockId !== selectedBlockId) {
+        store.setState({ ...store.state, selectedBlockId })
+      }
+      return
+    }
+    view.dispatch(view.state.tr.setMeta(noteKeyboardPluginKey, { selectedBlockId } satisfies KeyboardPluginMeta))
+  }
+
+  const openBlockMenu = (blockId?: string) => {
+    if (!editor.isEditable) return false
+    const targetId = blockId ?? store.state.selectedBlockId ?? editor.getTextCursorPosition().block.id
+    if (!targetId) return false
+    dismissTransientSurfaces(editor)
+    setPluginSelectedBlockId(null)
+    store.setState({ menuBlockId: targetId, selectedBlockId: null })
+    return true
+  }
+
+  const closeBlockMenu = () => {
+    if (store.state.menuBlockId === null) return
+    store.setState({ ...store.state, menuBlockId: null })
+  }
+
+  const clearSelectedBlock = () => {
+    setPluginSelectedBlockId(null)
+  }
+
+  const moveSelectedBlock = (direction: "up" | "down", blockId: string): boolean => {
+    if (!editor.isEditable) return false
+    preservingSelectedId = true
+    try {
+      const selection = editor.getSelection()
+      const caretBlock = editor.getTextCursorPosition().block
+      if (!selection && caretBlock.id === blockId) {
+        if (direction === "up") editor.moveBlocksUp()
+        else editor.moveBlocksDown()
+      } else {
+        if (direction === "up") editor.moveBlocksUp(blockId)
+        else editor.moveBlocksDown(blockId)
+        if (editor.getBlock(blockId)) editor.setTextCursorPosition(blockId, "end")
+      }
+      return true
+    } finally {
+      preservingSelectedId = false
+    }
+  }
+
+  const plugin = new Plugin<string | null>({
+    key: noteKeyboardPluginKey,
+    state: {
+      init: () => null,
+      apply: (tr, prev) => {
+        const meta = tr.getMeta(noteKeyboardPluginKey) as KeyboardPluginMeta | undefined
+        if (meta && "selectedBlockId" in meta) {
+          const next = meta.selectedBlockId ?? null
+          return next && findBlockInDoc(tr.doc, next) ? next : null
+        }
+        if (preservingSelectedId || meta?.preserveSelectedBlockId) {
+          return prev && findBlockInDoc(tr.doc, prev) ? prev : null
+        }
+        if (prev !== null && (tr.docChanged || tr.selectionSet)) {
+          return null
+        }
+        return prev && findBlockInDoc(tr.doc, prev) ? prev : null
+      },
+    },
+    view: () => ({
+      update: view => {
+        const nextSelected = noteKeyboardPluginKey.getState(view.state) ?? null
+        if (store.state.selectedBlockId !== nextSelected) {
+          store.setState({ ...store.state, selectedBlockId: nextSelected })
+        }
+      },
+    }),
+    props: {
+      decorations: state => {
+        const selectedId = noteKeyboardPluginKey.getState(state)
+        if (!selectedId) return DecorationSet.empty
+        const located = findBlockInDoc(state.doc, selectedId)
+        if (!located) return DecorationSet.empty
+        return DecorationSet.create(state.doc, [
+          Decoration.node(located.pos, located.pos + located.node.nodeSize, {
+            "data-one-block-selected": "true",
+          }),
+        ])
+      },
+      handleKeyDown: (view, event) => {
+        const selectedId = noteKeyboardPluginKey.getState(view.state) ?? null
+
+        if (
+          event.key === "Escape" &&
+          !event.isComposing &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.shiftKey
+        ) {
+          if (cancelledFormatEvents.has(event)) return false
+          if (hasBlockingOverlayOpen(editor, store.state.menuBlockId)) return false
+
+          if (selectedId === null) {
+            const block = editor.getTextCursorPosition().block
+            if (!block?.id) return false
+            setPluginSelectedBlockId(block.id)
+            return true
+          }
+
+          setPluginSelectedBlockId(null)
+          const section = view.dom.closest<HTMLElement>("section.one-editor, .one-editor")
+          editor.blur()
+          if (section) {
+            if (!section.hasAttribute("tabindex")) section.setAttribute("tabindex", "-1")
+            section.focus({ preventScroll: true })
+          }
+          return true
+        }
+
+        if (!selectedId) return false
+
+        const noMods = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+        if (event.key === "Enter" && noMods && !event.isComposing) {
+          if (!editor.isEditable) return false
+          event.preventDefault()
+          return openBlockMenu(selectedId)
+        }
+
+        if ((event.key === "Backspace" || event.key === "Delete") && noMods) {
+          if (!editor.isEditable) return false
+          event.preventDefault()
+          setPluginSelectedBlockId(null)
+          safeDeleteBlockIds(editor, [selectedId])
+          return true
+        }
+
+        const mod = isApplePlatform() ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey)
+        if (mod && event.shiftKey && !event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+          if (!editor.isEditable) return false
+          event.preventDefault()
+          return moveSelectedBlock(event.key === "ArrowUp" ? "up" : "down", selectedId)
+        }
+
+        const isNav = event.key === "ArrowUp" || event.key === "ArrowDown" || event.key === "ArrowLeft" || event.key === "ArrowRight" ||
+          event.key === "Home" || event.key === "End" || event.key === "PageUp" || event.key === "PageDown"
+        const isTyping = event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey
+        if (isNav || isTyping) {
+          setPluginSelectedBlockId(null)
+          return false
+        }
+
+        return false
+      },
+    },
+  })
+
+  return {
+    key: "one-keyboard",
+    store,
+    openBlockMenu,
+    closeBlockMenu,
+    clearSelectedBlock,
+    mount: ({ dom, signal }) => {
+      const doc = dom.ownerDocument
+      // Capture Escape before note-editor.tsx's document keydown listener tears down active format runs.
+      const onCaptureEscape = (event: KeyboardEvent) => {
+        if (event.key !== "Escape") return
+        const rootEl = dom.closest(".one-editor")
+        if (!rootEl) return
+        const activeFormat = rootEl.querySelector(
+          '.one-body[data-format-transition], .one-body[data-format-scope], .one-format-stage, .one-actions[data-format-phase="requesting"], [data-wave-anticipation]',
+        )
+        if (activeFormat) cancelledFormatEvents.add(event)
+      }
+      const onPointerDown = () => {
+        if (noteKeyboardPluginKey.getState(editor.prosemirrorState) !== null) {
+          setPluginSelectedBlockId(null)
+        }
+      }
+      const onBlur = () => {
+        if (noteKeyboardPluginKey.getState(editor.prosemirrorState) !== null) {
+          setPluginSelectedBlockId(null)
+        }
+      }
+      doc.addEventListener("keydown", onCaptureEscape, { capture: true, signal })
+      dom.addEventListener("pointerdown", onPointerDown, { signal })
+      dom.addEventListener("blur", onBlur, { signal })
+    },
+    prosemirrorPlugins: [plugin],
+    keyboardShortcuts: {
+      "Mod-/": () => openBlockMenu(),
+      Tab: () => {
+        if (!editor.isEditable) return false
+        const selection = editor.getSelection()
+        const block = editor.getTextCursorPosition().block
+        if (!selection && (block.type === "codeBlock" || isCursorInTable(editor.prosemirrorState))) {
+          return false
+        }
+        editor.nestBlock()
+        return true
+      },
+      "Shift-Tab": () => {
+        if (!editor.isEditable) return false
+        const selection = editor.getSelection()
+        if (!selection && isCursorInTable(editor.prosemirrorState)) {
+          return false
+        }
+        editor.unnestBlock()
+        return true
+      },
+      "Mod-Enter": () => {
+        if (!editor.isEditable) return false
+        const selection = editor.getSelection()
+        const selectedId = noteKeyboardPluginKey.getState(editor.prosemirrorState)
+        const targetIds = selection?.blocks.length
+          ? selection.blocks.map(block => block.id)
+          : [selectedId ?? editor.getTextCursorPosition().block.id]
+        const tr = toggleCheckItemsTransaction(editor.prosemirrorState, targetIds)
+        if (!tr) return false
+        editor.prosemirrorView.dispatch(tr)
+        return true
+      },
+      "Mod-d": () => {
+        if (!editor.isEditable) return false
+        const selection = editor.getSelection()
+        const selectedId = noteKeyboardPluginKey.getState(editor.prosemirrorState)
+        const targetIds = selectedId
+          ? [selectedId]
+          : selection?.blocks.length
+            ? selection.blocks.map(block => block.id)
+            : [editor.getTextCursorPosition().block.id]
+        const result = createDuplicateBlocksTransaction(editor.prosemirrorState, targetIds)
+        if (!result) return false
+        editor.prosemirrorView.dispatch(result.transaction)
+        editor.prosemirrorView.dispatch(closeHistory(editor.prosemirrorState.tr))
+        return true
+      },
+    },
+  }
 })
+
+export const noteKeyboardExtension = createNoteKeyboardExtension()
