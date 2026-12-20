@@ -993,24 +993,31 @@ test("fast-justify applies before first paint in EditorSession and FormatReview 
 
 test("floating pills and the selection Auto-format button are wired as the v2 contract says", async () => {
   const src = await readFile(resolve(root, "src/note-editor.tsx"), "utf8")
-  // Pills: detector-driven, debounced 220ms, IME-safe, immediate on structural change / Undo / Redo.
+  // Single AI suggestion: detector-driven, debounced 220ms, IME-safe, 600ms caret idle, immediate on structural change / Undo / Redo.
   assert.match(src, /detectFormatOpportunities\(doc\)/)
   assert.match(src, /const PILL_DETECT_DEBOUNCE_MS = 220/)
+  assert.match(src, /const SUGGESTION_REST_SIZE = 24/)
+  assert.match(src, /const SUGGESTION_CARET_IDLE_MS = 600/)
+  assert.match(src, /const SUGGESTION_POINTER_MOVE_PX = 4/)
   assert.match(src, /getEditorView\(editor\)\?\.composing/)
   assert.match(src, /transaction\.getMeta\("history\$"\)/)
   assert.match(src, /addEventListener\("compositionend"/)
   assert.match(src, /new ResizeObserver\(relayout\)/)
-  assert.match(src, /const PILL_PITCH = 38/)
   assert.match(src, /const PILL_DESKTOP_MIN_WIDTH = 768/)
   assert.match(src, /className="one-format-pills" role="region" aria-label="Formatting suggestions"/)
   assert.match(src, /className="one-block-format-pill"/)
+  assert.match(src, /data-visible=\{shown \? "true" : "false"\}/)
   assert.match(src, /<SparklesIcon size=\{14\} \/>/)
-  // Narrow columns fall back to an icon-only circle; busy swaps the sparkle for a same-size spinner.
+  // Narrow columns fall back cleanly; busy swaps the sparkle for a same-size spinner.
   assert.match(src, /data-compact=\{slot\.compact \? "" : undefined\}/)
   assert.match(src, /busy \? <LoaderCircle size=\{14\} className="one-spin" \/>/)
   assert.match(src, /onMouseDown=\{event => event\.preventDefault\(\)\}/)
   assert.match(src, /createScopedNoteFormatTransaction\(current\.state, snapshotDoc, target\.opportunity\.blockIds, result\)/)
-  assert.match(src, /"Block formatted\."/)
+  assert.match(src, /"Block formatted\. Use Undo to restore the previous text\."/)
+  // Format toolbar button + Mod+Shift+Enter + Undo safety helper.
+  assert.match(src, /AI_LABELS\.note/)
+  assert.match(src, /NOTE_SHORTCUTS\.formatNote/)
+  assert.match(src, /isFormatUndoEligible\(postFormatDocRef\.current/)
   // Scoped stage: only the changed blocks are hidden and cloned.
   assert.match(src, /stage\.setAttribute\("data-scope", "scoped"\)/)
   assert.match(src, /\.one-body\[data-format-scope\] > \.one-note-live \[data-node-type="blockOuter"\]\[data-id=/)
@@ -1028,10 +1035,10 @@ test("floating pills and the selection Auto-format button are wired as the v2 co
   assert.match(toolbar, /api\.pointerDownSelection\(/)
   assert.match(toolbar, /api\.formatSelection\(/)
   assert.doesNotMatch(toolbar, /TextAlignButton|NestBlockButton|UnnestBlockButton/)
-  assert.match(src, /event\.key\.toLowerCase\(\) !== "f"/)
+  assert.match(src, /key === "f" \|\| event\.code === "KeyF"/)
   assert.match(src, /createSelectionNoteFormatTransaction\(current\.state, snapshotDoc, range!\.from, range!\.to, result\)/)
   assert.match(src, /"Selection is already formatted\."/)
-  assert.match(src, /"Selection formatted\."/)
+  assert.match(src, /"Selection formatted\. Use Undo to restore the previous text\."/)
 })
 
 test("src/editor.css imports siri-wave first, drops container rules, and styles pills + toolbar on ODS tokens", async () => {
@@ -1064,15 +1071,22 @@ test("src/editor.css imports siri-wave first, drops container rules, and styles 
     return out
   }
   const pill = decls(".one-block-format-pill")
-  assert.equal(pill["border-radius"], "9999px")
-  assert.equal(pill.background, "var(--popover, var(--background))")
-  assert.equal(pill.color, "var(--foreground)")
-  assert.equal(pill.border, "1px solid var(--border)")
-  assert.equal(pill["box-shadow"], "var(--elev-1)")
-  assert.equal(pill["font-size"], "13px")
-  assert.equal(pill.position, "absolute", "pills never take part in layout (CLS 0)")
+  assert.equal(pill["border-radius"], "var(--one-radius-pill)")
+  assert.equal(pill["block-size"], "24px")
+  assert.equal(pill["max-inline-size"], "24px")
+  assert.equal(pill.background, "transparent")
+  assert.equal(pill.color, "var(--one-ink)")
+  assert.equal(pill.border, "1px solid transparent")
+  assert.equal(pill["box-shadow"], "none")
+  assert.equal(pill["font-size"], "var(--one-text-ui)")
+  assert.equal(pill.position, "absolute", "suggestion never takes part in layout (CLS 0)")
   assert.equal(decls(".one-format-pills").position, "absolute")
-  assert.equal(decls(".one-block-format-pill:focus-visible").outline, "2px solid var(--ring)")
+  assert.equal(decls(".one-block-format-pill:focus-visible").outline, "var(--one-focus-width) solid var(--one-focus-ring)")
+  const expanded = decls('.one-block-format-pill:is(:hover, :focus-visible, [data-state="busy"]):not([data-visible="false"])')
+  assert.equal(expanded["block-size"], "28px")
+  assert.equal(expanded.background, "var(--popover)")
+  assert.equal(expanded["border-color"], "var(--one-rule-strong)")
+  assert.equal(decls(".one-toolbar")["border-block-end"], undefined, "top toolbar has no bottom hairline")
   // One weight in every state: no hover, focus, active or muted rule changes font-weight.
   for (const rule of rules.filter(r => r.selector.includes(".one-block-format-pill") && r.selector !== ".one-block-format-pill")) {
     rule.walkDecls("font-weight", () => assert.fail(`${rule.selector} must not change font-weight`))

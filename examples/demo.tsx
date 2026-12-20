@@ -593,7 +593,14 @@ function healthLine(health: VoiceServerHealth | null | undefined) {
 }
 
 function Demo() {
-  const [dark, setDark] = useState(() => document.documentElement.classList.contains("dark"))
+  const [dark, setDark] = useState(() => {
+    const initial = typeof document !== "undefined" && document.documentElement.classList.contains("dark")
+      || (typeof window !== "undefined" && typeof window.matchMedia === "function"
+        && window.matchMedia("(prefers-color-scheme: dark)").matches)
+    if (typeof document !== "undefined") document.documentElement.classList.toggle("dark", initial)
+    return initial
+  })
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [mode, setMode] = useState<"stream" | "instant">("stream")
   const [formatter, setFormatter] = useState<"model" | "rules">("model")
   const [transition, setTransition] = useState<FormatTransitionStyle>("siri-wave")
@@ -629,6 +636,9 @@ function Demo() {
     }
   }
 
+  useEffect(() => {
+    if (typeof document !== "undefined") document.documentElement.classList.toggle("dark", dark)
+  }, [dark])
   useEffect(() => () => {
     clearReplayAnticipation()
     clearReplayHandoff()
@@ -758,51 +768,70 @@ function Demo() {
 
   return <main className="demo">
     <header className="demo-header">
-      <span>Open Note Editor</span>
-      <Button type="button" variant="ghost" aria-pressed={dark} onClick={() => {
-        setDark(!dark)
-        document.documentElement.classList.toggle("dark", !dark)
-      }}>{dark ? <Moon size={16} /> : <Sun size={16} />}Dark appearance</Button>
+      <div className="demo-header-row">
+        <span className="demo-brand">Open Note Editor</span>
+        <div className="demo-header-actions">
+          <Button type="button" variant="ghost" className="demo-settings-toggle"
+            aria-expanded={settingsOpen} aria-controls="demo-settings-panel"
+            onClick={() => setSettingsOpen(open => !open)}>
+            Demo settings
+            <svg className="demo-chevron" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"
+              fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </Button>
+          <Button type="button" variant="ghost" aria-pressed={dark} onClick={() => setDark(current => !current)}>
+            {dark ? <Moon size={16} /> : <Sun size={16} />}Dark appearance
+          </Button>
+        </div>
+      </div>
+      <div id="demo-settings-panel" className="demo-settings-collapse" data-state={settingsOpen ? "open" : "closed"}
+        aria-hidden={!settingsOpen || undefined} inert={!settingsOpen || undefined}>
+        <div className="demo-settings-collapse-inner">
+          <section className="demo-options-bar" aria-label="Demo settings">
+            <div className="demo-options-row">
+              <div className="demo-option-group">
+                <span className="demo-label" id="demo-transition-label">Transition</span>
+                <div className="demo-segmented" role="group" aria-labelledby="demo-transition-label">
+                  {TRANSITION_OPTIONS.map(option => (
+                    <button key={option.value} type="button" aria-pressed={transition === option.value}
+                      onClick={() => setTransition(option.value)}>{option.label}</button>
+                  ))}
+                </div>
+              </div>
+              <div className="demo-option-actions">
+                <Button type="button" ref={replayButtonRef} variant="ghost" disabled={!canReplay}
+                  onPointerDown={onReplayPointerDown} onClick={onReplayClick}>
+                  <Play size={16} />Replay transition
+                </Button>
+                {!isVoiceTab && <Button type="button" variant="ghost" onClick={resetCurrentNote}>
+                  <RotateCcw size={16} />Reset to raw
+                </Button>}
+              </div>
+            </div>
+            <div className="demo-options-row">
+              <div className="demo-option-group">
+                <span className="demo-label" id="demo-alignment-label">Alignment</span>
+                <div className="demo-segmented" role="group" aria-labelledby="demo-alignment-label">
+                  {ALIGNMENT_OPTIONS.map(option => (
+                    <button key={option.value} type="button" aria-pressed={alignment === option.value}
+                      onClick={() => setAlignment(option.value)}>{option.label}</button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
     </header>
     <article className="demo-note">
-      <div className="demo-notes" role="group" aria-label="Notes">
-        {notes.map(entry => <button key={entry.id} type="button" aria-pressed={entry.id === active}
-          onClick={() => setActive(entry.id)}>{entry.title}{entry.records.length ? <span className="demo-count" aria-label={`, ${entry.records.length} voice transcripts`}>{entry.records.length}</span> : null}</button>)}
+      <div className="demo-title-row">
+        <h1 className="demo-title">{note.title}</h1>
+        <div className="demo-notes" role="group" aria-label="Notes">
+          {notes.map(entry => <button key={entry.id} type="button" aria-pressed={entry.id === active}
+            onClick={() => setActive(entry.id)}>{entry.title}{entry.records.length ? <span className="demo-count" aria-label={`, ${entry.records.length} voice transcripts`}>{entry.records.length}</span> : null}</button>)}
+        </div>
       </div>
-      <h1>{note.title}</h1>
-      <section className="demo-options-bar" aria-label="Design options">
-        <div className="demo-options-row">
-          <div className="demo-option-group">
-            <span className="demo-label" id="demo-transition-label">Transition</span>
-            <div className="demo-segmented" role="group" aria-labelledby="demo-transition-label">
-              {TRANSITION_OPTIONS.map(option => (
-                <button key={option.value} type="button" aria-pressed={transition === option.value}
-                  onClick={() => setTransition(option.value)}>{option.label}</button>
-              ))}
-            </div>
-          </div>
-          <div className="demo-option-actions">
-            <Button type="button" ref={replayButtonRef} variant="ghost" disabled={!canReplay}
-              onPointerDown={onReplayPointerDown} onClick={onReplayClick}>
-              <Play size={16} />Replay transition
-            </Button>
-            {!isVoiceTab && <Button type="button" variant="ghost" onClick={resetCurrentNote}>
-              <RotateCcw size={16} />Reset to raw
-            </Button>}
-          </div>
-        </div>
-        <div className="demo-options-row">
-          <div className="demo-option-group">
-            <span className="demo-label" id="demo-alignment-label">Alignment</span>
-            <div className="demo-segmented" role="group" aria-labelledby="demo-alignment-label">
-              {ALIGNMENT_OPTIONS.map(option => (
-                <button key={option.value} type="button" aria-pressed={alignment === option.value}
-                  onClick={() => setAlignment(option.value)}>{option.label}</button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
       {isVoiceTab && voiceBar}
       <div ref={editorHostRef}>
         <NoteEditor key={`${note.id}-${resetVersion}`} noteId={`${note.id}-${resetVersion}`} label={note.title}

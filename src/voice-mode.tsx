@@ -16,6 +16,8 @@ import {
   type FormatTransitionDirection, type FormatTransitionHandle, type FormatTransitionOrigin, type FormatTransitionStyleInput,
   type SiriWaveAnticipationHandle, type SiriWaveHandoff,
 } from "./format-transition.ts"
+import { prefersReducedMotion } from "./content-transform.ts"
+import { AI_LABELS, MOTION } from "./editor-ui.ts"
 import { applyFastJustifyToElement, type TextJustifyMode } from "./fast-justify.ts"
 import type { UseVoiceNoteController, VoiceReviewTab } from "./use-voice-note.ts"
 import { resolveVoiceRecordLiveState, summarizeVoiceCorrections } from "./voice-format.ts"
@@ -292,7 +294,7 @@ function AutoFormatSwitch({ on, onChange }: { on: boolean; onChange: (on: boolea
     <TooltipTrigger asChild>
       <button type="button" role="switch" aria-checked={on} className="one-switch" onClick={() => onChange(!on)}>
         <span className="one-switch-track corner-round" aria-hidden="true"><span className="one-switch-thumb corner-round" /></span>
-        <span>Auto-format</span>
+        <span>{AI_LABELS.voiceAuto}</span>
       </button>
     </TooltipTrigger>
     <TooltipContent>Polish and structure automatically when recording stops</TooltipContent>
@@ -777,11 +779,11 @@ export function VoiceMode({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button type="button" variant="ghost" size="icon" iconTone="primary" data-icon-button="primary" className="one-voice-close"
-              aria-label={hasDraftText(voice) ? "Discard voice draft" : "Close voice note"} onClick={discard}>
+              aria-label={hasDraftText(voice) ? "Hide voice draft" : "Close voice note"} onClick={close}>
               <X size={16} />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>{hasDraftText(voice) ? "Discard draft" : "Close"}</TooltipContent>
+          <TooltipContent>{hasDraftText(voice) ? "Hide voice draft" : "Close"}</TooltipContent>
         </Tooltip>
       </div>
       <p id={engineNoteId} className="one-voice-note" hidden={!engineOpen}>
@@ -963,9 +965,10 @@ export function NoteViewSwitch({ view, count, onChange, controls }: {
 }
 
 /** A short-lived message with one action. Waits at least 6 s, pauses on hover, focus and hidden tabs. */
-export function VoiceUndoToast({ message, actionLabel = "Undo", onAction, onDismiss, durationMs = 6000 }: {
+export function VoiceUndoToast({ message, actionLabel = "Undo", open = true, onAction, onDismiss, durationMs = 6000 }: {
   message: string
   actionLabel?: string
+  open?: boolean
   onAction: () => void
   onDismiss: () => void
   durationMs?: number
@@ -973,30 +976,60 @@ export function VoiceUndoToast({ message, actionLabel = "Undo", onAction, onDism
   const [hover, setHover] = useState(false)
   const [focus, setFocus] = useState(false)
   const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.visibilityState === "hidden")
+  const [closing, setClosing] = useState(false)
+  const closingRef = useRef(false)
+  const exitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const remaining = useRef(Math.max(6000, durationMs))
   const dismiss = useRef(onDismiss)
   dismiss.current = onDismiss
+
+  const finishDismiss = () => {
+    clearTimeout(exitTimer.current)
+    exitTimer.current = undefined
+    dismiss.current()
+  }
+
+  const beginClose = () => {
+    if (closingRef.current) return
+    closingRef.current = true
+    setClosing(true)
+    const wait = prefersReducedMotion() ? MOTION.out + 20 : MOTION.exit + 30
+    clearTimeout(exitTimer.current)
+    exitTimer.current = setTimeout(finishDismiss, wait)
+  }
+
+  useEffect(() => {
+    if (!open) beginClose()
+  }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => () => clearTimeout(exitTimer.current), [])
+
   useEffect(() => {
     const onVisibility = () => setHidden(document.visibilityState === "hidden")
     document.addEventListener("visibilitychange", onVisibility)
     return () => document.removeEventListener("visibilitychange", onVisibility)
   }, [])
-  const paused = hover || focus || hidden
+  const paused = closing || hover || focus || hidden
   useEffect(() => {
     if (paused) return
     const started = Date.now()
-    const timer = setTimeout(() => dismiss.current(), remaining.current)
+    const timer = setTimeout(beginClose, remaining.current)
     return () => {
       clearTimeout(timer)
       remaining.current = Math.max(0, remaining.current - (Date.now() - started))
     }
-  }, [paused])
+  }, [paused]) // eslint-disable-line react-hooks/exhaustive-deps
+
   return <div className="one-toast" role="group" aria-label="Notification"
+    data-state={closing ? "closed" : "open"} aria-hidden={closing || undefined}
+    onAnimationEnd={event => {
+      if (closingRef.current && event.target === event.currentTarget && event.animationName.includes("out")) finishDismiss()
+    }}
     onPointerEnter={() => setHover(true)} onPointerLeave={() => setHover(false)}
     onFocus={() => setFocus(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocus(false) }}>
     <span>{message}</span>
-    <Button type="button" variant="ghost" onClick={onAction}>{actionLabel}</Button>
-    <Button type="button" variant="ghost" size="icon" iconTone="primary" data-icon-button="primary" aria-label="Dismiss" onClick={onDismiss}>
+    <Button type="button" variant="ghost" onClick={() => { if (!closingRef.current) onAction() }}>{actionLabel}</Button>
+    <Button type="button" variant="ghost" size="icon" iconTone="primary" data-icon-button="primary" aria-label="Dismiss" onClick={beginClose}>
       <X size={16} />
     </Button>
   </div>

@@ -92,9 +92,10 @@ export declare function NoteViewSwitch({ view, count, onChange, controls }: {
     controls?: string;
 }): import("react").JSX.Element;
 /** A short-lived message with one action. Waits at least 6 s, pauses on hover, focus and hidden tabs. */
-export declare function VoiceUndoToast({ message, actionLabel, onAction, onDismiss, durationMs }: {
+export declare function VoiceUndoToast({ message, actionLabel, open, onAction, onDismiss, durationMs }: {
     message: string;
     actionLabel?: string;
+    open?: boolean;
     onAction: () => void;
     onDismiss: () => void;
     durationMs?: number;
