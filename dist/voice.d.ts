@@ -7,6 +7,8 @@ export type DictationCallbacks = {
     onTranscript: (text: string) => void;
     onEnd: () => void;
     onError: () => void;
+    /** Fires once the underlying speech recognizer reports active capture/readiness. */
+    onStart?: () => void;
 };
 export type DictationProvider = (callbacks: DictationCallbacks) => DictationSession;
 /** What the speaker asked the recognizer to expect. "auto" allows EN + ZH code-switching. */

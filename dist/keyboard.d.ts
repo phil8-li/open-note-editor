@@ -1,3 +1,8 @@
+/**
+ * Editor keyboard model: Tab/Shift+Tab always consumed, two-step Escape, Mod+/ block menu,
+ * Mod+Enter toggles to-dos, Mod+D duplicates. SEAM owned by pkg:block-menu (one-design/SPEC.md §2, §7).
+ */
+import { type BlockNoteEditor } from "@blocknote/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 export type NoteKeyboardState = {
     /** Block ID whose block menu was opened via Mod+/ or Enter on a selected block, else null. */
@@ -6,6 +11,9 @@ export type NoteKeyboardState = {
     selectedBlockId: string | null;
 };
 export declare const noteKeyboardPluginKey: PluginKey<string | null>;
+export declare function hasBlockingOverlayOpen(editor: BlockNoteEditor<any, any, any>, menuBlockId: string | null, options?: {
+    allowPassiveSelectionBar?: boolean;
+}): boolean;
 export declare const createNoteKeyboardExtension: (options?: any) => import("@blocknote/core").ExtensionFactoryInstance<{
     key: string;
     store: import("@blocknote/core").Store<NoteKeyboardState>;

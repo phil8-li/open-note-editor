@@ -353,7 +353,7 @@ function SelectionAutoFormatButton({ eligibility }: { eligibility: ExecutableSel
           }}
         >
           {ai.busy
-            ? <><LoaderCircle size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-spin" aria-hidden="true" /><span>Formatting…</span></>
+            ? <><LoaderCircle size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} className="one-spin" aria-hidden="true" /><span>{AI_LABELS.selection}</span></>
             : <><SparklesIcon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" /><span>{AI_LABELS.selection}</span></>}
         </button>
       </MenuTooltip>

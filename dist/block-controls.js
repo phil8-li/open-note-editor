@@ -340,10 +340,8 @@ function CoarseBlockActionTrigger() {
     const surfaceState = useEditorSurfaceState(editor);
     const btnRef = useRef(null);
     const [coords, setCoords] = useState(null);
-    const blocked = surfaceState.slashOpen
-        || surfaceState.selectionOpen
-        || surfaceState.linkOpen
-        || surfaceState.tableMenuOpen;
+    const blocked = surfaceState.activeOwner.kind !== null
+        && !(surfaceState.activeOwner.kind === "blockMenu" && surfaceState.blockMenu.source === "coarse");
     const measure = useCallback(() => {
         if (!editor.isEditable || !editor.domElement?.isConnected || blocked) {
             setCoords(null);
@@ -579,11 +577,8 @@ export function NoteSideMenuController() {
         return Boolean(dom && view && view.getComputedStyle(dom).direction === "rtl");
     }, [editor.domElement, sideState?.block?.id]);
     const keepGripAnchored = surfaceState.blockMenu.open && surfaceState.blockMenu.source === "grip";
-    const otherOverlayOpen = surfaceState.slashOpen
-        || surfaceState.selectionOpen
-        || surfaceState.linkOpen
-        || surfaceState.tableMenuOpen
-        || (surfaceState.blockMenu.open && !keepGripAnchored);
+    const otherOverlayOpen = surfaceState.activeOwner.kind !== null
+        && !(keepGripAnchored && surfaceState.activeOwner.kind === "blockMenu");
     const open = !coarsePointer
         && Boolean(sideState?.show || keepGripAnchored)
         && editor.isEditable
@@ -735,6 +730,8 @@ function marginRound(num, margin = 0.3) {
 function NoteTableExtendButton(props) {
     const { orientation, hideOtherElements } = props;
     const editor = useBlockNoteEditor();
+    const surfaceStore = getEditorSurfaceStore(editor);
+    const surfaceState = useEditorSurfaceState(editor);
     const tableHandles = useExtension(TableHandlesExtension);
     const motionStyle = useTableHandleMotionStyle();
     const block = useExtensionState(TableHandlesExtension, {
@@ -743,15 +740,29 @@ function NoteTableExtendButton(props) {
     const blockRef = useRef(block);
     blockRef.current = block;
     const movedMouse = useRef(false);
+    const ownerTokenRef = useRef(0);
     const [editingState, setEditingState] = useState();
     const isColumns = orientation === "addOrRemoveColumns";
+    const cancelDrag = useCallback(() => {
+        hideOtherElements(false);
+        tableHandles.unfreezeHandles();
+        if (ownerTokenRef.current) {
+            surfaceStore.releaseSurface("tableMenuOpen", ownerTokenRef.current);
+            ownerTokenRef.current = 0;
+        }
+        setEditingState(undefined);
+    }, [hideOtherElements, surfaceStore, tableHandles]);
     const onMouseDown = useCallback((event) => {
-        tableHandles.freezeHandles();
-        hideOtherElements(true);
+        if (!editor.isEditable)
+            return;
         const currentBlock = blockRef.current;
         if (!currentBlock)
             return;
+        ownerTokenRef.current = surfaceStore.acquireSurface("tableMenuOpen");
+        tableHandles.freezeHandles();
+        hideOtherElements(true);
         setEditingState({
+            blockId: currentBlock.id,
             originalContent: currentBlock.content,
             originalCroppedContent: {
                 rows: tableHandles.cropEmptyRowsOrColumns(currentBlock, isColumns ? "columns" : "rows"),
@@ -760,26 +771,66 @@ function NoteTableExtendButton(props) {
         });
         movedMouse.current = false;
         event.preventDefault();
-    }, [hideOtherElements, isColumns, tableHandles]);
+    }, [editor, hideOtherElements, isColumns, surfaceStore, tableHandles]);
     const onClick = useCallback(() => {
-        const currentBlock = blockRef.current;
-        if (!currentBlock || movedMouse.current)
+        if (!editor.isEditable || movedMouse.current)
             return;
-        editor.updateBlock(currentBlock, {
+        const currentId = blockRef.current?.id;
+        if (!currentId)
+            return;
+        const liveBlock = (() => {
+            try {
+                return editor.getBlock(currentId);
+            }
+            catch {
+                return undefined;
+            }
+        })();
+        if (!liveBlock || liveBlock.type !== "table" || !liveBlock.content || Array.isArray(liveBlock.content))
+            return;
+        editor.updateBlock(liveBlock, {
             type: "table",
             content: {
-                ...currentBlock.content,
-                rows: tableHandles.addRowsOrColumns(currentBlock, isColumns ? "columns" : "rows", 1),
+                ...liveBlock.content,
+                rows: tableHandles.addRowsOrColumns(liveBlock, isColumns ? "columns" : "rows", 1),
             },
         });
     }, [editor, isColumns, tableHandles]);
+    // Cancel any in-flight extension drag if editability is revoked or another surface takes ownership.
+    useEffect(() => {
+        if (!editingState)
+            return;
+        const stillOwned = !ownerTokenRef.current
+            || (surfaceState.activeOwner.kind === "tableMenuOpen" && surfaceState.activeOwner.token === ownerTokenRef.current);
+        if (!editor.isEditable || !stillOwned) {
+            cancelDrag();
+        }
+    }, [cancelDrag, editingState, editor.isEditable, surfaceState.activeOwner]);
     useEffect(() => {
         if (!editingState)
             return;
         const onMove = (event) => {
-            const currentBlock = blockRef.current;
-            if (!currentBlock)
+            if (!editor.isEditable) {
+                cancelDrag();
                 return;
+            }
+            const curOwner = surfaceStore.getState().activeOwner;
+            if (ownerTokenRef.current && (curOwner.kind !== "tableMenuOpen" || curOwner.token !== ownerTokenRef.current)) {
+                cancelDrag();
+                return;
+            }
+            const liveBlock = (() => {
+                try {
+                    return editor.getBlock(editingState.blockId);
+                }
+                catch {
+                    return undefined;
+                }
+            })();
+            if (!liveBlock || liveBlock.type !== "table" || !liveBlock.content || Array.isArray(liveBlock.content)) {
+                cancelDrag();
+                return;
+            }
             movedMouse.current = true;
             const diff = (isColumns ? event.clientX : event.clientY) - editingState.startPos;
             const numCropped = isColumns
@@ -788,32 +839,34 @@ function NoteTableExtendButton(props) {
             const numOrig = isColumns
                 ? (editingState.originalContent.rows[0]?.cells.length ?? 0)
                 : editingState.originalContent.rows.length;
-            const current = isColumns ? currentBlock.content.rows[0].cells.length : currentBlock.content.rows.length;
+            const current = isColumns ? liveBlock.content.rows[0].cells.length : liveBlock.content.rows.length;
             const next = numOrig + marginRound(diff / (isColumns ? EMPTY_CELL_WIDTH : EMPTY_CELL_HEIGHT), 0.3);
             if (next >= numCropped && next > 0 && next !== current) {
-                editor.updateBlock(currentBlock, {
+                editor.updateBlock(liveBlock, {
                     type: "table",
                     content: {
-                        ...currentBlock.content,
+                        ...liveBlock.content,
                         rows: tableHandles.addRowsOrColumns({ type: "table", content: editingState.originalCroppedContent }, isColumns ? "columns" : "rows", next - numCropped),
                     },
                 });
-                if (currentBlock.content)
-                    editor.setTextCursorPosition(currentBlock);
+                if (liveBlock.content)
+                    editor.setTextCursorPosition(liveBlock);
             }
         };
-        const onUp = () => {
-            hideOtherElements(false);
-            tableHandles.unfreezeHandles();
-            setEditingState(undefined);
-        };
+        const onUp = () => cancelDrag();
         window.addEventListener("mousemove", onMove);
         window.addEventListener("mouseup", onUp);
         return () => {
             window.removeEventListener("mousemove", onMove);
             window.removeEventListener("mouseup", onUp);
+            hideOtherElements(false);
+            tableHandles.unfreezeHandles();
+            if (ownerTokenRef.current) {
+                surfaceStore.releaseSurface("tableMenuOpen", ownerTokenRef.current);
+                ownerTokenRef.current = 0;
+            }
         };
-    }, [editingState, editor, hideOtherElements, isColumns, tableHandles]);
+    }, [cancelDrag, editingState, editor, hideOtherElements, isColumns, surfaceStore, tableHandles]);
     if (!editor.isEditable)
         return null;
     return (_jsx("button", { type: "button", tabIndex: -1, "aria-label": isColumns ? "Add or remove columns" : "Add or remove rows", "data-test": "extendButton", className: [

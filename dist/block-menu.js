@@ -6,7 +6,7 @@ import { closeHistory } from "@tiptap/pm/history";
 import { ArrowUp, ChevronRight, CopyIcon, FileTextIcon, LoaderCircle, PaletteIcon, Plus, SparklesIcon, Table2Icon, Trash2, } from "@phil8-li/open-icon-library/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, } from "react";
 import { createPortal } from "react-dom";
-import { anyBlockHasAlignment, canTurnIntoBlocks, computeBlockMenuCapabilities, createBlockAlignmentTransaction, createDeleteBlocksTransaction, createDuplicateBlocksTransaction, dispatchEditableTransaction, executeTableMenuAction, executeTurnIntoBlocks, findBlockInDoc, findBlockOpportunity, formatDeleteLabel, formatTurnIntoTooltip, getTableMenuContext, isTurnIntoMatch, resolveAlignmentState, resolveTargetBlocks, TURN_INTO_BLOCK_TYPES, turnIntoUpdateFor, } from "./block-actions.js";
+import { anyBlockHasAlignment, canTurnIntoBlocks, columnLetters, computeBlockMenuCapabilities, createBlockAlignmentTransaction, createDeleteBlocksTransaction, createDuplicateBlocksTransaction, dispatchEditableTransaction, executeTableMenuAction, executeTurnIntoBlocks, findBlockInDoc, findBlockOpportunity, formatDeleteLabel, formatTurnIntoTooltip, getTableMenuContext, isTurnIntoMatch, resolveAlignmentState, resolveTargetBlocks, TURN_INTO_BLOCK_TYPES, turnIntoUpdateFor, } from "./block-actions.js";
 import { ColorSwatchGrid } from "./color-menu.js";
 import { AlignCenterIcon, AlignJustifyIcon, AlignLeftIcon, AlignRightIcon, ArrowDownIcon, BLOCK_TYPE_ICONS, IndentIcon, OutdentIcon, } from "./editor-icons.js";
 import { getCachedFormatOpportunities, getEditorSurfaceStore, resolveSafeSelectionBookmark, useEditorSurfaceState, } from "./editor-surface-state.js";
@@ -420,6 +420,23 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
                 }
             }
         }
+        if (gridIdx < 0 && actionIdx < 0) {
+            if (event.key === "ArrowDown" || event.key === "Home") {
+                event.preventDefault();
+                if (gridCells.length)
+                    focusGridCell(0);
+                else if (actionItems.length)
+                    focusActionItem(0);
+            }
+            else if (event.key === "ArrowUp" || event.key === "End") {
+                event.preventDefault();
+                if (actionItems.length)
+                    focusActionItem(actionItems.length - 1);
+                else if (gridCells.length)
+                    focusGridCell(gridCells.length - 1);
+            }
+            return;
+        }
     };
     const onSubmenuKeyDown = (kind, event) => {
         if (event.key === "Escape" || event.key === "ArrowLeft") {
@@ -569,6 +586,30 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
         onDismiss({ focusMode: "keep-selection" });
     };
     const blockHasLeftOverride = Boolean(findBlockInDoc(pmState.doc, targetIds[0] ?? "")?.node.firstChild?.attrs?.textAlignOverride);
+    const toggleLiveTableHeader = (field) => {
+        if (!isActionCurrent() || !anchorBlock)
+            return;
+        const liveBlock = (() => {
+            try {
+                return editor.getBlock(anchorBlock.id);
+            }
+            catch {
+                return undefined;
+            }
+        })();
+        if (!liveBlock || liveBlock.type !== "table")
+            return;
+        const liveContent = liveBlock.content && !Array.isArray(liveBlock.content) && liveBlock.content.type === "tableContent"
+            ? liveBlock.content
+            : undefined;
+        if (!liveContent)
+            return;
+        const currentlySet = Boolean(liveContent[field]);
+        editor.updateBlock(liveBlock, {
+            content: { ...liveContent, [field]: currentlySet ? undefined : 1 },
+        });
+        onDismiss({ focusMode: "restore-target-block" });
+    };
     const renderTableMenuSection = () => {
         if (!isTable)
             return null;
@@ -585,24 +626,10 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
                     }, onClick: event => openSubmenuPanel("table", event.detail === 0), children: [_jsx("span", { className: "one-block-menu-icon", children: _jsx(Table2Icon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }) }), _jsxs("span", { className: "one-block-menu-row", children: [_jsx("span", { children: "Table rows & columns" }), _jsx(ChevronRight, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-block-menu-chevron" })] })] })), _jsxs("button", { type: "button", role: "menuitemcheckbox", "aria-checked": isHeaderRow, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onMouseEnter: () => {
                         clearHoverTip();
                         setOpenSubmenu(null);
-                    }, onClick: () => {
-                        if (!isActionCurrent())
-                            return;
-                        editor.updateBlock(anchorBlock, {
-                            content: { ...tableContent, headerRows: isHeaderRow ? undefined : 1 },
-                        });
-                        onDismiss({ focusMode: "restore-target-block" });
-                    }, children: [_jsx("span", { className: "one-block-menu-icon", children: isHeaderRow ? ALIGN_CHECK : "" }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: dict.drag_handle.header_row_menuitem }) })] }), _jsxs("button", { type: "button", role: "menuitemcheckbox", "aria-checked": isHeaderCol, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onMouseEnter: () => {
+                    }, onClick: () => toggleLiveTableHeader("headerRows"), children: [_jsx("span", { className: "one-block-menu-icon", children: isHeaderRow ? ALIGN_CHECK : "" }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: dict.drag_handle.header_row_menuitem }) })] }), _jsxs("button", { type: "button", role: "menuitemcheckbox", "aria-checked": isHeaderCol, className: "bn-menu-item one-block-menu-item", onMouseDown: event => event.preventDefault(), onMouseEnter: () => {
                         clearHoverTip();
                         setOpenSubmenu(null);
-                    }, onClick: () => {
-                        if (!isActionCurrent())
-                            return;
-                        editor.updateBlock(anchorBlock, {
-                            content: { ...tableContent, headerCols: isHeaderCol ? undefined : 1 },
-                        });
-                        onDismiss({ focusMode: "restore-target-block" });
-                    }, children: [_jsx("span", { className: "one-block-menu-icon", children: isHeaderCol ? ALIGN_CHECK : "" }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: dict.drag_handle.header_column_menuitem }) })] })] }));
+                    }, onClick: () => toggleLiveTableHeader("headerCols"), children: [_jsx("span", { className: "one-block-menu-icon", children: isHeaderCol ? ALIGN_CHECK : "" }), _jsx("span", { className: "one-block-menu-row", children: _jsx("span", { children: dict.drag_handle.header_column_menuitem }) })] })] }));
     };
     return (_jsxs(_Fragment, { children: [_jsx("div", { ref: menuRef, role: "menu", tabIndex: -1, "aria-label": "Block actions", "data-state": closing ? "closed" : "open", "data-scroll-more": hasScrollMore ? "true" : undefined, className: "bn-menu-dropdown bn-drag-handle-menu one-block-menu", style: {
                     position: "fixed",
@@ -692,14 +719,18 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
                         [
                             "delete-row",
                             tableContext.hasActiveCell && tableContext.rowIndex !== null
-                                ? `Delete row ${tableContext.rowIndex + 1}`
+                                ? (tableContext.selectedRowCount ?? 1) > 1
+                                    ? `Delete ${tableContext.selectedRowCount} rows`
+                                    : `Delete row ${tableContext.rowIndex + 1}`
                                 : dict.table_handle.delete_row_menuitem,
                             tableContext.canDeleteRow,
                         ],
                         [
                             "delete-col",
                             tableContext.hasActiveCell && tableContext.colIndex !== null
-                                ? `Delete column ${String.fromCharCode(65 + (tableContext.colIndex % 26))}`
+                                ? (tableContext.selectedColCount ?? 1) > 1
+                                    ? `Delete ${tableContext.selectedColCount} columns`
+                                    : `Delete column ${columnLetters(tableContext.colIndex)}`
                                 : dict.table_handle.delete_column_menuitem,
                             tableContext.canDeleteCol,
                         ],

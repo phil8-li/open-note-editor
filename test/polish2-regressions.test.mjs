@@ -8,6 +8,7 @@ import { history, undo } from "@tiptap/pm/history"
 import { readFile } from "node:fs/promises"
 import { noteSelectionFormatSources } from "../dist/auto-format.js"
 import {
+  columnLetters,
   dispatchEditableTransaction,
   executeTableMenuAction,
   executeTurnIntoBlocks,
@@ -15,6 +16,9 @@ import {
   getTableMenuContext,
   resolveTableTargetContext,
 } from "../dist/block-actions.js"
+import { createLocalVoiceProvider } from "../dist/local-voice-provider.js"
+import { browserDictation } from "../dist/browser-speech.js"
+import { createNoteKeyboardExtension, hasBlockingOverlayOpen } from "../dist/keyboard.js"
 import { moveSwatchFocus } from "../dist/color-menu.js"
 import { getEditorSurfaceStore, hasEditorOverlayOpen } from "../dist/editor-surface-state.js"
 import { floatingTransition, getAiCommandState, MOTION } from "../dist/editor-ui.js"
@@ -523,6 +527,148 @@ test("selection-toolbar: Components.FormattingToolbar.Root passes only allowed T
   const wrapMatch = src.match(/<div\s+ref=\{barRef\}([\s\S]*?)>/)
   assert.ok(wrapMatch)
   assert.match(wrapMatch[1], /aria-keyshortcuts="F10 Alt\+F10"/)
+  assert.match(src, /<span>\{AI_LABELS\.selection\}<\/span>[\s\S]{0,160}<span>\{AI_LABELS\.selection\}<\/span>/, "busy state keeps Format label width stable")
 })
+
+test("ASTRA-FINAL P0-1: MediaRecorder startup failures stop stream tracks, skip meter, and never promote to recording", async () => {
+  const saved = {
+    navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator"),
+    MediaRecorder: Object.getOwnPropertyDescriptor(globalThis, "MediaRecorder"),
+    AudioContext: Object.getOwnPropertyDescriptor(globalThis, "AudioContext"),
+  }
+  const health = { ok: true, asr: { ready: true, loading: false, model: "Qwen3-ASR-1.7B" }, formatter: { mode: "local-llm", model: "Qwen3-4B" } }
+  try {
+    for (const mode of ["fallback-ctor-throws", "start-throws"]) {
+      let stoppedTracks = 0
+      let audioCreated = 0
+      let events = []
+      const stream = { getTracks: () => [{ stop: () => { stoppedTracks++ } }] }
+      Object.defineProperty(globalThis, "navigator", { configurable: true, writable: true, value: { mediaDevices: { getUserMedia: async () => stream } } })
+      Object.defineProperty(globalThis, "AudioContext", { configurable: true, writable: true, value: class { constructor() { audioCreated++ } } })
+      Object.defineProperty(globalThis, "MediaRecorder", {
+        configurable: true,
+        writable: true,
+        value: class {
+          constructor() {
+            if (mode === "fallback-ctor-throws") throw new Error("ctor failed")
+            this.state = "inactive"
+          }
+          start() {
+            if (mode === "start-throws") throw new Error("start failed")
+          }
+        },
+      })
+      const provider = createLocalVoiceProvider({ fetcher: async () => Response.json(health) })
+      await new Promise(resolve => {
+        provider.startCapture({
+          onStarted: () => events.push("started"),
+          onLevel: () => events.push("level"),
+          onFinal: () => events.push("final"),
+          onError: err => events.push(`error:${err.code}`),
+          onEnd: () => { events.push("end"); resolve() },
+        })
+      })
+      assert.equal(stoppedTracks, 1, `${mode}: must stop acquired tracks`)
+      assert.equal(audioCreated, 0, `${mode}: meter must not start before recorder succeeds`)
+      assert.deepEqual(events, ["error:unsupported", "end"])
+    }
+  } finally {
+    for (const [k, d] of Object.entries(saved)) {
+      if (d) Object.defineProperty(globalThis, k, d)
+      else delete globalThis[k]
+    }
+  }
+})
+
+test("ASTRA-FINAL P1-2: browser speech fallback waits for recognition.onstart before calling onStarted", async () => {
+  const savedWindow = Object.getOwnPropertyDescriptor(globalThis, "window")
+  let instance = null
+  class FakeSpeechRecognition {
+    constructor() {
+      instance = this
+      this.onstart = null
+      this.onresult = null
+      this.onend = null
+      this.onerror = null
+    }
+    start() {}
+    stop() { this.onend?.() }
+    abort() {}
+  }
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    writable: true,
+    value: { SpeechRecognition: FakeSpeechRecognition },
+  })
+  try {
+    const dictation = browserDictation({ processing: "browser-managed" })
+    assert.ok(dictation)
+    const provider = createLocalVoiceProvider({
+      fetcher: async () => { throw new TypeError("offline") },
+      fallbackDictation: dictation,
+      fallbackKind: "browser-managed",
+    })
+    const events = []
+    const session = provider.startCapture({
+      onStarted: () => events.push("started"),
+      onInterim: t => events.push(`interim:${t}`),
+      onFinal: () => events.push("final"),
+      onError: e => events.push(`error:${e.code}`),
+      onEnd: () => events.push("end"),
+    })
+    await new Promise(r => setTimeout(r, 25))
+    assert.ok(instance, "SpeechRecognition started")
+    assert.deepEqual(events, [], "must not mark recording before recognition.onstart fires")
+    instance.onstart?.()
+    assert.deepEqual(events, ["started"])
+    session.stop()
+    await new Promise(r => setTimeout(r, 10))
+    assert.deepEqual(events, ["started", "final", "end"])
+  } finally {
+    if (savedWindow) Object.defineProperty(globalThis, "window", savedWindow)
+    else delete globalThis.window
+  }
+})
+
+test("ASTRA-FINAL P1-1 & P1-4: spreadsheet columnLetters, multi-cell selection counts, live table header guard, and passive selection toolbar move", async () => {
+  assert.equal(columnLetters(0), "A")
+  assert.equal(columnLetters(25), "Z")
+  assert.equal(columnLetters(26), "AA")
+  assert.equal(columnLetters(27), "AB")
+
+  const blockMenuSrc = await readFile(new URL("../src/block-menu.tsx", import.meta.url), "utf8")
+  assert.match(blockMenuSrc, /toggleLiveTableHeader[\s\S]{0,260}editor\.getBlock\(anchorBlock\.id\)/, "table header toggles must read live block state")
+  assert.match(blockMenuSrc, /columnLetters\(tableContext\.colIndex\)/, "table column delete label uses columnLetters")
+
+  const editor = BlockNoteEditor.create({
+    schema: getNoteBlockSchema(),
+    extensions: [createNoteKeyboardExtension()],
+  })
+  editor.replaceBlocks(editor.document, [
+    { id: "p1", type: "paragraph", content: [{ type: "text", text: "First block", styles: {} }] },
+    { id: "p2", type: "paragraph", content: [{ type: "text", text: "Second block", styles: {} }] },
+    { id: "p3", type: "paragraph", content: [{ type: "text", text: "Third block", styles: {} }] },
+  ])
+  // Select across p1 and p2 and mark passive selectionOpen in the surface store; Mod+Shift+ArrowDown must still move them.
+  let fromPos = -1
+  let toPos = -1
+  editor.prosemirrorState.doc.descendants((node, pos) => {
+    if (node.isText && node.text === "First block") fromPos = pos + 1
+    if (node.isText && node.text === "Second block") toPos = pos + 4
+  })
+  assert.ok(fromPos > 0 && toPos > fromPos)
+  editor.transact(tr => tr.setSelection(TextSelection.create(tr.doc, fromPos, toPos)))
+  const store = getEditorSurfaceStore(editor)
+  const tok = store.acquireSurface("selectionOpen")
+  assert.equal(hasBlockingOverlayOpen(editor, null, { allowPassiveSelectionBar: false }), true)
+  assert.equal(hasBlockingOverlayOpen(editor, null, { allowPassiveSelectionBar: true }), false, "passive selection toolbar must not block multi-block move")
+  editor.moveBlocksDown()
+  assert.deepEqual(editor.document.map(b => b.id), ["p3", "p1", "p2"])
+  const slashTok = store.acquireSurface("slashOpen")
+  assert.equal(hasBlockingOverlayOpen(editor, null, { allowPassiveSelectionBar: true }), true, "slash menu blocks move")
+  store.releaseSurface("slashOpen", slashTok)
+  store.releaseSurface("selectionOpen", tok)
+})
+
 
 

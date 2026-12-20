@@ -389,17 +389,26 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
       callbacks.onEngine?.(statusFrom(health && !health.asr.ready && !health.asr.loading ? health : null))
       startedAt = Date.now()
       let latest = ""
-      // Optional level meter beside browser speech. A refusal here is not fatal.
+      let fallbackStarted = false
       const devices = typeof navigator === "undefined" ? undefined : navigator.mediaDevices
-      if (callbacks.onLevel) void devices?.getUserMedia?.({ audio: true }).then(source => {
-        if (aborted || ended) { source.getTracks().forEach(track => track.stop()); return }
-        stream = source
-        startMeter(source)
-      }).catch(() => {})
+      const markFallbackStarted = () => {
+        if (fallbackStarted || aborted || ended) return
+        fallbackStarted = true
+        startedAt = Date.now()
+        callbacks.onStarted?.()
+        // Optional level meter beside browser speech once recognition is genuinely active.
+        if (callbacks.onLevel) void devices?.getUserMedia?.({ audio: true }).then(source => {
+          if (aborted || ended) { source.getTracks().forEach(track => track.stop()); return }
+          stream = source
+          startMeter(source)
+        }).catch(() => {})
+      }
       try {
         fallback = dictation({
+          onStart: markFallbackStarted,
           onTranscript: spoken => {
             if (aborted || ended) return
+            markFallbackStarted()
             latest = spoken
             callbacks.onInterim?.(spoken)
           },
@@ -411,10 +420,7 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
           onError: () => fail({ code: "transcription-failed", message: "Browser speech stopped. Check microphone access and try again." }),
         })
         if (aborted) fallback.abort()
-        else {
-          callbacks.onStarted?.()
-          if (stopRequested) fallback.stop()
-        }
+        else if (stopRequested) fallback.stop()
       } catch {
         fail({ code: "unsupported", message: "Speech recognition is not available in this browser." })
       }
@@ -513,20 +519,32 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
       }
       if (aborted || ended) { if (!lateReleased) source.getTracks().forEach(track => track.stop()); return }
       stream = source
-      startMeter(source)
-      mimeType = pickMimeType()
       try {
-        recorder = new MediaRecorder(source, mimeType ? { mimeType, audioBitsPerSecond: 64_000 } : undefined)
+        mimeType = pickMimeType()
+        try {
+          recorder = new MediaRecorder(source, mimeType ? { mimeType, audioBitsPerSecond: 64_000 } : undefined)
+        } catch {
+          recorder = new MediaRecorder(source)
+        }
+        mimeType = recorder.mimeType || mimeType
+        recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data) }
+        recorder.onstop = () => { void transcribeFinal() }
+        recorder.onerror = () => fail({ code: "transcription-failed", message: "Recording stopped unexpectedly. Try again." })
+        startedAt = Date.now()
+        recorder.start(250)
       } catch {
-        recorder = new MediaRecorder(source)
+        if (recorder) {
+          recorder.ondataavailable = null
+          recorder.onstop = null
+          recorder.onerror = null
+          if (recorder.state !== "inactive") try { recorder.stop() } catch { /* Already stopped. */ }
+          recorder = undefined
+        }
+        fail({ code: "unsupported", message: "Could not start microphone recording in this browser." })
+        return
       }
-      mimeType = recorder.mimeType || mimeType
-      recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data) }
-      recorder.onstop = () => { void transcribeFinal() }
-      recorder.onerror = () => fail({ code: "transcription-failed", message: "Recording stopped unexpectedly. Try again." })
-      startedAt = Date.now()
-      recorder.start(250)
       recording = true
+      startMeter(source)
       callbacks.onStarted?.()
       scheduleInterim(interval)
       if (stopRequested) stopRecorder()
@@ -554,7 +572,11 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
         return
       }
       callbacks.onEngine?.(statusFrom(fresh))
-      await startRecorder()
+      try {
+        await startRecorder()
+      } catch {
+        fail({ code: "transcription-failed", message: "Could not start microphone recording in this browser." })
+      }
     })()
 
     return {

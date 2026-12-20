@@ -168,7 +168,7 @@ function SelectionAutoFormatButton({ eligibility }) {
                         if (ai.enabled)
                             api.formatSelection(event.currentTarget);
                     }, children: ai.busy
-                        ? _jsxs(_Fragment, { children: [_jsx(LoaderCircle, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-spin", "aria-hidden": "true" }), _jsx("span", { children: "Formatting\u2026" })] })
+                        ? _jsxs(_Fragment, { children: [_jsx(LoaderCircle, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, className: "one-spin", "aria-hidden": "true" }), _jsx("span", { children: AI_LABELS.selection })] })
                         : _jsxs(_Fragment, { children: [_jsx(SparklesIcon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }), _jsx("span", { children: AI_LABELS.selection })] }) }) })] }));
 }
 /** Stable module-level toolbar so BlockNote's FormattingToolbarController never remounts it. */

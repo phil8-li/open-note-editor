@@ -36,6 +36,7 @@ import { createPortal } from "react-dom"
 import {
   anyBlockHasAlignment,
   canTurnIntoBlocks,
+  columnLetters,
   computeBlockMenuCapabilities,
   createBlockAlignmentTransaction,
   createDeleteBlocksTransaction,
@@ -531,6 +532,18 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
         }
       }
     }
+    if (gridIdx < 0 && actionIdx < 0) {
+      if (event.key === "ArrowDown" || event.key === "Home") {
+        event.preventDefault()
+        if (gridCells.length) focusGridCell(0)
+        else if (actionItems.length) focusActionItem(0)
+      } else if (event.key === "ArrowUp" || event.key === "End") {
+        event.preventDefault()
+        if (actionItems.length) focusActionItem(actionItems.length - 1)
+        else if (gridCells.length) focusGridCell(gridCells.length - 1)
+      }
+      return
+    }
   }
 
   const onSubmenuKeyDown = (kind: SubmenuKind, event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -671,6 +684,24 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
 
   const blockHasLeftOverride = Boolean(findBlockInDoc(pmState.doc, targetIds[0] ?? "")?.node.firstChild?.attrs?.textAlignOverride)
 
+  const toggleLiveTableHeader = (field: "headerRows" | "headerCols") => {
+    if (!isActionCurrent() || !anchorBlock) return
+    const liveBlock = (() => {
+      try { return editor.getBlock(anchorBlock.id) } catch { return undefined }
+    })()
+    if (!liveBlock || liveBlock.type !== "table") return
+    const liveContent =
+      liveBlock.content && !Array.isArray(liveBlock.content) && liveBlock.content.type === "tableContent"
+        ? liveBlock.content
+        : undefined
+    if (!liveContent) return
+    const currentlySet = Boolean(liveContent[field])
+    editor.updateBlock(liveBlock, {
+      content: { ...liveContent, [field]: currentlySet ? undefined : 1 },
+    })
+    onDismiss({ focusMode: "restore-target-block" })
+  }
+
   const renderTableMenuSection = () => {
     if (!isTable) return null
     const tableContent =
@@ -717,13 +748,7 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
             clearHoverTip()
             setOpenSubmenu(null)
           }}
-          onClick={() => {
-            if (!isActionCurrent()) return
-            editor.updateBlock(anchorBlock, {
-              content: { ...tableContent, headerRows: isHeaderRow ? undefined : 1 },
-            })
-            onDismiss({ focusMode: "restore-target-block" })
-          }}
+          onClick={() => toggleLiveTableHeader("headerRows")}
         >
           <span className="one-block-menu-icon">{isHeaderRow ? ALIGN_CHECK : ""}</span>
           <span className="one-block-menu-row">
@@ -740,13 +765,7 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
             clearHoverTip()
             setOpenSubmenu(null)
           }}
-          onClick={() => {
-            if (!isActionCurrent()) return
-            editor.updateBlock(anchorBlock, {
-              content: { ...tableContent, headerCols: isHeaderCol ? undefined : 1 },
-            })
-            onDismiss({ focusMode: "restore-target-block" })
-          }}
+          onClick={() => toggleLiveTableHeader("headerCols")}
         >
           <span className="one-block-menu-icon">{isHeaderCol ? ALIGN_CHECK : ""}</span>
           <span className="one-block-menu-row">
@@ -1202,14 +1221,18 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
               [
                 "delete-row",
                 tableContext.hasActiveCell && tableContext.rowIndex !== null
-                  ? `Delete row ${tableContext.rowIndex + 1}`
+                  ? (tableContext.selectedRowCount ?? 1) > 1
+                    ? `Delete ${tableContext.selectedRowCount} rows`
+                    : `Delete row ${tableContext.rowIndex + 1}`
                   : dict.table_handle.delete_row_menuitem,
                 tableContext.canDeleteRow,
               ],
               [
                 "delete-col",
                 tableContext.hasActiveCell && tableContext.colIndex !== null
-                  ? `Delete column ${String.fromCharCode(65 + (tableContext.colIndex % 26))}`
+                  ? (tableContext.selectedColCount ?? 1) > 1
+                    ? `Delete ${tableContext.selectedColCount} columns`
+                    : `Delete column ${columnLetters(tableContext.colIndex)}`
                   : dict.table_handle.delete_column_menuitem,
                 tableContext.canDeleteCol,
               ],

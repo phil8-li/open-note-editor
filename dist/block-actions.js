@@ -643,7 +643,7 @@ function enclosingBlockId($pos) {
     }
     return null;
 }
-function columnLetters(colIndex) {
+export function columnLetters(colIndex) {
     let n = colIndex + 1;
     let out = "";
     while (n > 0) {
@@ -689,23 +689,47 @@ export function resolveTableTargetContext(state, tableBlockId) {
         if ($cell && activeTableId === resolvedId) {
             const tableStart = $cell.start(-1);
             const rect = map.findCell($cell.pos - tableStart);
-            const rowIndex = rect.top;
-            const colIndex = rect.left;
+            const sel = state.selection;
+            let top = rect.top;
+            let bottom = rect.bottom;
+            let left = rect.left;
+            let right = rect.right;
+            if (sel.$anchorCell
+                && sel.$headCell
+                && enclosingBlockId(sel.$anchorCell) === resolvedId
+                && enclosingBlockId(sel.$headCell) === resolvedId) {
+                const a = map.findCell(sel.$anchorCell.pos - tableStart);
+                const h = map.findCell(sel.$headCell.pos - tableStart);
+                top = Math.min(a.top, h.top);
+                bottom = Math.max(a.bottom, h.bottom);
+                left = Math.min(a.left, h.left);
+                right = Math.max(a.right, h.right);
+            }
+            const rowIndex = top;
+            const colIndex = left;
+            const selectedRowCount = Math.max(1, bottom - top);
+            const selectedColCount = Math.max(1, right - left);
+            const rowRange = selectedRowCount > 1 ? `Rows ${top + 1}–${bottom}` : `Row ${rowIndex + 1}`;
+            const colRange = selectedColCount > 1
+                ? `Cols ${columnLetters(left)}–${columnLetters(right - 1)}`
+                : `Col ${columnLetters(colIndex)}`;
             return {
                 tableBlockId: resolvedId,
                 hasActiveCell: true,
                 activeCellPos: $cell.pos,
                 rowIndex,
                 colIndex,
+                selectedRowCount,
+                selectedColCount,
                 rowCount: map.height,
                 colCount: map.width,
-                targetLabel: `Row ${rowIndex + 1} · Col ${columnLetters(colIndex)}`,
+                targetLabel: `${rowRange} · ${colRange}`,
                 canAddRowAbove: addRowBefore(state),
                 canAddRowBelow: addRowAfter(state),
-                canDeleteRow: map.height > 1 && deleteRow(state),
+                canDeleteRow: map.height > selectedRowCount && deleteRow(state),
                 canAddColLeft: addColumnBefore(state),
                 canAddColRight: addColumnAfter(state),
-                canDeleteCol: map.width > 1 && deleteColumn(state),
+                canDeleteCol: map.width > selectedColCount && deleteColumn(state),
                 canMergeCells: mergeCells(state),
                 canSplitCell: splitCell(state),
             };
@@ -716,6 +740,8 @@ export function resolveTableTargetContext(state, tableBlockId) {
             activeCellPos: null,
             rowIndex: null,
             colIndex: null,
+            selectedRowCount: null,
+            selectedColCount: null,
             rowCount: map.height,
             colCount: map.width,
             targetLabel: `Whole table (${map.height}×${map.width})`,

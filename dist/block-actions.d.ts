@@ -388,12 +388,15 @@ export declare function computeBlockMenuCapabilities(doc: ProseMirrorNode, targe
  */
 export declare function dispatchEditableTransaction(editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
 tr: Transaction | null | undefined): boolean;
+export declare function columnLetters(colIndex: number): string;
 export type TableMenuContext = {
     tableBlockId: string;
     hasActiveCell: boolean;
     activeCellPos: number | null;
     rowIndex: number | null;
     colIndex: number | null;
+    selectedRowCount: number | null;
+    selectedColCount: number | null;
     rowCount: number;
     colCount: number;
     targetLabel: string;

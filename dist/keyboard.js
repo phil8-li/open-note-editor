@@ -7,7 +7,7 @@ import { closeHistory } from "@tiptap/pm/history";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { canMoveBlocksDownInDoc, canMoveBlocksUpInDoc, createDeleteBlocksTransaction, createDuplicateBlocksTransaction, findBlockInDoc, resolveTargetBlocks, toggleCheckItemsTransaction, } from "./block-actions.js";
-import { getEditorSurfaceStore, hasEditorOverlayOpen, } from "./editor-surface-state.js";
+import { getEditorSurfaceStore, } from "./editor-surface-state.js";
 import { isApplePlatform } from "./editor-ui.js";
 export const noteKeyboardPluginKey = new PluginKey("one-keyboard");
 function isCursorInTable(state) {
@@ -31,11 +31,21 @@ function isVisibleFloating(el) {
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
 }
-function hasBlockingOverlayOpen(editor, menuBlockId) {
+export function hasBlockingOverlayOpen(editor, menuBlockId, options) {
     if (menuBlockId !== null)
         return true;
-    if (hasEditorOverlayOpen(getEditorSurfaceStore(editor).getState()))
+    const surface = getEditorSurfaceStore(editor).getState();
+    const passiveSelectionOnly = Boolean(options?.allowPassiveSelectionBar && surface.activeOwner.kind === "selectionOpen");
+    if (surface.activeOwner.kind !== null && !passiveSelectionOnly)
         return true;
+    if (surface.blockMenu.open
+        || surface.slashOpen
+        || surface.linkOpen
+        || surface.linkDraftOpen
+        || surface.tableMenuOpen
+        || (!options?.allowPassiveSelectionBar && surface.selectionOpen)) {
+        return true;
+    }
     try {
         if (editor.getExtension(SuggestionMenu)?.shown())
             return true;
@@ -43,12 +53,34 @@ function hasBlockingOverlayOpen(editor, menuBlockId) {
     catch {
         // Ignore when suggestion menu extension is absent.
     }
-    const selector = ".bn-suggestion-menu, .bn-menu-dropdown, .bn-formatting-toolbar, .bn-link-toolbar, .bn-form-popover, .bn-panel";
-    const rootEl = editor.domElement?.closest(".one-editor");
-    const portal = editor.portalElement;
+    const selector = options?.allowPassiveSelectionBar
+        ? ".bn-suggestion-menu, .bn-menu-dropdown, .bn-color-picker-dropdown, .bn-link-toolbar, .bn-form-popover, .bn-panel"
+        : ".bn-suggestion-menu, .bn-menu-dropdown, .bn-formatting-toolbar, .bn-link-toolbar, .bn-form-popover, .bn-panel";
+    let rootEl = null;
+    let portal = null;
+    let activeEl = null;
+    try {
+        rootEl = editor.domElement?.closest(".one-editor");
+        activeEl = editor.domElement?.ownerDocument?.activeElement ?? null;
+    }
+    catch {
+        rootEl = null;
+    }
+    try {
+        portal = editor.portalElement;
+    }
+    catch {
+        portal = null;
+    }
     for (const container of [rootEl, portal]) {
         if (!container)
             continue;
+        if (options?.allowPassiveSelectionBar && activeEl) {
+            for (const tb of Array.from(container.querySelectorAll(".bn-formatting-toolbar"))) {
+                if (isVisibleFloating(tb) && tb.contains(activeEl))
+                    return true;
+            }
+        }
         for (const match of Array.from(container.querySelectorAll(selector))) {
             if (isVisibleFloating(match))
                 return true;
@@ -172,7 +204,7 @@ export const createNoteKeyboardExtension = createExtension(({ editor }) => {
     const moveBlocks = (direction, blockIdOverride) => {
         if (!editor.isEditable || editor.prosemirrorView?.composing)
             return false;
-        if (hasBlockingOverlayOpen(editor, store.state.menuBlockId))
+        if (hasBlockingOverlayOpen(editor, store.state.menuBlockId, { allowPassiveSelectionBar: true }))
             return false;
         const selectedId = blockIdOverride ?? noteKeyboardPluginKey.getState(editor.prosemirrorState) ?? null;
         const selection = editor.getSelection();
