@@ -4,6 +4,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, } from "react";
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, } from "@phil8-li/open-design-system/react";
 import { Check, ChevronDown, CircleAlert, CircleStop, Copy, LoaderCircle, Play, RotateCcw, Sparkles, Trash2, X, } from "@phil8-li/open-icon-library/react";
 import { isSiriWaveStyle, normalizeFormatTransitionStyle, runFormatTransition, startSiriWaveAnticipation, } from "./format-transition.js";
+import { prefersReducedMotion } from "./content-transform.js";
+import { AI_LABELS, MOTION } from "./editor-ui.js";
 import { applyFastJustifyToElement } from "./fast-justify.js";
 import { resolveVoiceRecordLiveState, summarizeVoiceCorrections } from "./voice-format.js";
 /**
@@ -199,7 +201,7 @@ function LanguagePicker({ value, onChange, disabled }) {
     return _jsxs(DropdownMenu, { children: [_jsx(DropdownMenuTrigger, { asChild: true, disabled: disabled, children: _jsxs(Button, { type: "button", variant: "ghost", className: "one-voice-language", "aria-label": `Dictation language: ${current.label}`, children: [_jsx("span", { children: current.label }), _jsx(ChevronDown, { size: 14 })] }) }), _jsx(DropdownMenuContent, { align: "end", children: _jsx(DropdownMenuRadioGroup, { value: value, onValueChange: next => onChange(next), children: LANGUAGE_OPTIONS.map(option => _jsx(DropdownMenuRadioItem, { value: option.value, children: _jsxs("span", { className: "one-menu-option", children: [_jsx("span", { children: option.label }), option.hint && _jsx("span", { className: "one-menu-hint", children: option.hint })] }) }, option.value)) }) })] });
 }
 function AutoFormatSwitch({ on, onChange }) {
-    return _jsxs(Tooltip, { children: [_jsx(TooltipTrigger, { asChild: true, children: _jsxs("button", { type: "button", role: "switch", "aria-checked": on, className: "one-switch", onClick: () => onChange(!on), children: [_jsx("span", { className: "one-switch-track corner-round", "aria-hidden": "true", children: _jsx("span", { className: "one-switch-thumb corner-round" }) }), _jsx("span", { children: "Auto-format" })] }) }), _jsx(TooltipContent, { children: "Polish and structure automatically when recording stops" })] });
+    return _jsxs(Tooltip, { children: [_jsx(TooltipTrigger, { asChild: true, children: _jsxs("button", { type: "button", role: "switch", "aria-checked": on, className: "one-switch", onClick: () => onChange(!on), children: [_jsx("span", { className: "one-switch-track corner-round", "aria-hidden": "true", children: _jsx("span", { className: "one-switch-thumb corner-round" }) }), _jsx("span", { children: AI_LABELS.voiceAuto })] }) }), _jsx(TooltipContent, { children: "Polish and structure automatically when recording stops" })] });
 }
 function PolishDetails({ corrections, formatMode, formatModel, inferenceMs, id, hidden }) {
     const [expanded, setExpanded] = useState({});
@@ -544,7 +546,7 @@ export function VoiceMode({ controller: voice, returnFocusRef, samples, sampleMo
         footer = _jsxs(_Fragment, { children: [_jsx("span", {}), _jsxs(Button, { type: "button", ref: primaryRef, "aria-disabled": pendingClip ? true : undefined, onClick: () => { if (!pendingClip)
                         voice.startRecording(); }, children: [_jsx(MicrophoneIcon, { size: 16 }), error ? "Record again" : "Record"] })] });
     }
-    return _jsx(TooltipProvider, { children: _jsxs("section", { ref: panelRef, id: panelId, className: "one-voice", "aria-label": label, "data-voice-phase": phase, "data-voice-tab": reviewing ? reviewTab : undefined, onKeyDown: onPanelKey, children: [_jsxs("div", { className: "one-voice-bar", children: [_jsx("div", { className: "one-voice-bar-start", children: live ? _jsxs("span", { className: "one-voice-live-cluster", children: [_jsx("span", { className: "one-live-dot corner-round", "aria-hidden": "true", children: _jsx("span", { className: "one-live-halo corner-round" }) }), _jsx(LevelMeter, { subscribe: voice.subscribeAudioLevel }), _jsx("span", { className: "one-timer", "aria-label": `Recorded ${formatVoiceClock(voice.elapsedMs)}`, children: formatVoiceClock(voice.elapsedMs) }), _jsx("span", { className: "one-voice-state", children: phase === "finishing" ? "Finishing" : "Recording" })] }) : reviewing ? _jsx("div", { className: "one-tabs", role: "tablist", "aria-label": "Transcript view", children: TABS.map(tab => _jsx("button", { type: "button", role: "tab", id: `${uid}-tab-${tab.value}`, ref: element => { tabRefs.current[tab.value] = element; }, "aria-selected": reviewTab === tab.value, "aria-controls": stageId, tabIndex: reviewTab === tab.value ? 0 : -1, onClick: () => selectTab(tab.value), onKeyDown: onTabKey, children: tab.label }, tab.value)) }) : _jsxs("span", { className: "one-voice-title", children: [_jsx(MicrophoneIcon, { size: 16 }), label] }) }), _jsxs("div", { className: "one-voice-bar-end", children: [_jsx(LanguagePicker, { value: voice.languageMode, onChange: voice.setLanguageMode, disabled: live }), _jsxs("button", { type: "button", className: "one-engine corner-round", "data-tone": engine.tone, "aria-expanded": engineOpen, "aria-controls": engineNoteId, "aria-label": `Speech engine: ${engine.label}. Details`, onClick: () => setEngineOpen(open => !open), children: [_jsx("span", { className: "one-engine-dot corner-round", "aria-hidden": "true" }), _jsx("span", { children: engine.label })] }), _jsx(AutoFormatSwitch, { on: voice.autoFormat, onChange: voice.setAutoFormat })] }), _jsxs(Tooltip, { children: [_jsx(TooltipTrigger, { asChild: true, children: _jsx(Button, { type: "button", variant: "ghost", size: "icon", iconTone: "primary", "data-icon-button": "primary", className: "one-voice-close", "aria-label": hasDraftText(voice) ? "Discard voice draft" : "Close voice note", onClick: discard, children: _jsx(X, { size: 16 }) }) }), _jsx(TooltipContent, { children: hasDraftText(voice) ? "Discard draft" : "Close" })] })] }), _jsxs("p", { id: engineNoteId, className: "one-voice-note", hidden: !engineOpen, children: [_jsxs("strong", { children: [engine.title, "."] }), " ", engine.body] }), phase === "review" && _jsxs("div", { className: "one-voice-summary", children: [_jsxs("button", { type: "button", className: "one-voice-meta", "aria-expanded": polishOpen, "aria-controls": polishId, onClick: () => setPolishOpen(open => !open), children: [_jsx("span", { children: [languages, hasBlocks ? polishLabel(voice.correctionBreakdown.total) : "Not formatted"].filter(Boolean).join(" · ") }), _jsx(ChevronDown, { size: 14, className: "one-chevron" })] }), _jsxs("span", { className: "one-voice-utilities", children: [hasBlocks && _jsxs(Button, { type: "button", variant: "ghost", "data-wave-skip": "", onPointerDown: event => {
+    return _jsx(TooltipProvider, { children: _jsxs("section", { ref: panelRef, id: panelId, className: "one-voice", "aria-label": label, "data-voice-phase": phase, "data-voice-tab": reviewing ? reviewTab : undefined, onKeyDown: onPanelKey, children: [_jsxs("div", { className: "one-voice-bar", children: [_jsx("div", { className: "one-voice-bar-start", children: live ? _jsxs("span", { className: "one-voice-live-cluster", children: [_jsx("span", { className: "one-live-dot corner-round", "aria-hidden": "true", children: _jsx("span", { className: "one-live-halo corner-round" }) }), _jsx(LevelMeter, { subscribe: voice.subscribeAudioLevel }), _jsx("span", { className: "one-timer", "aria-label": `Recorded ${formatVoiceClock(voice.elapsedMs)}`, children: formatVoiceClock(voice.elapsedMs) }), _jsx("span", { className: "one-voice-state", children: phase === "finishing" ? "Finishing" : "Recording" })] }) : reviewing ? _jsx("div", { className: "one-tabs", role: "tablist", "aria-label": "Transcript view", children: TABS.map(tab => _jsx("button", { type: "button", role: "tab", id: `${uid}-tab-${tab.value}`, ref: element => { tabRefs.current[tab.value] = element; }, "aria-selected": reviewTab === tab.value, "aria-controls": stageId, tabIndex: reviewTab === tab.value ? 0 : -1, onClick: () => selectTab(tab.value), onKeyDown: onTabKey, children: tab.label }, tab.value)) }) : _jsxs("span", { className: "one-voice-title", children: [_jsx(MicrophoneIcon, { size: 16 }), label] }) }), _jsxs("div", { className: "one-voice-bar-end", children: [_jsx(LanguagePicker, { value: voice.languageMode, onChange: voice.setLanguageMode, disabled: live }), _jsxs("button", { type: "button", className: "one-engine corner-round", "data-tone": engine.tone, "aria-expanded": engineOpen, "aria-controls": engineNoteId, "aria-label": `Speech engine: ${engine.label}. Details`, onClick: () => setEngineOpen(open => !open), children: [_jsx("span", { className: "one-engine-dot corner-round", "aria-hidden": "true" }), _jsx("span", { children: engine.label })] }), _jsx(AutoFormatSwitch, { on: voice.autoFormat, onChange: voice.setAutoFormat })] }), _jsxs(Tooltip, { children: [_jsx(TooltipTrigger, { asChild: true, children: _jsx(Button, { type: "button", variant: "ghost", size: "icon", iconTone: "primary", "data-icon-button": "primary", className: "one-voice-close", "aria-label": hasDraftText(voice) ? "Hide voice draft" : "Close voice note", onClick: close, children: _jsx(X, { size: 16 }) }) }), _jsx(TooltipContent, { children: hasDraftText(voice) ? "Hide voice draft" : "Close" })] })] }), _jsxs("p", { id: engineNoteId, className: "one-voice-note", hidden: !engineOpen, children: [_jsxs("strong", { children: [engine.title, "."] }), " ", engine.body] }), phase === "review" && _jsxs("div", { className: "one-voice-summary", children: [_jsxs("button", { type: "button", className: "one-voice-meta", "aria-expanded": polishOpen, "aria-controls": polishId, onClick: () => setPolishOpen(open => !open), children: [_jsx("span", { children: [languages, hasBlocks ? polishLabel(voice.correctionBreakdown.total) : "Not formatted"].filter(Boolean).join(" · ") }), _jsx(ChevronDown, { size: 14, className: "one-chevron" })] }), _jsxs("span", { className: "one-voice-utilities", children: [hasBlocks && _jsxs(Button, { type: "button", variant: "ghost", "data-wave-skip": "", onPointerDown: event => {
                                         if (!isSiriWaveStyle(transitionStyle) || event.button !== 0)
                                             return;
                                         const stageEl = stageRef.current;
@@ -621,29 +623,55 @@ export function NoteViewSwitch({ view, count, onChange, controls }) {
     return _jsxs("div", { className: "one-view-switch", role: "group", "aria-label": "Note view", children: [_jsx("button", { type: "button", "aria-pressed": view === "formatted", "aria-controls": controls, onClick: () => onChange("formatted"), children: "Formatted" }), _jsxs("button", { type: "button", "aria-pressed": view === "raw", "aria-controls": controls, onClick: () => onChange("raw"), "aria-label": `Raw transcript, ${counted(count, "recording", "recordings")}`, children: ["Raw transcript", _jsx("span", { className: "one-view-count", "aria-hidden": "true", children: count })] })] });
 }
 /** A short-lived message with one action. Waits at least 6 s, pauses on hover, focus and hidden tabs. */
-export function VoiceUndoToast({ message, actionLabel = "Undo", onAction, onDismiss, durationMs = 6000 }) {
+export function VoiceUndoToast({ message, actionLabel = "Undo", open = true, onAction, onDismiss, durationMs = 6000 }) {
     const [hover, setHover] = useState(false);
     const [focus, setFocus] = useState(false);
     const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.visibilityState === "hidden");
+    const [closing, setClosing] = useState(false);
+    const closingRef = useRef(false);
+    const exitTimer = useRef(undefined);
     const remaining = useRef(Math.max(6000, durationMs));
     const dismiss = useRef(onDismiss);
     dismiss.current = onDismiss;
+    const finishDismiss = () => {
+        clearTimeout(exitTimer.current);
+        exitTimer.current = undefined;
+        dismiss.current();
+    };
+    const beginClose = () => {
+        if (closingRef.current)
+            return;
+        closingRef.current = true;
+        setClosing(true);
+        const wait = prefersReducedMotion() ? MOTION.out + 20 : MOTION.exit + 30;
+        clearTimeout(exitTimer.current);
+        exitTimer.current = setTimeout(finishDismiss, wait);
+    };
+    useEffect(() => {
+        if (!open)
+            beginClose();
+    }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+    useEffect(() => () => clearTimeout(exitTimer.current), []);
     useEffect(() => {
         const onVisibility = () => setHidden(document.visibilityState === "hidden");
         document.addEventListener("visibilitychange", onVisibility);
         return () => document.removeEventListener("visibilitychange", onVisibility);
     }, []);
-    const paused = hover || focus || hidden;
+    const paused = closing || hover || focus || hidden;
     useEffect(() => {
         if (paused)
             return;
         const started = Date.now();
-        const timer = setTimeout(() => dismiss.current(), remaining.current);
+        const timer = setTimeout(beginClose, remaining.current);
         return () => {
             clearTimeout(timer);
             remaining.current = Math.max(0, remaining.current - (Date.now() - started));
         };
-    }, [paused]);
-    return _jsxs("div", { className: "one-toast", role: "group", "aria-label": "Notification", onPointerEnter: () => setHover(true), onPointerLeave: () => setHover(false), onFocus: () => setFocus(true), onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget))
-            setFocus(false); }, children: [_jsx("span", { children: message }), _jsx(Button, { type: "button", variant: "ghost", onClick: onAction, children: actionLabel }), _jsx(Button, { type: "button", variant: "ghost", size: "icon", iconTone: "primary", "data-icon-button": "primary", "aria-label": "Dismiss", onClick: onDismiss, children: _jsx(X, { size: 16 }) })] });
+    }, [paused]); // eslint-disable-line react-hooks/exhaustive-deps
+    return _jsxs("div", { className: "one-toast", role: "group", "aria-label": "Notification", "data-state": closing ? "closed" : "open", "aria-hidden": closing || undefined, onAnimationEnd: event => {
+            if (closingRef.current && event.target === event.currentTarget && event.animationName.includes("out"))
+                finishDismiss();
+        }, onPointerEnter: () => setHover(true), onPointerLeave: () => setHover(false), onFocus: () => setFocus(true), onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget))
+            setFocus(false); }, children: [_jsx("span", { children: message }), _jsx(Button, { type: "button", variant: "ghost", onClick: () => { if (!closingRef.current)
+                    onAction(); }, children: actionLabel }), _jsx(Button, { type: "button", variant: "ghost", size: "icon", iconTone: "primary", "data-icon-button": "primary", "aria-label": "Dismiss", onClick: beginClose, children: _jsx(X, { size: 16 }) })] });
 }

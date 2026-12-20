@@ -11,11 +11,14 @@ import { noteKeyboardExtension } from "./keyboard.js";
 import { NoteLinkToolbarController } from "./link-toolbar.js";
 import { NoteActionsContext } from "./note-actions.js";
 import { NoteFormattingToolbarController } from "./selection-toolbar.js";
-import { Button } from "@phil8-li/open-design-system/react";
-import { LoaderCircle, SparklesIcon } from "@phil8-li/open-icon-library/react";
+import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@phil8-li/open-design-system/react";
+import { LoaderCircle, SparklesIcon, X } from "@phil8-li/open-icon-library/react";
 import { closeHistory, undo } from "@tiptap/pm/history";
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, } from "react";
 import { noteFormatSources, noteSelectionFormatSources, readNoteFormatPlan, readNoteFormatSources, } from "./auto-format.js";
+import { prefersReducedMotion } from "./content-transform.js";
+import { AI_LABELS, ariaKeyshortcuts, formatShortcut, MOTION, NOTE_SHORTCUTS } from "./editor-ui.js";
+import { isFormatUndoEligible, reconcileFormatUndoDoc } from "./format-undo.js";
 import { createFastJustifyPlugin, FAST_JUSTIFY_PLUGIN_KEY, refreshFastJustify, setFastJustifyMode, } from "./fast-justify.js";
 import { detectFormatOpportunities, detectSelectionFormatOpportunity, } from "./format-detector.js";
 import { isSiriWaveStyle, normalizeFormatTransitionStyle, runFormatTransition, startSiriWaveAnticipation, } from "./format-transition.js";
@@ -252,6 +255,16 @@ function isSnapshotReplayable(snapshot, doc) {
     const current = new Map(extractFormatTransitionBlocks(doc).map(block => [block.id, block.type]));
     return snapshot.formattedBlocks.every(block => current.get(block.id) === block.type);
 }
+/** Top-level block id holding the selection head, or null when unresolvable. */
+function caretBlockIdOf(state) {
+    const { $from } = state.selection;
+    for (let depth = $from.depth; depth >= 1; depth--) {
+        const node = $from.node(depth);
+        if (node.type.name === "blockContainer" && typeof node.attrs.id === "string")
+            return node.attrs.id;
+    }
+    return null;
+}
 /** Center of the current DOM selection, for selection-anchored transitions. */
 function selectionOrigin(view) {
     try {
@@ -279,8 +292,8 @@ export function NoteEditor(props) {
     const mounted = useSyncExternalStore(subscribe, clientSnapshot, serverSnapshot);
     const voiceOn = voiceIsOn(props);
     const editorRootRef = useRef(null);
-    return _jsx("section", { ref: editorRootRef, className: "one-editor", "data-editor-phase": mounted ? "ready" : "loading", "data-color-scheme": props.theme ?? "light", "aria-label": props.label ?? "Note", children: mounted ? _jsx(EditorSession, { ...props, editorRootRef: editorRootRef }, props.noteId) : _jsxs(_Fragment, { children: [(props.editable !== false && (props.requestFormat || props.dictation || voiceOn)) && _jsxs("div", { className: "one-toolbar", children: [voiceOn ? _jsxs(Button, { type: "button", variant: "ghost", disabled: true, children: [_jsx(MicrophoneIcon, { size: 16 }), "Voice note"] })
-                            : props.dictation && _jsx(Button, { type: "button", variant: "ghost", disabled: true, children: "Start dictation" }), props.requestFormat && _jsx(Button, { type: "button", variant: "secondary", disabled: true, children: "Format with AI" })] }), _jsxs("div", { className: "one-body one-loading", role: "status", "aria-label": "Loading note", children: [_jsx("span", {}), _jsx("span", {}), _jsx("span", {})] })] }) });
+    return _jsx("section", { ref: editorRootRef, className: "one-editor", "data-editor-phase": mounted ? "ready" : "loading", "data-color-scheme": props.theme ?? "light", "aria-label": props.label ?? "Note", children: mounted ? _jsx(EditorSession, { ...props, editorRootRef: editorRootRef }, props.noteId) : _jsxs(_Fragment, { children: [(props.editable !== false && (props.requestFormat || props.dictation || voiceOn)) && _jsxs("div", { className: "one-toolbar", children: [voiceOn ? _jsxs(Button, { type: "button", variant: "ghost", disabled: true, children: [_jsx(MicrophoneIcon, { size: 16 }), _jsx("span", { className: "one-toolbar-label", children: "Record voice" })] })
+                            : props.dictation && _jsx(Button, { type: "button", variant: "ghost", disabled: true, children: "Start dictation" }), props.requestFormat && _jsxs(Button, { type: "button", variant: "ghost", className: "one-format-btn", disabled: true, children: [_jsx(SparklesIcon, { size: 16, className: "one-ai-sparkle" }), _jsx("span", { className: "one-toolbar-label", children: AI_LABELS.note })] })] }), _jsxs("div", { className: "one-body one-loading", role: "status", "aria-label": "Loading note", children: [_jsx("span", {}), _jsx("span", {}), _jsx("span", {})] })] }) });
 }
 function EditorSession(props) {
     const { noteId, label = "Note", initialBlocks, initialMarkdown, editable = true, theme = "light", onChange, requestFormat, dictation, formatTransition = "siri-wave", textJustify = "fast-justify", formatReviewMode = "inline", formatHandleRef, onCanReplayChange, voice, voiceCapture, formatVoice, voiceServerUrl, voiceSamples, initialVoiceRecords, onVoiceRecordSave, voiceLanding = true, voiceHandleRef, editorRootRef, } = props;
@@ -309,6 +322,7 @@ function EditorSession(props) {
     const keepsRecords = voiceOn || recordsRef.current.length > 0;
     const selectionFormatOn = editable && Boolean(requestFormat);
     const lastDocument = useRef(editor.prosemirrorState.doc);
+    const postFormatDocRef = useRef(null);
     const lastFormatSnapshotRef = useRef(null);
     const canReplayRef = useRef(false);
     const reportCanReplay = (value) => {
@@ -322,6 +336,13 @@ function EditorSession(props) {
         markdown: editor.blocksToMarkdownLossy(),
         ...(keepsRecords ? { voiceRecords: [...recordsRef.current] } : {}),
     });
+    const closeFormatChip = () => {
+        pendingUndoAnchorRef.current = null;
+        setFormatChip(current => (current && !current.closing ? { ...current, closing: true } : current));
+    };
+    const closeVoiceToast = (kind) => {
+        setToast(current => (current && (!kind || current.kind === kind) && current.open ? { ...current, open: false } : current));
+    };
     const reportChange = () => {
         // Tiptap also emits updates when the host changes edit permissions.
         const document = editor.prosemirrorState.doc;
@@ -329,12 +350,15 @@ function EditorSession(props) {
         lastDocument.current = document;
         if (document.eq(previous))
             return;
+        // F3: format Undo is valid only while the live doc still equals the exact post-format snapshot.
+        const reconciled = reconcileFormatUndoDoc(postFormatDocRef.current, document);
+        if (reconciled.invalidated) {
+            postFormatDocRef.current = null;
+            closeFormatChip();
+        }
         // Replay stays available only while the formatted blocks are still there (Undo turns it off, Redo back on).
         if (lastFormatSnapshotRef.current) {
             const replayable = isSnapshotReplayable(lastFormatSnapshotRef.current, document);
-            // ⌘Z already reverted the format: its Undo toast would now undo something else, so it leaves.
-            if (canReplayRef.current && !replayable)
-                setToast(current => current?.kind === "format" ? null : current);
             reportCanReplay(replayable);
         }
         if (editable && editor.isEditable && onChange)
@@ -348,18 +372,23 @@ function EditorSession(props) {
     const formatButton = useRef(null);
     const voiceButton = useRef(null);
     const bodyRef = useRef(null);
+    const voiceCollapseRef = useRef(null);
     const voiceChecks = useRef({});
     const pendingLanding = useRef(null);
     const landingRun = useRef(null);
     const pendingFormatRun = useRef(null);
     const formatRun = useRef(null);
+    const pendingUndoAnchorRef = useRef(null);
     const anticipationRef = useRef(null);
     const anticipationCleanupRef = useRef(null);
     const releasedHandoffRef = useRef(null);
     const selectionShortcutRef = useRef(() => false);
+    const noteShortcutRef = useRef(() => false);
     const dialogContextRef = useRef(null);
     const clipRequest = useRef(null);
     const announceTimer = useRef(undefined);
+    const formatChipExitTimer = useRef(undefined);
+    const voiceCollapseTimer = useRef(undefined);
     const [landingTick, setLandingTick] = useState(0);
     const [formatRunTick, setFormatRunTick] = useState(0);
     const [runActive, setRunActive] = useState(false);
@@ -368,6 +397,7 @@ function EditorSession(props) {
     const [voiceStatus, setVoiceStatus] = useState("");
     const [voiceAlert, setVoiceAlert] = useState("");
     const [toast, setToast] = useState(null);
+    const [formatChip, setFormatChip] = useState(null);
     const [pendingClip, setPendingClip] = useState(null);
     const [clipNotice, setClipNotice] = useState(null);
     const clearAnticipation = () => {
@@ -465,6 +495,8 @@ function EditorSession(props) {
     useEffect(() => () => {
         clearTimeout(noticeTimer.current);
         clearTimeout(announceTimer.current);
+        clearTimeout(formatChipExitTimer.current);
+        clearTimeout(voiceCollapseTimer.current);
         clearAnticipation();
         clearReleasedHandoff();
         clearPendingShield();
@@ -490,10 +522,13 @@ function EditorSession(props) {
         pending.current?.abort();
         pending.current = null;
         scopedPending.current = null;
+        postFormatDocRef.current = null;
+        pendingUndoAnchorRef.current = null;
         clearAnticipation();
         clearReleasedHandoff();
         setPhase({ kind: "idle" });
         setScopedBusy(null);
+        setFormatChip(null);
         setNotice(current => current?.source === "format" ? null : current);
     }, [editable, requestFormat]);
     const announce = (message, source = "format") => {
@@ -605,11 +640,82 @@ function EditorSession(props) {
     const discardable = useRef(voiceNote.canUndoDiscard);
     useEffect(() => {
         if (voiceNote.canUndoDiscard && !discardable.current)
-            setToast({ key: Date.now(), kind: "discard" });
+            setToast({ key: Date.now(), kind: "discard", open: true });
         if (!voiceNote.canUndoDiscard)
-            setToast(current => current?.kind === "discard" ? null : current);
+            closeVoiceToast("discard");
         discardable.current = voiceNote.canUndoDiscard;
     }, [voiceNote.canUndoDiscard]);
+    // Voice panel collapse motion: grid-template-rows 0fr->1fr on open, 1fr->0fr over --one-dur-exit before unmount.
+    const [voiceAnimState, setVoiceAnimState] = useState(() => (voiceNote.isOpen && prefersReducedMotion() ? "open" : "closed"));
+    const [voiceClosing, setVoiceClosing] = useState(false);
+    const voiceOpenRef = useRef(voiceNote.isOpen);
+    useLayoutEffect(() => {
+        clearTimeout(voiceCollapseTimer.current);
+        voiceCollapseTimer.current = undefined;
+        if (!voiceOn) {
+            voiceOpenRef.current = false;
+            setVoiceClosing(false);
+            setVoiceAnimState("closed");
+            return;
+        }
+        if (voiceNote.isOpen) {
+            const wasOpen = voiceOpenRef.current;
+            voiceOpenRef.current = true;
+            setVoiceClosing(false);
+            if (prefersReducedMotion()) {
+                setVoiceAnimState("open");
+                return;
+            }
+            if (!wasOpen) {
+                setVoiceAnimState("closed");
+                // Force initial 0fr track commitment before transitioning to 1fr on the next frame.
+                void voiceCollapseRef.current?.offsetHeight;
+                const frame = requestAnimationFrame(() => setVoiceAnimState("open"));
+                return () => cancelAnimationFrame(frame);
+            }
+            setVoiceAnimState("open");
+            return;
+        }
+        if (!voiceOpenRef.current)
+            return;
+        voiceOpenRef.current = false;
+        setVoiceAnimState("closed");
+        if (prefersReducedMotion()) {
+            setVoiceClosing(false);
+            return;
+        }
+        setVoiceClosing(true);
+        voiceCollapseTimer.current = setTimeout(() => {
+            voiceCollapseTimer.current = undefined;
+            setVoiceClosing(false);
+        }, MOTION.exit + 30);
+    }, [voiceOn, voiceNote.isOpen]);
+    // Show the format Undo chip when the transition settles, never prematurely, and only if doc still matches.
+    const revealFormatChip = useCallback((anchor) => {
+        const view = getEditorView(editor);
+        if (!view || !isFormatUndoEligible(postFormatDocRef.current, view.state.doc))
+            return;
+        setFormatChip({ key: Date.now(), scope: anchor.scope, blockIds: anchor.blockIds, closing: false });
+        const message = anchor.scope === "note"
+            ? "Note formatted. Use Undo to restore the previous layout."
+            : anchor.scope === "selection"
+                ? "Selection formatted. Use Undo to restore the previous text."
+                : "Block formatted. Use Undo to restore the previous text.";
+        announceVoice(message);
+    }, [editor]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Unmount closing format chip once its exit animation finishes.
+    useEffect(() => {
+        clearTimeout(formatChipExitTimer.current);
+        formatChipExitTimer.current = undefined;
+        if (!formatChip?.closing)
+            return;
+        const key = formatChip.key;
+        const wait = prefersReducedMotion() ? MOTION.out + 20 : MOTION.exit + 30;
+        formatChipExitTimer.current = setTimeout(() => {
+            formatChipExitTimer.current = undefined;
+            setFormatChip(current => (current?.key === key && current.closing ? null : current));
+        }, wait);
+    }, [formatChip]);
     // --- Transition over voice blocks as they land in the note ---
     const focusNote = () => requestAnimationFrame(() => { if (editor.domElement?.isConnected)
         editor.focus(); });
@@ -651,6 +757,8 @@ function EditorSession(props) {
         const body = bodyRef.current;
         if (!body) {
             run.premounted?.teardown();
+            if (run.undoAnchor)
+                revealFormatChip(run.undoAnchor);
             return;
         }
         landingRun.current?.handle.cancel();
@@ -668,11 +776,31 @@ function EditorSession(props) {
             run.premounted?.teardown();
             formatRun.current = null;
         }
-        watchRun(formatRun.current);
+        const activeRun = formatRun.current;
+        watchRun(activeRun);
+        if (run.undoAnchor) {
+            const anchor = run.undoAnchor;
+            pendingUndoAnchorRef.current = anchor;
+            if (!activeRun) {
+                if (pendingUndoAnchorRef.current === anchor) {
+                    pendingUndoAnchorRef.current = null;
+                    revealFormatChip(anchor);
+                }
+            }
+            else {
+                void activeRun.handle.finished.then(outcome => {
+                    if (pendingUndoAnchorRef.current !== anchor)
+                        return;
+                    pendingUndoAnchorRef.current = null;
+                    if (outcome === "completed")
+                        revealFormatChip(anchor);
+                }, () => { });
+            }
+        }
     }, [formatRunTick]); // eslint-disable-line react-hooks/exhaustive-deps
     // Any press or key in the editor settles an active landing or format run synchronously.
     // Escape settles/cancels from anywhere in the document (e.g. when focus sits on a host button).
-    // Mod+Shift+F formats a non-empty text selection.
+    // Mod+Shift+F formats a selection or collapsed-caret suggestion; Mod+Shift+Enter formats the note.
     useEffect(() => {
         const root = editorRootRef.current ?? bodyRef.current?.closest(".one-editor");
         if (!root)
@@ -681,7 +809,7 @@ function EditorSession(props) {
         const apple = isApplePlatform();
         const onPointerDown = (event) => {
             const target = event.target;
-            if (target?.closest(".one-toast-stack"))
+            if (target?.closest(".one-toast-stack, .one-undo-chip"))
                 return;
             settleActiveRuns();
         };
@@ -690,15 +818,25 @@ function EditorSession(props) {
             const mod = apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
             if (!mod || !event.shiftKey || event.altKey || event.repeat)
                 return;
-            if (event.key.toLowerCase() !== "f" && event.code !== "KeyF")
+            const key = event.key.toLowerCase();
+            if (key === "f" || event.code === "KeyF") {
+                const view = getEditorView(editor);
+                if (!view || !(event.target instanceof Node) || !view.dom.contains(event.target))
+                    return;
+                if (!selectionShortcutRef.current())
+                    return;
+                event.preventDefault();
+                event.stopPropagation();
                 return;
-            const view = getEditorView(editor);
-            if (!view || !(event.target instanceof Node) || !view.dom.contains(event.target))
-                return;
-            if (!selectionShortcutRef.current())
-                return;
-            event.preventDefault();
-            event.stopPropagation();
+            }
+            if (event.key === "Enter" || event.code === "Enter") {
+                if (event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement)
+                    return;
+                if (!noteShortcutRef.current())
+                    return;
+                event.preventDefault();
+                event.stopPropagation();
+            }
         };
         const onDocumentKeyDown = (event) => {
             if (event.key !== "Escape")
@@ -859,6 +997,9 @@ function EditorSession(props) {
         landingRun.current = null;
         formatRun.current?.handle.cancel();
         formatRun.current = null;
+        postFormatDocRef.current = null;
+        pendingUndoAnchorRef.current = null;
+        setFormatChip(null);
         // Clone the raw note and mask `.one-note-live` BEFORE committing so ProseMirror's synchronous
         // DOM update never flashes formatted blocks ahead of the transition stage (nor triggers
         // BlockNote's 200ms font-size/margin CSS transitions).
@@ -877,6 +1018,8 @@ function EditorSession(props) {
             premounted?.teardown();
             throw error;
         }
+        lastDocument.current = view.state.doc;
+        postFormatDocRef.current = view.state.doc;
         const formattedBlocks = extractFormatTransitionBlocks(view.state.doc);
         const detectedLanguages = detectVoiceLanguages(rawTranscript).detectedLanguages;
         const nextSnapshot = { rawContainerTemplate, rawTranscript, formattedBlocks, detectedLanguages };
@@ -889,17 +1032,21 @@ function EditorSession(props) {
             handoff,
             snapshot: nextSnapshot,
             premounted,
+            undoAnchor: { scope: "note", blockIds: [] },
         };
         setFormatRunTick(tick => tick + 1);
     };
     /** Commits a pill or selection format in one Undo step and plays the transition over those blocks only. */
-    const commitScopedFormat = (view, result, sources, style, origin, handoff) => {
+    const commitScopedFormat = (view, scope, result, sources, style, origin, handoff) => {
         const body = bodyRef.current;
         clearPendingShield();
         landingRun.current?.handle.cancel();
         landingRun.current = null;
         formatRun.current?.handle.cancel();
         formatRun.current = null;
+        postFormatDocRef.current = null;
+        pendingUndoAnchorRef.current = null;
+        setFormatChip(null);
         // Clone the raw blocks and mask the targeted live blocks BEFORE committing so the live DOM
         // never flashes formatted blocks before React runs the transition layout effect.
         const raw = body ? captureBlocks(body, result.sourceBlockIds, theme) : [];
@@ -916,6 +1063,8 @@ function EditorSession(props) {
             premounted?.teardown();
             throw error;
         }
+        lastDocument.current = view.state.doc;
+        postFormatDocRef.current = view.state.doc;
         const resultIds = new Set(result.resultBlockIds);
         const formattedBlocks = extractFormatTransitionBlocks(view.state.doc).filter(block => resultIds.has(block.id));
         const rawTranscript = sources.map(source => source.text).join("\n");
@@ -935,6 +1084,7 @@ function EditorSession(props) {
             handoff,
             snapshot: nextSnapshot,
             premounted,
+            undoAnchor: { scope, blockIds: [...result.resultBlockIds] },
         };
         setFormatRunTick(tick => tick + 1);
     };
@@ -979,8 +1129,6 @@ function EditorSession(props) {
             commitFormatWithTransition(candidate, rawTranscript, effectiveStyle, origin, pressure, handoff);
             setPhase({ kind: "idle" });
             setNotice(null);
-            setToast({ key: Date.now(), kind: "format", message: "Note formatted." });
-            announceVoice("Note formatted. Use Undo to restore the previous layout.");
             return true;
         }
         catch {
@@ -1064,11 +1212,8 @@ function EditorSession(props) {
                 announce(target.kind === "selection" ? "Selection is already formatted." : "This block is already formatted.");
                 return false;
             }
-            commitScopedFormat(current, scoped, checked, style, origin, handoff);
+            commitScopedFormat(current, target.kind, scoped, checked, style, origin, handoff);
             setNotice(null);
-            const message = target.kind === "selection" ? "Selection formatted." : "Block formatted.";
-            setToast({ key: Date.now(), kind: "format", message });
-            announceVoice(`${message} Use Undo to restore the previous text.`);
             focusNote();
             return true;
         }
@@ -1089,14 +1234,33 @@ function EditorSession(props) {
             setScopedBusy(current => (pending.current ? current : null));
         }
     };
-    // Mod+Shift+F reads the latest state through this ref (the key listener is installed once).
+    // Mod+Shift+F formats a selection or the collapsed-caret block's suggestion.
     selectionShortcutRef.current = () => {
         if (!selectionFormatOn || !editor.isEditable || pending.current || phase.kind !== "idle")
             return false;
         const view = getEditorView(editor);
-        if (!view || !detectSelectionFormatOpportunity(view.state))
+        if (!view)
             return false;
-        void requestScoped({ kind: "selection", trigger: null, origin: selectionOrigin(view) });
+        if (!view.state.selection.empty) {
+            if (!detectSelectionFormatOpportunity(view.state))
+                return false;
+            void requestScoped({ kind: "selection", trigger: null, origin: selectionOrigin(view) });
+            return true;
+        }
+        const blockId = caretBlockIdOf(view.state);
+        if (!blockId)
+            return false;
+        const opportunity = detectFormatOpportunities(view.state.doc).find(entry => entry.blockId === blockId || entry.blockIds.includes(blockId));
+        if (!opportunity)
+            return false;
+        const pillEl = bodyRef.current?.querySelector(`.one-block-format-pill[data-block-id="${CSS.escape(opportunity.blockId)}"]`) ?? null;
+        void requestScoped({ kind: "block", opportunity, trigger: pillEl });
+        return true;
+    };
+    noteShortcutRef.current = () => {
+        if (!selectionFormatOn || !editor.isEditable || pending.current || phase.kind !== "idle" || scopedBusy !== null || showRaw)
+            return false;
+        void request();
         return true;
     };
     // Stable API for the selection toolbar button (rendered by BlockNote inside its floating toolbar).
@@ -1154,6 +1318,7 @@ function EditorSession(props) {
         clearReleasedHandoff();
         dialogContextRef.current = null;
         setPhase({ kind: "idle" });
+        formatButton.current?.focus();
         requestAnimationFrame(() => formatButton.current?.focus());
     };
     const apply = () => {
@@ -1175,19 +1340,20 @@ function EditorSession(props) {
         }
         setPhase({ kind: "idle" });
         setNotice(null);
-        setToast({ key: Date.now(), kind: "format", message: "Note formatted." });
         focusNote();
-        announceVoice("Note formatted. Use Undo to restore the previous layout.");
     };
     const undoFormat = () => {
         if (!editable || !editor.isEditable)
             return false;
+        const view = getEditorView(editor);
+        if (!view || !isFormatUndoEligible(postFormatDocRef.current, view.state.doc))
+            return false;
         settleActiveRuns();
-        const view = editor.prosemirrorView;
         const undone = undo(view.state, view.dispatch);
         if (!undone)
             return false;
-        setToast(current => current?.kind === "format" ? null : current);
+        postFormatDocRef.current = null;
+        closeFormatChip();
         focusNote();
         announceVoice("Format undone.");
         return true;
@@ -1290,18 +1456,87 @@ function EditorSession(props) {
     };
     const deleteRecord = (record) => {
         voiceNote.deleteRecord(record.id);
-        setToast({ key: Date.now(), kind: "delete", id: record.id });
+        setToast({ key: Date.now(), kind: "delete", id: record.id, open: true });
     };
     const showRaw = noteView === "raw" && records.length > 0;
     const toolbar = (editable && (requestFormat || dictation || voiceOn)) || records.length > 0;
     const formatBusy = phase.kind !== "idle" || scopedBusy !== null;
     const pillsHidden = !selectionFormatOn || showRaw || phase.kind !== "idle" || runActive || scopedBusy?.kind === "selection";
-    return _jsxs(_Fragment, { children: [toolbar && _jsxs("div", { className: "one-toolbar", children: [editable && voiceOn && _jsxs(Button, { type: "button", ref: voiceButton, variant: voiceNote.isOpen ? "secondary" : "ghost", "aria-expanded": voiceNote.isOpen, "aria-controls": voiceNote.isOpen ? voicePanelId : undefined, "data-voice-draft": !voiceNote.isOpen && hasDraft ? "" : undefined, onClick: toggleVoice, children: [_jsx(MicrophoneIcon, { size: 16 }), "Voice note"] }), editable && !voiceOn && dictation && _jsx(VoiceDraft, { capture: dictation, onInsert: insert, announce: message => announce(message, "dictation") }), editable && requestFormat && _jsxs("div", { className: "one-actions", "data-format-phase": phase.kind, "data-wave-skip": "", children: [_jsxs(Button, { type: "button", ref: formatButton, variant: "secondary", onPointerDown: onFormatPointerDown, onClick: () => { if (!formatBusy)
-                                    void request(); }, "aria-disabled": formatBusy ? true : undefined, "aria-busy": phase.kind === "requesting" ? true : undefined, children: [_jsx(SparklesIcon, { size: 16 }), _jsxs("span", { className: "one-swap", children: [_jsx("span", { "data-active": phase.kind !== "requesting" ? "" : undefined, "aria-hidden": phase.kind === "requesting" || undefined, children: "Format with AI" }), _jsx("span", { "data-active": phase.kind === "requesting" ? "" : undefined, "aria-hidden": phase.kind !== "requesting" || undefined, children: "Formatting" })] })] }), phase.kind === "requesting" && _jsx(Button, { type: "button", variant: "ghost", onClick: () => {
+    const voiceButtonLabel = voiceNote.isOpen
+        ? voiceNote.phase === "recording" ? "Stop recording" : "Hide voice draft"
+        : hasDraft ? "Resume voice draft" : "Record voice";
+    const formatTooltip = `${AI_LABELS.noteTooltip} · ${formatShortcut(NOTE_SHORTCUTS.formatNote)}`;
+    const [chipPlacement, setChipPlacement] = useState({ mode: "toast" });
+    useLayoutEffect(() => {
+        if (!formatChip || showRaw) {
+            setChipPlacement({ mode: "toast" });
+            return;
+        }
+        const resolve = () => {
+            const win = typeof window === "undefined" ? null : window;
+            const vw = win?.innerWidth ?? 0;
+            if (vw < PILL_DESKTOP_MIN_WIDTH) {
+                setChipPlacement({ mode: "toast" });
+                return;
+            }
+            if (formatChip.scope === "note") {
+                if (voiceNote.isOpen || voiceClosing) {
+                    setChipPlacement({ mode: "toast" });
+                    return;
+                }
+                const rect = formatButton.current?.getBoundingClientRect();
+                if (rect && rect.left + 220 <= vw - PILL_EDGE_MARGIN) {
+                    setChipPlacement({ mode: "note" });
+                    return;
+                }
+                setChipPlacement({ mode: "toast" });
+                return;
+            }
+            const body = bodyRef.current;
+            const live = body?.querySelector(".one-note-live");
+            const blockId = formatChip.blockIds[0];
+            const outer = blockId ? blockOuterOf(live, blockId) : null;
+            const content = outer?.querySelector(".bn-block-content");
+            if (body && content) {
+                const bodyBox = body.getBoundingClientRect();
+                const contentBox = content.getBoundingClientRect();
+                const inline = content.querySelector(".bn-inline-content");
+                const firstLine = (inline ? lineBoxesOf(inline)[0] : undefined) ?? toBox(contentBox);
+                const rtl = win?.getComputedStyle(body).direction === "rtl";
+                const bounds = horizontalBounds(body);
+                const estimatedWidth = 250;
+                const gutterLeft = rtl ? contentBox.left - PILL_GUTTER_GAP - estimatedWidth : contentBox.right + PILL_GUTTER_GAP;
+                const fitsGutter = rtl ? gutterLeft >= bounds.left + PILL_EDGE_MARGIN : gutterLeft + estimatedWidth <= bounds.right - PILL_EDGE_MARGIN;
+                if (fitsGutter) {
+                    const center = (firstLine.top + firstLine.bottom) / 2;
+                    setChipPlacement({
+                        mode: "block",
+                        left: Math.round(gutterLeft - bodyBox.left),
+                        top: Math.max(4, Math.round(center - bodyBox.top - 14)),
+                    });
+                    return;
+                }
+            }
+            setChipPlacement({ mode: "toast" });
+        };
+        resolve();
+        const win = typeof window === "undefined" ? null : window;
+        win?.addEventListener("resize", resolve);
+        return () => { win?.removeEventListener("resize", resolve); };
+    }, [formatChip, showRaw, voiceNote.isOpen, voiceClosing]);
+    const renderFormatChip = (mode) => {
+        if (!formatChip || chipPlacement.mode !== mode)
+            return null;
+        return _jsx(FormatUndoChip, { closing: formatChip.closing, anchor: mode, style: mode === "block" ? { left: chipPlacement.left, top: chipPlacement.top } : undefined, onUndo: () => { void undoFormat(); }, onRequestClose: closeFormatChip, onUnmount: () => setFormatChip(current => (current?.key === formatChip.key ? null : current)) }, formatChip.key);
+    };
+    return _jsxs(TooltipProvider, { children: [toolbar && _jsxs("div", { className: "one-toolbar", children: [editable && voiceOn && _jsxs(Button, { type: "button", ref: voiceButton, variant: "ghost", className: "one-voice-btn", "aria-label": voiceButtonLabel, "aria-expanded": voiceNote.isOpen, "aria-controls": voiceNote.isOpen || voiceClosing ? voicePanelId : undefined, "data-voice-draft": !voiceNote.isOpen && hasDraft ? "" : undefined, "data-voice-recording": voiceNote.isOpen && voiceNote.phase === "recording" ? "" : undefined, onClick: toggleVoice, children: [_jsx(MicrophoneIcon, { size: 16 }), _jsx("span", { className: "one-toolbar-label", children: voiceButtonLabel })] }), editable && !voiceOn && dictation && _jsx(VoiceDraft, { capture: dictation, onInsert: insert, announce: message => announce(message, "dictation") }), editable && requestFormat && _jsxs("div", { className: "one-actions", "data-format-phase": phase.kind, "data-wave-skip": "", children: [_jsxs(Tooltip, { children: [_jsx(TooltipTrigger, { asChild: true, children: _jsxs(Button, { type: "button", ref: formatButton, variant: "ghost", className: "one-format-btn", onPointerDown: onFormatPointerDown, onClick: () => { if (!formatBusy)
+                                                void request(); }, "aria-label": phase.kind === "requesting" ? AI_LABELS.noteBusy : AI_LABELS.note, "aria-description": formatTooltip, "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.formatNote), "aria-disabled": formatBusy ? true : undefined, "aria-busy": phase.kind === "requesting" ? true : undefined, children: [phase.kind === "requesting"
+                                                    ? _jsx(LoaderCircle, { size: 16, className: "one-spin" })
+                                                    : _jsx(SparklesIcon, { size: 16, className: "one-ai-sparkle" }), _jsxs("span", { className: "one-swap one-toolbar-label", children: [_jsx("span", { "data-active": phase.kind !== "requesting" ? "" : undefined, "aria-hidden": phase.kind === "requesting" || undefined, children: AI_LABELS.note }), _jsx("span", { "data-active": phase.kind === "requesting" ? "" : undefined, "aria-hidden": phase.kind !== "requesting" || undefined, children: AI_LABELS.noteBusy })] })] }) }), _jsx(TooltipContent, { children: formatTooltip })] }), phase.kind === "requesting" && _jsx(Button, { type: "button", variant: "ghost", onClick: () => {
                                     dismiss();
                                     announce("Formatting cancelled.");
-                                }, children: "Cancel" })] }), records.length > 0 && _jsx("div", { className: "one-toolbar-end", children: _jsx(NoteViewSwitch, { view: showRaw ? "raw" : "formatted", count: records.length, onChange: setNoteView, controls: viewId }) })] }), voiceOn && voiceNote.isOpen && _jsx(VoiceMode, { id: voicePanelId, controller: voiceNote, returnFocusRef: voiceButton, samples: voiceSamples, pendingClip: pendingClip, notice: clipNotice, announce: announceVoice, formatTransition: transitionStyle, textJustify: textJustify, theme: theme, onCheckedChange: checks => { voiceChecks.current = checks; } }), _jsxs("div", { ref: bodyRef, id: showRaw ? undefined : viewId, className: "one-body", hidden: showRaw, children: [_jsx("div", { className: "one-note-live", children: _jsx(NoteActionsContext.Provider, { value: noteActions, children: _jsxs(NoteEditorSurface, { editor: editor, editable: editable, theme: theme, className: "one-note", onChange: reportChange, formattingToolbar: false, linkToolbar: false, slashMenu: false, sideMenu: false, tableHandles: false, children: [_jsx(NoteFormattingToolbarController, {}), _jsx(NoteLinkToolbarController, {}), _jsx(NoteSlashMenuController, {}), _jsx(NoteSideMenuController, {}), _jsx(NoteTableHandlesController, {}), _jsx(NoteBlockMenuHost, {})] }) }) }), selectionFormatOn && _jsx(FormatPillLayer, { editor: editor, bodyRef: bodyRef, hidden: pillsHidden, busyBlockId: scopedBusy?.kind === "block" ? scopedBusy.blockId : null, onPillPointerDown: onPillPointerDown, onPillActivate: onPillActivate })] }), showRaw && _jsx(VoiceTranscriptView, { id: viewId, records: records, editable: editable && voiceOn, hasBlocks: hasBlocks, onCopy: record => { void copyRecord(record); }, onToggleMode: toggleRecord, onReopen: reopenRecord, onDelete: deleteRecord }), phase.kind === "review" && editable && requestFormat &&
-                _jsx(FormatReview, { blocks: phase.preview, theme: theme, textJustify: textJustify, onApply: apply, onDismiss: dismiss }), _jsxs("div", { className: "one-toast-stack", children: [toast?.kind === "format" && _jsx(VoiceUndoToast, { message: toast.message, onAction: () => { undoFormat(); }, onDismiss: () => setToast(null) }, toast.key), toast?.kind === "discard" && _jsx(VoiceUndoToast, { message: "Voice draft discarded.", onAction: () => { setToast(null); voiceNote.undoDiscard(); }, onDismiss: () => setToast(null) }, toast.key), toast?.kind === "delete" && _jsx(VoiceUndoToast, { message: "Voice transcript deleted.", onAction: () => { setToast(null); voiceNote.restoreRecord(toast.id); }, onDismiss: () => setToast(null) }, toast.key), _jsx("output", { className: "one-status", role: "status", "aria-live": "polite", "aria-atomic": "true", children: notice?.message })] }), _jsx("output", { className: "one-sr-only", role: "status", "aria-live": "polite", "aria-atomic": "true", children: voiceStatus }), _jsx("div", { className: "one-sr-only", role: "alert", "aria-live": "assertive", "aria-atomic": "true", children: voiceAlert })] });
+                                }, children: "Cancel" }), renderFormatChip("note")] }), records.length > 0 && _jsx("div", { className: "one-toolbar-end", children: _jsx(NoteViewSwitch, { view: showRaw ? "raw" : "formatted", count: records.length, onChange: setNoteView, controls: viewId }) })] }), voiceOn && (voiceNote.isOpen || voiceClosing) && _jsx("div", { ref: voiceCollapseRef, className: "one-voice-collapse", "data-state": voiceAnimState, inert: !voiceNote.isOpen || undefined, children: _jsx("div", { className: "one-voice-collapse-inner", children: _jsx(VoiceMode, { id: voicePanelId, controller: voiceNote, returnFocusRef: voiceButton, samples: voiceSamples, pendingClip: pendingClip, notice: clipNotice, announce: announceVoice, formatTransition: transitionStyle, textJustify: textJustify, theme: theme, onCheckedChange: checks => { voiceChecks.current = checks; } }) }) }), _jsxs("div", { ref: bodyRef, id: showRaw ? undefined : viewId, className: "one-body", hidden: showRaw, children: [_jsx("div", { className: "one-note-live", children: _jsx(NoteActionsContext.Provider, { value: noteActions, children: _jsxs(NoteEditorSurface, { editor: editor, editable: editable, theme: theme, className: "one-note", onChange: reportChange, formattingToolbar: false, linkToolbar: false, slashMenu: false, sideMenu: false, tableHandles: false, children: [_jsx(NoteFormattingToolbarController, {}), _jsx(NoteLinkToolbarController, {}), _jsx(NoteSlashMenuController, {}), _jsx(NoteSideMenuController, {}), _jsx(NoteTableHandlesController, {}), _jsx(NoteBlockMenuHost, {})] }) }) }), selectionFormatOn && _jsx(FormatPillLayer, { editor: editor, bodyRef: bodyRef, hidden: pillsHidden, busyBlockId: scopedBusy?.kind === "block" ? scopedBusy.blockId : null, onPillPointerDown: onPillPointerDown, onPillActivate: onPillActivate }), renderFormatChip("block")] }), showRaw && _jsx(VoiceTranscriptView, { id: viewId, records: records, editable: editable && voiceOn, hasBlocks: hasBlocks, onCopy: record => { void copyRecord(record); }, onToggleMode: toggleRecord, onReopen: reopenRecord, onDelete: deleteRecord }), phase.kind === "review" && editable && requestFormat &&
+                _jsx(FormatReview, { blocks: phase.preview, theme: theme, textJustify: textJustify, onApply: apply, onDismiss: dismiss }), _jsxs("div", { className: "one-toast-stack", children: [renderFormatChip("toast"), toast?.kind === "discard" && _jsx(VoiceUndoToast, { open: toast.open, message: "Voice draft discarded.", onAction: () => { closeVoiceToast("discard"); voiceNote.undoDiscard(); }, onDismiss: () => setToast(current => current?.key === toast.key ? null : current) }, toast.key), toast?.kind === "delete" && _jsx(VoiceUndoToast, { open: toast.open, message: "Voice transcript deleted.", onAction: () => { closeVoiceToast("delete"); voiceNote.restoreRecord(toast.id); }, onDismiss: () => setToast(current => current?.key === toast.key ? null : current) }, toast.key), _jsx("output", { className: "one-status", role: "status", "aria-live": "polite", "aria-atomic": "true", children: notice?.message })] }), _jsx("output", { className: "one-sr-only", role: "status", "aria-live": "polite", "aria-atomic": "true", children: voiceStatus }), _jsx("div", { className: "one-sr-only", role: "alert", "aria-live": "assertive", "aria-atomic": "true", children: voiceAlert })] });
 }
 const WHOLE_TRANSITION_HIDE_CSS = ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}"
     + ".one-body[data-format-transition] .bn-block-outer,.one-body[data-format-transition] .bn-block-content,"
@@ -1703,6 +1938,46 @@ function startLanding(body, editorEl, elements, landing, formatTransition, theme
     }
     return wrapRun(innerHandle, teardown);
 }
+const UNDO_CHIP_DURATION_MS = 8000;
+/**
+ * Anchored format Undo chip ('Formatted · Undo (⌘Z)'), or toast-stack fallback on narrow widths.
+ * Lasts 8 s, pauses on hover/focus/hidden tab, and plays its exit animation before unmounting.
+ */
+function FormatUndoChip({ closing, anchor, style, onUndo, onRequestClose, onUnmount }) {
+    const [hover, setHover] = useState(false);
+    const [focus, setFocus] = useState(false);
+    const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.visibilityState === "hidden");
+    const remaining = useRef(UNDO_CHIP_DURATION_MS);
+    const closeRef = useRef(onRequestClose);
+    closeRef.current = onRequestClose;
+    const unmountRef = useRef(onUnmount);
+    unmountRef.current = onUnmount;
+    useEffect(() => {
+        const onVisibility = () => setHidden(document.visibilityState === "hidden");
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => document.removeEventListener("visibilitychange", onVisibility);
+    }, []);
+    const paused = closing || hover || focus || hidden;
+    useEffect(() => {
+        if (paused)
+            return;
+        const started = Date.now();
+        const timer = setTimeout(() => closeRef.current(), remaining.current);
+        return () => {
+            clearTimeout(timer);
+            remaining.current = Math.max(0, remaining.current - (Date.now() - started));
+        };
+    }, [paused]);
+    const shortcut = formatShortcut(NOTE_SHORTCUTS.undo);
+    const className = anchor === "toast" ? "one-undo-chip one-toast" : "one-undo-chip";
+    return _jsxs("div", { className: className, "data-anchor": anchor, "data-state": closing ? "closed" : "open", "data-wave-skip": "", role: "group", "aria-label": "Format notification", "aria-hidden": closing || undefined, style: style, onAnimationEnd: event => {
+            if (closing && event.target === event.currentTarget && event.animationName.includes("out"))
+                unmountRef.current();
+        }, onPointerEnter: () => setHover(true), onPointerLeave: () => setHover(false), onFocus: () => setFocus(true), onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget))
+            setFocus(false); }, children: [_jsx("span", { className: "one-undo-chip-label", children: "Formatted " }), _jsx("span", { className: "one-undo-chip-sep", "aria-hidden": "true", children: "\u00B7 " }), _jsxs("button", { type: "button", className: "one-undo-chip-action", tabIndex: closing ? -1 : 0, onMouseDown: event => event.preventDefault(), onClick: () => { if (!closing)
+                    onUndo(); }, children: ["Undo (", shortcut, ")"] }), _jsx("button", { type: "button", className: "one-undo-chip-dismiss", "aria-label": "Dismiss", tabIndex: closing ? -1 : 0, onMouseDown: event => event.preventDefault(), onClick: () => { if (!closing)
+                    onRequestClose(); }, children: _jsx(X, { size: 14 }) })] });
+}
 function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, onDismiss }) {
     const fastJustifyExtension = useMemo(() => createExtension({
         key: "one-fast-justify",
@@ -1710,7 +1985,13 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
     }), []);
     const editor = useCreateNoteEditor({ initialContent: blocks, extensions: [fastJustifyExtension] });
     const dialog = useRef(null);
-    useEffect(() => { dialog.current?.showModal(); }, []);
+    const [closing, setClosing] = useState(null);
+    const closingRef = useRef(null);
+    const exitTimer = useRef(undefined);
+    useEffect(() => {
+        dialog.current?.showModal();
+        return () => clearTimeout(exitTimer.current);
+    }, []);
     // Before paint, like the live editor: the preview never flashes ragged text.
     useLayoutEffect(() => {
         const view = getEditorView(editor);
@@ -1726,15 +2007,39 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
             // Ignore before view mount.
         }
     }, [editor, textJustify]);
-    return _jsxs("dialog", { ref: dialog, className: "one-review", "aria-label": "Review format", onCancel: event => { event.preventDefault(); onDismiss(); }, children: [_jsx("header", { children: _jsx("h2", { children: "Review format" }) }), _jsx("div", { className: "one-preview", children: _jsx(NoteEditorSurface, { editor: editor, editable: false, theme: theme, className: "one-note", formattingToolbar: false, slashMenu: false, sideMenu: false }) }), _jsxs("footer", { className: "one-actions", children: [_jsx(Button, { type: "button", variant: "ghost", onClick: onDismiss, autoFocus: true, children: "Cancel" }), _jsx(Button, { type: "button", onClick: onApply, children: "Apply format" })] })] });
+    const finishClose = (action) => {
+        clearTimeout(exitTimer.current);
+        exitTimer.current = undefined;
+        if (dialog.current?.open)
+            dialog.current.close();
+        if (action === "apply")
+            onApply();
+        else
+            onDismiss();
+    };
+    const beginClose = (action) => {
+        if (closingRef.current)
+            return;
+        closingRef.current = action;
+        setClosing(action);
+        const wait = prefersReducedMotion() ? MOTION.out + 20 : MOTION.exit + 30;
+        clearTimeout(exitTimer.current);
+        exitTimer.current = setTimeout(() => finishClose(action), wait);
+    };
+    return _jsxs("dialog", { ref: dialog, className: "one-review", "aria-label": "Review format", "data-state": closing ? "closed" : "open", onAnimationEnd: event => {
+            if (closingRef.current && event.target === event.currentTarget && event.animationName.includes("out")) {
+                finishClose(closingRef.current);
+            }
+        }, onClick: event => { if (event.target === dialog.current)
+            beginClose("dismiss"); }, onCancel: event => { event.preventDefault(); beginClose("dismiss"); }, children: [_jsx("header", { children: _jsx("h2", { children: "Review format" }) }), _jsx("div", { className: "one-preview", children: _jsx(NoteEditorSurface, { editor: editor, editable: false, theme: theme, className: "one-note", formattingToolbar: false, slashMenu: false, sideMenu: false }) }), _jsxs("footer", { className: "one-actions", children: [_jsx(Button, { type: "button", variant: "ghost", disabled: Boolean(closing), onClick: () => beginClose("dismiss"), autoFocus: true, children: "Cancel" }), _jsx(Button, { type: "button", disabled: Boolean(closing), onClick: () => beginClose("apply"), children: "Apply format" })] })] });
 }
 // The selection toolbar lives in ./selection-toolbar.tsx (pkg:menus).
 // ---------------------------------------------------------------------------------------------
-// Floating Auto-format pills: one per detected opportunity, in a non-flow overlay (CLS = 0)
+// Single AI suggestion: one 24px circle in the trailing gutter, expanding to a 28px pill
 // ---------------------------------------------------------------------------------------------
-const PILL_HEIGHT = 28;
-/** Minimum vertical pitch between two pills that share a column, so they never touch. */
-const PILL_PITCH = 38;
+const SUGGESTION_REST_SIZE = 24;
+const SUGGESTION_CARET_IDLE_MS = 600;
+const SUGGESTION_POINTER_MOVE_PX = 4;
 const PILL_GUTTER_GAP = 12;
 const PILL_EDGE_MARGIN = 8;
 /** Clear space kept between an in-column pill and the nearest glyph run. */
@@ -1742,7 +2047,6 @@ const PILL_TEXT_CLEARANCE = 10;
 const PILL_DESKTOP_MIN_WIDTH = 768;
 const PILL_DETECT_DEBOUNCE_MS = 220;
 const NO_OPPORTUNITIES = [];
-const NO_SLOTS = [];
 function toBox(rect) {
     return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
 }
@@ -1802,131 +2106,139 @@ function horizontalBounds(el) {
     return { left, right };
 }
 function estimatePillWidth(label) {
-    // 8px start padding + 14px icon + 5px gap + label + 10px end padding + 2px border.
     return Math.ceil(label.length * 7.2) + 39;
 }
-/**
- * Seats one pill per opportunity. On desktop with room, pills sit in the trailing gutter beside the
- * block's first line (never over text, never near BlockNote's leading side menu). Otherwise they sit
- * inside the block at the column's end edge, on the first or the last line, wherever no glyph run
- * sits: labelled first, then as an icon-only circle. Pills that share a column keep a 38px pitch; a
- * pill with no clear spot on its own block waits (the selection toolbar still formats it).
- */
-function computePillSlots(body, opportunities, widthOf, mutedBlockIds) {
-    if (!opportunities.length || !body.isConnected)
-        return [];
+function isVisibleOverlay(el) {
+    const style = el.ownerDocument.defaultView?.getComputedStyle(el);
+    if (style && (style.display === "none" || style.visibility === "hidden"))
+        return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+}
+function hasOpenEditorOverlay(root) {
+    const selector = ".bn-suggestion-menu, .bn-menu-dropdown, .bn-formatting-toolbar";
+    const doc = root?.ownerDocument ?? document;
+    for (const el of Array.from(doc.querySelectorAll(selector))) {
+        if (isVisibleOverlay(el))
+            return true;
+    }
+    return false;
+}
+/** Resolves the block id under `(clientX, clientY)` inside `.one-body`, preserving the pill itself. */
+function resolveBlockIdAtPointer(body, target, clientX, clientY) {
+    if (target instanceof Element) {
+        if (target.closest(".one-block-format-pill"))
+            return "__KEEP__";
+        const direct = target.closest('[data-node-type="blockOuter"][data-id]');
+        if (direct && body.contains(direct))
+            return direct.getAttribute("data-id");
+    }
     const live = body.querySelector(".one-note-live");
     if (!live)
-        return [];
+        return null;
+    const bodyBox = body.getBoundingClientRect();
+    if (clientX < bodyBox.left || clientX > bodyBox.right || clientY < bodyBox.top || clientY > bodyBox.bottom)
+        return null;
+    let bestId = null;
+    let bestHeight = Infinity;
+    for (const outer of Array.from(live.querySelectorAll('[data-node-type="blockOuter"][data-id]'))) {
+        const rect = outer.getBoundingClientRect();
+        if (clientY >= rect.top && clientY <= rect.bottom && rect.height < bestHeight) {
+            bestHeight = rect.height;
+            bestId = outer.getAttribute("data-id");
+        }
+    }
+    return bestId;
+}
+/**
+ * Seats the single AI suggestion as a 24px circle centered on the block's first line box (±1px)
+ * in the trailing gutter on desktop, or at the column end on narrow widths.
+ */
+function computeSingleSuggestionSlot(body, opportunity, expandedWidth) {
+    if (!opportunity || !body.isConnected)
+        return null;
+    const live = body.querySelector(".one-note-live");
+    if (!live)
+        return null;
     const bodyBox = body.getBoundingClientRect();
     if (bodyBox.width <= 0 || bodyBox.height <= 0)
-        return [];
+        return null;
+    const outers = Array.from(live.querySelectorAll('[data-node-type="blockOuter"][data-id]'));
+    const index = outers.findIndex(el => el.getAttribute("data-id") === opportunity.blockId);
+    if (index < 0)
+        return null;
+    const contentEl = outers[index].querySelector(".bn-block-content");
+    if (!contentEl)
+        return null;
+    const content = toBox(contentEl.getBoundingClientRect());
+    const inline = contentEl.querySelector(".bn-inline-content");
+    const lines = inline ? lineBoxesOf(inline) : [content];
+    const effectiveLines = lines.length ? lines : [content];
+    const first = effectiveLines[0];
+    const last = effectiveLines[effectiveLines.length - 1];
     const win = body.ownerDocument.defaultView;
     const rtl = win?.getComputedStyle(body).direction === "rtl";
     const desktop = (win?.innerWidth ?? 0) >= PILL_DESKTOP_MIN_WIDTH;
     const bounds = horizontalBounds(body);
-    const outers = Array.from(live.querySelectorAll('[data-node-type="blockOuter"][data-id]'));
-    const indexById = new Map(outers.map((outer, index) => [outer.getAttribute("data-id") ?? "", index]));
-    const obstacleCache = new Map();
-    const obstaclesAt = (index) => {
-        let boxes = obstacleCache.get(index);
-        if (!boxes) {
-            boxes = blockObstacles(outers[index]);
-            obstacleCache.set(index, boxes);
+    const centerY = (line) => Math.round((line.top + line.bottom) / 2 - bodyBox.top - SUGGESTION_REST_SIZE / 2);
+    const gutterCircleX = rtl
+        ? content.left - PILL_GUTTER_GAP - SUGGESTION_REST_SIZE
+        : content.right + PILL_GUTTER_GAP;
+    const gutterCircleFits = desktop && (rtl
+        ? gutterCircleX >= bounds.left + PILL_EDGE_MARGIN
+        : gutterCircleX + SUGGESTION_REST_SIZE <= bounds.right - PILL_EDGE_MARGIN);
+    if (gutterCircleFits) {
+        const expandedFitsOutward = rtl
+            ? content.left - PILL_GUTTER_GAP - expandedWidth >= bounds.left + PILL_EDGE_MARGIN
+            : content.right + PILL_GUTTER_GAP + expandedWidth <= bounds.right - PILL_EDGE_MARGIN;
+        const top = centerY(first);
+        if (rtl) {
+            return expandedFitsOutward
+                ? { opportunity, placement: "gutter", right: Math.round(bodyBox.right - (content.left - PILL_GUTTER_GAP)), top, compact: false }
+                : { opportunity, placement: "gutter", left: Math.round(Math.max(gutterCircleX, bounds.left + PILL_EDGE_MARGIN) - bodyBox.left), top, compact: false };
         }
-        return boxes;
-    };
-    const toolbarEl = body.querySelector(".bn-formatting-toolbar");
-    const toolbarRect = toolbarEl?.getBoundingClientRect();
-    const toolbarBox = toolbarRect && toolbarRect.width > 0 && toolbarRect.height > 0 ? toBox(toolbarRect) : null;
-    const entries = [];
-    for (const opportunity of opportunities) {
-        const index = indexById.get(opportunity.blockId);
-        if (index === undefined)
-            continue;
-        const contentEl = outers[index].querySelector(".bn-block-content");
-        if (!contentEl)
-            continue;
-        const lines = obstaclesAt(index);
-        if (!lines.length)
-            continue;
-        entries.push({ opportunity, index, content: toBox(contentEl.getBoundingClientRect()), lines });
+        return expandedFitsOutward
+            ? { opportunity, placement: "gutter", left: Math.round(gutterCircleX - bodyBox.left), top, compact: false }
+            : { opportunity, placement: "gutter", right: Math.round(bodyBox.right - (gutterCircleX + SUGGESTION_REST_SIZE)), top, compact: false };
     }
-    entries.sort((a, b) => a.content.top - b.content.top || b.opportunity.priority - a.opportunity.priority);
-    const placed = [];
-    const slots = [];
-    for (const entry of entries) {
-        const width = widthOf(entry.opportunity);
-        const first = entry.lines[0];
-        const last = entry.lines[entry.lines.length - 1];
-        const centerOn = (line) => line.top + (line.bottom - line.top - PILL_HEIGHT) / 2;
-        const columnEnd = rtl ? entry.content.left : entry.content.right;
-        const gutterX = rtl ? columnEnd - PILL_GUTTER_GAP - width : columnEnd + PILL_GUTTER_GAP;
-        const gutterFits = desktop && (rtl
-            ? gutterX >= bounds.left + PILL_EDGE_MARGIN
-            : gutterX + width <= bounds.right - PILL_EDGE_MARGIN);
-        const endX = (w) => rtl ? columnEnd : columnEnd - w;
-        const inColumn = (placement, line, compact) => {
-            const w = compact ? PILL_HEIGHT : width;
-            return { placement, x: endX(w), y: centerOn(line), w, compact, textSafe: false };
+    // Narrow fallback: place the 24px circle inside the column end edge where no glyph run sits.
+    const neighbors = [index - 1, index, index + 1].filter(idx => idx >= 0 && idx < outers.length);
+    const neighborObstacles = neighbors.flatMap(idx => blockObstacles(outers[idx]));
+    const columnEnd = rtl ? content.left : content.right;
+    const circleLeft = rtl ? columnEnd : columnEnd - SUGGESTION_REST_SIZE;
+    for (const [placement, line] of [["inline-end-top", first], ["inline-end-bottom", last]]) {
+        const topViewport = Math.round((line.top + line.bottom) / 2 - SUGGESTION_REST_SIZE / 2);
+        if (topViewport + SUGGESTION_REST_SIZE / 2 > content.bottom + 4 || topViewport < bodyBox.top)
+            continue;
+        const guard = {
+            left: circleLeft - PILL_TEXT_CLEARANCE,
+            right: circleLeft + SUGGESTION_REST_SIZE + PILL_TEXT_CLEARANCE,
+            top: topViewport - 1,
+            bottom: topViewport + SUGGESTION_REST_SIZE + 1,
         };
-        const candidates = gutterFits
-            ? [{ placement: "gutter", x: gutterX, y: centerOn(first), w: width, compact: false, textSafe: true }]
-            : [
-                inColumn("inline-end-top", first, false),
-                inColumn("inline-end-bottom", last, false),
-                inColumn("inline-end-top", first, true),
-                inColumn("inline-end-bottom", last, true),
-            ];
-        const neighbors = [entry.index - 1, entry.index, entry.index + 1].filter(index => index >= 0 && index < outers.length);
-        for (const candidate of candidates) {
-            let y = candidate.y;
-            for (const other of placed) {
-                const sharesColumn = other.left < candidate.x + candidate.w && other.right > candidate.x;
-                if (sharesColumn && y < other.top + PILL_PITCH && y > other.top - PILL_PITCH)
-                    y = other.top + PILL_PITCH;
-            }
-            // Stay attached to the block, and inside the note body.
-            if (y + PILL_HEIGHT / 2 > entry.content.bottom + 4 || y < bodyBox.top)
-                continue;
-            const pill = { left: candidate.x, top: y, right: candidate.x + candidate.w, bottom: y + PILL_HEIGHT };
-            if (!candidate.textSafe) {
-                // The 28px pill fits the leading between glyph boxes of a 26px line pitch: keep 1px clear above and below.
-                const guard = {
-                    left: pill.left - PILL_TEXT_CLEARANCE, right: pill.right + PILL_TEXT_CLEARANCE, top: pill.top - 1, bottom: pill.bottom + 1,
-                };
-                if (neighbors.some(index => obstaclesAt(index).some(box => boxesIntersect(guard, box))))
-                    continue;
-                if (pill.left < bodyBox.left - 0.5 || pill.right > bodyBox.right + 0.5)
-                    continue;
-            }
-            const nearToolbar = toolbarBox !== null && boxesIntersect({ left: pill.left - 6, top: pill.top - 6, right: pill.right + 6, bottom: pill.bottom + 6 }, toolbarBox);
-            placed.push(pill);
-            placed.sort((a, b) => a.top - b.top);
-            slots.push({
-                opportunity: entry.opportunity,
-                placement: candidate.placement,
-                left: Math.round(pill.left - bodyBox.left),
-                top: Math.round(pill.top - bodyBox.top),
-                compact: candidate.compact,
-                muted: nearToolbar || entry.opportunity.blockIds.some(id => mutedBlockIds.has(id)),
-            });
-            break;
-        }
+        if (neighborObstacles.some(box => boxesIntersect(guard, box)))
+            continue;
+        if (circleLeft < bodyBox.left - 0.5 || circleLeft + SUGGESTION_REST_SIZE > bodyBox.right + 0.5)
+            continue;
+        const top = Math.round(topViewport - bodyBox.top);
+        return rtl
+            ? { opportunity, placement, left: Math.round(circleLeft - bodyBox.left), top, compact: true }
+            : { opportunity, placement, right: Math.round(bodyBox.right - columnEnd), top, compact: true };
     }
-    return slots;
+    return null;
 }
 function sameOpportunities(a, b) {
     return a.length === b.length && a.every((entry, index) => entry.blockId === b[index].blockId && entry.reason === b[index].reason);
 }
-function sameSlots(a, b) {
-    return a.length === b.length && a.every((slot, index) => {
-        const other = b[index];
-        return slot.opportunity === other.opportunity && slot.placement === other.placement && slot.left === other.left &&
-            slot.top === other.top && slot.muted === other.muted && slot.compact === other.compact;
-    });
+function sameSlot(a, b) {
+    if (a === b)
+        return true;
+    if (!a || !b)
+        return false;
+    return a.opportunity === b.opportunity && a.placement === b.placement && a.left === b.left &&
+        a.right === b.right && a.top === b.top && a.compact === b.compact;
 }
-/** A short excerpt per opportunity so two pills with one label still have distinct accessible names. */
+/** A short excerpt per opportunity so screen readers know which block the suggestion acts on. */
 function opportunityExcerpts(doc, opportunities) {
     const wanted = new Set(opportunities.map(opportunity => opportunity.blockId));
     const excerpts = new Map();
@@ -1934,7 +2246,6 @@ function opportunityExcerpts(doc, opportunities) {
         const id = typeof child.attrs.id === "string" ? child.attrs.id : "";
         if (!wanted.has(id))
             return;
-        // Drop wrapping quotation marks: the accessible name adds its own.
         const text = plainBlockText(child.firstChild).replace(/\s+/gu, " ").trim().replace(/^["“”‘’'「『]+/u, "");
         if (/[\u3400-\u9fff\u3040-\u30ff]/u.test(text.slice(0, 8))) {
             excerpts.set(id, text.length > 14 ? `${text.slice(0, 14)}…` : text);
@@ -1952,26 +2263,44 @@ function pillAccessibleName(opportunity, excerpt) {
 }
 function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDown, onPillActivate }) {
     const [opportunities, setOpportunities] = useState(NO_OPPORTUNITIES);
-    const [slots, setSlots] = useState(NO_SLOTS);
+    const [hoveredBlockId, setHoveredBlockId] = useState(null);
+    const [caretBlockId, setCaretBlockId] = useState(null);
+    const [caretIdleReady, setCaretIdleReady] = useState(false);
+    const [typingHidden, setTypingHidden] = useState(false);
+    const [composing, setComposing] = useState(false);
+    const [selectionEmpty, setSelectionEmpty] = useState(true);
+    const [overlayOpen, setOverlayOpen] = useState(false);
+    const [dragging, setDragging] = useState(false);
+    const [editorFocused, setEditorFocused] = useState(false);
+    const [pillFocused, setPillFocused] = useState(false);
+    const [renderedSlot, setRenderedSlot] = useState(null);
+    const [visible, setVisible] = useState(false);
     const [layoutVersion, setLayoutVersion] = useState(0);
     const excerptsRef = useRef(new Map());
-    const widthsRef = useRef(new Map());
-    const pillsRef = useRef(new Map());
+    const pillRef = useRef(null);
+    const hasMountedPillRef = useRef(false);
+    const typingHiddenRef = useRef(false);
+    const composingRef = useRef(false);
+    const lastPointerPosRef = useRef(null);
+    const suppressedPointerPosRef = useRef(null);
     const detect = useCallback(() => {
         const doc = editor.prosemirrorState.doc;
         const next = detectFormatOpportunities(doc);
         excerptsRef.current = opportunityExcerpts(doc, next);
         setOpportunities(previous => sameOpportunities(previous, next) ? previous : next);
     }, [editor]);
-    // Immediate on mount (a note switch remounts the session).
     useLayoutEffect(() => { detect(); }, [detect]);
-    // Re-detect: 220ms after typing, never while an IME composes, at once after a structural change
-    // (format commit, Undo, Redo, Enter). Re-seat on every transaction, resize and font load.
+    // Track typing, composing, caret idle (600ms), pointer hover, overlays and drag state.
     useEffect(() => {
         const tiptap = editor._tiptapEditor;
+        const body = bodyRef.current;
+        const root = body?.closest(".one-editor") ?? null;
+        const doc = body?.ownerDocument ?? document;
+        const win = doc.defaultView ?? (typeof window === "undefined" ? null : window);
+        const dom = getEditorView(editor)?.dom ?? null;
         let frame = 0;
         let detectTimer;
-        let toolbarTimer;
+        let caretTimer;
         let signature = structureSignature(editor.prosemirrorState.doc);
         const relayout = () => {
             if (frame)
@@ -1981,10 +2310,53 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
                 setLayoutVersion(version => version + 1);
             });
         };
+        const syncOverlays = () => {
+            setOverlayOpen(hasOpenEditorOverlay(root));
+            setDragging(Boolean(body?.hasAttribute("data-dragging")));
+        };
+        const scheduleCaretIdle = () => {
+            clearTimeout(caretTimer);
+            caretTimer = setTimeout(() => {
+                caretTimer = undefined;
+                const view = getEditorView(editor);
+                if (!view || composingRef.current || !view.state.selection.empty)
+                    return;
+                const focused = Boolean(dom?.contains(doc.activeElement) || view.hasFocus());
+                if (!focused)
+                    return;
+                typingHiddenRef.current = false;
+                setTypingHidden(false);
+                setCaretIdleReady(true);
+            }, SUGGESTION_CARET_IDLE_MS);
+        };
+        const suppressOnTyping = () => {
+            typingHiddenRef.current = true;
+            setTypingHidden(true);
+            setCaretIdleReady(false);
+            setHoveredBlockId(null);
+            suppressedPointerPosRef.current = lastPointerPosRef.current;
+            scheduleCaretIdle();
+        };
+        const syncSelectionState = () => {
+            const view = getEditorView(editor);
+            if (!view)
+                return;
+            const empty = view.state.selection.empty;
+            setSelectionEmpty(empty);
+            setCaretBlockId(caretBlockIdOf(view.state));
+            if (!empty) {
+                clearTimeout(caretTimer);
+                setCaretIdleReady(false);
+            }
+        };
+        syncSelectionState();
+        syncOverlays();
         const onTransaction = ({ transaction }) => {
+            syncSelectionState();
             if (transaction.docChanged) {
                 clearTimeout(detectTimer);
-                if (!getEditorView(editor)?.composing) {
+                const isComposing = Boolean(getEditorView(editor)?.composing || composingRef.current);
+                if (!isComposing) {
                     const next = structureSignature(transaction.doc);
                     const immediate = next !== signature || Boolean(transaction.getMeta("history$"));
                     signature = next;
@@ -1993,84 +2365,209 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
                     else
                         detectTimer = setTimeout(detect, PILL_DETECT_DEBOUNCE_MS);
                 }
+                suppressOnTyping();
             }
             else if (transaction.selectionSet) {
-                // BlockNote positions the selection toolbar a moment later; re-check collisions then.
-                clearTimeout(toolbarTimer);
-                toolbarTimer = setTimeout(relayout, 120);
+                if (getEditorView(editor)?.state.selection.empty && dom?.contains(doc.activeElement)) {
+                    setEditorFocused(true);
+                    scheduleCaretIdle();
+                }
+                requestAnimationFrame(syncOverlays);
             }
             relayout();
         };
+        const onKeyDown = (event) => {
+            if (event.key === "Meta" || event.key === "Control" || event.key === "Shift" || event.key === "Alt" || event.key === "CapsLock" || event.key === "Tab") {
+                return;
+            }
+            suppressOnTyping();
+        };
+        const onCompositionStart = () => {
+            composingRef.current = true;
+            setComposing(true);
+            suppressOnTyping();
+        };
         const onCompositionEnd = () => {
+            composingRef.current = false;
+            setComposing(false);
             clearTimeout(detectTimer);
             signature = structureSignature(editor.prosemirrorState.doc);
             detectTimer = setTimeout(detect, PILL_DETECT_DEBOUNCE_MS);
+            scheduleCaretIdle();
         };
-        tiptap.on("transaction", onTransaction);
-        const dom = getEditorView(editor)?.dom;
-        dom?.addEventListener("compositionend", onCompositionEnd);
-        const body = bodyRef.current;
-        const win = body?.ownerDocument.defaultView ?? (typeof window === "undefined" ? null : window);
-        const observer = typeof ResizeObserver === "function" ? new ResizeObserver(relayout) : null;
+        const onFocusIn = () => {
+            setEditorFocused(true);
+            syncSelectionState();
+            if (getEditorView(editor)?.state.selection.empty)
+                scheduleCaretIdle();
+        };
+        const onFocusOut = (event) => {
+            const next = event.relatedTarget;
+            if (next && (dom?.contains(next) || pillRef.current?.contains(next)))
+                return;
+            clearTimeout(caretTimer);
+            setEditorFocused(false);
+            setCaretIdleReady(false);
+        };
+        const onDocumentPointerMove = (event) => {
+            lastPointerPosRef.current = { x: event.clientX, y: event.clientY };
+            if (!body)
+                return;
+            const inside = event.target instanceof Node && body.contains(event.target);
+            if (!inside) {
+                setHoveredBlockId(previous => (previous === null ? previous : null));
+                return;
+            }
+            if (typingHiddenRef.current && suppressedPointerPosRef.current) {
+                const dist = Math.hypot(event.clientX - suppressedPointerPosRef.current.x, event.clientY - suppressedPointerPosRef.current.y);
+                if (dist <= SUGGESTION_POINTER_MOVE_PX)
+                    return;
+                typingHiddenRef.current = false;
+                setTypingHidden(false);
+                suppressedPointerPosRef.current = null;
+            }
+            const hit = resolveBlockIdAtPointer(body, event.target, event.clientX, event.clientY);
+            if (hit === "__KEEP__")
+                return;
+            setHoveredBlockId(previous => (previous === hit ? previous : hit));
+        };
+        const onBodyPointerLeave = (event) => {
+            const next = event.relatedTarget;
+            if (next && body?.contains(next))
+                return;
+            setHoveredBlockId(null);
+        };
+        // Observe overlay mounts/unmounts outside .ProseMirror and data-dragging on .one-body.
+        const rootObserver = typeof MutationObserver === "function" && root
+            ? new MutationObserver(records => {
+                if (records.every(record => dom?.contains(record.target) && record.target !== dom))
+                    return;
+                syncOverlays();
+                relayout();
+            })
+            : null;
+        if (root && rootObserver) {
+            rootObserver.observe(root, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ["data-dragging", "style", "hidden", "aria-hidden"],
+            });
+        }
+        const bodyObserver = typeof MutationObserver === "function"
+            ? new MutationObserver(() => { syncOverlays(); })
+            : null;
+        if (bodyObserver && doc.body) {
+            bodyObserver.observe(doc.body, { childList: true });
+        }
+        const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(relayout) : null;
         if (body)
-            observer?.observe(body);
+            resizeObserver?.observe(body);
+        tiptap.on("transaction", onTransaction);
+        dom?.addEventListener("keydown", onKeyDown, true);
+        dom?.addEventListener("compositionstart", onCompositionStart);
+        dom?.addEventListener("compositionend", onCompositionEnd);
+        dom?.addEventListener("focusin", onFocusIn);
+        dom?.addEventListener("focusout", onFocusOut);
+        doc.addEventListener("pointermove", onDocumentPointerMove, true);
+        body?.addEventListener("pointerleave", onBodyPointerLeave);
         win?.addEventListener("resize", relayout);
-        const fonts = body?.ownerDocument.fonts;
+        const fonts = doc.fonts;
         fonts?.addEventListener?.("loadingdone", relayout);
         return () => {
             tiptap.off("transaction", onTransaction);
+            dom?.removeEventListener("keydown", onKeyDown, true);
+            dom?.removeEventListener("compositionstart", onCompositionStart);
             dom?.removeEventListener("compositionend", onCompositionEnd);
-            observer?.disconnect();
+            dom?.removeEventListener("focusin", onFocusIn);
+            dom?.removeEventListener("focusout", onFocusOut);
+            doc.removeEventListener("pointermove", onDocumentPointerMove, true);
+            body?.removeEventListener("pointerleave", onBodyPointerLeave);
+            rootObserver?.disconnect();
+            bodyObserver?.disconnect();
+            resizeObserver?.disconnect();
             win?.removeEventListener("resize", relayout);
             fonts?.removeEventListener?.("loadingdone", relayout);
             clearTimeout(detectTimer);
-            clearTimeout(toolbarTimer);
+            clearTimeout(caretTimer);
             if (frame)
                 cancelAnimationFrame(frame);
         };
     }, [editor, detect, bodyRef]);
-    // Seat the pills before paint.
+    // Choose at most 1 active opportunity: busy block -> hovered block -> caret block after 600ms idle.
+    const activeOpportunity = useMemo(() => {
+        if (hidden)
+            return null;
+        if (busyBlockId)
+            return opportunities.find(entry => entry.blockId === busyBlockId) ?? null;
+        if (composing || !selectionEmpty || overlayOpen || dragging)
+            return null;
+        if (!typingHidden && hoveredBlockId) {
+            const hoveredOpp = opportunities.find(entry => entry.blockId === hoveredBlockId || entry.blockIds.includes(hoveredBlockId));
+            if (hoveredOpp)
+                return hoveredOpp;
+        }
+        if ((caretIdleReady && editorFocused) || pillFocused) {
+            const id = caretBlockId ?? renderedSlot?.opportunity.blockId ?? null;
+            if (id)
+                return opportunities.find(entry => entry.blockId === id || entry.blockIds.includes(id)) ?? null;
+        }
+        return null;
+    }, [
+        hidden, busyBlockId, composing, selectionEmpty, overlayOpen, dragging,
+        typingHidden, hoveredBlockId, caretIdleReady, editorFocused, pillFocused, caretBlockId, opportunities, renderedSlot?.opportunity.blockId,
+    ]);
+    // Seat the single suggestion before paint; keep the previous slot mounted while hiding so opacity fades smoothly.
     useLayoutEffect(() => {
         const body = bodyRef.current;
-        if (hidden || !body || !opportunities.length) {
-            setSlots(previous => previous.length ? NO_SLOTS : previous);
+        if (!activeOpportunity || !body) {
+            setVisible(false);
             return;
         }
-        const view = getEditorView(editor);
-        const muted = new Set(view ? selectionBlockIds(view.state) : []);
-        const next = computePillSlots(body, opportunities, opportunity => widthsRef.current.get(opportunity.label) ?? estimatePillWidth(opportunity.label), muted);
-        setSlots(previous => sameSlots(previous, next) ? previous : next);
-    }, [opportunities, layoutVersion, hidden, editor, bodyRef]);
-    // Calibrate widths from the rendered pills, then re-seat once (still before paint).
-    useLayoutEffect(() => {
-        let changed = false;
-        for (const slot of slots) {
-            if (slot.compact)
-                continue;
-            const width = pillsRef.current.get(slot.opportunity.blockId)?.offsetWidth ?? 0;
-            if (width > 0 && Math.abs((widthsRef.current.get(slot.opportunity.label) ?? 0) - width) > 0.5) {
-                widthsRef.current.set(slot.opportunity.label, width);
-                changed = true;
-            }
+        const next = computeSingleSuggestionSlot(body, activeOpportunity, estimatePillWidth(activeOpportunity.label));
+        if (!next) {
+            setVisible(false);
+            return;
         }
-        if (changed)
-            setLayoutVersion(version => version + 1);
-    }, [slots]);
-    if (!slots.length)
-        return null;
-    return _jsx("div", { className: "one-format-pills", role: "region", "aria-label": "Formatting suggestions", children: slots.map(slot => {
-            const { opportunity } = slot;
-            const busy = busyBlockId === opportunity.blockId;
-            const muted = !busy && (slot.muted || busyBlockId !== null);
-            return _jsxs("button", { type: "button", className: "one-block-format-pill", ref: element => {
-                    if (element)
-                        pillsRef.current.set(opportunity.blockId, element);
-                    else
-                        pillsRef.current.delete(opportunity.blockId);
-                }, "data-placement": slot.placement, "data-compact": slot.compact ? "" : undefined, "data-reason": opportunity.reason, "data-state": busy ? "busy" : muted ? "muted" : "idle", style: { left: slot.left, top: slot.top }, "aria-label": pillAccessibleName(opportunity, excerptsRef.current.get(opportunity.blockId)), "aria-busy": busy || undefined, "aria-disabled": busy || undefined, inert: muted || undefined, 
-                // Keep the caret and selection in the note for pointer users.
-                onMouseDown: event => event.preventDefault(), onPointerDown: event => { if (!busy)
-                    onPillPointerDown(opportunity, event); }, onClick: event => { if (!busy)
-                    onPillActivate(opportunity, event.currentTarget); }, children: [busy ? _jsx(LoaderCircle, { size: 14, className: "one-spin" }) : _jsx(SparklesIcon, { size: 14 }), !slot.compact && _jsx("span", { children: opportunity.label })] }, opportunity.blockId);
-        }) });
+        setRenderedSlot(previous => sameSlot(previous, next) ? previous : next);
+        if (hasMountedPillRef.current || prefersReducedMotion()) {
+            hasMountedPillRef.current = true;
+            setVisible(true);
+        }
+    }, [activeOpportunity, layoutVersion, bodyRef]);
+    useEffect(() => {
+        if (!renderedSlot || hasMountedPillRef.current)
+            return;
+        hasMountedPillRef.current = true;
+        if (prefersReducedMotion()) {
+            setVisible(true);
+            return;
+        }
+        void pillRef.current?.offsetHeight;
+        const frame = requestAnimationFrame(() => setVisible(true));
+        return () => cancelAnimationFrame(frame);
+    }, [renderedSlot]);
+    const shortcutHint = formatShortcut(NOTE_SHORTCUTS.formatSelection);
+    const slot = renderedSlot;
+    const opportunity = slot?.opportunity ?? null;
+    const busy = Boolean(opportunity && busyBlockId === opportunity.blockId);
+    const shown = Boolean(slot && (visible || busy));
+    return _jsx("div", { className: "one-format-pills", role: "region", "aria-label": "Formatting suggestions", children: slot && opportunity && _jsxs("button", { ref: pillRef, type: "button", className: "one-block-format-pill", "data-block-id": opportunity.blockId, "data-placement": slot.placement, "data-compact": slot.compact ? "" : undefined, "data-reason": opportunity.reason, "data-state": busy ? "busy" : "idle", "data-visible": shown ? "true" : "false", style: {
+                top: slot.top,
+                ...(slot.left !== undefined ? { left: slot.left } : {}),
+                ...(slot.right !== undefined ? { right: slot.right } : {}),
+            }, tabIndex: shown ? 0 : -1, "aria-hidden": shown ? undefined : true, "aria-label": pillAccessibleName(opportunity, excerptsRef.current.get(opportunity.blockId)), "aria-description": `${opportunity.tooltip} · ${shortcutHint}`, "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.formatSelection), "aria-busy": busy || undefined, "aria-disabled": busy || undefined, onFocus: () => setPillFocused(true), onBlur: () => setPillFocused(false), onKeyDown: event => {
+                if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setPillFocused(false);
+                    setCaretIdleReady(false);
+                    setHoveredBlockId(null);
+                    editor.focus();
+                }
+            }, 
+            // Keep the caret and selection in the note for pointer users.
+            onMouseDown: event => event.preventDefault(), onPointerDown: event => { if (!busy && shown)
+                onPillPointerDown(opportunity, event); }, onClick: event => { if (!busy && shown)
+                onPillActivate(opportunity, event.currentTarget); }, children: [busy ? _jsx(LoaderCircle, { size: 14, className: "one-spin" }) : _jsx(SparklesIcon, { size: 14 }), _jsx("span", { children: opportunity.label })] }) });
 }

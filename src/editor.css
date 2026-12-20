@@ -165,14 +165,18 @@
 .one-toolbar, .one-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--one-space-sm);
+  align-items: center;
+  gap: var(--one-space-xs);
 }
 .one-toolbar {
-  align-items: center;
-  padding-block-end: var(--one-space-md);
-  border-block-end: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  min-block-size: 32px;
+  padding-block: 0;
+  background: var(--background);
 }
+.one-actions { position: relative; }
 .one-toolbar-end { margin-inline-start: auto; }
 .one-body {
   position: relative;
@@ -323,7 +327,7 @@
   container-type: inline-size;
   inline-size: 100%;
   box-sizing: border-box;
-  margin-block-start: var(--one-space-md);
+  margin-block-start: 0;
   border: 1px solid var(--one-hairline);
   border-radius: var(--radius-3xl);
   background: var(--card, var(--background));
@@ -349,15 +353,16 @@
   gap: var(--one-space-sm);
   min-inline-size: 0;
 }
-.one-voice-bar-end { margin-inline-start: auto; gap: var(--one-space-xs); }
 .one-voice-bar { flex-wrap: nowrap; }
 .one-voice-bar-start { flex: 0 1 auto; }
+.one-voice-live-cluster { flex-wrap: nowrap; gap: 6px; white-space: nowrap; }
+.one-voice-bar-end { margin-inline-start: auto; flex: 0 1 auto; flex-wrap: nowrap; gap: var(--one-space-xs); }
 .one-voice-close { flex: none; }
 /* Narrow panels: close stays beside the tabs; settings take their own row. */
 @container (max-width: 640px) {
   .one-voice-bar { flex-wrap: wrap; }
   .one-voice-bar-start { flex: 1 1 auto; }
-  .one-voice-bar-end { order: 2; flex-basis: 100%; margin-inline-start: 0; }
+  .one-voice-bar-end { order: 2; flex-basis: 100%; flex-wrap: wrap; margin-inline-start: 0; }
 }
 @container (max-width: 360px) {
   .one-voice .one-tabs > button { padding-inline: 8px; }
@@ -398,8 +403,8 @@
 .one-meter {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  inline-size: 97px;
+  gap: 2px;
+  inline-size: 78px;
   block-size: 20px;
 }
 .one-meter span {
@@ -442,10 +447,12 @@
 }
 .one-engine {
   block-size: 28px;
-  padding-inline: var(--one-space-md);
-  border-radius: 999px;
-  background: var(--muted);
-  max-inline-size: 18rem;
+  padding-inline: var(--one-space-sm);
+  border-radius: var(--one-radius-pill);
+  background: var(--one-tint-surface);
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 13rem;
 }
 .one-engine > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .one-engine-dot {
@@ -459,10 +466,11 @@
 .one-engine[data-tone="busy"] .one-engine-dot, .one-engine[data-tone="fallback"] .one-engine-dot { background: var(--one-warning); }
 .one-engine[data-tone="offline"] .one-engine-dot { background: var(--one-alert); }
 .one-switch {
-  block-size: var(--one-control);
-  padding-inline: var(--one-space-sm);
-  border-radius: var(--radius-lg);
+  block-size: 32px;
+  padding-inline: var(--one-space-xs);
+  border-radius: var(--one-radius-sm);
   color: var(--foreground);
+  white-space: nowrap;
 }
 .one-switch-track {
   position: relative;
@@ -905,73 +913,13 @@
   padding: 0 !important;
 }
 
-/* ---- Floating Auto-format pills ---------------------------------------------------------------
-   One quiet pill per formatable block, in a non-flow overlay (zero layout shift). Seated in the
-   trailing gutter beside the block's first line on desktop, or at the column's end edge where no
-   glyph sits on narrow screens. The sparkle carries the AI accent; the label stays in ink. */
+/* ---- Single AI suggestion (styled in pkg:chrome) --------------------------------------------- */
 
 .one-format-pills {
   position: absolute;
   z-index: 6;
   inset: 0;
   pointer-events: none;
-}
-.one-block-format-pill {
-  position: absolute;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  box-sizing: border-box;
-  block-size: 28px;
-  padding-block: 0;
-  padding-inline: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 9999px;
-  background: var(--popover, var(--background));
-  color: var(--foreground);
-  box-shadow: var(--elev-1);
-  font-family: var(--font-sans);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  letter-spacing: 0;
-  white-space: nowrap;
-  cursor: pointer;
-  pointer-events: auto;
-  user-select: none;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-  transition: background-color 150ms ease, border-color 150ms ease, opacity 150ms ease, transform 120ms var(--one-ease-reveal);
-  animation: one-pill-in 150ms var(--one-ease-reveal) backwards;
-}
-.one-block-format-pill > svg {
-  flex: none;
-  color: var(--one-link);
-}
-/* Narrow columns: an icon-only circle at the end of a line, named by its aria-label. */
-.one-block-format-pill[data-compact] {
-  justify-content: center;
-  inline-size: 28px;
-  padding: 0;
-}
-.one-block-format-pill:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-.one-block-format-pill:not([aria-disabled="true"]):active {
-  background: color-mix(in srgb, var(--foreground) 12%, var(--popover, var(--background)));
-  transform: scale(.97);
-}
-.one-block-format-pill[data-state="busy"] {
-  cursor: progress;
-}
-/* A selection over the block, or the selection toolbar, owns the spotlight. */
-.one-block-format-pill[data-state="muted"] {
-  opacity: 0;
-  pointer-events: none;
-}
-@keyframes one-pill-in {
-  from { opacity: 0; transform: translateY(2px); }
 }
 
 /* ---- Selection toolbar: hairline, then Auto-format -------------------------------------------- */
@@ -1004,59 +952,10 @@
   outline-offset: 2px;
 }
 
-/* ---- Interaction, touch and preferences ------------------------------------------------------ */
+/* ---- Interaction, touch and preferences (extended in pkg:chrome) ------------------------------ */
 
-.one-editor :is(.one-engine, .one-switch, .one-voice-meta, .one-more, .one-tabs > button, .one-view-switch > button):focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-.one-editor :is(.one-engine, .one-switch, .one-voice-meta, .one-more, .one-tabs > button, .one-view-switch > button):active {
-  color: var(--foreground);
-}
-@media (hover: hover) and (pointer: fine) {
-  .one-engine:hover, .one-voice-meta:hover, .one-more:hover, .one-tabs > button:hover, .one-view-switch > button:hover {
-    color: var(--foreground);
-  }
-  .one-switch:hover { background: var(--muted); }
-  .one-block-format-pill:not([aria-disabled="true"]):hover {
-    background: color-mix(in srgb, var(--foreground) 8%, var(--popover, var(--background)));
-    border-color: color-mix(in srgb, var(--foreground) 24%, var(--border));
-  }
-}
-@media (pointer: coarse) {
-  .one-editor [data-slot="button"], .one-review [data-slot="button"], .one-toast [data-slot="button"] { min-block-size: 44px; }
-  .one-editor { --one-control: 44px; }
-  .one-tabs > button, .one-view-switch > button { min-block-size: 44px; }
-  .one-engine::before {
-    content: "";
-    position: absolute;
-    inset-inline: 0;
-    inset-block: -8px;
-  }
-  /* 44px touch target without growing the painted pill. */
-  .one-block-format-pill::before {
-    content: "";
-    position: absolute;
-    inset-block: -8px;
-    inset-inline: -4px;
-  }
-}
 @media (max-width: 767px) {
   .one-voice-raw { font-size: max(16px, var(--type-body-size, 1rem)); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .one-live-halo { animation: none; opacity: .35; }
-  .one-meter span, .one-switch-thumb, .one-switch-track, .one-chevron, .one-voice-segment { transition: none; }
-  .one-block-format-pill { animation: none; transition: opacity 150ms ease; }
-  .one-block-format-pill:not([aria-disabled="true"]):active { transform: none; }
-  .one-spin { animation-duration: 2.4s; }
-}
-@media (forced-colors: active) {
-  .one-voice, .one-engine, .one-tabs, .one-view-switch, .one-toast, .one-block-format-pill { border: 1px solid CanvasText; }
-  .one-block-format-pill > svg, .bn-toolbar .one-selection-format-btn svg { color: CanvasText; }
-  .one-toolbar-sep { background: CanvasText; }
-  .one-tabs > [aria-selected="true"], .one-view-switch > [aria-pressed="true"] { outline: 2px solid Highlight; }
-  .one-live-dot, .one-live-halo, .one-engine-dot, .one-meter span, .one-switch-thumb { forced-color-adjust: none; background: CanvasText; }
 }
 
 /* =================================================================================================
@@ -1088,5 +987,516 @@
 
 /* === pkg:chrome === (top toolbar, AI suggestion affordance, undo chip/toasts, review dialog,
    voice panel motion, chrome focus states) */
+
+/* Top toolbar: compact 32px ghost buttons, sticky with --background fill, labels hidden <768px. */
+.one-editor .one-toolbar :is([data-slot="button"], [data-variant]) {
+  block-size: 32px;
+  min-block-size: 32px;
+  padding-inline: var(--one-space-sm);
+  border: 1px solid transparent;
+  border-radius: var(--one-radius-sm);
+  background: transparent;
+  color: var(--one-ink);
+  font-size: var(--one-text-ui);
+  font-weight: 500;
+}
+.one-editor .one-toolbar .one-voice-btn[aria-expanded="true"] {
+  background: var(--one-tint-selected);
+}
+.one-editor .one-toolbar .one-ai-sparkle {
+  color: var(--one-accent);
+}
+.one-editor .one-toolbar .one-format-btn .one-spin {
+  color: var(--one-accent);
+}
+.one-editor .one-toolbar .one-view-switch {
+  padding: 2px;
+  border-radius: var(--one-radius-sm);
+}
+.one-editor .one-toolbar .one-view-switch > button {
+  min-block-size: 28px;
+  block-size: 28px;
+  padding: 2px 10px;
+  border-radius: var(--one-radius-xs);
+  font-size: var(--one-text-ui);
+}
+@media (max-width: 767px) {
+  .one-editor .one-toolbar .one-toolbar-label {
+    display: none;
+  }
+  .one-editor .one-toolbar :is(.one-voice-btn, .one-format-btn) {
+    padding-inline: var(--one-space-sm);
+  }
+}
+
+/* Label cross-fade without layout shift. */
+.one-editor .one-swap > span {
+  opacity: 0;
+  visibility: visible;
+  pointer-events: none;
+  transition: opacity var(--one-dur-in) var(--one-ease-standard);
+}
+.one-editor .one-swap > span[data-active] {
+  opacity: 1;
+}
+.one-editor .one-format-btn .one-swap > span {
+  text-align: start;
+}
+
+/* Single AI suggestion: 24px circle at rest -> 28px labelled pill on hover/focus. */
+.one-block-format-pill {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  box-sizing: border-box;
+  inline-size: auto;
+  min-inline-size: 24px;
+  max-inline-size: 24px;
+  block-size: 24px;
+  padding-block: 0;
+  padding-inline: 4px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: var(--one-radius-pill);
+  background: transparent;
+  color: var(--one-ink);
+  box-shadow: none;
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-ui);
+  font-weight: 500;
+  line-height: 18px;
+  letter-spacing: 0;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  opacity: 1;
+  translate: 0 0;
+  transition:
+    opacity var(--one-dur-in) var(--one-ease-reveal),
+    translate var(--one-dur-in) var(--one-ease-reveal),
+    max-inline-size 160ms var(--one-ease-reveal),
+    block-size 160ms var(--one-ease-reveal),
+    margin-block-start 160ms var(--one-ease-reveal),
+    padding-inline 160ms var(--one-ease-reveal),
+    background-color var(--one-dur-hover) var(--one-ease-standard),
+    border-color var(--one-dur-hover) var(--one-ease-standard),
+    box-shadow var(--one-dur-hover) var(--one-ease-standard),
+    scale var(--one-dur-press) var(--one-ease-standard);
+}
+.one-block-format-pill[data-visible="false"] {
+  opacity: 0;
+  translate: 0 calc(var(--one-rise) / 4);
+  pointer-events: none;
+  transition:
+    opacity var(--one-dur-out) var(--one-ease-exit),
+    translate 0ms linear var(--one-dur-out);
+}
+.one-block-format-pill > svg {
+  flex: none;
+  color: color-mix(in srgb, var(--one-accent) 70%, transparent);
+  transition: color var(--one-dur-hover) var(--one-ease-standard);
+}
+.one-block-format-pill > span {
+  opacity: 0;
+  transition: opacity var(--one-dur-hover) var(--one-ease-standard);
+}
+.one-block-format-pill:is(:hover, :focus-visible, [data-state="busy"]):not([data-visible="false"]) {
+  max-inline-size: 16rem;
+  block-size: 28px;
+  margin-block-start: -2px;
+  padding-inline: 7px 10px;
+  background: var(--popover);
+  border-color: var(--one-rule-strong);
+  box-shadow: var(--one-shadow-raised);
+}
+.one-block-format-pill:is(:hover, :focus-visible, [data-state="busy"]):not([data-visible="false"]) > svg {
+  color: var(--one-accent);
+}
+.one-block-format-pill:is(:hover, :focus-visible, [data-state="busy"]):not([data-visible="false"]) > span {
+  opacity: 1;
+}
+.one-block-format-pill[data-state="busy"] {
+  cursor: progress;
+}
+.one-block-format-pill:focus-visible {
+  outline: var(--one-focus-width) solid var(--one-focus-ring);
+  outline-offset: var(--one-focus-offset);
+}
+.one-block-format-pill:not([aria-disabled="true"]):active {
+  background: color-mix(in srgb, var(--one-tint-press), var(--popover));
+  scale: var(--one-press-scale-text);
+}
+
+/* Undo chip & toasts: enter with --one-rise over --one-dur-reveal, exit with 4px drop over --one-dur-exit. */
+@keyframes one-toast-in {
+  from { opacity: 0; translate: 0 var(--one-rise); }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes one-toast-out {
+  from { opacity: 1; translate: 0 0; }
+  to { opacity: 0; translate: 0 4px; }
+}
+@keyframes one-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes one-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+.one-toast {
+  border-color: var(--one-rule-strong);
+  border-radius: var(--one-radius-lg);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--one-shadow-popover);
+}
+.one-undo-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  box-sizing: border-box;
+  block-size: 28px;
+  padding-inline: 10px 4px;
+  border: 1px solid var(--one-rule-strong);
+  border-radius: var(--one-radius-pill);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--one-shadow-popover);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-ui);
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.one-undo-chip[data-anchor="note"] {
+  position: absolute;
+  z-index: 20;
+  inset-block-start: calc(100% + 6px);
+  inset-inline-start: 0;
+}
+.one-undo-chip[data-anchor="block"] {
+  position: absolute;
+  z-index: 12;
+}
+.one-undo-chip.one-toast {
+  block-size: auto;
+  padding-block: var(--one-space-xs);
+  padding-inline: var(--one-space-md) var(--one-space-xs);
+  border-radius: var(--one-radius-lg);
+}
+.one-undo-chip-sep {
+  color: var(--one-ink-muted);
+}
+.one-undo-chip-action,
+.one-undo-chip-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--one-radius-pill);
+  background: transparent;
+  color: var(--one-ink);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.one-undo-chip-action {
+  block-size: 22px;
+  padding-inline: 6px;
+  color: var(--one-accent);
+}
+.one-undo-chip-dismiss {
+  inline-size: 22px;
+  block-size: 22px;
+  padding: 0;
+  color: var(--one-ink-muted);
+}
+.one-toast[data-state="open"],
+.one-undo-chip[data-state="open"] {
+  animation: one-toast-in var(--one-dur-reveal) var(--one-ease-reveal) both;
+}
+.one-toast[data-state="closed"],
+.one-undo-chip[data-state="closed"] {
+  pointer-events: none;
+  animation: one-toast-out var(--one-dur-exit) var(--one-ease-exit) forwards;
+}
+
+/* Review dialog motion: scale .96->1 over --one-dur-reveal + 180ms fade; close to .98 over --one-dur-exit. */
+@keyframes one-dialog-scale-in {
+  from { scale: .96; }
+  to { scale: 1; }
+}
+@keyframes one-dialog-out {
+  from { opacity: 1; scale: 1; }
+  to { opacity: 0; scale: .98; }
+}
+.one-editor .one-review {
+  border-color: var(--border);
+  border-radius: var(--one-radius-popover);
+  box-shadow: var(--one-shadow-popover);
+}
+.one-editor .one-review[open][data-state="open"] {
+  animation:
+    one-dialog-scale-in var(--one-dur-reveal) var(--one-ease-reveal) both,
+    one-fade-in 180ms var(--one-ease-reveal) both;
+}
+.one-editor .one-review[open][data-state="open"]::backdrop {
+  animation: one-fade-in 180ms var(--one-ease-reveal) both;
+}
+.one-editor .one-review[open][data-state="closed"] {
+  pointer-events: none;
+  animation: one-dialog-out var(--one-dur-exit) var(--one-ease-exit) forwards;
+}
+.one-editor .one-review[open][data-state="closed"]::backdrop {
+  animation: one-fade-out var(--one-dur-exit) var(--one-ease-exit) forwards;
+}
+
+/* Voice panel motion: grid-template-rows 0fr->1fr over --one-dur-resize + 180ms content fade. */
+.one-voice-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin-block-start: 0;
+  transition:
+    grid-template-rows var(--one-dur-resize) var(--one-ease-reveal),
+    margin-block-start var(--one-dur-resize) var(--one-ease-reveal);
+}
+.one-voice-collapse[data-state="open"] {
+  grid-template-rows: 1fr;
+  margin-block-start: var(--one-space-md);
+}
+.one-voice-collapse[data-state="closed"] {
+  grid-template-rows: 0fr;
+  margin-block-start: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows var(--one-dur-exit) var(--one-ease-exit),
+    margin-block-start var(--one-dur-exit) var(--one-ease-exit);
+}
+.one-voice-collapse-inner {
+  min-block-size: 0;
+  overflow: hidden;
+}
+.one-voice-collapse .one-voice {
+  opacity: 0;
+  transition: opacity 180ms var(--one-ease-reveal);
+}
+.one-voice-collapse[data-state="open"] .one-voice {
+  opacity: 1;
+}
+.one-voice-collapse[data-state="closed"] .one-voice {
+  opacity: 0;
+  transition: opacity var(--one-dur-exit) var(--one-ease-exit);
+}
+
+/* One hover / press / focus language for all chrome controls. */
+.one-editor :is(
+  .one-toolbar :is([data-slot="button"], [data-variant]),
+  .one-voice :is([data-slot="button"], [data-variant]),
+  .one-review :is([data-slot="button"], [data-variant]),
+  .one-toast :is([data-slot="button"], [data-variant]),
+  .one-transcript-actions :is([data-slot="button"], [data-variant]),
+  .one-engine,
+  .one-switch,
+  .one-voice-meta,
+  .one-more,
+  .one-tabs > button,
+  .one-view-switch > button,
+  .one-undo-chip-action,
+  .one-undo-chip-dismiss
+) {
+  transition:
+    background-color var(--one-dur-hover) var(--one-ease-standard),
+    color var(--one-dur-hover) var(--one-ease-standard),
+    border-color var(--one-dur-hover) var(--one-ease-standard),
+    scale var(--one-dur-press) var(--one-ease-standard);
+}
+.one-editor :is(
+  .one-toolbar :is([data-slot="button"], [data-variant]),
+  .one-voice :is([data-slot="button"], [data-variant]),
+  .one-review :is([data-slot="button"], [data-variant]),
+  .one-toast :is([data-slot="button"], [data-variant]),
+  .one-transcript-actions :is([data-slot="button"], [data-variant]),
+  .one-engine,
+  .one-switch,
+  .one-voice-meta,
+  .one-more,
+  .one-tabs > button,
+  .one-view-switch > button,
+  .one-undo-chip-action,
+  .one-undo-chip-dismiss
+):focus-visible {
+  outline: var(--one-focus-width) solid var(--one-focus-ring);
+  outline-offset: var(--one-focus-offset);
+  box-shadow: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .one-editor :is(
+    .one-toolbar :is([data-slot="button"], [data-variant]),
+    .one-voice [data-variant="ghost"],
+    .one-review [data-variant="ghost"],
+    .one-toast :is([data-slot="button"], [data-variant]),
+    .one-transcript-actions :is([data-slot="button"], [data-variant]),
+    .one-switch,
+    .one-voice-meta,
+    .one-more,
+    .one-tabs > button:not([aria-selected="true"]),
+    .one-view-switch > button:not([aria-pressed="true"]),
+    .one-undo-chip-action,
+    .one-undo-chip-dismiss
+  ):not([aria-disabled="true"]):not(:disabled):hover {
+    background-color: var(--one-tint-hover);
+    color: var(--one-ink);
+  }
+  .one-editor .one-engine:hover {
+    background-color: var(--one-tint-selected);
+    color: var(--one-ink);
+  }
+  .one-editor .one-undo-chip-action:hover {
+    color: var(--one-accent);
+  }
+}
+.one-editor :is(
+  .one-toolbar :is([data-slot="button"], [data-variant]),
+  .one-voice :is([data-slot="button"], [data-variant]),
+  .one-review :is([data-slot="button"], [data-variant]),
+  .one-toast :is([data-slot="button"], [data-variant]),
+  .one-transcript-actions :is([data-slot="button"], [data-variant]),
+  .one-engine,
+  .one-switch,
+  .one-voice-meta,
+  .one-more,
+  .one-tabs > button,
+  .one-view-switch > button,
+  .one-undo-chip-action,
+  .one-undo-chip-dismiss
+):not([aria-disabled="true"]):not(:disabled):active {
+  background-color: var(--one-tint-press);
+  scale: var(--one-press-scale-text);
+}
+.one-editor .one-voice-close:not([aria-disabled="true"]):not(:disabled):active,
+.one-editor .one-undo-chip-dismiss:not([aria-disabled="true"]):not(:disabled):active {
+  scale: var(--one-press-scale);
+}
+
+/* Coarse pointer touch targets (44px hit area without changing painted box). */
+@media (pointer: coarse) {
+  .one-editor :is([data-slot="button"], [data-variant]),
+  .one-review :is([data-slot="button"], [data-variant]),
+  .one-toast :is([data-slot="button"], [data-variant]),
+  .one-tabs > button,
+  .one-view-switch > button {
+    min-block-size: var(--one-touch-target);
+  }
+  .one-editor { --one-control: var(--one-touch-target); }
+  .one-engine::before {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block: -8px;
+  }
+  .one-block-format-pill::before {
+    content: "";
+    position: absolute;
+    inset: calc((24px - var(--one-touch-target)) / 2);
+  }
+  .one-undo-chip-action::before,
+  .one-undo-chip-dismiss::before {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+}
+
+/* Self-sufficient reduced-motion rules for chrome controls (do not depend on host ODS reset). */
+@media (prefers-reduced-motion: reduce) {
+  .one-spin,
+  .one-editor .one-spin {
+    animation: one-spin 2.4s linear infinite !important;
+  }
+  .one-live-halo,
+  .one-editor .one-live-halo {
+    animation: none !important;
+    opacity: .35;
+  }
+  .one-editor :is(.one-meter span, .one-switch-thumb, .one-switch-track, .one-chevron, .one-voice-segment, .one-voice-collapse) {
+    transition: none;
+  }
+  .one-editor .one-voice-collapse[data-state] .one-voice {
+    transition: none;
+  }
+  .one-block-format-pill {
+    animation: none;
+    translate: none;
+    transition: opacity var(--one-dur-in) var(--one-ease-standard);
+  }
+  .one-block-format-pill[data-visible="false"] {
+    translate: none;
+    transition: opacity var(--one-dur-out) var(--one-ease-standard);
+  }
+  .one-block-format-pill:is(:hover, :focus-visible, [data-state="busy"]):not([data-visible="false"]) {
+    transition: opacity var(--one-dur-in) var(--one-ease-standard);
+  }
+  .one-block-format-pill:not([aria-disabled="true"]):active,
+  .one-editor :is(
+    .one-toolbar :is([data-slot="button"], [data-variant]),
+    .one-voice :is([data-slot="button"], [data-variant]),
+    .one-review :is([data-slot="button"], [data-variant]),
+    .one-toast :is([data-slot="button"], [data-variant]),
+    .one-transcript-actions :is([data-slot="button"], [data-variant]),
+    .one-engine,
+    .one-switch,
+    .one-voice-meta,
+    .one-more,
+    .one-tabs > button,
+    .one-view-switch > button,
+    .one-undo-chip-action,
+    .one-undo-chip-dismiss
+  ):active {
+    scale: 1;
+  }
+  .one-toast[data-state="open"],
+  .one-undo-chip[data-state="open"] {
+    animation: one-fade-in var(--one-dur-in) linear both;
+  }
+  .one-toast[data-state="closed"],
+  .one-undo-chip[data-state="closed"] {
+    animation: one-fade-out var(--one-dur-out) linear forwards;
+  }
+  .one-editor .one-review[open][data-state="open"],
+  .one-editor .one-review[open][data-state="open"]::backdrop {
+    animation: one-fade-in var(--one-dur-in) linear both;
+  }
+  .one-editor .one-review[open][data-state="closed"],
+  .one-editor .one-review[open][data-state="closed"]::backdrop {
+    animation: one-fade-out var(--one-dur-out) linear forwards;
+  }
+}
+
+@media (forced-colors: active) {
+  .one-voice, .one-engine, .one-tabs, .one-view-switch, .one-toast, .one-undo-chip, .one-review, .one-block-format-pill:is(:hover, :focus-visible, [data-state="busy"]) {
+    border: 1px solid CanvasText;
+  }
+  .one-block-format-pill > svg,
+  .one-editor .one-toolbar .one-ai-sparkle,
+  .one-undo-chip-action {
+    color: CanvasText;
+  }
+  .one-tabs > [aria-selected="true"],
+  .one-view-switch > [aria-pressed="true"] {
+    outline: 2px solid Highlight;
+  }
+  .one-live-dot, .one-live-halo, .one-engine-dot, .one-meter span, .one-switch-thumb {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
 
 /* === end pkg:chrome === */

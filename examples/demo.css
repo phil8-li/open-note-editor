@@ -1,16 +1,46 @@
 body { min-block-size: 100vh; margin: 0; background: var(--background); color: var(--foreground); font-family: var(--font-sans); }
 .demo { max-inline-size: 52rem; margin-inline: auto; padding-inline: clamp(1.25rem, 5vw, 3rem); }
 .demo-header {
+  display: grid;
+  padding-block: calc(var(--spacing) * 2.5);
+  border-block-end: 1px solid var(--border);
+  font-weight: 600;
+}
+.demo-header-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: calc(var(--spacing) * 2);
-  padding-block: calc(var(--spacing) * 3);
-  border-block-end: 1px solid var(--border);
-  font-weight: 600;
 }
-.demo-note { padding-block: clamp(1.5rem, 5vw, 3.25rem); }
+.demo-header-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(var(--spacing) * 1);
+}
+.demo-chevron {
+  transition: transform 150ms cubic-bezier(.22, 1, .36, 1);
+}
+.demo-settings-toggle[aria-expanded="true"] .demo-chevron {
+  transform: rotate(180deg);
+}
+.demo-settings-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows 220ms cubic-bezier(.22, 1, .36, 1), visibility 0ms linear 220ms;
+}
+.demo-settings-collapse[data-state="open"] {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition: grid-template-rows 220ms cubic-bezier(.22, 1, .36, 1), visibility 0ms linear 0ms;
+}
+.demo-settings-collapse-inner {
+  min-block-size: 0;
+  overflow: hidden;
+}
+.demo-note { padding-block: clamp(1rem, 2.5vw, 1.5rem) clamp(2rem, 5vw, 3.25rem); }
 .demo-note h1 {
   margin: calc(var(--spacing) * 4) 0 0;
   font-weight: var(--type-h1-weight, 650);
@@ -18,13 +48,28 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   line-height: var(--type-h1-leading, 1.15);
   letter-spacing: var(--type-h1-tracking, -.025em);
 }
+.demo-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--spacing) * 2) calc(var(--spacing) * 3);
+  margin-block-end: calc(var(--spacing) * 3.5);
+}
+.demo-note .demo-title {
+  margin: 0;
+  font-size: 1.25rem;
+  line-height: 1.75rem;
+  font-weight: 600;
+  letter-spacing: -.01em;
+}
 
 /* Demo-only controls, prefixed so they never borrow the editor's classes. */
 .demo-notes, .demo-segmented {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 2px;
-  padding: 4px;
+  padding: 3px;
   border-radius: var(--radius-xl);
   background: var(--modal-segmented-track, var(--muted));
 }
@@ -33,18 +78,18 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   align-items: center;
   gap: 6px;
   min-block-size: 28px;
-  padding: 4px 12px;
+  padding: 3px 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: var(--type-body-sm-size, .875rem);
+  font-size: .8125rem;
   font-weight: 500;
   cursor: pointer;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
-  transition: background-color 150ms ease, color 150ms ease;
+  transition: background-color 120ms cubic-bezier(.2, 0, 0, 1), color 120ms cubic-bezier(.2, 0, 0, 1);
 }
 .demo-notes > [aria-pressed="true"], .demo-segmented > [aria-pressed="true"] {
   background: var(--modal-segmented-selected, var(--secondary));
@@ -53,13 +98,13 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
 .demo-notes > button:focus-visible, .demo-segmented > button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .demo-count { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 
-/* Design options bar: transition style, text justification, Replay & Reset. */
+/* Design options bar inside Demo settings disclosure: transition style, text justification, Replay & Reset. */
 .demo-options-bar {
   display: grid;
   gap: calc(var(--spacing) * 2.5);
-  margin-block: calc(var(--spacing) * 4) calc(var(--spacing) * 4);
-  padding-block: calc(var(--spacing) * 3);
-  border-block: 1px solid var(--border);
+  margin-block: calc(var(--spacing) * 2.5) calc(var(--spacing) * 1);
+  padding-block-start: calc(var(--spacing) * 2.5);
+  border-block-start: 1px solid var(--border);
 }
 .demo-options-row {
   display: flex;
@@ -135,7 +180,7 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   .demo-options-bar [data-slot="button"], .demo-voice-bar [data-slot="button"] { min-block-size: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .demo-notes > button, .demo-segmented > button { transition: none; }
+  .demo-notes > button, .demo-segmented > button, .demo-settings-collapse, .demo-chevron { transition: none; }
 }
 @media (forced-colors: active) {
   .demo-notes, .demo-segmented { border: 1px solid CanvasText; }
