@@ -6,7 +6,10 @@
  * `NoteTableHandlesController`, and `NOTE_DROP_CURSOR` mounted by `note-editor.tsx`.
  */
 import { EMPTY_CELL_HEIGHT, EMPTY_CELL_WIDTH, type Block, type PartialTableContent } from "@blocknote/core"
-import { SideMenuExtension, SuggestionMenu, TableHandlesExtension, type DropCursorOptions } from "@blocknote/core/extensions"
+import {
+  FormattingToolbarExtension, ShowSelectionExtension, SideMenuExtension, SuggestionMenu, TableHandlesExtension,
+  type DropCursorOptions,
+} from "@blocknote/core/extensions"
 import {
   type ExtendButtonProps, type FloatingUIOptions, SideMenuController, type TableCellButtonProps,
   TableCellMenu, TableHandleMenu, type TableHandleMenuProps, type TableHandleProps, TableHandlesController,
@@ -14,14 +17,16 @@ import {
 } from "@blocknote/react"
 import { ChevronDown, Plus } from "@phil8-li/open-icon-library/react"
 import {
-  useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent,
-  type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent,
+  useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  type DragEvent as ReactDragEvent, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react"
 import { createPortal } from "react-dom"
 import { GripVerticalIcon } from "./editor-icons.tsx"
 import { floatingTransition, NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.ts"
 import { createFirstLineMiddleware } from "./first-line.ts"
 import { BlockActionsMenu } from "./block-menu.tsx"
+import { createNoteKeyboardExtension } from "./keyboard.ts"
 
 /** Drop indicator options passed to `useCreateNoteEditor` (`--one-accent` color applied in CSS). */
 export const NOTE_DROP_CURSOR: DropCursorOptions = { width: 2, color: false }
@@ -375,6 +380,25 @@ function NoteSideMenu() {
   )
 }
 
+function useOptionalExtensionFlag(
+  editor: ReturnType<typeof useBlockNoteEditor<any, any, any>>,
+  ext: unknown,
+  pick: (state: any) => boolean,
+): boolean {
+  const store = useMemo(() => {
+    try {
+      return (editor.getExtension(ext as any) as { store?: { state: unknown; subscribe: (cb: () => void) => () => void } } | undefined)?.store
+    } catch {
+      return undefined
+    }
+  }, [editor, ext])
+  return useSyncExternalStore(
+    useCallback(cb => (store ? store.subscribe(cb) : () => {}), [store]),
+    () => (store ? pick(store.state) : false),
+    () => false,
+  )
+}
+
 /** Mounted inside `NoteEditorSurface` (which is rendered with `sideMenu={false}`). */
 export function NoteSideMenuController() {
   const editor = useBlockNoteEditor<any, any, any>()
@@ -385,6 +409,9 @@ export function NoteSideMenuController() {
   const suggestionOpen = useExtensionState(SuggestionMenu, {
     selector: state => Boolean(state?.show),
   })
+  const formattingOpen = useOptionalExtensionFlag(editor, FormattingToolbarExtension, Boolean)
+  const keyboardMenuOpen = useOptionalExtensionFlag(editor, createNoteKeyboardExtension, state => Boolean(state?.menuBlockId))
+  const linkSelectionHeld = useOptionalExtensionFlag(editor, ShowSelectionExtension, state => Boolean(state?.enabledSet?.size))
 
   const [suppressed, setSuppressed] = useState(false)
   const [alignTick, setAlignTick] = useState(0)
@@ -488,7 +515,7 @@ export function NoteSideMenuController() {
     return Boolean(dom && view && view.getComputedStyle(dom).direction === "rtl")
   }, [editor.domElement, sideState?.block?.id])
 
-  const open = Boolean(sideState?.show) && !suppressed && !suggestionOpen
+  const open = Boolean(sideState?.show) && editor.isEditable && !suppressed && !suggestionOpen && !formattingOpen && !keyboardMenuOpen && !linkSelectionHeld
 
   const floatingUIOptions = useMemo<Partial<FloatingUIOptions>>(() => {
     const baseTransition = floatingTransition("affordance")

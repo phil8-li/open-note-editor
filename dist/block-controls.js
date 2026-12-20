@@ -6,15 +6,16 @@ import { jsx as _jsx, Fragment as _Fragment, jsxs as _jsxs } from "react/jsx-run
  * `NoteTableHandlesController`, and `NOTE_DROP_CURSOR` mounted by `note-editor.tsx`.
  */
 import { EMPTY_CELL_HEIGHT, EMPTY_CELL_WIDTH } from "@blocknote/core";
-import { SideMenuExtension, SuggestionMenu, TableHandlesExtension } from "@blocknote/core/extensions";
+import { FormattingToolbarExtension, ShowSelectionExtension, SideMenuExtension, SuggestionMenu, TableHandlesExtension, } from "@blocknote/core/extensions";
 import { SideMenuController, TableCellMenu, TableHandleMenu, TableHandlesController, useBlockNoteEditor, useComponentsContext, useDictionary, useExtension, useExtensionState, } from "@blocknote/react";
 import { ChevronDown, Plus } from "@phil8-li/open-icon-library/react";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, } from "react";
 import { createPortal } from "react-dom";
 import { GripVerticalIcon } from "./editor-icons.js";
 import { floatingTransition, NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.js";
 import { createFirstLineMiddleware } from "./first-line.js";
 import { BlockActionsMenu } from "./block-menu.js";
+import { createNoteKeyboardExtension } from "./keyboard.js";
 /** Drop indicator options passed to `useCreateNoteEditor` (`--one-accent` color applied in CSS). */
 export const NOTE_DROP_CURSOR = { width: 2, color: false };
 const TOOLTIP_DELAY_MS = 500;
@@ -263,6 +264,17 @@ function NoteSideMenu() {
         return null;
     return (_jsxs(Components.SideMenu.Root, { className: "bn-side-menu", children: [_jsx(NoteAddButton, { block: block }), _jsx(NoteGripButton, { block: block })] }));
 }
+function useOptionalExtensionFlag(editor, ext, pick) {
+    const store = useMemo(() => {
+        try {
+            return editor.getExtension(ext)?.store;
+        }
+        catch {
+            return undefined;
+        }
+    }, [editor, ext]);
+    return useSyncExternalStore(useCallback(cb => (store ? store.subscribe(cb) : () => { }), [store]), () => (store ? pick(store.state) : false), () => false);
+}
 /** Mounted inside `NoteEditorSurface` (which is rendered with `sideMenu={false}`). */
 export function NoteSideMenuController() {
     const editor = useBlockNoteEditor();
@@ -273,6 +285,9 @@ export function NoteSideMenuController() {
     const suggestionOpen = useExtensionState(SuggestionMenu, {
         selector: state => Boolean(state?.show),
     });
+    const formattingOpen = useOptionalExtensionFlag(editor, FormattingToolbarExtension, Boolean);
+    const keyboardMenuOpen = useOptionalExtensionFlag(editor, createNoteKeyboardExtension, state => Boolean(state?.menuBlockId));
+    const linkSelectionHeld = useOptionalExtensionFlag(editor, ShowSelectionExtension, state => Boolean(state?.enabledSet?.size));
     const [suppressed, setSuppressed] = useState(false);
     const [alignTick, setAlignTick] = useState(0);
     const suppressedRef = useRef(false);
@@ -372,7 +387,7 @@ export function NoteSideMenuController() {
         const view = dom?.ownerDocument?.defaultView;
         return Boolean(dom && view && view.getComputedStyle(dom).direction === "rtl");
     }, [editor.domElement, sideState?.block?.id]);
-    const open = Boolean(sideState?.show) && !suppressed && !suggestionOpen;
+    const open = Boolean(sideState?.show) && editor.isEditable && !suppressed && !suggestionOpen && !formattingOpen && !keyboardMenuOpen && !linkSelectionHeld;
     const floatingUIOptions = useMemo(() => {
         const baseTransition = floatingTransition("affordance");
         return {

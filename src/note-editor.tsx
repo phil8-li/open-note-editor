@@ -1664,8 +1664,10 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
           setChipPlacement({ mode: "toast" })
           return
         }
-        const rect = formatButton.current?.getBoundingClientRect()
-        if (rect && rect.left + 220 <= vw - PILL_EDGE_MARGIN) {
+        const actionsRect = formatButton.current?.closest(".one-actions")?.getBoundingClientRect()
+        const toolbarEnd = formatButton.current?.closest(".one-toolbar")?.querySelector<HTMLElement>(".one-toolbar-end")?.getBoundingClientRect()
+        const maxRight = toolbarEnd ? toolbarEnd.left - 8 : vw - PILL_EDGE_MARGIN
+        if (actionsRect && actionsRect.right + 8 + 230 <= maxRight) {
           setChipPlacement({ mode: "note" })
           return
         }
@@ -2506,7 +2508,7 @@ function isVisibleOverlay(el: Element): boolean {
 }
 
 function hasOpenEditorOverlay(root: HTMLElement | null): boolean {
-  const selector = ".bn-suggestion-menu, .bn-menu-dropdown, .bn-formatting-toolbar"
+  const selector = ".bn-suggestion-menu, .bn-menu-dropdown, .bn-formatting-toolbar, .bn-link-toolbar, .bn-form-popover"
   const doc = root?.ownerDocument ?? document
   for (const el of Array.from(doc.querySelectorAll(selector))) {
     if (isVisibleOverlay(el)) return true
@@ -2915,16 +2917,38 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
     typingHidden, hoveredBlockId, caretIdleReady, editorFocused, pillFocused, caretBlockId, opportunities, renderedSlot?.opportunity.blockId,
   ])
 
-  // Seat the single suggestion before paint; keep the previous slot mounted while hiding so opacity fades smoothly.
+  const renderedSlotRef = useRef<PillSlot | null>(null)
+  renderedSlotRef.current = renderedSlot
+
+  const clearRenderedSlot = useCallback((onlyIf?: PillSlot) => {
+    setRenderedSlot(current => {
+      if (onlyIf && current !== onlyIf) return current
+      hasMountedPillRef.current = false
+      return null
+    })
+  }, [])
+
+  // Seat the single suggestion before paint; keep the previous slot mounted briefly while hiding
+  // so opacity fades smoothly, but drop off-screen coordinates immediately on narrow resizes.
   useLayoutEffect(() => {
     const body = bodyRef.current
     if (!activeOpportunity || !body) {
       setVisible(false)
+      const prev = renderedSlotRef.current
+      if (prev && (!body || (typeof window !== "undefined" && window.innerWidth < PILL_DESKTOP_MIN_WIDTH) ||
+        (prev.left !== undefined && body.getBoundingClientRect().width < prev.left + SUGGESTION_REST_SIZE))) {
+        clearRenderedSlot(prev)
+      }
       return
     }
     const next = computeSingleSuggestionSlot(body, activeOpportunity, estimatePillWidth(activeOpportunity.label))
     if (!next) {
       setVisible(false)
+      const prev = renderedSlotRef.current
+      if (prev && (prefersReducedMotion() || (typeof window !== "undefined" && window.innerWidth < PILL_DESKTOP_MIN_WIDTH) ||
+        (prev.left !== undefined && body.getBoundingClientRect().width < prev.left + SUGGESTION_REST_SIZE))) {
+        clearRenderedSlot(prev)
+      }
       return
     }
     setRenderedSlot(previous => sameSlot(previous, next) ? previous : next)
@@ -2932,7 +2956,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
       hasMountedPillRef.current = true
       setVisible(true)
     }
-  }, [activeOpportunity, layoutVersion, bodyRef])
+  }, [activeOpportunity, layoutVersion, bodyRef, clearRenderedSlot])
 
   useEffect(() => {
     if (!renderedSlot || hasMountedPillRef.current) return
@@ -2951,6 +2975,14 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
   const opportunity = slot?.opportunity ?? null
   const busy = Boolean(opportunity && busyBlockId === opportunity.blockId)
   const shown = Boolean(slot && (visible || busy))
+
+  useEffect(() => {
+    if (shown || !slot) return
+    const timer = setTimeout(() => {
+      clearRenderedSlot(slot)
+    }, prefersReducedMotion() ? 0 : MOTION.out + 30)
+    return () => clearTimeout(timer)
+  }, [shown, slot, clearRenderedSlot])
 
   return <div className="one-format-pills" role="region" aria-label="Formatting suggestions">
     {slot && opportunity && <button
@@ -2989,6 +3021,11 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
       }}
       // Keep the caret and selection in the note for pointer users.
       onMouseDown={event => event.preventDefault()}
+      onTransitionEnd={event => {
+        if (!shown && event.target === event.currentTarget && event.propertyName === "opacity") {
+          clearRenderedSlot(slot)
+        }
+      }}
       onPointerDown={event => { if (!busy && shown) onPillPointerDown(opportunity, event) }}
       onClick={event => { if (!busy && shown) onPillActivate(opportunity, event.currentTarget) }}>
       {/* Busy swaps the sparkle for a same-size spinner, so the expanded pill never changes width. */}

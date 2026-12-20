@@ -1484,8 +1484,10 @@ function EditorSession(props) {
                     setChipPlacement({ mode: "toast" });
                     return;
                 }
-                const rect = formatButton.current?.getBoundingClientRect();
-                if (rect && rect.left + 220 <= vw - PILL_EDGE_MARGIN) {
+                const actionsRect = formatButton.current?.closest(".one-actions")?.getBoundingClientRect();
+                const toolbarEnd = formatButton.current?.closest(".one-toolbar")?.querySelector(".one-toolbar-end")?.getBoundingClientRect();
+                const maxRight = toolbarEnd ? toolbarEnd.left - 8 : vw - PILL_EDGE_MARGIN;
+                if (actionsRect && actionsRect.right + 8 + 230 <= maxRight) {
                     setChipPlacement({ mode: "note" });
                     return;
                 }
@@ -2116,7 +2118,7 @@ function isVisibleOverlay(el) {
     return rect.width > 0 && rect.height > 0;
 }
 function hasOpenEditorOverlay(root) {
-    const selector = ".bn-suggestion-menu, .bn-menu-dropdown, .bn-formatting-toolbar";
+    const selector = ".bn-suggestion-menu, .bn-menu-dropdown, .bn-formatting-toolbar, .bn-link-toolbar, .bn-form-popover";
     const doc = root?.ownerDocument ?? document;
     for (const el of Array.from(doc.querySelectorAll(selector))) {
         if (isVisibleOverlay(el))
@@ -2517,16 +2519,37 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
         hidden, busyBlockId, composing, selectionEmpty, overlayOpen, dragging,
         typingHidden, hoveredBlockId, caretIdleReady, editorFocused, pillFocused, caretBlockId, opportunities, renderedSlot?.opportunity.blockId,
     ]);
-    // Seat the single suggestion before paint; keep the previous slot mounted while hiding so opacity fades smoothly.
+    const renderedSlotRef = useRef(null);
+    renderedSlotRef.current = renderedSlot;
+    const clearRenderedSlot = useCallback((onlyIf) => {
+        setRenderedSlot(current => {
+            if (onlyIf && current !== onlyIf)
+                return current;
+            hasMountedPillRef.current = false;
+            return null;
+        });
+    }, []);
+    // Seat the single suggestion before paint; keep the previous slot mounted briefly while hiding
+    // so opacity fades smoothly, but drop off-screen coordinates immediately on narrow resizes.
     useLayoutEffect(() => {
         const body = bodyRef.current;
         if (!activeOpportunity || !body) {
             setVisible(false);
+            const prev = renderedSlotRef.current;
+            if (prev && (!body || (typeof window !== "undefined" && window.innerWidth < PILL_DESKTOP_MIN_WIDTH) ||
+                (prev.left !== undefined && body.getBoundingClientRect().width < prev.left + SUGGESTION_REST_SIZE))) {
+                clearRenderedSlot(prev);
+            }
             return;
         }
         const next = computeSingleSuggestionSlot(body, activeOpportunity, estimatePillWidth(activeOpportunity.label));
         if (!next) {
             setVisible(false);
+            const prev = renderedSlotRef.current;
+            if (prev && (prefersReducedMotion() || (typeof window !== "undefined" && window.innerWidth < PILL_DESKTOP_MIN_WIDTH) ||
+                (prev.left !== undefined && body.getBoundingClientRect().width < prev.left + SUGGESTION_REST_SIZE))) {
+                clearRenderedSlot(prev);
+            }
             return;
         }
         setRenderedSlot(previous => sameSlot(previous, next) ? previous : next);
@@ -2534,7 +2557,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
             hasMountedPillRef.current = true;
             setVisible(true);
         }
-    }, [activeOpportunity, layoutVersion, bodyRef]);
+    }, [activeOpportunity, layoutVersion, bodyRef, clearRenderedSlot]);
     useEffect(() => {
         if (!renderedSlot || hasMountedPillRef.current)
             return;
@@ -2552,6 +2575,14 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
     const opportunity = slot?.opportunity ?? null;
     const busy = Boolean(opportunity && busyBlockId === opportunity.blockId);
     const shown = Boolean(slot && (visible || busy));
+    useEffect(() => {
+        if (shown || !slot)
+            return;
+        const timer = setTimeout(() => {
+            clearRenderedSlot(slot);
+        }, prefersReducedMotion() ? 0 : MOTION.out + 30);
+        return () => clearTimeout(timer);
+    }, [shown, slot, clearRenderedSlot]);
     return _jsx("div", { className: "one-format-pills", role: "region", "aria-label": "Formatting suggestions", children: slot && opportunity && _jsxs("button", { ref: pillRef, type: "button", className: "one-block-format-pill", "data-block-id": opportunity.blockId, "data-placement": slot.placement, "data-compact": slot.compact ? "" : undefined, "data-reason": opportunity.reason, "data-state": busy ? "busy" : "idle", "data-visible": shown ? "true" : "false", style: {
                 top: slot.top,
                 ...(slot.left !== undefined ? { left: slot.left } : {}),
@@ -2567,7 +2598,11 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
                 }
             }, 
             // Keep the caret and selection in the note for pointer users.
-            onMouseDown: event => event.preventDefault(), onPointerDown: event => { if (!busy && shown)
+            onMouseDown: event => event.preventDefault(), onTransitionEnd: event => {
+                if (!shown && event.target === event.currentTarget && event.propertyName === "opacity") {
+                    clearRenderedSlot(slot);
+                }
+            }, onPointerDown: event => { if (!busy && shown)
                 onPillPointerDown(opportunity, event); }, onClick: event => { if (!busy && shown)
                 onPillActivate(opportunity, event.currentTarget); }, children: [busy ? _jsx(LoaderCircle, { size: 14, className: "one-spin" }) : _jsx(SparklesIcon, { size: 14 }), _jsx("span", { children: opportunity.label })] }) });
 }
