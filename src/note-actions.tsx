@@ -7,6 +7,7 @@
  * `ai` is false.
  */
 import { createContext, useContext, type PointerEvent as ReactPointerEvent } from "react"
+import type { TextJustifyMode } from "./fast-justify.ts"
 import type { FormatOpportunity } from "./format-detector.ts"
 
 export type NoteActions = {
@@ -16,6 +17,8 @@ export type NoteActions = {
   ai: boolean
   /** A whole-note or scoped format is requesting/committing; AI commands are disabled. */
   busy: boolean
+  /** The note-wide paragraph alignment ("Justify (note default)" in the Block menu's Align). */
+  textJustify: TextJustifyMode
   /** Block whose scoped format is in flight (suggestion / block-menu spinner), else null. */
   busyBlockId: string | null
   /** Format the whole note ("Format note"). `trigger` anchors the transition origin. */

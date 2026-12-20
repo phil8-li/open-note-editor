@@ -6,7 +6,7 @@
  * `BlockActionsMenu` (pkg:block-menu).
  */
 import type { DropCursorOptions } from "@blocknote/core/extensions"
-import { SideMenu, SideMenuController } from "@blocknote/react"
+import { SideMenu, SideMenuController, TableHandlesController } from "@blocknote/react"
 import { BlockActionsMenu } from "./block-menu.tsx"
 
 /** Drop indicator options passed to `useCreateNoteEditor`. Stub: BlockNote's default. */
@@ -19,4 +19,9 @@ function NoteSideMenu() {
 /** Mounted inside `NoteEditorSurface` (which is rendered with `sideMenu={false}`). */
 export function NoteSideMenuController() {
   return <SideMenuController sideMenu={NoteSideMenu} />
+}
+
+/** Mounted inside `NoteEditorSurface` (which is rendered with `tableHandles={false}`). Stub: defaults. */
+export function NoteTableHandlesController() {
+  return <TableHandlesController />
 }

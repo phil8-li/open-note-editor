@@ -10,3 +10,10 @@ import { DragHandleMenu } from "@blocknote/react";
 export function BlockActionsMenu(props) {
     return _jsx(DragHandleMenu, { ...props });
 }
+/**
+ * Always-mounted host for keyboard-opened block actions (Mod+/ from the caret, Enter on a selected
+ * block), rendered inside `NoteEditorSurface`. Stub: renders nothing.
+ */
+export function NoteBlockMenuHost() {
+    return null;
+}

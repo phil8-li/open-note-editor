@@ -8,3 +8,5 @@ import type { DropCursorOptions } from "@blocknote/core/extensions";
 export declare const NOTE_DROP_CURSOR: DropCursorOptions | undefined;
 /** Mounted inside `NoteEditorSurface` (which is rendered with `sideMenu={false}`). */
 export declare function NoteSideMenuController(): import("react").JSX.Element;
+/** Mounted inside `NoteEditorSurface` (which is rendered with `tableHandles={false}`). Stub: defaults. */
+export declare function NoteTableHandlesController(): import("react").JSX.Element;

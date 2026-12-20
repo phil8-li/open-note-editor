@@ -2,7 +2,8 @@
 
 import { BlockNoteEditor, createExtension, docToBlocks, type Block, type PartialBlock } from "@blocknote/core"
 import { NoteEditorSurface, useCreateNoteEditor } from "./surface.ts"
-import { NOTE_DROP_CURSOR, NoteSideMenuController } from "./block-controls.tsx"
+import { NOTE_DROP_CURSOR, NoteSideMenuController, NoteTableHandlesController } from "./block-controls.tsx"
+import { NoteBlockMenuHost } from "./block-menu.tsx"
 import { noteContentOptions, useContentSemantics } from "./content-options.ts"
 import { isApplePlatform } from "./editor-ui.ts"
 import { NoteSlashMenuController } from "./insert-menu.tsx"
@@ -1307,6 +1308,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   const noteActions = useMemo<NoteActions>(() => ({
     editable,
     ai: selectionFormatOn,
+    textJustify,
     busy: actionsBusy,
     busyBlockId,
     formatNote: trigger => noteActionsRef.current.formatNote(trigger),
@@ -1315,7 +1317,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     pointerDownSelection: event => selectionActionsRef.current.pointerDown(event),
     pointerDownBlock: (opportunity, event) => noteActionsRef.current.pointerDownBlock(opportunity, event),
     announce: message => noteActionsRef.current.announce(message),
-  }), [editable, selectionFormatOn, actionsBusy, busyBlockId])
+  }), [editable, selectionFormatOn, textJustify, actionsBusy, busyBlockId])
 
   const dismiss = () => {
     pending.current?.abort()
@@ -1504,11 +1506,14 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
         {/* Floating surfaces are mounted explicitly (seams owned by the refinement packages). */}
         <NoteActionsContext.Provider value={noteActions}>
           <NoteEditorSurface editor={editor} editable={editable} theme={theme} className="one-note"
-            onChange={reportChange} formattingToolbar={false} linkToolbar={false} slashMenu={false} sideMenu={false}>
+            onChange={reportChange} formattingToolbar={false} linkToolbar={false} slashMenu={false} sideMenu={false}
+            tableHandles={false}>
             <NoteFormattingToolbarController />
             <NoteLinkToolbarController />
             <NoteSlashMenuController />
             <NoteSideMenuController />
+            <NoteTableHandlesController />
+            <NoteBlockMenuHost />
           </NoteEditorSurface>
         </NoteActionsContext.Provider>
       </div>
