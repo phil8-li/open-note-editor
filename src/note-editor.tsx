@@ -173,6 +173,8 @@ export type NoteEditorProps = ({ initialBlocks?: PartialBlock[]; initialMarkdown
   /** Play the active format transition over voice blocks as they land in the note. Default true. */
   voiceLanding?: boolean
   voiceHandleRef?: Ref<NoteEditorVoiceHandle | null>
+  /** The live BlockNote editor, for host chrome such as a mobile keyboard formatting accessory. */
+  editorRef?: Ref<BlockNoteEditor<any, any, any> | null> // eslint-disable-line @typescript-eslint/no-explicit-any
 }
 
 type FormatPhase = { kind: "idle" }
@@ -562,7 +564,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     noteId, label = "Note", initialBlocks, initialMarkdown, editable = true, theme = "light", onChange, requestFormat, dictation,
     formatTransition = "siri-wave", textJustify = "fast-justify", formatReviewMode = "inline", formatHandleRef, onCanReplayChange,
     voice, voiceCapture, formatVoice, voiceServerUrl, voiceSamples, initialVoiceRecords, onVoiceRecordSave, voiceLanding = true,
-    voiceHandleRef, editorRootRef,
+    voiceHandleRef, editorRootRef, editorRef,
   } = props
   // Legacy "siri" and "waves" run the content-only "siri-wave" engine.
   const transitionStyle = normalizeFormatTransitionStyle(formatTransition)
@@ -584,6 +586,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     extensions: [fastJustifyExtension, noteKeyboardExtension],
   })
   useContentSemantics(editor, { editable, textJustify })
+  useImperativeHandle(editorRef, () => editor, [editor])
   const uid = useId()
   const voiceOn = editable && voiceIsOn(props)
   const voiceOptions: NoteEditorVoiceOptions = voice && typeof voice === "object" && !isVoiceProvider(voice) ? voice : {}

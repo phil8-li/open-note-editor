@@ -393,7 +393,8 @@ function EditorSession(props) {
     onVoiceRecordSave,
     voiceLanding = true,
     voiceHandleRef,
-    editorRootRef
+    editorRootRef,
+    editorRef
   } = props;
   const transitionStyle = normalizeFormatTransitionStyle(formatTransition);
   const noteSchema = useMemo(() => getNoteBlockSchema(), []);
@@ -414,6 +415,7 @@ function EditorSession(props) {
     extensions: [fastJustifyExtension, noteKeyboardExtension]
   });
   useContentSemantics(editor, { editable, textJustify });
+  useImperativeHandle(editorRef, () => editor, [editor]);
   const uid = useId();
   const voiceOn = editable && voiceIsOn(props);
   const voiceOptions = voice && typeof voice === "object" && !isVoiceProvider(voice) ? voice : {};

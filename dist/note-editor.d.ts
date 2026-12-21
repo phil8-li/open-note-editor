@@ -1,4 +1,4 @@
-import { type Block, type PartialBlock } from "@blocknote/core";
+import { type BlockNoteEditor, type Block, type PartialBlock } from "@blocknote/core";
 import { type Ref } from "react";
 import { type NoteFormatSource } from "./auto-format.ts";
 import { type TextJustifyMode } from "./fast-justify.ts";
@@ -110,5 +110,7 @@ export type NoteEditorProps = ({
     /** Play the active format transition over voice blocks as they land in the note. Default true. */
     voiceLanding?: boolean;
     voiceHandleRef?: Ref<NoteEditorVoiceHandle | null>;
+    /** The live BlockNote editor, for host chrome such as a mobile keyboard formatting accessory. */
+    editorRef?: Ref<BlockNoteEditor<any, any, any> | null>;
 };
 export declare function NoteEditor(props: NoteEditorProps): import("react").JSX.Element;

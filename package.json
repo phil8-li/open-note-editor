@@ -17,6 +17,7 @@
     "src/gemini-transition.css",
     "src/waves-transition.css",
     "src/fast-justify.css",
+    "src/mobile-glass.css",
     "INTEGRATION.md",
     "examples/format-handler.mjs"
   ],
@@ -73,6 +74,10 @@
       "types": "./dist/fast-justify.d.ts",
       "default": "./dist/fast-justify.js"
     },
+    "./mobile-posture": {
+      "types": "./dist/mobile-posture.d.ts",
+      "default": "./dist/mobile-posture.js"
+    },
     "./style.css": "./src/editor.css",
     "./siri-wave.css": "./src/siri-wave-transition.css",
     "./blueprint.css": "./src/blueprint-transition.css",
@@ -80,6 +85,7 @@
     "./gemini.css": "./src/gemini-transition.css",
     "./waves.css": "./src/waves-transition.css",
     "./fast-justify.css": "./src/fast-justify.css",
+    "./mobile-glass.css": "./src/mobile-glass.css",
     "./package.json": "./package.json",
     "./react": {
       "types": "./dist/react.d.ts",
