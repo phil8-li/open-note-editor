@@ -295,8 +295,9 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   overscroll-behavior-y: contain;
   padding:
     calc(var(--mobile-safe-area-top) + 64px)
-    var(--mob-side)
-    calc(var(--mob-dock-bottom) + var(--mob-dock-h) + 48px + var(--mobile-keyboard-inset));
+    calc(var(--mob-side) + var(--mobile-safe-area-right))
+    calc(var(--mob-dock-bottom) + var(--mob-dock-h) + 48px + var(--mobile-keyboard-inset))
+    calc(var(--mob-side) + var(--mobile-safe-area-left));
   scroll-padding-block: calc(var(--mobile-safe-area-top) + 64px) calc(var(--mobile-keyboard-inset) + 96px);
   -webkit-overflow-scrolling: touch;
 }
@@ -490,7 +491,7 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   position: fixed;
   z-index: 40;
   inset-block-start: calc(var(--mobile-safe-area-top) + 2px);
-  inset-inline: 16px;
+  inset-inline: calc(16px + var(--mobile-safe-area-left)) calc(16px + var(--mobile-safe-area-right));
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) 44px;
   align-items: center;

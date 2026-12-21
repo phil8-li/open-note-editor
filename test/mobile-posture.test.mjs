@@ -28,9 +28,11 @@ test("posture detection follows the spec order and leaves desktop untouched", ()
   assert.equal(detectDevicePosture({ matches: matcher({ width: 402, height: 874, coarse: true }) }), "iphone-18-pro")
   assert.equal(detectDevicePosture({ matches: matcher({ width: 466, height: 678, coarse: true }) }), "duo-closed")
   assert.equal(detectDevicePosture({ matches: matcher({ width: 890, height: 626, coarse: true }) }), "duo-open")
-  // A landscape iPhone is never the two-pane Duo layout (no hinge to design around).
-  assert.equal(detectDevicePosture({ matches: matcher({ width: 874, height: 402, coarse: true }) }), "desktop")
-  assert.equal(detectDevicePosture({ matches: matcher({ width: 956, height: 440, coarse: true }) }), "desktop")
+  // A landscape iPhone keeps the phone posture: never the two-pane Duo layout, never desktop chrome.
+  assert.equal(detectDevicePosture({ matches: matcher({ width: 874, height: 402, coarse: true }) }), "iphone-18-pro")
+  assert.equal(detectDevicePosture({ matches: matcher({ width: 956, height: 440, coarse: true }) }), "iphone-18-pro")
+  // The same small landscape window with a mouse is still desktop.
+  assert.equal(detectDevicePosture({ matches: matcher({ width: 874, height: 402 }) }), "desktop")
   // A fine pointer at the unfolded size is a small desktop window, not a Duo.
   assert.equal(detectDevicePosture({ matches: matcher({ width: 890, height: 626 }) }), "desktop")
   // Dual viewport segments always mean unfolded, whatever the size.
