@@ -5,6 +5,7 @@ import { resolve } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { build } from "esbuild"
+import { demoDependencies } from "../scripts/demo-dependencies.mjs"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 const manifest = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"))
@@ -31,6 +32,27 @@ test("the standalone demo uses the documented asset and design releases", async 
     [],
     "The design system and the demo must share one copy of the icon library",
   )
+})
+
+test("a narrow formatter import drops layout and transition engines, not stylesheet imports", async () => {
+  assert.deepEqual(manifest.sideEffects, ["*.css"])
+  const result = await build({
+    stdin: { contents: 'export { proposeNoteFormat } from "./dist/core.js"', resolveDir: root },
+    bundle: true, packages: "external", format: "esm", metafile: true, write: false,
+  })
+  const [output] = Object.values(result.metafile.outputs)
+  assert.deepEqual(output.exports, ["proposeNoteFormat"])
+  assert.ok(Object.keys(output.inputs).some(path => path.endsWith("auto-format-server.js")))
+  assert.ok(Object.keys(output.inputs).every(path => !/(fast-justify|siri-wave-transition)\.js$/.test(path)))
+})
+
+test("the demo bundles just one Tiptap core for BlockNote core and React", async () => {
+  const { metafile } = await build({
+    stdin: { contents: 'export * from "@blocknote/core"; export * from "@blocknote/react"', resolveDir: root },
+    plugins: [demoDependencies], bundle: true, format: "esm", metafile: true, write: false,
+  })
+  const copies = Object.keys(metafile.inputs).filter(path => /@tiptap\/core\/dist\/index\.js$/.test(path))
+  assert.equal(copies.length, 1, copies.join(", "))
 })
 
 test("the consumer tarball includes every declared entry point", () => {
@@ -110,7 +132,7 @@ test("v2 entry points ship the Siri Wave engine, the content-transform engine, a
     assert.deepEqual(await externalImports(entry), [], `${entry} has zero runtime dependencies`)
   }
 
-  const engine = ["runSiriWaveTransform", "startSiriWaveAnticipation", "SIRI_WAVE_DURATION_MS", "SIRI_WAVE_BANNED_SELECTORS"]
+  const engine = ["runSiriWaveTransform", "startSiriWaveAnticipation", "disposeSiriWaveGlPool", "SIRI_WAVE_DURATION_MS", "SIRI_WAVE_BANNED_SELECTORS"]
   const content = ["extractContentUnits", "matchContentUnits", "createStyleLedger", "runReducedMotionCrossfade"]
   const detector = ["detectFormatOpportunities", "detectSelectionFormatOpportunity"]
   const dispatcher = ["runFormatTransition", "FORMAT_TRANSITION_STYLES", "normalizeFormatTransitionStyle", "startSiriWaveAnticipation"]
@@ -122,5 +144,27 @@ test("v2 entry points ship the Siri Wave engine, the content-transform engine, a
   for (const [entry, names] of Object.entries(surfaces)) {
     const exported = await exportedNames(entry)
     for (const name of names) assert.ok(exported.has(name), `${entry} must export ${name}`)
+  }
+})
+
+test("the demo keeps on-demand features off the initial import graph", async () => {
+  const { metafile } = await build({
+    absWorkingDir: root, entryPoints: ["examples/demo.tsx"], outdir: "out", bundle: true, splitting: true,
+    format: "esm", packages: "external", loader: { ".css": "empty" }, metafile: true, write: false,
+  })
+  const initial = new Set(["out/demo.js"])
+  for (const path of initial) {
+    for (const dependency of metafile.outputs[path].imports) {
+      if (!dependency.external && dependency.kind !== "dynamic-import") initial.add(dependency.path)
+    }
+  }
+  const paths = [...initial].flatMap(path => Object.keys(metafile.outputs[path].inputs))
+  assert.ok(paths.includes("src/note-editor.tsx"))
+  for (const path of ["voice-mode.tsx", "voice-format.ts", "voice-runtime.tsx", "local-voice-provider.ts",
+    "content-transform.ts", "siri-wave-transition.ts", "gemini-transition.ts", "blueprint-transition.ts",
+    "inert-editor-shell.ts", "format-tooltip.tsx", "block-menu.tsx", "selection-toolbar.tsx", "insert-menu.tsx",
+    "link-toolbar.tsx", "color-menu.tsx"]) {
+    assert.ok(metafile.inputs[`src/${path}`], `${path} should be reachable`)
+    assert.ok(!paths.includes(`src/${path}`), `${path} is loaded before interaction`)
   }
 })

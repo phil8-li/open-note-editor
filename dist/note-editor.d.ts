@@ -4,10 +4,10 @@ import { type NoteFormatSource } from "./auto-format.ts";
 import { type TextJustifyMode } from "./fast-justify.ts";
 import { type FormatOpportunityReason } from "./format-detector.ts";
 import { type FormatTransitionOrigin, type FormatTransitionStyleInput, type SiriWaveHandoff, type WavesHandoff } from "./format-transition.ts";
-import { type LocalVoiceProviderOptions } from "./local-voice-provider.ts";
-import { type VoiceSampleOptions } from "./use-voice-note.ts";
+import type { LocalVoiceProviderOptions } from "./local-voice-provider.ts";
+import type { VoiceSampleOptions } from "./use-voice-note.ts";
 import type { DictationProvider, VoiceFormatter, VoiceLanguageMode, VoiceNoteRecord, VoiceProvider } from "./voice.ts";
-import { type VoiceSample } from "./voice-mode.tsx";
+import type { VoiceSample } from "./voice-mode.tsx";
 export type NoteEditorSnapshot = {
     blocks: Block[];
     /** Portable interchange. Native blocks retain the full editing structure. */

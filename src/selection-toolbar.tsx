@@ -19,7 +19,7 @@ import {
   type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
 } from "react"
 import { canTurnIntoBlocks, executeTurnIntoBlocks, turnIntoUpdateFor } from "./block-actions.ts"
-import { ColorSwatchGrid } from "./color-menu.tsx"
+import { ColorSwatchGrid } from "./lazy-menu.tsx"
 import {
   BaselineIcon, BLOCK_TYPE_ICONS, BoldIcon, ItalicIcon, StrikethroughIcon, TextIcon, UnderlineIcon,
 } from "./editor-icons.tsx"
@@ -282,6 +282,8 @@ function SelectionColorButton({
             type="button"
             className="one-tb-btn one-tb-color"
             data-test="colors"
+            onPointerEnter={ColorSwatchGrid.preload}
+            onFocus={ColorSwatchGrid.preload}
             aria-label="Colors"
             aria-expanded={open}
             aria-haspopup="dialog"

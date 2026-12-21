@@ -26,12 +26,13 @@ export function effectiveJustification(
 export function effectiveJustificationForElement(
   root: HTMLElement | null | undefined,
   requestedMode: TextJustifyMode,
+  measuredWidth?: number,
 ): TextJustifyMode {
   if (!root || requestedMode !== "fast-justify") return requestedMode
   const win = root.ownerDocument?.defaultView
   if (!win || typeof win.getComputedStyle !== "function") return requestedMode
   const style = win.getComputedStyle(root)
-  const width = root.getBoundingClientRect().width
+  const width = (measuredWidth ?? root.getBoundingClientRect().width)
     - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0)
     - (parseFloat(style.borderLeftWidth) || 0) - (parseFloat(style.borderRightWidth) || 0)
   const fontSize = parseFloat(style.fontSize || "16") || 16
@@ -156,7 +157,7 @@ export function useContentSemantics(
         if (!view || view.isDestroyed || view.composing || view.dom !== root) return
         const rect = root.getBoundingClientRect()
         if (rect.width <= 0) return
-        const mode = effectiveJustificationForElement(root, textJustify)
+        const mode = effectiveJustificationForElement(root, textJustify, rect.width)
         const state = FAST_JUSTIFY_PLUGIN_KEY.getState(view.state)
         if (state && state.mode !== mode) setFastJustifyMode(view, mode)
       }

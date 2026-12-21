@@ -15,6 +15,9 @@ export type FloatingFirstLineMiddlewareState = {
   x: number
   y: number
   placement: string
+  /** Already measured by the fixed-position side menu. */
+  fixedRect?: DOMRect
+  offsets?: ReturnType<typeof readSideMenuOffsets>
   elements: {
     reference: unknown
     floating: HTMLElement
@@ -44,11 +47,30 @@ function resolveStyle(el: Element): CSSStyleDeclaration | null {
 
 /** Reads a numeric pixel CSS custom property from an element, returning `fallback` if unset. */
 export function readCssPx(el: Element | null | undefined, token: string, fallback: number): number {
-  if (!el) return fallback
-  const raw = resolveStyle(el)?.getPropertyValue(token).trim()
+  return cssPx(el ? resolveStyle(el) : null, token, fallback)
+}
+
+function cssPx(style: CSSStyleDeclaration | null, token: string, fallback: number): number {
+  const raw = style?.getPropertyValue(token).trim()
   if (!raw) return fallback
   const parsed = Number.parseFloat(raw)
   return Number.isFinite(parsed) ? parsed : fallback
+}
+
+/** All three properties inherit through the editor. Read them once per opening, not per hover. */
+export function readSideMenuOffsets(el: Element | null) {
+  const style = el ? resolveStyle(el) : null
+  return {
+    rtl: style?.direction === "rtl",
+    baseOffset: cssPx(style, "--one-side-offset", DEFAULT_SIDE_OFFSET),
+    tableExtraOffset: cssPx(style, "--one-side-table-offset", DEFAULT_TABLE_EXTRA_OFFSET),
+  }
+}
+
+function hasLineBox(rect: DOMRect, cs: CSSStyleDeclaration | null): boolean {
+  if (rect.height <= 0 || !cs?.lineHeight?.endsWith("px")) return false
+  const height = Number.parseFloat(cs.lineHeight)
+  return Number.isFinite(height) && height > 0
 }
 
 function resolveLineHeight(el: Element, cs: CSSStyleDeclaration | null, fallbackHeight?: number): number {
@@ -106,7 +128,7 @@ export function measureFirstLine(blockEl: Element): FirstLineRect | null {
       const cs = resolveStyle(pre)
       const borderTop = cs ? Number.parseFloat(cs.borderTopWidth) || 0 : 0
       const padTop = cs ? Number.parseFloat(cs.paddingTop) || 0 : 0
-      const firstRect = firstInlineClientRect(pre.querySelector("code") ?? pre)
+      const firstRect = hasLineBox(rect, cs) ? null : firstInlineClientRect(pre.querySelector("code") ?? pre)
       const height = resolveLineHeight(pre, cs, firstRect?.height)
       return { top: rect.top + borderTop + padTop, height }
     }
@@ -147,7 +169,7 @@ export function measureFirstLine(blockEl: Element): FirstLineRect | null {
     const rect = inlineEl.getBoundingClientRect()
     const borderTop = cs ? Number.parseFloat(cs.borderTopWidth) || 0 : 0
     const padTop = cs ? Number.parseFloat(cs.paddingTop) || 0 : 0
-    const firstRect = firstInlineClientRect(inlineEl)
+    const firstRect = hasLineBox(rect, cs) ? null : firstInlineClientRect(inlineEl)
     const height = resolveLineHeight(inlineEl, cs, firstRect?.height)
     const top = rect.height > 0 ? rect.top + borderTop + padTop : (firstRect?.top ?? rect.top)
     return { top, height }
@@ -165,19 +187,23 @@ export function measureFirstLine(blockEl: Element): FirstLineRect | null {
 export function computeSideMenuOffset(options: {
   blockEl: Element
   menuHeight: number
+  blockRect?: DOMRect
   baseOffset?: number
   tableExtraOffset?: number
 }): { mainAxis: number; crossAxis: number } {
   const { blockEl, menuHeight } = options
   const contentEl = ownBlockContent(blockEl)
   const isTable = contentEl?.getAttribute("data-content-type") === "table"
-  const editorRoot = blockEl.closest?.(".one-editor") ?? null
-  const baseOffset = options.baseOffset ?? readCssPx(editorRoot, "--one-side-offset", DEFAULT_SIDE_OFFSET)
-  const tableExtra = options.tableExtraOffset ?? readCssPx(editorRoot, "--one-side-table-offset", DEFAULT_TABLE_EXTRA_OFFSET)
-  const mainAxis = baseOffset + (isTable ? tableExtra : 0)
+  let { baseOffset, tableExtraOffset } = options
+  if (baseOffset === undefined || tableExtraOffset === undefined) {
+    const offsets = readSideMenuOffsets(blockEl.closest?.(".one-editor") ?? null)
+    baseOffset ??= offsets.baseOffset
+    tableExtraOffset ??= offsets.tableExtraOffset
+  }
+  const mainAxis = baseOffset + (isTable ? tableExtraOffset : 0)
 
-  const blockRect = blockEl.getBoundingClientRect()
-  const firstLine = measureFirstLine(blockEl)
+  const blockRect = options.blockRect ?? blockEl.getBoundingClientRect()
+  const firstLine = measureFirstLine(contentEl ?? blockEl)
   const crossAxis = firstLine
     ? (firstLine.top + firstLine.height / 2) - blockRect.top - menuHeight / 2
     : 0
@@ -206,15 +232,17 @@ export function createFirstLineMiddleware(): FloatingFirstLineMiddleware {
       const menuHeight = state.rects.floating.height
         || state.elements.floating?.getBoundingClientRect().height
         || DEFAULT_MENU_HEIGHT
-      const { mainAxis, crossAxis } = computeSideMenuOffset({ blockEl: refEl, menuHeight })
+      const refRect = state.fixedRect ?? refEl.getBoundingClientRect()
+      const { mainAxis, crossAxis } = computeSideMenuOffset({
+        blockEl: refEl, menuHeight, blockRect: refRect, ...state.offsets,
+      })
       const isRight = state.placement.startsWith("right")
       let nextX = state.x + (isRight ? mainAxis : -mainAxis)
       const win = refEl.ownerDocument?.defaultView
       const winW = win && typeof win.innerWidth === "number" ? win.innerWidth : 0
       if (winW > 0) {
         const floatingEl = state.elements.floating
-        const isFixed = floatingEl ? resolveStyle(floatingEl)?.position === "fixed" : false
-        const refRect = refEl.getBoundingClientRect()
+        const isFixed = state.fixedRect !== undefined || (floatingEl && resolveStyle(floatingEl)?.position === "fixed")
         // Translate Floating UI's local `x` into viewport coordinates before clamping to the viewport.
         const originLeft = isFixed ? 0 : refRect.left - state.rects.reference.x
         const initialW = state.rects.floating.width

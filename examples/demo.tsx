@@ -1,18 +1,19 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { createRoot } from "react-dom/client"
-import { Button } from "@phil8-li/open-design-system/react"
+import { Button } from "@phil8-li/open-design-system/react/button"
 import { Moon, Play, RotateCcw, Sun, UploadCloudIcon } from "@phil8-li/open-icon-library/react"
+import { NoteEditor } from "../src/note-editor.tsx"
 import {
-  NoteEditor, startSiriWaveAnticipation,
   type FormatTransitionOrigin, type FormatTransitionStyle, type NoteEditorFormatHandle, type NoteEditorSnapshot,
   type NoteEditorVoiceHandle, type NoteFormatRequestContext, type SiriWaveAnticipationHandle, type SiriWaveHandoff,
   type TextJustifyMode,
 } from "../src/index.ts"
 import { browserDictation } from "../src/browser-speech.ts"
-import { proposeNoteFormat, type NoteFormatPlan, type NoteFormatSegment, type NoteFormatSource } from "../src/core.ts"
-import { checkLocalVoiceServerHealth, createLocalVoiceProvider } from "../src/local-voice-provider.ts"
-import { formatVoiceTranscriptHeuristic } from "../src/voice-format.ts"
-import { shortVoiceModel } from "../src/voice-mode.tsx"
+import { proposeNoteFormat } from "../src/auto-format-server.ts"
+import type { NoteFormatPlan, NoteFormatSegment, NoteFormatSource } from "../src/core.ts"
+import { checkLocalVoiceServerHealth } from "../src/voice-health.ts"
+import { shortVoiceModel } from "../src/voice-model.ts"
+import { loadTransition, siriWave } from "../src/transition-loader.ts"
 import type { VoiceFormatter, VoiceNoteRecord, VoiceServerHealth } from "../src/voice.ts"
 import "@phil8-li/open-design-system/compiled-tailwind.css"
 import "../src/editor.css"
@@ -35,14 +36,14 @@ const ALIGNMENT_OPTIONS: readonly { value: TextJustifyMode; label: string }[] = 
 // Live microphone: local Qwen3-ASR through the voice server; browser speech only when it is offline.
 const onDevice = typeof window !== "undefined" ? browserDictation({ processing: "on-device" }) : null
 const speech = onDevice ?? (typeof window !== "undefined" ? browserDictation({ processing: "browser-managed" }) : null)
-const voice = createLocalVoiceProvider({
+const voice: import("../src/note-editor.tsx").NoteEditorVoiceOptions = {
   serverUrl: VOICE_SERVER,
   fallbackDictation: speech ?? undefined,
   fallbackKind: onDevice ? "browser-on-device" : "browser-managed",
   hotwords: ["BlockNote", "Open Note Editor", "Qwen3", "MLX"],
-})
+}
 /** The built-in bilingual rules, in the browser, for comparing against the local model. */
-const rulesFormatter: VoiceFormatter = async request => formatVoiceTranscriptHeuristic(request)
+const rulesFormatter: VoiceFormatter = async request => (await import("../src/voice-format.ts")).formatVoiceTranscriptHeuristic(request)
 
 /** Realistic raw ASR output: fillers, no punctuation, CJK and Latin run together. */
 const SAMPLES = [
@@ -566,18 +567,33 @@ function useVoiceServerHealth(url: string) {
   const [health, setHealth] = useState<VoiceServerHealth | null | undefined>(undefined)
   useEffect(() => {
     let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let checking = false
+    let previous: string | undefined
+    let delay = 5000
     const check = async () => {
+      clearTimeout(timer)
+      if (checking || document.hidden) return
+      checking = true
       const next = await checkLocalVoiceServerHealth(url, { timeoutMs: 1200 })
-      if (alive) setHealth(next)
+      checking = false
+      if (!alive || document.hidden) return
+      const serialized = JSON.stringify(next)
+      if (serialized !== previous) {
+        previous = serialized
+        setHealth(next)
+      }
+      delay = next ? 5000 : Math.min(60000, delay * 2)
+      timer = setTimeout(check, delay)
     }
     void check()
-    const timer = setInterval(() => { void check() }, 5000)
-    const onFocus = () => { void check() }
-    window.addEventListener("focus", onFocus)
+    window.addEventListener("focus", check)
+    document.addEventListener("visibilitychange", check)
     return () => {
       alive = false
-      clearInterval(timer)
-      window.removeEventListener("focus", onFocus)
+      clearTimeout(timer)
+      window.removeEventListener("focus", check)
+      document.removeEventListener("visibilitychange", check)
     }
   }, [url])
   return health
@@ -592,6 +608,14 @@ function healthLine(health: VoiceServerHealth | null | undefined) {
   if (health.asr.ready) return { tone: "ready", text: `Local ASR connected: ${shortVoiceModel(health.asr.model)} · ${formatter} · $0 local` }
   if (health.asr.loading) return { tone: "busy", text: `Local ASR loading: ${shortVoiceModel(health.asr.model)}` }
   return { tone: "offline", text: health.asr.error ?? "The local speech model did not load." }
+}
+
+function VoiceServerStatus() {
+  const status = healthLine(useVoiceServerHealth(VOICE_SERVER))
+  return <p className="demo-health" data-tone={status.tone}>
+    <span className="demo-health-dot corner-round" aria-hidden="true" />
+    <span>{status.text}</span>
+  </p>
 }
 
 function Demo() {
@@ -619,8 +643,7 @@ function Demo() {
   const replayAnticipationCleanupRef = useRef<(() => void) | null>(null)
   const replayHandoffRef = useRef<{ handoff: SiriWaveHandoff; timer: ReturnType<typeof setTimeout> } | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
-  const health = useVoiceServerHealth(VOICE_SERVER)
-  const status = healthLine(health)
+  const drafts = useRef(new Map<string, NoteEditorSnapshot["blocks"]>())
   const note = notes.find(entry => entry.id === active) ?? notes[0]
   const isVoiceTab = note.id === "voice-sync"
   const theme = dark ? "dark" : "light"
@@ -650,15 +673,25 @@ function Demo() {
     clearReplayHandoff()
   }, [transition, active, resetVersion])
 
-  const save = (id: string, snapshot: NoteEditorSnapshot) => setNotes(current => current.map(entry => entry.id === id
-    ? { ...entry, blocks: snapshot.blocks, records: snapshot.voiceRecords ?? entry.records }
-    : entry))
+  useEffect(() => {
+    if (canReplay) void loadTransition(transition)
+  }, [canReplay, transition])
+
+  // Capture a new seed only on a note switch or reset. Normal edits need no React work.
+  const initialBlocks = useMemo(() => drafts.current.get(note.id) ?? note.blocks, [note.id, resetVersion])
+  const save = useCallback((snapshot: NoteEditorSnapshot) => {
+    drafts.current.set(note.id, snapshot.blocks)
+    const records = snapshot.voiceRecords
+    if (!records || (records.length === note.records.length && records.every((record, i) => record === note.records[i]))) return
+    setNotes(current => current.map(entry => entry.id === note.id ? { ...entry, records } : entry))
+  }, [note])
 
   const resetCurrentNote = () => {
     clearReplayAnticipation()
     clearReplayHandoff()
     const fresh = makeRawNotes().find(entry => entry.id === note.id)
     if (!fresh) return
+    drafts.current.delete(note.id)
     setNotes(current => current.map(entry => entry.id === note.id ? fresh : entry))
     setResetVersion(version => version + 1)
     setCanReplay(false)
@@ -673,7 +706,8 @@ function Demo() {
     clearReplayAnticipation()
     clearReplayHandoff()
     // Content-only press anticipation: the note's words breathe; the editor frame never changes.
-    const anticipation = startSiriWaveAnticipation({
+    if (!siriWave) return
+    const anticipation = siriWave.startSiriWaveAnticipation({
       stageEl: bodyEl,
       targetEl: bodyEl.querySelector<HTMLElement>(".one-note-live") ?? bodyEl,
       origin,
@@ -739,10 +773,7 @@ function Demo() {
 
   const voiceBar = <section className="demo-voice-bar" aria-label="Voice mode demo">
     <div className="demo-health-row">
-      <p className="demo-health" data-tone={status.tone}>
-        <span className="demo-health-dot corner-round" aria-hidden="true" />
-        <span>{status.text}</span>
-      </p>
+      <VoiceServerStatus />
       <div className="demo-segmented" role="group" aria-label="Voice formatter">
         <button type="button" aria-pressed={formatter === "model"} onClick={() => setFormatter("model")}>Local model</button>
         <button type="button" aria-pressed={formatter === "rules"} onClick={() => setFormatter("rules")}>Bilingual rules</button>
@@ -848,8 +879,8 @@ function Demo() {
       </div>
       {isVoiceTab && voiceBar}
       <div ref={editorHostRef}>
-        <NoteEditor key={`${note.id}-${resetVersion}`} noteId={`${note.id}-${resetVersion}`} label={note.title}
-          initialBlocks={note.blocks?.map(block => ({ ...block }))}
+        <NoteEditor noteId={`${note.id}-${resetVersion}`} label={note.title}
+          initialBlocks={initialBlocks}
           initialVoiceRecords={note.records}
           theme={theme}
           formatTransition={transition}
@@ -860,7 +891,7 @@ function Demo() {
           onCanReplayChange={setCanReplay}
           voice={voice} voiceServerUrl={VOICE_SERVER} voiceHandleRef={voiceHandle}
           formatVoice={formatter === "rules" ? rulesFormatter : undefined}
-          onChange={snapshot => save(note.id, snapshot)} />
+          onChange={save} />
       </div>
       {!isVoiceTab && voiceBar}
     </article>

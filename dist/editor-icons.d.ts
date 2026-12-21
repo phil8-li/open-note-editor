@@ -38,4 +38,13 @@ export declare const OutdentIcon: NoteIcon;
 type IconComponent = NoteIcon | typeof Code2;
 /** One icon per catalog entry, used by the Insert menu, Turn into and the Block menu grid. */
 export declare const BLOCK_TYPE_ICONS: Record<NoteBlockTypeId, IconComponent>;
+export type MicrophoneIconProps = Omit<SVGProps<SVGSVGElement>, "ref"> & {
+    size?: number | string;
+    absoluteStrokeWidth?: boolean;
+};
+/**
+ * Open Icon Library ships `svg/microphone.svg` but no React export, so this wraps the same
+ * 24x24 Lucide geometry with the library's stroke rules, so it matches its neighbors.
+ */
+export declare function MicrophoneIcon({ size, strokeWidth, absoluteStrokeWidth, ...props }: MicrophoneIconProps): import("react").JSX.Element;
 export {};

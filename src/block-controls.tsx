@@ -10,7 +10,7 @@ import {
   SideMenuExtension, SuggestionMenu, TableHandlesExtension, type DropCursorOptions,
 } from "@blocknote/core/extensions"
 import {
-  type ExtendButtonProps, type FloatingUIOptions, SideMenuController, type TableCellButtonProps,
+  type ExtendButtonProps, type TableCellButtonProps,
   TableCellMenu, TableHandleMenu, type TableHandleMenuProps, type TableHandleProps, TableHandlesController,
   useBlockNoteEditor, useComponentsContext, useDictionary, useExtension, useExtensionState,
 } from "@blocknote/react"
@@ -24,9 +24,10 @@ import { createPortal } from "react-dom"
 import { resolveTargetBlocks } from "./block-actions.ts"
 import { GripVerticalIcon } from "./editor-icons.tsx"
 import { getEditorSurfaceStore, resolveActiveCursorBlockId, useEditorSurfaceState } from "./editor-surface-state.ts"
-import { NOTE_ICON_COMPACT, NOTE_ICON_MICRO, NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.ts"
-import { createFirstLineMiddleware, measureFirstLine } from "./first-line.ts"
+import { MOTION, NOTE_ICON_COMPACT, NOTE_ICON_MICRO, NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.ts"
+import { createFirstLineMiddleware, measureFirstLine, readSideMenuOffsets } from "./first-line.ts"
 import { getEditorSafeBoundaryRect, getViewportRect, useFloatingTransition } from "./floating-position.ts"
+import { preloadBlockMenu, preloadSlashMenu } from "./menu-controllers.tsx"
 
 /** Drop indicator options passed to `useCreateNoteEditor` (`--one-accent` color applied in CSS). */
 export const NOTE_DROP_CURSOR: DropCursorOptions = { width: 2, color: false }
@@ -257,6 +258,8 @@ function NoteAddButton({ block }: { block: Block<any, any, any> }) {
         aria-label="Add block below"
         aria-describedby={tooltip.tooltipId}
         data-test="dragHandleAdd"
+        onPointerEnter={preloadSlashMenu}
+        onFocusCapture={preloadSlashMenu}
         onClick={handleClick}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
@@ -386,6 +389,8 @@ function NoteGripButton({ block }: { block: Block<any, any, any> }) {
         data-menu-placement={BLOCK_MENU_PLACEMENT}
         aria-describedby={tooltip.tooltipId}
         data-test="dragHandle"
+        onPointerEnter={preloadBlockMenu}
+        onFocusCapture={preloadBlockMenu}
         onMouseDown={event => {
           pointerDownPosRef.current = { x: event.clientX, y: event.clientY }
           dragStartedRef.current = false
@@ -406,15 +411,10 @@ function NoteGripButton({ block }: { block: Block<any, any, any> }) {
   )
 }
 
-function NoteSideMenu() {
+function NoteSideMenu({ block }: { block: Block<any, any, any> }) {
   const Components = useComponentsContext()!
   const editor = useBlockNoteEditor<any, any, any>()
   const surfaceState = useEditorSurfaceState(editor)
-  const block = useExtensionState(SideMenuExtension, {
-    selector: state => state?.block,
-  })
-
-  if (!block) return null
   const hideAdd = surfaceState.blockMenu.open
 
   return (
@@ -565,6 +565,8 @@ function CoarseBlockActionTrigger() {
       ref={btnRef}
       type="button"
       className="bn-button one-coarse-block-btn"
+      onPointerDown={preloadBlockMenu}
+      onFocus={preloadBlockMenu}
       aria-label="Block actions"
       aria-expanded={menuOpen}
       aria-haspopup="menu"
@@ -611,32 +613,12 @@ export function NoteSideMenuController() {
   const sideState = useExtensionState(SideMenuExtension, {
     selector: state => state ? { show: state.show, block: state.block } : undefined,
   })
-  const affordanceTransition = useFloatingTransition("affordance")
   const coarsePointer = useIsCoarsePointer()
 
   const [suppressed, setSuppressed] = useState(false)
-  const [alignTick, setAlignTick] = useState(0)
   const suppressedRef = useRef(false)
   const lastPointerRef = useRef<PointerPoint | null>(null)
   const suppressedOriginRef = useRef<PointerPoint | null>(null)
-  const showRef = useRef(false)
-  showRef.current = Boolean(sideState?.show)
-
-  const middleware = useMemo(() => createFirstLineMiddleware(), [])
-
-  // Recompute alignment when blocks change type/size or fonts finish loading.
-  useEffect(() => {
-    const bump = () => {
-      if (showRef.current) setAlignTick(tick => tick + 1)
-    }
-    const stopChange = editor.onChange(bump)
-    const fonts = editor.domElement?.ownerDocument?.fonts
-    fonts?.addEventListener?.("loadingdone", bump)
-    return () => {
-      stopChange()
-      fonts?.removeEventListener?.("loadingdone", bump)
-    }
-  }, [editor])
 
   // Hide immediately on editor keydown; reveal only after pointermove > 4px.
   // Also manage `.one-body[data-dragging]` lifecycle cleanly across dragstart/dragend/drop.
@@ -648,12 +630,13 @@ export function NoteSideMenuController() {
 
     const suppress = () => {
       if (sideMenu.menuFrozen) return
+      sideMenu.hideMenuIfNotFrozen()
       suppressedOriginRef.current = lastPointerRef.current
       if (!suppressedRef.current) {
         suppressedRef.current = true
         setSuppressed(true)
+        body?.setAttribute("data-one-side-suppressed", "")
       }
-      body?.setAttribute("data-one-side-suppressed", "")
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -691,17 +674,22 @@ export function NoteSideMenuController() {
       setBodyDraggingState(body, false)
     }
 
+    const moveEvent = doc.defaultView?.PointerEvent ? "pointermove" : "mousemove"
+    const stopChange = editor.onBeforeChange(({ tr }) => {
+      if (tr.docChanged && sideMenu.store.state?.show) suppress()
+    })
+    dom.addEventListener("beforeinput", suppress, true)
     dom.addEventListener("keydown", onKeyDown, true)
-    doc.addEventListener("pointermove", onPointerMove, true)
-    doc.addEventListener("mousemove", onPointerMove, true)
+    doc.addEventListener(moveEvent, onPointerMove, { capture: true, passive: true })
     body?.addEventListener("dragstart", onBodyDragStart, true)
     doc.addEventListener("dragend", clearDragging, true)
     doc.addEventListener("drop", clearDragging, true)
 
     return () => {
+      stopChange()
+      dom.removeEventListener("beforeinput", suppress, true)
       dom.removeEventListener("keydown", onKeyDown, true)
-      doc.removeEventListener("pointermove", onPointerMove, true)
-      doc.removeEventListener("mousemove", onPointerMove, true)
+      doc.removeEventListener(moveEvent, onPointerMove, true)
       body?.removeEventListener("dragstart", onBodyDragStart, true)
       doc.removeEventListener("dragend", clearDragging, true)
       doc.removeEventListener("drop", clearDragging, true)
@@ -709,12 +697,6 @@ export function NoteSideMenuController() {
       clearDragging()
     }
   }, [editor, sideMenu])
-
-  const rtl = useMemo(() => {
-    const dom = editor.domElement
-    const view = dom?.ownerDocument?.defaultView
-    return Boolean(dom && view && view.getComputedStyle(dom).direction === "rtl")
-  }, [editor.domElement, sideState?.block?.id])
 
   const keepGripAnchored = surfaceState.blockMenu.open && surfaceState.blockMenu.source === "grip"
   const otherOverlayOpen = surfaceState.activeOwner.kind !== null
@@ -725,21 +707,91 @@ export function NoteSideMenuController() {
     && (!suppressed || keepGripAnchored)
     && !otherOverlayOpen
 
-  const floatingUIOptions = useMemo<Partial<FloatingUIOptions>>(() => {
-    return {
-      useFloatingOptions: {
-        open,
-        placement: rtl ? "right-start" : "left-start",
-        middleware: [middleware],
-      },
-      useTransitionStylesProps: suppressed
-        ? { ...affordanceTransition, duration: { open: 0, close: 0 } }
-        : affordanceTransition,
+  const menuRef = useRef<HTMLDivElement>(null)
+  const offsets = useRef<ReturnType<typeof readSideMenuOffsets> | null>(null)
+  const middleware = useMemo(() => createFirstLineMiddleware(), [])
+  const [retained, setRetained] = useState(false)
+  const portal = editor.portalElement
+  const blockId = sideState?.block?.id
+
+  // Position in viewport coordinates. Reuse the same portal and event handlers across block hops.
+  const align = useCallback(() => {
+    const menu = menuRef.current
+    const dom = editor.domElement
+    const id = sideMenu.store.state?.block?.id
+    if (!menu || !dom || !id) return
+    const block = dom.querySelector<HTMLElement>(`.bn-block[data-id="${CSS.escape(id)}"]`)
+    if (!block) {
+      menu.style.visibility = "hidden"
+      return
     }
-  }, [open, rtl, middleware, suppressed, affordanceTransition, alignTick]) // eslint-disable-line react-hooks/exhaustive-deps -- alignTick forces position recompute on block change/font load
+    const style = offsets.current ??= readSideMenuOffsets(dom)
+    const rect = block.getBoundingClientRect()
+    const size = menu.getBoundingClientRect()
+    const { x, y } = middleware.fn({
+      x: style.rtl ? rect.right : rect.left - size.width,
+      y: rect.top,
+      placement: style.rtl ? "right-start" : "left-start",
+      fixedRect: rect,
+      offsets: style,
+      elements: { reference: block, floating: menu },
+      rects: { reference: rect, floating: size },
+    })
+    const dpr = dom.ownerDocument.defaultView?.devicePixelRatio || 1
+    menu.style.transform = `translate(${Math.round(x * dpr) / dpr}px, ${Math.round(y * dpr) / dpr}px)`
+    menu.style.visibility = "visible"
+  }, [editor, middleware, sideMenu])
+
+  useLayoutEffect(() => {
+    if (open) align()
+  }, [align, blockId, keepGripAnchored, open, portal])
+
+  useLayoutEffect(() => {
+    const menu = menuRef.current
+    if (!open || !menu) return
+    const doc = menu.ownerDocument
+    const win = doc.defaultView
+    const refresh = () => {
+      offsets.current = null
+      align()
+    }
+    const scroll = () => {
+      if (sideMenu.menuFrozen) align()
+      else sideMenu.hideMenuIfNotFrozen()
+    }
+    setRetained(true)
+    menu.style.opacity = "1"
+    win?.addEventListener("scroll", scroll, { capture: true, passive: true })
+    win?.addEventListener("resize", refresh, { passive: true })
+    doc.fonts?.addEventListener("loadingdone", refresh)
+    return () => {
+      offsets.current = null
+      menu.style.opacity = "0"
+      win?.removeEventListener("scroll", scroll, true)
+      win?.removeEventListener("resize", refresh)
+      doc.fonts?.removeEventListener("loadingdone", refresh)
+    }
+  }, [align, open, portal, sideMenu])
+
+  useEffect(() => {
+    if (open || !retained) return
+    const timer = setTimeout(() => setRetained(false), suppressed ? 0 : MOTION.out)
+    return () => clearTimeout(timer)
+  }, [open, retained, suppressed])
 
   if (coarsePointer) return <CoarseBlockActionTrigger />
-  return <SideMenuController sideMenu={NoteSideMenu} floatingUIOptions={floatingUIOptions} />
+  if (!portal || !sideState?.block || (!open && (!retained || suppressed))) return null
+  return createPortal(
+    <div ref={menuRef} data-one-side-overlay="" style={{
+      display: "flex", position: "fixed", left: 0, top: 0,
+      zIndex: "calc(var(--bn-ui-base-z-index, 0) + 20)",
+      opacity: 0, pointerEvents: open ? undefined : "none",
+      transition: `opacity ${open ? MOTION.in : MOTION.out}ms`,
+    }}>
+      <NoteSideMenu block={sideState.block} />
+    </div>,
+    portal,
+  )
 }
 
 // ---------------------------------------------------------------------------------------------

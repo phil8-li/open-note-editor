@@ -19,6 +19,7 @@ import {
   createDomTextMeasurer,
   createFastJustifyPlugin,
   hyphenateEnglishWord,
+  isFastJustifyCurrent,
   justifyParagraphText,
   measureHostCodeMetrics,
   measureJustificationQuality,
@@ -161,6 +162,8 @@ test("defaults, zero forbidden imports, and clean CSS syntax", async () => {
 
 test("classifyParagraphScript routes Latin, Korean, pure CJK, and mixed EN+ZH accurately", () => {
   assert.deepEqual(classifyParagraphScript(""), { tier: "latin", cjkRatio: 0 })
+  assert.deepEqual(classifyParagraphScript("a\v\u200b\ufffc𠀀🙂中"), { tier: "mixed", cjkRatio: 0.5 })
+  assert.deepEqual(classifyParagraphScript("\u02ea\u02eb"), { tier: "cjk", cjkRatio: 1 }, "Bopomofo tone marks")
   assert.deepEqual(classifyParagraphScript("   \t\n  "), { tier: "latin", cjkRatio: 0 })
 
   const en = classifyParagraphScript(LONG_EDITORIAL_PROSE)
@@ -795,7 +798,7 @@ test("ProseMirror plugin enforces IME composing hard gate and 300ms active-parag
     await new Promise((r) => setTimeout(r, 70))
     assert.ok(view.dispatchLog.length > beforeCount + 1, "Expected recompute after compositionend")
 
-    // Active paragraph debounce: typing inside p1 updates non-active p2 immediately and debounces p1.
+    // Active paragraph debounce: p2 keeps its mapped decorations until p1 settles.
     const p1Start = 3
     view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, p1Start)))
     const preEditLog = view.dispatchLog.length
@@ -803,7 +806,51 @@ test("ProseMirror plugin enforces IME composing hard gate and 300ms active-parag
     const immediateLog = view.dispatchLog.length
     await new Promise((r) => setTimeout(r, 75))
     assert.ok(view.dispatchLog.length > immediateLog, "Expected debounced re-solve of active block")
-    assert.ok(immediateLog >= preEditLog + 1)
+    assert.equal(immediateLog, preEditLog + 1)
+  } finally {
+    view.destroy()
+  }
+})
+
+test("typing maps untouched paragraphs without extra dispatch or layout, then solves just the active one", async () => {
+  const blocks = [0, 1, 2].map(i => pmBlock(String(i), "paragraph", LONG_EDITORIAL_PROSE.slice(260 * i, 260 * i + 260)))
+  const state = EditorState.create({
+    schema: pmSchema,
+    doc: pmSchema.nodes.doc.create(null, pmSchema.nodes.blockGroup.create(null, blocks)),
+    plugins: [createFastJustifyPlugin({ initialMode: "fast-justify", activeDebounceMs: 25 })],
+  })
+  const view = createMockEditorView(state, 420)
+  const decorations = () => FAST_JUSTIFY_PLUGIN_KEY.getState(view.state).decorations.find()
+  const second = () => decorations().filter(d => d.type.attrs.class === "one-fj-block")[1]
+  try {
+    const before = second()
+    const reads = []
+    const nodeDOM = view.nodeDOM
+    view.nodeDOM = pos => { reads.push(pos); return nodeDOM(pos) }
+    view.dom.getBoundingClientRect = () => assert.fail("clientWidth should suffice")
+    const edits = " The quick brown fox jumps over the lazy."
+    const start = view.dispatchLog.length
+    for (const ch of edits) view.dispatch(view.state.tr.insertText(ch))
+    assert.equal(view.dispatchLog.length - start, edits.length)
+    assert.deepEqual(reads, [])
+    assert.equal(second().from, before.from + edits.length)
+    await new Promise(resolve => setTimeout(resolve, 55))
+    assert.equal(view.dispatchLog.length - start, edits.length + 1)
+    assert.deepEqual(reads, [2])
+    assert.equal(second().from, before.from + edits.length)
+    const after = decorations()
+    const fresh = createMockEditorView(EditorState.create({ doc: view.state.doc, plugins: state.plugins }), 420)
+    try {
+      assert.deepEqual(after, FAST_JUSTIFY_PLUGIN_KEY.getState(fresh.state).decorations.find())
+    } finally {
+      fresh.destroy()
+    }
+    view.dispatch(view.state.tr.insertText("!"))
+    const preMove = view.dispatchLog.length
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, second().from + 1)))
+    assert.equal(view.dispatchLog.length, preMove + 2, "leaving the active block flushes immediately")
+    view.dispatch(view.state.tr.insertText("!", 3))
+    assert.equal(view.dispatchLog.length, preMove + 4, "editing a non-active block flushes immediately")
   } finally {
     view.destroy()
   }
@@ -945,6 +992,37 @@ function createMockDom() {
   return { doc, MockElement, MockText }
 }
 
+test("width probes stay outside editable content and share only matching document fonts", () => {
+  const { doc } = createMockDom()
+  const parent = doc.createElement("div")
+  const fonts = new EventTarget()
+  doc.fonts = fonts
+  let batches = 0
+  const append = parent.appendChild.bind(parent)
+  parent.appendChild = child => { batches++; return append(child) }
+  const makeHost = () => {
+    const host = doc.createElement("div")
+    host.parentElement = parent
+    host.isContentEditable = true
+    host.appendChild = () => assert.fail("measurement mutated editable DOM")
+    return createDomTextMeasurer(host)
+  }
+  const runs = [{ text: "office" }, { text: "offline", style: "bold" }]
+  makeHost().prime(runs)
+  const other = makeHost()
+  other.prime(runs)
+  assert.equal(batches, 1)
+  assert.equal(other.measure("office"), 440)
+  const style = doc.defaultView.getComputedStyle()
+  doc.defaultView.getComputedStyle = () => ({ ...style, fontSize: "23px" })
+  makeHost().prime(runs)
+  assert.equal(batches, 2)
+  fonts.dispatchEvent(new Event("loadingdone"))
+  makeHost().prime(runs)
+  assert.equal(batches, 3, "font loads invalidate shared measurements")
+  assert.equal(parent.childNodes.length, 0)
+})
+
 test("applyFastJustify & applyFastJustifyToElement render read-only blocks, preserve links/marks, and restore 100% on destroy()", () => {
   const { doc } = createMockDom()
   const container = doc.createElement("div")
@@ -1073,7 +1151,13 @@ test("initialMode fast-justify decorates synchronously when the view mounts, so 
 
     // The layout-effect refresh re-solves synchronously, never touches the doc, and adds no Undo entry.
     const before = view.dispatchLog.length
+    assert.equal(isFastJustifyCurrent(view), false, "disconnected mounts need real DOM metrics")
+    view.dom.isConnected = true
+    assert.equal(isFastJustifyCurrent(view), false)
     refreshFastJustify(view)
+    assert.equal(isFastJustifyCurrent(view), true)
+    view.dom.clientWidth += 40
+    assert.equal(isFastJustifyCurrent(view), false)
     assert.ok(view.dispatchLog.length >= before + 2, "refresh dispatches the meta and the new decorations at once")
     assert.ok(view.state.doc.eq(initialDoc))
     assert.ok(view.dispatchLog.every(entry => entry.docChanged === false && entry.addToHistory === false))

@@ -1,65 +1,74 @@
 "use client"
 
-import { BlockNoteEditor, createExtension, docToBlocks, type Block, type PartialBlock } from "@blocknote/core"
+import { createExtension, docToBlocks, type BlockNoteEditor, type Block, type PartialBlock } from "@blocknote/core"
 import { NoteEditorSurface, useCreateNoteEditor } from "./surface.ts"
 import { NOTE_DROP_CURSOR, NoteSideMenuController, NoteTableHandlesController } from "./block-controls.tsx"
-import { NoteBlockMenuHost } from "./block-menu.tsx"
+import { NoteBlockMenuHost, NoteSlashMenuController, NoteLinkToolbarController, NoteFormattingToolbarController } from "./menu-controllers.tsx"
 import { getNoteBlockSchema } from "./block-actions.ts"
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.ts"
 import { measureFirstLine } from "./first-line.ts"
-import { isApplePlatform } from "./editor-ui.ts"
-import { getCachedFormatOpportunities, isSurfaceBlockingAiForEditor, resolveSafeSelectionBookmark, useEditorSurfaceState } from "./editor-surface-state.ts"
-import { NoteSlashMenuController } from "./insert-menu.tsx"
+import { getEditorSurfaceStore, getCachedFormatOpportunities, isSurfaceBlockingAiForEditor, resolveSafeSelectionBookmark, useEditorSurfaceState } from "./editor-surface-state.ts"
 import { noteKeyboardExtension } from "./keyboard.ts"
-import { NoteLinkToolbarController } from "./link-toolbar.tsx"
 import { NoteActionsContext, type NoteActions } from "./note-actions.tsx"
-import { NoteFormattingToolbarController } from "./selection-toolbar.tsx"
-import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@phil8-li/open-design-system/react"
+import { Button } from "@phil8-li/open-design-system/react/button"
+import { noteSnapshot } from "./note-snapshot.ts"
+import { freshNoteState } from "./note-state.ts"
 import { LoaderCircle, SparklesIcon, X } from "@phil8-li/open-icon-library/react"
 import { closeHistory, undo } from "@tiptap/pm/history"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
 import type { EditorState, SelectionBookmark, Transaction } from "@tiptap/pm/state"
 import type { EditorView } from "@tiptap/pm/view"
 import {
-  useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
-  type PointerEvent as ReactPointerEvent, type Ref, type RefObject,
+  Fragment, memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  type PointerEvent as ReactPointerEvent, type ReactElement, type Ref, type RefObject,
 } from "react"
 import {
   noteFormatSources, noteSelectionFormatSources, readNoteFormatPlan, readNoteFormatSources, type NoteFormatPlan, type NoteFormatSource,
 } from "./auto-format.ts"
-import { prefersReducedMotion } from "./content-transform.ts"
-import { AI_LABELS, ariaKeyshortcuts, formatShortcut, MOTION, NOTE_SHORTCUTS } from "./editor-ui.ts"
+import { prefersReducedMotion } from "./reduced-motion.ts"
+import { AI_LABELS, ariaKeyshortcuts, formatShortcut, isApplePlatform, MOTION, NOTE_SHORTCUTS } from "./editor-ui.ts"
 import { isFormatUndoEligible, reconcileFormatUndoDoc } from "./format-undo.ts"
 import {
-  createFastJustifyPlugin, FAST_JUSTIFY_PLUGIN_KEY, refreshFastJustify, setFastJustifyMode, type TextJustifyMode,
+  createFastJustifyPlugin, FAST_JUSTIFY_PLUGIN_KEY, isFastJustifyCurrent, refreshFastJustify, setFastJustifyMode, type TextJustifyMode,
 } from "./fast-justify.ts"
 import {
   detectExecutableSelectionFormat, detectFormatOpportunities, type FormatOpportunity, type FormatOpportunityReason,
 } from "./format-detector.ts"
+import { isSiriWaveStyle, normalizeFormatTransitionStyle } from "./transition-style.ts"
+import { buildInertEditorShell, loadTransition, runLoadedTransition, siriWave, transitionReady } from "./transition-loader.ts"
 import {
-  isSiriWaveStyle, normalizeFormatTransitionStyle, runFormatTransition, startSiriWaveAnticipation,
   type FormatTransitionBlock, type FormatTransitionHandle, type FormatTransitionOrigin, type FormatTransitionStyle,
   type FormatTransitionStyleInput, type SiriWaveAnticipationHandle, type SiriWaveHandoff, type WavesHandoff,
 } from "./format-transition.ts"
-import {
-  createLocalVoiceProvider, DEFAULT_LOCAL_VOICE_SERVER_URL, LocalVoiceServerError, transcribeAudioBlob, type LocalVoiceProviderOptions,
-} from "./local-voice-provider.ts"
+import type { LocalVoiceProviderOptions } from "./local-voice-provider.ts"
+import { DEFAULT_LOCAL_VOICE_SERVER_URL } from "./voice-health.ts"
 import {
   createNoteFormatTransaction, createNoteTranscriptTransaction, createScopedNoteFormatTransaction, createSelectionNoteFormatTransaction,
   createVoiceInsertAtAnchorTransaction, createVoiceReplaceBlocksTransaction, type ScopedNoteFormatResult,
 } from "./transactions.ts"
-import { buildInertEditorShell } from "./inert-editor-shell.ts"
-import { useVoiceNote, type VoiceSampleOptions } from "./use-voice-note.ts"
-import { detectVoiceLanguages } from "./voice-format.ts"
+import type { UseVoiceNoteController, UseVoiceNoteOptions, VoiceSampleOptions } from "./use-voice-note.ts"
+import { detectVoiceLanguages } from "./voice-languages.ts"
 import type {
-  DictationProvider, VoiceDetectedLanguage, VoiceEngineStatus, VoiceFormattedBlock, VoiceFormatter, VoiceLanguageMode, VoiceNoteRecord,
+  DictationProvider, VoiceDetectedLanguage, VoiceFormattedBlock, VoiceFormatter, VoiceLanguageMode, VoiceNoteRecord,
   VoiceProvider,
 } from "./voice.ts"
-import { VoiceDraft } from "./voice-draft.tsx"
-import {
-  MicrophoneIcon, NoteViewSwitch, shortVoiceModel, VoiceMode, VoiceTranscriptView, VoiceUndoToast,
-  type VoiceModeNotice, type VoiceSample,
-} from "./voice-mode.tsx"
+import { MicrophoneIcon } from "./editor-icons.tsx"
+import { shortVoiceModel } from "./voice-model.ts"
+import type { VoiceModeNotice, VoiceSample } from "./voice-mode.tsx"
+import { lazyComponent } from "./lazy-component.tsx"
+
+const loadVoiceUI = () => import("./voice-mode.tsx")
+const VoiceRuntimeHost = /* @__PURE__ */ lazyComponent(() => import("./voice-runtime.tsx").then(m => m.default))
+const VoiceDraft = /* @__PURE__ */ lazyComponent(() => import("./voice-draft.tsx").then(m => m.VoiceDraft))
+const VoiceMode = /* @__PURE__ */ lazyComponent(() => loadVoiceUI().then(m => m.VoiceMode))
+const VoiceTranscriptView = /* @__PURE__ */ lazyComponent(() => loadVoiceUI().then(m => m.VoiceTranscriptView))
+const VoiceUndoToast = /* @__PURE__ */ lazyComponent(() => loadVoiceUI().then(m => m.VoiceUndoToast))
+const NoteViewSwitch = /* @__PURE__ */ lazyComponent(() => loadVoiceUI().then(m => m.NoteViewSwitch))
+
+function preloadVoice() {
+  VoiceRuntimeHost.preload()
+  VoiceMode.preload()
+}
 
 export type NoteEditorSnapshot = {
   blocks: Block[]
@@ -380,6 +389,20 @@ function structureSignature(doc: ProseMirrorNode): string {
   return parts.join("|")
 }
 
+/** Replacing inline text cannot change a top-level block's id, type or level. */
+function staysInTextblock(transaction: Transaction): boolean {
+  if (transaction.before.firstChild?.childCount !== transaction.doc.firstChild?.childCount) return false
+  return transaction.mapping.maps.every((map, index) => {
+    let inline = false
+    map.forEach((from, to, nextFrom, nextTo) => {
+      const before = transaction.docs[index].resolve(from)
+      const after = (transaction.docs[index + 1] ?? transaction.doc).resolve(nextFrom)
+      inline = before.parent.isTextblock && to <= before.end() && nextTo <= after.end() && before.parent.sameMarkup(after.parent)
+    })
+    return inline
+  })
+}
+
 /** Top-level block ids that a non-empty selection touches. */
 function selectionBlockIds(state: EditorState): string[] {
   const { selection, doc } = state
@@ -478,7 +501,7 @@ export function NoteEditor(props: NoteEditorProps) {
   return <section ref={editorRootRef} className="one-editor" data-editor-phase={mounted ? "ready" : "loading"}
     data-color-scheme={props.theme ?? "light"} data-editable={props.editable !== false ? "true" : "false"}
     aria-label={props.label ?? "Note"}>
-    {mounted ? <EditorSession key={props.noteId} {...props} editorRootRef={editorRootRef} /> : <>
+    {mounted ? <EditorSession {...props} editorRootRef={editorRootRef} /> : <>
       {(props.editable !== false && (props.requestFormat || props.dictation || voiceOn)) && <div className="one-toolbar">
         {voiceOn ? <Button type="button" variant="ghost" disabled><MicrophoneIcon size={16} /><span className="one-toolbar-label">Record voice</span></Button>
           : props.dictation && <Button type="button" variant="ghost" disabled>Start dictation</Button>}
@@ -493,6 +516,45 @@ export function NoteEditor(props: NoteEditorProps) {
   </section>
 }
 
+// Keep the button interactive while its optional tooltip loads. Do not replace
+// a pressed trigger between pointerdown and click, or lose keyboard focus.
+function FormatButtonTooltip({ children, label, style, button }: {
+  children: ReactElement
+  label: string
+  style: FormatTransitionStyle
+  button: RefObject<HTMLButtonElement | null>
+}) {
+  const [tooltip, setTooltip] = useState<typeof import("./format-tooltip.tsx")>()
+  const restoreFocus = useRef(false)
+  const open = useRef(false)
+  useLayoutEffect(() => {
+    const trigger = button.current
+    if (!trigger) return
+    if (tooltip && restoreFocus.current) trigger.focus({ preventScroll: true })
+    restoreFocus.current = false
+    let alive = true
+    const prepare = async () => {
+      void loadTransition(style)
+      if (tooltip) return
+      const module = await import("./format-tooltip.tsx").catch(() => null)
+      if (!module || !alive || trigger.matches(":active")) return
+      restoreFocus.current = trigger === trigger.ownerDocument.activeElement
+      open.current = trigger.matches(":hover, :focus-visible")
+      setTooltip(module)
+    }
+    trigger.addEventListener("pointerenter", prepare)
+    trigger.addEventListener("focus", prepare)
+    return () => {
+      alive = false
+      trigger.removeEventListener("pointerenter", prepare)
+      trigger.removeEventListener("focus", prepare)
+    }
+  }, [style, button, tooltip])
+  if (!tooltip) return children
+  const Tooltip = tooltip.default
+  return <Tooltip label={label} defaultOpen={open.current}>{children}</Tooltip>
+}
+
 function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLElement | null> }) {
   const {
     noteId, label = "Note", initialBlocks, initialMarkdown, editable = true, theme = "light", onChange, requestFormat, dictation,
@@ -503,8 +565,6 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   // Legacy "siri" and "waves" run the content-only "siri-wave" engine.
   const transitionStyle = normalizeFormatTransitionStyle(formatTransition)
   const noteSchema = useMemo(() => getNoteBlockSchema(), [])
-  const [seed] = useState(() => initialMarkdown === undefined ? initialBlocks
-    : BlockNoteEditor.create({ schema: noteSchema as any }).tryParseMarkdownToBlocks(initialMarkdown) as PartialBlock[]) // eslint-disable-line @typescript-eslint/no-explicit-any
   // Disable right-edge negative margin hanging in live inline flow so browsers never wrap a
   // punctuation-bearing word onto the next line and collapse the space following it.
   const fastJustifyExtension = useMemo(
@@ -516,7 +576,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   )
   const editor = useCreateNoteEditor({
     schema: noteSchema as any, // eslint-disable-line @typescript-eslint/no-explicit-any
-    initialContent: seed?.length ? seed : undefined,
+    initialContent: initialBlocks?.length ? initialBlocks : undefined,
     ...noteContentOptions({ label, editable }),
     ...(NOTE_DROP_CURSOR ? { dropCursor: NOTE_DROP_CURSOR } : {}),
     extensions: [fastJustifyExtension, noteKeyboardExtension],
@@ -526,7 +586,10 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   const voiceOn = editable && voiceIsOn(props)
   const voiceOptions: NoteEditorVoiceOptions = voice && typeof voice === "object" && !isVoiceProvider(voice) ? voice : {}
   const serverUrl = voiceServerUrl ?? voiceOptions.serverUrl
-  const recordsRef = useRef<VoiceNoteRecord[]>([...(initialVoiceRecords ?? voiceOptions.initialRecords ?? [])])
+  // The records and queued voice commands belong to this note, not to the reusable view.
+  const recordsRef = useMemo(() => ({ current: [...(initialVoiceRecords ?? voiceOptions.initialRecords ?? [])] }), [noteId])
+  const callbacks = useRef({ onChange, onVoiceRecordSave, onCanReplayChange })
+  callbacks.current = { onChange, onVoiceRecordSave, onCanReplayChange }
   const keepsRecords = voiceOn || recordsRef.current.length > 0
   const selectionFormatOn = editable && Boolean(requestFormat)
 
@@ -537,13 +600,9 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   const reportCanReplay = (value: boolean) => {
     if (canReplayRef.current === value) return
     canReplayRef.current = value
-    onCanReplayChange?.(value)
+    callbacks.current.onCanReplayChange?.(value)
   }
-  const snapshot = (): NoteEditorSnapshot => ({
-    blocks: editor.document as unknown as Block[],
-    markdown: editor.blocksToMarkdownLossy(),
-    ...(keepsRecords ? { voiceRecords: [...recordsRef.current] } : {}),
-  })
+  const snapshot = () => noteSnapshot(editor, keepsRecords ? recordsRef.current : undefined)
   const closeFormatChip = () => {
     pendingUndoAnchorRef.current = null
     setFormatChip(current => (current && !current.closing ? { ...current, closing: true } : current))
@@ -551,7 +610,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   const closeVoiceToast = (kind?: VoiceToast["kind"]) => {
     setToast(current => (current && (!kind || current.kind === kind) && current.open ? { ...current, open: false } : current))
   }
-  const reportChange = () => {
+  const reportChange = useCallback(() => {
     // Tiptap also emits updates when the host changes edit permissions.
     const document = editor.prosemirrorState.doc
     const previous = lastDocument.current
@@ -568,8 +627,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       const replayable = isSnapshotReplayable(lastFormatSnapshotRef.current, document)
       reportCanReplay(replayable)
     }
-    if (editable && editor.isEditable && onChange) onChange(snapshot())
-  }
+    if (editable && editor.isEditable) callbacks.current.onChange?.(snapshot())
+  }, [editor, editable, recordsRef, keepsRecords])
   const [phase, setPhase] = useState<FormatPhase>({ kind: "idle" })
   const [notice, setNotice] = useState<EditorNotice | null>(null)
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -667,6 +726,53 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     }, () => {})
   }
 
+  const installedNote = useRef(initialMarkdown === undefined ? noteId : null)
+  useLayoutEffect(() => {
+    const view = getEditorView(editor)
+    if (!view || view.isDestroyed) return
+    view.dom.setAttribute("aria-label", `${label} body`)
+    if (installedNote.current === noteId) return
+    const blocks = initialMarkdown === undefined ? initialBlocks : editor.tryParseMarkdownToBlocks(initialMarkdown)
+    const state = freshNoteState(view.state, blocks as PartialBlock[] | undefined)
+    installedNote.current = noteId
+    pending.current?.abort()
+    pending.current = scopedPending.current = null
+    clipRequest.current?.abort()
+    clipRequest.current = null
+    clearTimeout(noticeTimer.current)
+    clearTimeout(announceTimer.current)
+    clearTimeout(voiceCollapseTimer.current)
+    clearTimeout(formatChipExitTimer.current)
+    clearAnticipation()
+    clearReleasedHandoff()
+    settleActiveRuns()
+    pendingLanding.current = pendingUndoAnchorRef.current = dialogContextRef.current = null
+    lastEditorBookmarkRef.current = voiceAnchorBookmarkRef.current = null
+    postFormatDocRef.current = lastFormatSnapshotRef.current = null
+    canReplayRef.current = false
+    setRunActive(false)
+    setPhase({ kind: "idle" })
+    setScopedBusy(null)
+    setFormatChip(null)
+    setToast(null)
+    setNotice(null)
+    setPendingClip(null)
+    setClipNotice(null)
+    setVoiceStatus("")
+    setVoiceAlert("")
+    setNoteView("formatted")
+    setVoiceClosing(false)
+    setActivated(undefined)
+    setRuntime(current => current?.owner === recordsRef ? current : undefined)
+    voiceOpenRef.current = false
+    getEditorSurfaceStore(editor).reset()
+    lastDocument.current = state.doc
+    view.updateState(state)
+    const mode = effectiveJustificationForElement(view.dom, textJustify)
+    if (FAST_JUSTIFY_PLUGIN_KEY.getState(view.state)?.mode !== mode) setFastJustifyMode(view, mode)
+    else if (mode !== "left" && !isFastJustifyCurrent(view)) refreshFastJustify(view)
+  }, [editor, noteId, label])
+
   // Live-switch paragraph justification via ProseMirror metadata without remounting or touching Undo
   // history. A layout effect runs after BlockNote mounts the view and before the first paint, so the
   // note never shows a frame of ragged text.
@@ -680,7 +786,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
         const targetMode = effectiveJustificationForElement(view.dom, textJustify)
         const currentMode = FAST_JUSTIFY_PLUGIN_KEY.getState(view.state)?.mode
         if (currentMode !== targetMode) setFastJustifyMode(view, targetMode)
-        else if (targetMode !== "left") refreshFastJustify(view)
+        else if (targetMode !== "left" && !isFastJustifyCurrent(view)) refreshFastJustify(view)
         return true
       } catch {
         return false
@@ -756,26 +862,6 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   }
 
   // --- Voice: provider, insertion, records ---
-  const provider = useMemo<VoiceProvider>(() => {
-    const base = voiceCapture ?? (isVoiceProvider(voice) ? voice : createLocalVoiceProvider({
-      ...voiceOptions,
-      serverUrl,
-      fallbackDictation: voiceOptions.fallbackDictation ?? dictation,
-    }))
-    if (!formatVoice) return base
-    // The provider's own formatter no longer runs, so its status must not name it.
-    const strip = ({ formatterMode: _mode, formatterModel: _model, ...status }: VoiceEngineStatus): VoiceEngineStatus => status
-    const checkHealth = base.checkHealth
-    return {
-      id: base.id, label: base.label, asDictationProvider: base.asDictationProvider, formatTranscript: formatVoice,
-      startCapture: (callbacks, options) => base.startCapture({
-        ...callbacks,
-        ...(callbacks.onEngine ? { onEngine: status => callbacks.onEngine?.(strip(status)) } : {}),
-      }, options),
-      ...(checkHealth ? { checkHealth: async (signal?: AbortSignal) => strip(await checkHealth(signal)) } : {}),
-    }
-  }, [voice, voiceCapture, formatVoice, serverUrl, dictation]) // eslint-disable-line react-hooks/exhaustive-deps
-
   const dispatchVoice = (result: { transaction: Transaction; insertedBlockIds: string[] } | null) => {
     if (!result) return null
     const view = editor.prosemirrorView
@@ -829,10 +915,9 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     }
   }
 
-  const voiceNote = useVoiceNote({
+  const runtimeOptions = useMemo<UseVoiceNoteOptions>(() => ({
     noteId,
     enabled: voiceOn,
-    provider,
     serverUrl,
     initialRecords: recordsRef.current,
     defaultLanguage: voiceOptions.defaultLanguage,
@@ -863,29 +948,43 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       const previous = recordsRef.current
       recordsRef.current = next
       for (const record of next) {
-        if (previous.find(entry => entry.id === record.id) !== record) onVoiceRecordSave?.(record, next)
+        if (previous.find(entry => entry.id === record.id) !== record) callbacks.current.onVoiceRecordSave?.(record, next)
       }
-      if (editable && onChange) onChange(snapshot())
+      if (editable) callbacks.current.onChange?.(snapshot())
       if (!next.length) setNoteView("formatted")
     },
     onAnnounce: announceVoice,
-  })
-  const records = voiceNote.records
+  }), [recordsRef, voiceOn, serverUrl, voice, voiceLanding, editable, editor])
+  const [runtime, setRuntime] = useState<{ owner: typeof recordsRef; controller: UseVoiceNoteController }>()
+  const [activated, setActivated] = useState<typeof recordsRef>()
+  const publish = useCallback((controller: UseVoiceNoteController) => {
+    setRuntime({ owner: recordsRef, controller })
+  }, [recordsRef])
+  const voiceNote = runtime?.owner === recordsRef ? runtime.controller : undefined
+  const records = voiceNote?.records ?? recordsRef.current
+  const voiceQueue = useMemo(() => new Set<(handle: NoteEditorVoiceHandle | null) => void>(), [recordsRef])
+  useLayoutEffect(() => () => {
+    for (const call of voiceQueue) call(null)
+    voiceQueue.clear()
+  }, [voiceQueue])
+  useEffect(() => {
+    if (voiceNote?.isOpen) void loadTransition(transitionStyle)
+  }, [voiceNote?.isOpen, transitionStyle])
 
   // Discard keeps an Undo for at least 6 s.
-  const discardable = useRef(voiceNote.canUndoDiscard)
+  const discardable = useRef(voiceNote?.canUndoDiscard)
   useEffect(() => {
-    if (voiceNote.canUndoDiscard && !discardable.current) setToast({ key: Date.now(), kind: "discard", open: true })
-    if (!voiceNote.canUndoDiscard) closeVoiceToast("discard")
-    discardable.current = voiceNote.canUndoDiscard
-  }, [voiceNote.canUndoDiscard])
+    if (voiceNote?.canUndoDiscard && !discardable.current) setToast({ key: Date.now(), kind: "discard", open: true })
+    if (!voiceNote?.canUndoDiscard) closeVoiceToast("discard")
+    discardable.current = voiceNote?.canUndoDiscard
+  }, [voiceNote?.canUndoDiscard])
 
   // Voice panel collapse motion: grid-template-rows 0fr->1fr on open, 1fr->0fr over --one-dur-exit
   // while keeping VoiceMode mounted & inert on the exact frame `isOpen` becomes false (no flash unmount).
-  const [voiceAnimState, setVoiceAnimState] = useState<"open" | "closed">(() => (voiceNote.isOpen && prefersReducedMotion() ? "open" : "closed"))
+  const [voiceAnimState, setVoiceAnimState] = useState<"open" | "closed">("closed")
   const [voiceClosing, setVoiceClosing] = useState(false)
-  const voiceOpenRef = useRef(voiceNote.isOpen)
-  const voiceRendered = Boolean(voiceOn && (voiceNote.isOpen || voiceClosing || voiceOpenRef.current))
+  const voiceOpenRef = useRef(voiceNote?.isOpen)
+  const voiceRendered = Boolean(voiceOn && (voiceNote?.isOpen || voiceClosing || voiceOpenRef.current))
   useLayoutEffect(() => {
     clearTimeout(voiceCollapseTimer.current)
     voiceCollapseTimer.current = undefined
@@ -895,7 +994,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       setVoiceAnimState("closed")
       return
     }
-    if (voiceNote.isOpen) {
+    if (voiceNote?.isOpen) {
       const wasOpen = voiceOpenRef.current
       voiceOpenRef.current = true
       setVoiceClosing(false)
@@ -925,7 +1024,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       voiceCollapseTimer.current = undefined
       setVoiceClosing(false)
     }, MOTION.exit + 32)
-  }, [voiceOn, voiceNote.isOpen])
+  }, [voiceOn, voiceNote?.isOpen])
 
   // Show the format Undo chip when the transition settles, never prematurely, and only if doc still matches.
   const revealFormatChip = useCallback((anchor: { scope: "note" | "block" | "selection"; blockIds: readonly string[] }) => {
@@ -1097,7 +1196,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
 
   // --- Clips and the imperative voice handle ---
   const transcribeClip = async (audio: Blob, name = "the audio clip") => {
-    if (!voiceOn) return false
+    if (!voiceOn || !voiceNote) return false
     clipRequest.current?.abort()
     const request = new AbortController()
     clipRequest.current = request
@@ -1106,8 +1205,11 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     voiceNote.open()
     setPendingClip(name)
     announceVoice(`Transcribing ${name}.`)
+    let local: typeof import("./local-voice-provider.ts") | undefined
     try {
-      const result = await transcribeAudioBlob(audio, {
+      local = await import("./local-voice-provider.ts")
+      if (request.signal.aborted) return false
+      const result = await local.transcribeAudioBlob(audio, {
         serverUrl: serverUrl ?? DEFAULT_LOCAL_VOICE_SERVER_URL, language: voiceNote.languageMode, signal: request.signal,
       })
       if (request.signal.aborted) return false
@@ -1129,9 +1231,9 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       return true
     } catch (error) {
       if (request.signal.aborted) return false
-      const message = error instanceof LocalVoiceServerError && error.loading
+      const message = local && error instanceof local.LocalVoiceServerError && error.loading
         ? "The local speech model is still loading. Try again in a few seconds."
-        : error instanceof LocalVoiceServerError && error.code === "transcription-failed"
+        : local && error instanceof local.LocalVoiceServerError && error.code === "transcription-failed"
           ? `Could not transcribe ${name}. Try a WAV, MP3, M4A or WebM file.`
           : "Could not reach the local voice server. Start it with npm run voice:server, then try again."
       setClipNotice({ tone: "error", message })
@@ -1145,7 +1247,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     }
   }
 
-  useImperativeHandle(voiceHandleRef, () => ({
+  const voiceHandle: NoteEditorVoiceHandle | undefined = voiceNote ? {
     open: () => {
       if (!voiceOn) return
       setNoteView("formatted")
@@ -1165,6 +1267,29 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     },
     transcribeClip,
     showView: view => setNoteView(view === "raw" && voiceNote.records.length ? "raw" : "formatted"),
+  } : undefined
+  // Cold clicks and imperative host calls share the same queue. A note switch
+  // cancels pending work (including promises for clips) before the next paint.
+  const activate = (call: (handle: NoteEditorVoiceHandle | null) => void) => {
+    if (!voiceOn) return call(null)
+    if (voiceHandle) return call(voiceHandle)
+    voiceQueue.add(call)
+    preloadVoice()
+    setActivated(recordsRef)
+  }
+  useLayoutEffect(() => {
+    if (!voiceHandle) return
+    for (const call of voiceQueue) call(voiceOn ? voiceHandle : null)
+    voiceQueue.clear()
+  })
+  useImperativeHandle(voiceHandleRef, () => ({
+    open: () => activate(handle => handle?.open()),
+    startRecording: () => activate(handle => handle?.startRecording()),
+    loadSample: (text, options) => activate(handle => handle?.loadSample(text, options)),
+    transcribeClip: (audio, name) => new Promise<boolean>(resolve => {
+      activate(handle => resolve(handle?.transcribeClip(audio, name) ?? false))
+    }),
+    showView: view => setNoteView(view === "raw" && records.length ? "raw" : "formatted"),
   }))
 
   // --- Format with AI, floating block pills and the selection toolbar: content-only anticipation, ---
@@ -1184,7 +1309,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     clearAnticipation()
     clearReleasedHandoff()
     settleActiveRuns()
-    const anticipation = startSiriWaveAnticipation({
+    if (!siriWave) return
+    const anticipation = siriWave.startSiriWaveAnticipation({
       stageEl: body,
       targetEl: live,
       blockIds: blockIds?.length ? blockIds : undefined,
@@ -1375,7 +1501,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
 
     try {
       const sources = readNoteFormatSources(input)
-      const result = await requestFormat(sources, controller.signal, { scope: "note" })
+      const [result] = await Promise.all([requestFormat(sources, controller.signal, { scope: "note" }), loadTransition(effectiveStyle)])
       if (controller.signal.aborted || pending.current !== controller) return false
       const plan = readNoteFormatPlan(result, sources)
       const candidate = createNoteFormatTransaction(editor.prosemirrorState, original, plan)
@@ -1465,7 +1591,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     announceVoice(target.kind === "block" ? "Formatting block." : "Formatting selection.")
     try {
       const checked = readNoteFormatSources(sources)
-      const result = await requestFormat(checked, controller.signal, context)
+      const [result] = await Promise.all([requestFormat(checked, controller.signal, context), loadTransition(style)])
       if (controller.signal.aborted || pending.current !== controller) return false
       const current = getEditorView(editor)
       if (!current || !current.state.doc.eq(snapshotDoc)) {
@@ -1636,6 +1762,14 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     setNoteView("formatted")
     settleActiveRuns()
     const style = normalizeFormatTransitionStyle(options?.style ?? transitionStyle)
+    if (!transitionReady(style)) {
+      void loadTransition(style).then(() => {
+        if (transitionReady(style) && lastFormatSnapshotRef.current === snap && editor.prosemirrorState.doc === doc) {
+          replayLastTransition(options)
+        }
+      })
+      return true
+    }
     const resultIds = snap.scope ? new Set(snap.scope.resultBlockIds) : null
     const formattedBlocks = extractFormatTransitionBlocks(doc).filter(block => !resultIds || resultIds.has(block.id))
     const nextSnapshot: FormatTransitionSnapshot = {
@@ -1679,10 +1813,11 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   // --- Voice toolbar and the raw transcript view ---
   const voicePanelId = `${uid}-voice`
   const viewId = `${uid}-view`
-  const hasDraft = Boolean(voiceNote.rawOriginal.trim())
+  const hasDraft = Boolean(voiceNote?.rawOriginal.trim())
   const toggleVoice = () => {
+    if (!voiceNote) return activate(handle => handle?.startRecording())
     setClipNotice(null)
-    if (!voiceNote.isOpen) {
+    if (!voiceNote?.isOpen) {
       setNoteView("formatted")
       if (hasDraft) voiceNote.open()
       else voiceNote.startRecording()
@@ -1703,32 +1838,32 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     }
   }
   const toggleRecord = (record: VoiceNoteRecord) => {
-    if (voiceNote.toggleRecordMode(record.id) === "unavailable") return
+    if (voiceNote?.toggleRecordMode(record.id) === "unavailable") return
     setNoteView("formatted")
     focusNote()
   }
   const reopenRecord = (record: VoiceNoteRecord) => {
     setNoteView("formatted")
-    voiceNote.reopenRecord(record.id)
-    voiceNote.setReviewTab("split")
+    voiceNote?.reopenRecord(record.id)
+    voiceNote?.setReviewTab("split")
     requestAnimationFrame(() => document.getElementById(voicePanelId)?.scrollIntoView({ block: "nearest" }))
   }
   const deleteRecord = (record: VoiceNoteRecord) => {
-    voiceNote.deleteRecord(record.id)
+    voiceNote?.deleteRecord(record.id)
     setToast({ key: Date.now(), kind: "delete", id: record.id, open: true })
   }
   const showRaw = noteView === "raw" && records.length > 0
   const toolbar = (editable && (requestFormat || dictation || voiceOn)) || records.length > 0
   const formatBusy = phase.kind !== "idle" || scopedBusy !== null
   const pillsHidden = !selectionFormatOn || showRaw || phase.kind !== "idle" || runActive || scopedBusy?.kind === "selection"
-  const voiceButtonLabel = voiceNote.isOpen
+  const voiceButtonLabel = voiceNote?.isOpen
     ? voiceNote.phase === "connecting"
       ? "Connecting…"
       : voiceNote.phase === "recording"
         ? "Stop recording"
         : hasDraft ? "Hide voice draft" : "Hide voice"
     : hasDraft ? "Resume voice draft" : "Record voice"
-  const voiceButtonShortLabel = voiceNote.isOpen
+  const voiceButtonShortLabel = voiceNote?.isOpen
     ? voiceNote.phase === "connecting"
       ? "Connecting…"
       : voiceNote.phase === "recording"
@@ -1821,7 +1956,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       const win = typeof window === "undefined" ? null : window
       const vw = win?.innerWidth ?? 0
       if (formatChip.scope === "note") {
-        if (voiceNote.isOpen || voiceClosing) {
+        if (voiceNote?.isOpen || voiceClosing) {
           setChipPlacement({ mode: "toast" })
           return
         }
@@ -1878,7 +2013,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     const win = typeof window === "undefined" ? null : window
     win?.addEventListener("resize", resolve)
     return () => { win?.removeEventListener("resize", resolve) }
-  }, [formatChip, showRaw, voiceNote.isOpen, voiceClosing])
+  }, [formatChip, showRaw, voiceNote?.isOpen, voiceClosing])
 
   const renderFormatChip = (mode: "note" | "block" | "toast") => {
     if (!formatChip || chipPlacement.mode !== mode) return null
@@ -1893,15 +2028,17 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     />
   }
 
-  return <TooltipProvider>
+  return <>
+    {(activated === recordsRef || records.length > 0) && <VoiceRuntimeHost key={noteId} options={runtimeOptions} publish={publish} voice={voice}
+      voiceCapture={voiceCapture} dictation={dictation} formatVoice={formatVoice} />}
     {toolbar && <div className="one-toolbar">
       {editable && voiceOn && <Button type="button" ref={voiceButton} variant="ghost"
-        className="one-voice-btn"
+        className="one-voice-btn" onPointerEnter={preloadVoice} onFocus={preloadVoice}
         aria-label={voiceButtonLabel}
-        aria-expanded={voiceNote.isOpen} aria-controls={voiceRendered ? voicePanelId : undefined}
-        data-voice-draft={!voiceNote.isOpen && hasDraft ? "" : undefined}
-        data-voice-recording={voiceNote.isOpen && voiceNote.phase === "recording" ? "" : undefined}
-        data-voice-connecting={voiceNote.isOpen && voiceNote.phase === "connecting" ? "" : undefined}
+        aria-expanded={voiceNote?.isOpen ?? false} aria-controls={voiceRendered ? voicePanelId : undefined}
+        data-voice-draft={!voiceNote?.isOpen && hasDraft ? "" : undefined}
+        data-voice-recording={voiceNote?.isOpen && voiceNote.phase === "recording" ? "" : undefined}
+        data-voice-connecting={voiceNote?.isOpen && voiceNote.phase === "connecting" ? "" : undefined}
         onClick={toggleVoice}>
         <MicrophoneIcon size={16} />
         <span className="one-toolbar-label one-toolbar-label-full" aria-hidden="true">{voiceButtonLabel}</span>
@@ -1909,8 +2046,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       </Button>}
       {editable && !voiceOn && dictation && <VoiceDraft capture={dictation} onInsert={insert} announce={message => announce(message, "dictation")} />}
       {editable && requestFormat && <div className="one-actions" data-format-phase={phase.kind} data-wave-skip="">
-        <Tooltip>
-          <TooltipTrigger asChild>
+        <FormatButtonTooltip label={formatTooltip} style={transitionStyle} button={formatButton}>
             <Button type="button" ref={formatButton} variant="ghost" className="one-format-btn"
               onPointerDown={onFormatPointerDown}
               onClick={() => { if (!formatBusy) void request() }}
@@ -1927,9 +2063,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
                 <span data-active={phase.kind === "requesting" ? "" : undefined} aria-hidden={phase.kind !== "requesting" || undefined}>Formatting…</span>
               </span>
             </Button>
-          </TooltipTrigger>
-          <TooltipContent>{formatTooltip}</TooltipContent>
-        </Tooltip>
+        </FormatButtonTooltip>
         {phase.kind === "requesting" && <Button type="button" variant="ghost" onClick={() => {
           dismiss()
           announce("Formatting cancelled.")
@@ -1940,10 +2074,10 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
         <NoteViewSwitch view={showRaw ? "raw" : "formatted"} count={records.length} onChange={setNoteView} controls={viewId} />
       </div>}
     </div>}
-    {voiceRendered && <div ref={voiceCollapseRef} className="one-voice-collapse"
-      data-state={voiceAnimState} inert={!voiceNote.isOpen || undefined}
+    {voiceNote && voiceRendered && <div ref={voiceCollapseRef} className="one-voice-collapse"
+      data-state={voiceAnimState} inert={!voiceNote?.isOpen || undefined}
       onTransitionEnd={event => {
-        if (event.target === event.currentTarget && event.propertyName === "grid-template-rows" && !voiceNote.isOpen) {
+        if (event.target === event.currentTarget && event.propertyName === "grid-template-rows" && !voiceNote?.isOpen) {
           clearTimeout(voiceCollapseTimer.current)
           voiceCollapseTimer.current = undefined
           setVoiceClosing(false)
@@ -1958,20 +2092,9 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     <div ref={bodyRef} id={showRaw ? undefined : viewId} className="one-body" hidden={showRaw}>
       <div className="one-note-live">
         {/* Floating surfaces are mounted explicitly (seams owned by the refinement packages). */}
-        <NoteActionsContext.Provider value={noteActions}>
-          <NoteEditorSurface editor={editor} editable={editable} theme={theme} className="one-note"
-            onChange={reportChange} formattingToolbar={false} linkToolbar={false} slashMenu={false} sideMenu={false}
-            tableHandles={false}>
-            <NoteFormattingToolbarController />
-            <NoteLinkToolbarController />
-            <NoteSlashMenuController />
-            <NoteSideMenuController />
-            <NoteTableHandlesController />
-            <NoteBlockMenuHost />
-          </NoteEditorSurface>
-        </NoteActionsContext.Provider>
+        <NoteEditorSurfaceHost noteId={noteId} editor={editor} editable={editable} theme={theme} noteActions={noteActions} reportChange={reportChange} />
       </div>
-      {selectionFormatOn && <FormatPillLayer editor={editor} bodyRef={bodyRef} hidden={pillsHidden}
+      {selectionFormatOn && <FormatPillLayer key={noteId} editor={editor} bodyRef={bodyRef} hidden={pillsHidden}
         busyBlockId={scopedBusy?.kind === "block" ? scopedBusy.blockId : null}
         onPillPointerDown={onPillPointerDown} onPillActivate={onPillActivate} />}
       {renderFormatChip("block")}
@@ -1987,17 +2110,41 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     >
       {renderFormatChip("toast")}
       {toast?.kind === "discard" && <VoiceUndoToast key={toast.key} open={toast.open} message="Voice draft discarded."
-        onAction={() => { closeVoiceToast("discard"); voiceNote.undoDiscard() }}
+        onAction={() => { closeVoiceToast("discard"); voiceNote?.undoDiscard() }}
         onDismiss={() => setToast(current => current?.key === toast.key ? null : current)} />}
       {toast?.kind === "delete" && <VoiceUndoToast key={toast.key} open={toast.open} message="Voice transcript deleted."
-        onAction={() => { closeVoiceToast("delete"); voiceNote.restoreRecord(toast.id) }}
+        onAction={() => { closeVoiceToast("delete"); voiceNote?.restoreRecord(toast.id) }}
         onDismiss={() => setToast(current => current?.key === toast.key ? null : current)} />}
       <output className="one-status" role="status" aria-live="polite" aria-atomic="true">{notice?.message}</output>
     </div>
     <output className="one-sr-only" role="status" aria-live="polite" aria-atomic="true">{voiceStatus}</output>
     <div className="one-sr-only" role="alert" aria-live="assertive" aria-atomic="true">{voiceAlert}</div>
-  </TooltipProvider>
+  </>
 }
+
+const NoteEditorSurfaceHost = memo(function NoteEditorSurfaceHost({ noteId, editor, editable, theme, noteActions, reportChange }: {
+  noteId: string
+  editor: BlockNoteEditor<any, any, any>
+  editable: boolean
+  theme: "light" | "dark"
+  noteActions: NoteActions
+  reportChange: () => void
+}) {
+  return <NoteActionsContext.Provider value={noteActions}>
+    <NoteEditorSurface editor={editor} editable={editable} theme={theme} className="one-note"
+      onChange={reportChange} formattingToolbar={false} linkToolbar={false} slashMenu={false} sideMenu={false}
+      tableHandles={false}>
+      <Fragment key={noteId}>
+        <NoteFormattingToolbarController />
+        <NoteLinkToolbarController />
+        <NoteSlashMenuController />
+        <NoteSideMenuController />
+        <NoteTableHandlesController />
+        <NoteBlockMenuHost />
+      </Fragment>
+    </NoteEditorSurface>
+  </NoteActionsContext.Provider>
+})
 
 const WHOLE_TRANSITION_HIDE_CSS =
   ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}"
@@ -2183,7 +2330,7 @@ function startOnCanvasFormatTransition(
 
   let innerHandle: FormatTransitionHandle
   try {
-    innerHandle = runFormatTransition(style, {
+    innerHandle = runLoadedTransition(style, {
       stageEl: stage,
       rawEl: rawWrap,
       formattedEl: formattedWrap,
@@ -2324,7 +2471,7 @@ function startScopedFormatTransition(body: HTMLElement, run: PendingFormatRun, t
 
   let innerHandle: FormatTransitionHandle
   try {
-    innerHandle = runFormatTransition(style, {
+    innerHandle = runLoadedTransition(style, {
       stageEl: stage,
       rawEl: rawLayer.wrap,
       formattedEl: formattedLayer.wrap,
@@ -2426,7 +2573,7 @@ function startLanding(
   }
   let innerHandle: FormatTransitionHandle
   try {
-    innerHandle = runFormatTransition(formatTransition, {
+    innerHandle = runLoadedTransition(formatTransition, {
       stageEl: stage,
       rawEl: raw,
       formattedEl: doc,
@@ -2548,7 +2695,7 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
       try {
         const effective = effectiveJustificationForElement(view.dom, textJustify)
         if (FAST_JUSTIFY_PLUGIN_KEY.getState(view.state)?.mode !== effective) setFastJustifyMode(view, effective)
-        else if (effective !== "left") refreshFastJustify(view)
+        else if (effective !== "left" && !isFastJustifyCurrent(view)) refreshFastJustify(view)
       } catch {
         // Ignore before view mount.
       }
@@ -2750,6 +2897,7 @@ function computeSingleSuggestionSlot(
   body: HTMLElement,
   opportunity: FormatOpportunity | null,
   expandedWidth: number,
+  geometry: RefObject<{ bounds: ReturnType<typeof horizontalBounds>; rtl: boolean } | null>,
 ): PillSlot | null {
   if (!opportunity || !body.isConnected) return null
   const live = body.querySelector<HTMLElement>(".one-note-live")
@@ -2763,16 +2911,18 @@ function computeSingleSuggestionSlot(
   const content = toBox(contentEl.getBoundingClientRect())
   const inline = contentEl.querySelector<HTMLElement>(".bn-inline-content")
   const measured = measureFirstLine(outer)
-  const glyphLines = inline ? lineBoxesOf(inline) : []
-  const firstGlyph = glyphLines[0] ?? content
+  // On desktop only the line height matters. Narrow placement checks actual
+  // glyph obstacles below, after the gutter fast path.
   const first: Box = measured
-    ? { left: firstGlyph.left, right: firstGlyph.right, top: measured.top, bottom: measured.top + measured.height }
-    : firstGlyph
+    ? { ...content, top: measured.top, bottom: measured.top + measured.height }
+    : (inline && lineBoxesOf(inline)[0]) || content
 
   const win = body.ownerDocument.defaultView
-  const rtl = win?.getComputedStyle(body).direction === "rtl"
+  const { rtl, bounds } = geometry.current ??= {
+    rtl: win?.getComputedStyle(body).direction === "rtl",
+    bounds: horizontalBounds(body),
+  }
   const desktop = (win?.innerWidth ?? 0) >= PILL_DESKTOP_MIN_WIDTH
-  const bounds = horizontalBounds(body)
   const centerY = (line: Box) => Math.round((line.top + line.bottom) / 2 - bodyBox.top - SUGGESTION_REST_SIZE / 2)
 
   const gutterCircleX = rtl
@@ -2877,6 +3027,9 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
   const [composing, setComposing] = useState(false)
   const [selectionEmpty, setSelectionEmpty] = useState(true)
   const [overlayOpen, setOverlayOpen] = useState(false)
+  const geometry = useRef<{ bounds: ReturnType<typeof horizontalBounds>; rtl: boolean } | null>(null)
+  const busyRef = useRef(busyBlockId)
+  busyRef.current = busyBlockId
   const [dragging, setDragging] = useState(false)
   const [editorFocused, setEditorFocused] = useState(false)
   const [pillFocused, setPillFocused] = useState(false)
@@ -2902,7 +3055,8 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
     setOpportunities(previous => sameOpportunities(previous, next) ? previous : next)
   }, [editor])
 
-  useLayoutEffect(() => { detect() }, [detect])
+  // Read the new document after the parent installs its state in layout.
+  useEffect(() => { detect() }, [detect])
 
   // Track typing, composing, caret idle (600ms), pointer hover, overlays and drag state.
   useEffect(() => {
@@ -2919,8 +3073,9 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
     let caretTimer: ReturnType<typeof setTimeout> | undefined
     let signature = structureSignature(editor.prosemirrorState.doc)
 
-    const relayout = () => {
-      if (frame) return
+    const relayout = (source?: ResizeObserverEntry[] | Event) => {
+      if (source) geometry.current = null
+      if (frame || (typingHiddenRef.current && !renderedSlotRef.current && !busyRef.current)) return
       frame = requestAnimationFrame(() => {
         frame = 0
         setLayoutVersion(version => version + 1)
@@ -2947,6 +3102,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
     }
 
     const suppressOnTyping = () => {
+      if (typingHiddenRef.current) return scheduleCaretIdle()
       typingHiddenRef.current = true
       setTypingHidden(true)
       setCaretIdleReady(false)
@@ -2971,12 +3127,13 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
     syncOverlays()
 
     const onTransaction = ({ transaction }: { transaction: Transaction }) => {
+      if (!transaction.docChanged && !transaction.selectionSet && transaction.getMeta(FAST_JUSTIFY_PLUGIN_KEY)) return
       syncSelectionState()
       if (transaction.docChanged) {
         clearTimeout(detectTimer)
         const isComposing = Boolean(getEditorView(editor)?.composing || composingRef.current)
         if (!isComposing) {
-          const next = structureSignature(transaction.doc)
+          const next = staysInTextblock(transaction) ? signature : structureSignature(transaction.doc)
           const immediate = next !== signature || Boolean(transaction.getMeta("history$"))
           signature = next
           if (immediate) detect()
@@ -3068,13 +3225,14 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
     // ignoring voice panel / live audio meter / toast / pill animations so recording never causes relayouts.
     const ignoredMutationTarget = (target: Node): boolean => {
       if (!(target instanceof Element)) return false
-      if (dom?.contains(target) && target !== dom) return true
+      if (dom?.contains(target)) return true
       return Boolean(
-        target.closest(".one-voice, .one-voice-collapse, .one-meter, .one-toast-stack, .one-block-format-pill, .one-format-stage, .one-landing"),
+        target.closest("[data-one-side-overlay], .bn-side-menu, .one-voice, .one-voice-collapse, .one-meter, .one-toast-stack, .one-block-format-pill, .one-format-stage, .one-landing"),
       )
     }
     const rootObserver = typeof MutationObserver === "function" && root
       ? new MutationObserver(records => {
+        if (records.some(record => record.attributeName === "dir")) geometry.current = null
         if (records.every(record => ignoredMutationTarget(record.target))) return
         syncOverlays()
         relayout()
@@ -3085,7 +3243,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["data-dragging", "style", "hidden", "aria-hidden"],
+        attributeFilter: ["data-dragging", "hidden", "aria-hidden", "dir"],
       })
     }
 
@@ -3166,7 +3324,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
       }
       return
     }
-    const next = computeSingleSuggestionSlot(body, activeOpportunity, estimatePillWidth(activeOpportunity.label))
+    const next = computeSingleSuggestionSlot(body, activeOpportunity, estimatePillWidth(activeOpportunity.label), geometry)
     if (!next) {
       setVisible(false)
       const prev = renderedSlotRef.current

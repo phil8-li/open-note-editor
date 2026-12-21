@@ -1,6 +1,8 @@
 "use client";
+
+// src/react.ts
 export * from "./surface.js";
-export { useDictationDraft } from "./use-dictation-draft.js";
+import { useDictationDraft } from "./use-dictation-draft.js";
 export * from "./use-voice-note.js";
 export * from "./content-transform.js";
 export * from "./format-detector.js";
@@ -11,3 +13,6 @@ export * from "./siri-transition.js";
 export * from "./gemini-transition.js";
 export * from "./waves-transition.js";
 export * from "./fast-justify.js";
+export {
+  useDictationDraft
+};

@@ -2,22 +2,24 @@
 
 import {
   useEffect, useId, useLayoutEffect, useRef, useState,
-  type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, type SVGProps,
+  type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject,
 } from "react"
+import { Button } from "@phil8-li/open-design-system/react/button"
 import {
-  Button, DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
   Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
 } from "@phil8-li/open-design-system/react"
 import {
   Check, ChevronDown, CircleAlert, CircleStop, Copy, LoaderCircle, Play, RotateCcw, Sparkles, Trash2, X,
 } from "@phil8-li/open-icon-library/react"
+import { isSiriWaveStyle, normalizeFormatTransitionStyle } from "./transition-style.ts"
+import { loadTransition, runLoadedTransition, siriWave, transitionReady } from "./transition-loader.ts"
 import {
-  isSiriWaveStyle, normalizeFormatTransitionStyle, runFormatTransition, startSiriWaveAnticipation,
   type FormatTransitionDirection, type FormatTransitionHandle, type FormatTransitionOrigin, type FormatTransitionStyleInput,
   type SiriWaveAnticipationHandle, type SiriWaveHandoff,
 } from "./format-transition.ts"
 import { effectiveJustificationForElement } from "./content-options.ts"
-import { prefersReducedMotion } from "./content-transform.ts"
+import { prefersReducedMotion } from "./reduced-motion.ts"
 import { AI_LABELS, MOTION } from "./editor-ui.ts"
 import { applyFastJustifyToElement, type TextJustifyMode } from "./fast-justify.ts"
 import type { UseVoiceNoteController, VoiceReviewTab } from "./use-voice-note.ts"
@@ -25,29 +27,10 @@ import { resolveVoiceRecordLiveState, summarizeVoiceCorrections } from "./voice-
 import type {
   VoiceCorrection, VoiceDetectedLanguage, VoiceEngineStatus, VoiceFormattedBlock, VoiceLanguageMode, VoiceNoteRecord,
 } from "./voice.ts"
-
-// --- Icon -----------------------------------------------------------------------------------
-
-export type MicrophoneIconProps = Omit<SVGProps<SVGSVGElement>, "ref"> & {
-  size?: number | string
-  absoluteStrokeWidth?: boolean
-}
-
-/**
- * Open Icon Library ships `svg/microphone.svg` but no React export, so this wraps the same
- * 24x24 Lucide geometry with the library's stroke rules, so it matches its neighbors.
- */
-export function MicrophoneIcon({ size = 24, strokeWidth = 2, absoluteStrokeWidth = false, ...props }: MicrophoneIconProps) {
-  const stroke = absoluteStrokeWidth && Number(size) > 0 ? Number(strokeWidth) * 24 / Number(size) : strokeWidth
-  const named = Object.keys(props).some(key => key.startsWith("aria-") || key === "role")
-  return <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none"
-    stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" focusable="false"
-    {...(named ? {} : { "aria-hidden": true })} {...props}>
-    <path d="M12 19v3" />
-    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-    <rect x="9" y="2" width="6" height="13" rx="3" />
-  </svg>
-}
+import { MicrophoneIcon } from "./editor-icons.tsx"
+import { shortVoiceModel } from "./voice-model.ts"
+export { MicrophoneIcon, type MicrophoneIconProps } from "./editor-icons.tsx"
+export { shortVoiceModel } from "./voice-model.ts"
 
 // --- Copy and formatting --------------------------------------------------------------------
 
@@ -65,7 +48,7 @@ const LANGUAGE_OPTIONS: { value: VoiceLanguageMode; label: string; hint?: string
   { value: "zh", label: "中文" },
 ]
 
-const plural = new Intl.PluralRules("en")
+const plural = /* @__PURE__ */ new Intl.PluralRules("en")
 const counted = (count: number, one: string, other: string) => `${count} ${plural.select(count) === "one" ? one : other}`
 
 /** "EN + 中文", "English" or "中文" for the detected languages. */
@@ -79,13 +62,6 @@ export function formatVoiceLanguages(languages: readonly VoiceDetectedLanguage[]
 export function formatVoiceClock(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000))
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
-}
-
-/** The model name without its organization and quantization suffix. */
-export function shortVoiceModel(model: string | undefined) {
-  if (!model) return ""
-  const name = model.split("/").at(-1) ?? model
-  return name.replace(/-(?:\d+bit|fp16|bf16|mlx|asr-fp16)$/iu, "") || name
 }
 
 const polishLabel = (count: number) => counted(count, "polish edit", "polish edits")
@@ -466,6 +442,7 @@ export function VoiceMode({
     runRef.current = null
   }, [])
   useEffect(() => {
+    void loadTransition(transitionStyle)
     anticipationRef.current?.cancel()
     anticipationRef.current = null
     runRef.current?.settle()
@@ -502,7 +479,8 @@ export function VoiceMode({
     const origin = triggerOriginRef.current ?? handoff?.origin
     triggerOriginRef.current = undefined
     // Content only: the engine mounts inside the stage and moves the preview's words and markers.
-    const handle = runFormatTransition(transitionStyle, {
+    if (!transitionReady(transitionStyle)) return
+    const handle = runLoadedTransition(transitionStyle, {
       stageEl, rawEl, formattedEl, direction,
       rawTranscript: rawText,
       formattedBlocks: voice.formattedBlocks,
@@ -840,7 +818,8 @@ export function VoiceMode({
               if (!stageEl || !origin) return
               anticipationRef.current?.cancel()
               // Word-only breath on the preview inside the stage: nothing on the panel or its frame.
-              anticipationRef.current = startSiriWaveAnticipation({
+              if (!siriWave) return
+              anticipationRef.current = siriWave.startSiriWaveAnticipation({
                 stageEl, targetEl: formattedRef.current ?? stageEl, origin, pointerEvent: event.nativeEvent, theme,
               })
             }}

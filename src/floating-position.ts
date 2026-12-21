@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import type { BlockNoteEditor } from "@blocknote/core"
 import type { FloatingUIOptions } from "@blocknote/react"
-import { prefersReducedMotion } from "./content-transform.ts"
+import { prefersReducedMotion } from "./reduced-motion.ts"
 import { floatingTransition, type FloatingMotionKind } from "./editor-ui.ts"
 
 /** Reactive `prefers-reduced-motion` hook subscribing to OS/media-query changes. */
@@ -105,14 +105,18 @@ export function getEditorSafeBoundaryRect(
     if (cs) {
       const ovX = cs.overflowX
       const ovY = cs.overflowY
-      const ar = ancestor.getBoundingClientRect()
-      if (ovX === "hidden" || ovX === "clip" || ovX === "auto" || ovX === "scroll") {
-        left = Math.max(left, ar.left + padding)
-        right = Math.min(right, ar.right - padding)
-      }
-      if (ovY === "hidden" || ovY === "clip" || ovY === "auto" || ovY === "scroll") {
-        top = Math.max(top, ar.top + padding)
-        bottom = Math.min(bottom, ar.bottom - padding)
+      const clipX = ovX === "hidden" || ovX === "clip" || ovX === "auto" || ovX === "scroll"
+      const clipY = ovY === "hidden" || ovY === "clip" || ovY === "auto" || ovY === "scroll"
+      if (clipX || clipY) {
+        const ar = ancestor === body ? bodyRect : ancestor.getBoundingClientRect()
+        if (clipX) {
+          left = Math.max(left, ar.left + padding)
+          right = Math.min(right, ar.right - padding)
+        }
+        if (clipY) {
+          top = Math.max(top, ar.top + padding)
+          bottom = Math.min(bottom, ar.bottom - padding)
+        }
       }
     }
     ancestor = ancestor.parentElement

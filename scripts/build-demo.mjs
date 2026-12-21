@@ -1,9 +1,18 @@
 import { build } from "esbuild"
-import { copyFile } from "node:fs/promises"
+import { copyFile, rm } from "node:fs/promises"
+import { demoDependencies } from "./demo-dependencies.mjs"
+import { demoStyles } from "./demo-styles.mjs"
+
+await rm(".demo/chunks", { recursive: true, force: true })
 
 await build({
   entryPoints: ["examples/demo.tsx"],
-  outfile: ".demo/demo.js",
+  outdir: ".demo",
+  entryNames: "[name]",
+  chunkNames: "chunks/[name]-[hash]",
+  splitting: true,
+  minify: true,
+  plugins: [demoDependencies, demoStyles],
   bundle: true,
   format: "esm",
   conditions: ["style"],

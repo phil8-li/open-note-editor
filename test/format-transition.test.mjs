@@ -680,7 +680,7 @@ async function loadDemoExports() {
         setup(pluginBuild) {
           pluginBuild.onResolve({ filter: /\.css$/ }, args => ({ path: args.path, namespace: "empty-css" }))
           pluginBuild.onLoad({ filter: /.*/, namespace: "empty-css" }, () => ({ contents: "", loader: "js" }))
-          pluginBuild.onResolve({ filter: /^(\.\.\/src\/(index|voice-mode|browser-speech|local-voice-provider|voice-format)|@phil8-li\/open-|react|react-dom)/ }, args => ({
+          pluginBuild.onResolve({ filter: /^(\.\.\/src\/(index|note-editor|voice-mode|browser-speech|local-voice-provider|voice-format)|@phil8-li\/open-|react|react-dom)/ }, args => ({
             path: args.path,
             namespace: "stub-pkg",
           }))
@@ -701,6 +701,8 @@ async function loadDemoExports() {
               export const createLocalVoiceProvider = () => ({});
               export const formatVoiceTranscriptHeuristic = () => ({});
               export const shortVoiceModel = () => "";
+              export const useCallback = value => value;
+              export const useMemo = fn => fn();
               export const useEffect = () => {};
               export const useRef = () => ({ current: null });
               export const useState = v => [typeof v === "function" ? v() : v, () => {}];

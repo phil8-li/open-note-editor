@@ -192,7 +192,9 @@ test("F1 mutation check: the old shell (a .bn-editor copy holding clones directl
 
 test("F1: note-editor builds both overlay shells through buildInertEditorShell and appends clones to the group", async () => {
   const src = await readFile(resolve(root, "src/note-editor.tsx"), "utf8")
-  assert.match(src, /import \{ buildInertEditorShell \} from "\.\/inert-editor-shell\.ts"/)
+  const loader = await readFile(resolve(root, "src/transition-loader.ts"), "utf8")
+  assert.match(loader, /import\("\.\/inert-editor-shell\.ts"\)/)
+  assert.match(src, /import \{ buildInertEditorShell, .* \} from "\.\/transition-loader\.ts"/)
   assert.doesNotMatch(src, /editorEl\.className/, "no hand-built .bn-editor class copy is left")
 
   const scope = src.slice(src.indexOf("function makeScopeLayer("), src.indexOf("function startScopedFormatTransition("))

@@ -1,7 +1,7 @@
 "use client"
 
 import { useId, useRef } from "react"
-import { Button } from "@phil8-li/open-design-system/react"
+import { Button } from "@phil8-li/open-design-system/react/button"
 import { useDictationDraft } from "./use-dictation-draft.ts"
 import type { DictationProvider } from "./voice.ts"
 

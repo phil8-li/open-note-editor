@@ -8,8 +8,30 @@ import test from "node:test"
 import { build } from "esbuild"
 import postcss from "postcss"
 import tailwind from "@tailwindcss/postcss"
+import { demoStyles } from "../scripts/demo-styles.mjs"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
+
+test("demo styles keep editor, file panel and menu styles without unrelated widgets", async () => {
+  const result = await build({
+    stdin: {
+      contents: '@import "@phil8-li/open-design-system/compiled-tailwind.css"; @import "@blocknote/mantine/style.css";',
+      resolveDir: root, loader: "css",
+    },
+    conditions: ["style"], plugins: [demoStyles], bundle: true, write: false, metafile: true,
+  })
+  const css = result.outputFiles[0].text
+  for (const fragment of [".bn-editor", ".bn-mantine", ".bn-panel", ".surface_motion_menu", ".surface_motion_tooltip",
+    ".inline-flex", ".corner-round", "--radius-md:", "--font-mono:"]) {
+    assert.ok(css.includes(fragment), `missing demo CSS: ${fragment}`)
+  }
+  assert.doesNotMatch(css, /@import\s|data-workspace-theme/)
+  assert.doesNotMatch(css, /\.(?:\\!)?container\s*\{/, "local variable names must not generate viewport breakpoints")
+  const inputs = Object.keys(result.metafile.inputs)
+  const hasWidget = name => inputs.some(path => path.endsWith(`@mantine/core/styles/${name}.css`))
+  for (const name of ["Input", "Tabs", "Menu", "Tooltip"]) assert.ok(hasWidget(name), name)
+  assert.ok(!hasWidget("Accordion"))
+})
 
 test("the packed stylesheet survives Tailwind before the host resolves BlockNote imports", async () => {
   const temporary = await mkdtemp(join(tmpdir(), "open-note-css-"))

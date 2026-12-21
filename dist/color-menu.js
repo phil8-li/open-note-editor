@@ -1,176 +1,197 @@
 "use client";
-import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
-/**
- * One colour control for both scopes (one-design/SPEC.md §2): a 2×10 swatch grid (row 1 text
- * colour, row 2 highlight; first cell of each row is "None"). Applies to the selection when
- * opened from the selection bar and to whole blocks when opened from the Block menu.
- * SEAM owned by pkg:menus (layout, roving focus, styling).
- */
+
+// src/color-menu.tsx
 import { useBlockNoteEditor, useEditorState } from "@blocknote/react";
-import { useCallback, useEffect, useRef, useState } from "react";
-export const NOTE_COLORS = ["default", "gray", "brown", "red", "orange", "yellow", "green", "blue", "purple", "pink"];
-const COLOR_KINDS = ["textColor", "backgroundColor"];
-const COLS = NOTE_COLORS.length;
-const TOTAL_CELLS = COLOR_KINDS.length * COLS;
-const COLOR_FORCED_CODE = {
-    default: "Ø",
-    gray: "Gy",
-    brown: "Br",
-    red: "Rd",
-    orange: "Or",
-    yellow: "Yl",
-    green: "Gn",
-    blue: "Bl",
-    purple: "Pu",
-    pink: "Pk",
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+var NOTE_COLORS = ["default", "gray", "brown", "red", "orange", "yellow", "green", "blue", "purple", "pink"];
+var COLOR_KINDS = ["textColor", "backgroundColor"];
+var COLS = NOTE_COLORS.length;
+var TOTAL_CELLS = COLOR_KINDS.length * COLS;
+var COLOR_FORCED_CODE = {
+  default: "\xD8",
+  gray: "Gy",
+  brown: "Br",
+  red: "Rd",
+  orange: "Or",
+  yellow: "Yl",
+  green: "Gn",
+  blue: "Bl",
+  purple: "Pu",
+  pink: "Pk"
 };
-const colorLabel = (color) => color === "default" ? "None" : color[0].toUpperCase() + color.slice(1);
+var colorLabel = (color) => color === "default" ? "None" : color[0].toUpperCase() + color.slice(1);
 function describeCell(index) {
-    const safe = ((index % TOTAL_CELLS) + TOTAL_CELLS) % TOTAL_CELLS;
-    const row = Math.floor(safe / COLS);
-    const col = safe % COLS;
-    const kindLabel = row === 0 ? "Text" : "Highlight";
-    return `${kindLabel}: ${colorLabel(NOTE_COLORS[col])}`;
+  const safe = (index % TOTAL_CELLS + TOTAL_CELLS) % TOTAL_CELLS;
+  const row = Math.floor(safe / COLS);
+  const col = safe % COLS;
+  const kindLabel = row === 0 ? "Text" : "Highlight";
+  return `${kindLabel}: ${colorLabel(NOTE_COLORS[col])}`;
 }
-/** Computes the next flat cell index (0..19) for roving arrow-key navigation (default 2×10, or 4×5 on coarse screens). */
-export function moveSwatchFocus(index, key, cols = COLS) {
-    const safeCols = Math.max(1, Math.min(COLS, cols));
-    const safe = ((index % TOTAL_CELLS) + TOTAL_CELLS) % TOTAL_CELLS;
-    const visualRows = Math.ceil(TOTAL_CELLS / safeCols);
-    const vRow = Math.floor(safe / safeCols);
-    const vCol = safe % safeCols;
-    switch (key) {
-        case "ArrowRight": {
-            const nextCol = (vCol + 1) % safeCols;
-            const nextIdx = vRow * safeCols + nextCol;
-            return nextIdx < TOTAL_CELLS ? nextIdx : vRow * safeCols;
-        }
-        case "ArrowLeft": {
-            const prevCol = (vCol - 1 + safeCols) % safeCols;
-            const prevIdx = vRow * safeCols + prevCol;
-            return prevIdx < TOTAL_CELLS ? prevIdx : Math.min(TOTAL_CELLS - 1, vRow * safeCols + safeCols - 1);
-        }
-        case "ArrowDown":
-            return ((vRow + 1) % visualRows) * safeCols + vCol;
-        case "ArrowUp":
-            return ((vRow - 1 + visualRows) % visualRows) * safeCols + vCol;
-        case "Home":
-            return vRow * safeCols;
-        case "End":
-            return Math.min(TOTAL_CELLS - 1, vRow * safeCols + safeCols - 1);
-        default:
-            return null;
+function moveSwatchFocus(index, key, cols = COLS) {
+  const safeCols = Math.max(1, Math.min(COLS, cols));
+  const safe = (index % TOTAL_CELLS + TOTAL_CELLS) % TOTAL_CELLS;
+  const visualRows = Math.ceil(TOTAL_CELLS / safeCols);
+  const vRow = Math.floor(safe / safeCols);
+  const vCol = safe % safeCols;
+  switch (key) {
+    case "ArrowRight": {
+      const nextCol = (vCol + 1) % safeCols;
+      const nextIdx = vRow * safeCols + nextCol;
+      return nextIdx < TOTAL_CELLS ? nextIdx : vRow * safeCols;
     }
+    case "ArrowLeft": {
+      const prevCol = (vCol - 1 + safeCols) % safeCols;
+      const prevIdx = vRow * safeCols + prevCol;
+      return prevIdx < TOTAL_CELLS ? prevIdx : Math.min(TOTAL_CELLS - 1, vRow * safeCols + safeCols - 1);
+    }
+    case "ArrowDown":
+      return (vRow + 1) % visualRows * safeCols + vCol;
+    case "ArrowUp":
+      return (vRow - 1 + visualRows) % visualRows * safeCols + vCol;
+    case "Home":
+      return vRow * safeCols;
+    case "End":
+      return Math.min(TOTAL_CELLS - 1, vRow * safeCols + safeCols - 1);
+    default:
+      return null;
+  }
 }
-export function ColorSwatchGrid({ scope, autoFocus = false, onDone, }) {
-    const editor = useBlockNoteEditor(); // eslint-disable-line @typescript-eslint/no-explicit-any
-    const cellRefs = useRef([]);
-    const active = useEditorState({
-        editor,
-        selector: ({ editor: ed }) => {
-            if (scope.kind === "selection") {
-                const styles = ed.getActiveStyles();
-                return {
-                    textColor: styles.textColor || "default",
-                    backgroundColor: styles.backgroundColor || "default",
-                };
-            }
-            const blocks = scope.blockIds.map(id => {
-                try {
-                    return ed.getBlock(id);
-                }
-                catch {
-                    return undefined;
-                }
-            }).filter(Boolean);
-            const readProp = (prop) => {
-                if (!blocks.length)
-                    return "default";
-                const first = blocks[0]?.props?.[prop] || "default";
-                return blocks.every(b => (b?.props?.[prop] || "default") === first) ? first : "";
-            };
-            return {
-                textColor: readProp("textColor"),
-                backgroundColor: readProp("backgroundColor"),
-            };
-        },
+function ColorSwatchGrid({
+  scope,
+  autoFocus = false,
+  onLayout,
+  onDone
+}) {
+  const editor = useBlockNoteEditor();
+  const cellRefs = useRef([]);
+  useLayoutEffect(() => {
+    onLayout?.();
+  }, [onLayout]);
+  const active = useEditorState({
+    editor,
+    selector: ({ editor: ed }) => {
+      if (scope.kind === "selection") {
+        const styles = ed.getActiveStyles();
+        return {
+          textColor: styles.textColor || "default",
+          backgroundColor: styles.backgroundColor || "default"
+        };
+      }
+      const blocks = scope.blockIds.map((id) => {
+        try {
+          return ed.getBlock(id);
+        } catch {
+          return void 0;
+        }
+      }).filter(Boolean);
+      const readProp = (prop) => {
+        if (!blocks.length) return "default";
+        const first = blocks[0]?.props?.[prop] || "default";
+        return blocks.every((b) => (b?.props?.[prop] || "default") === first) ? first : "";
+      };
+      return {
+        textColor: readProp("textColor"),
+        backgroundColor: readProp("backgroundColor")
+      };
+    }
+  });
+  const activeTextIdx = NOTE_COLORS.indexOf(active.textColor);
+  const activeBgIdx = NOTE_COLORS.indexOf(active.backgroundColor);
+  const initialFocusIndex = activeTextIdx > 0 ? activeTextIdx : activeBgIdx > 0 ? COLS + activeBgIdx : Math.max(0, activeTextIdx);
+  const [focusedIndex, setFocusedIndex] = useState(initialFocusIndex);
+  const [previewIndex, setPreviewIndex] = useState(null);
+  useEffect(() => {
+    setFocusedIndex((current) => current >= 0 && current < TOTAL_CELLS ? current : 0);
+  }, []);
+  useEffect(() => {
+    if (!autoFocus) return;
+    const target = cellRefs.current[initialFocusIndex] ?? cellRefs.current[0];
+    if (!target) return;
+    const frame = requestAnimationFrame(() => {
+      target.focus({ preventScroll: true });
     });
-    const activeTextIdx = NOTE_COLORS.indexOf(active.textColor);
-    const activeBgIdx = NOTE_COLORS.indexOf(active.backgroundColor);
-    const initialFocusIndex = activeTextIdx > 0
-        ? activeTextIdx
-        : activeBgIdx > 0
-            ? COLS + activeBgIdx
-            : Math.max(0, activeTextIdx);
-    const [focusedIndex, setFocusedIndex] = useState(initialFocusIndex);
-    const [previewIndex, setPreviewIndex] = useState(null);
-    useEffect(() => {
-        setFocusedIndex(current => (current >= 0 && current < TOTAL_CELLS ? current : 0));
-    }, []);
-    useEffect(() => {
-        if (!autoFocus)
-            return;
-        const target = cellRefs.current[initialFocusIndex] ?? cellRefs.current[0];
-        if (!target)
-            return;
-        const frame = requestAnimationFrame(() => {
-            target.focus({ preventScroll: true });
-        });
-        return () => cancelAnimationFrame(frame);
-    }, [autoFocus, initialFocusIndex]);
-    const apply = useCallback((kind, color) => {
-        if (!editor.isEditable)
-            return;
-        if (scope.kind === "selection") {
-            if (color === "default")
-                editor.removeStyles({ [kind]: color });
-            else
-                editor.addStyles({ [kind]: color });
+    return () => cancelAnimationFrame(frame);
+  }, [autoFocus, initialFocusIndex]);
+  const apply = useCallback((kind, color) => {
+    if (!editor.isEditable) return;
+    if (scope.kind === "selection") {
+      if (color === "default") editor.removeStyles({ [kind]: color });
+      else editor.addStyles({ [kind]: color });
+    } else {
+      editor.transact(() => {
+        for (const id of scope.blockIds) {
+          const block = editor.getBlock(id);
+          if (block && kind in (block.props ?? {})) editor.updateBlock(block, { props: { [kind]: color } });
         }
-        else {
-            editor.transact(() => {
-                for (const id of scope.blockIds) {
-                    const block = editor.getBlock(id);
-                    if (block && kind in (block.props ?? {}))
-                        editor.updateBlock(block, { props: { [kind]: color } });
-                }
-            });
-        }
-        onDone?.({ restoreTrigger: false });
-        setTimeout(() => editor.focus());
-    }, [editor, onDone, scope]);
-    const onCellKeyDown = useCallback((index, event) => {
-        if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            onDone?.({ restoreTrigger: true });
-            return;
-        }
-        const coarse = typeof window !== "undefined"
-            && typeof window.matchMedia === "function"
-            && window.matchMedia("(pointer: coarse)").matches;
-        const next = moveSwatchFocus(index, event.key, coarse ? 5 : COLS);
-        if (next === null)
-            return;
-        event.preventDefault();
-        event.stopPropagation();
-        setFocusedIndex(next);
-        setPreviewIndex(next);
-        cellRefs.current[next]?.focus();
-    }, [onDone]);
-    const statusText = describeCell(previewIndex ?? focusedIndex);
-    return (_jsxs("div", { className: "one-swatches", role: "group", "aria-label": "Colour", children: [_jsx("div", { className: "one-swatch-status", "aria-live": "polite", children: statusText }), COLOR_KINDS.map((kind, rowIndex) => {
-                const isText = kind === "textColor";
-                const activeColor = isText ? active.textColor : active.backgroundColor;
-                const groupLabel = isText ? "Text" : "Highlight";
-                return (_jsxs("div", { className: "one-swatch-group", role: "group", "aria-label": isText ? "Text colour" : "Highlight colour", children: [_jsx("span", { className: "one-swatch-label", "aria-hidden": "true", children: groupLabel }), _jsx("div", { className: "one-swatch-row", children: NOTE_COLORS.map((color, colIndex) => {
-                                const flatIndex = rowIndex * COLS + colIndex;
-                                const pressed = activeColor === color;
-                                const isNone = color === "default";
-                                return (_jsx("button", { ref: el => { cellRefs.current[flatIndex] = el; }, type: "button", className: "one-swatch", tabIndex: flatIndex === focusedIndex ? 0 : -1, "aria-label": `${isText ? "Text" : "Highlight"}: ${colorLabel(color)}`, "aria-pressed": pressed, "data-none": isNone ? "" : undefined, "data-forced-code": COLOR_FORCED_CODE[color], ...(isText ? { "data-text-color": color } : { "data-background-color": color }), onMouseEnter: () => setPreviewIndex(flatIndex), onMouseLeave: () => setPreviewIndex(null), onFocus: () => {
-                                        setFocusedIndex(flatIndex);
-                                        setPreviewIndex(flatIndex);
-                                    }, onMouseDown: event => event.preventDefault(), onKeyDown: event => onCellKeyDown(flatIndex, event), onClick: () => apply(kind, color), children: isNone ? null : isText ? _jsx("span", { children: "A" }) : null }, color));
-                            }) })] }, kind));
-            })] }));
+      });
+    }
+    onDone?.({ restoreTrigger: false });
+    setTimeout(() => editor.focus());
+  }, [editor, onDone, scope]);
+  const onCellKeyDown = useCallback((index, event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onDone?.({ restoreTrigger: true });
+      return;
+    }
+    const coarse = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+    const next = moveSwatchFocus(index, event.key, coarse ? 5 : COLS);
+    if (next === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setFocusedIndex(next);
+    setPreviewIndex(next);
+    cellRefs.current[next]?.focus();
+  }, [onDone]);
+  const statusText = describeCell(previewIndex ?? focusedIndex);
+  return /* @__PURE__ */ jsxs("div", { className: "one-swatches", role: "group", "aria-label": "Colour", children: [
+    /* @__PURE__ */ jsx("div", { className: "one-swatch-status", "aria-live": "polite", children: statusText }),
+    COLOR_KINDS.map((kind, rowIndex) => {
+      const isText = kind === "textColor";
+      const activeColor = isText ? active.textColor : active.backgroundColor;
+      const groupLabel = isText ? "Text" : "Highlight";
+      return /* @__PURE__ */ jsxs("div", { className: "one-swatch-group", role: "group", "aria-label": isText ? "Text colour" : "Highlight colour", children: [
+        /* @__PURE__ */ jsx("span", { className: "one-swatch-label", "aria-hidden": "true", children: groupLabel }),
+        /* @__PURE__ */ jsx("div", { className: "one-swatch-row", children: NOTE_COLORS.map((color, colIndex) => {
+          const flatIndex = rowIndex * COLS + colIndex;
+          const pressed = activeColor === color;
+          const isNone = color === "default";
+          return /* @__PURE__ */ jsx(
+            "button",
+            {
+              ref: (el) => {
+                cellRefs.current[flatIndex] = el;
+              },
+              type: "button",
+              className: "one-swatch",
+              tabIndex: flatIndex === focusedIndex ? 0 : -1,
+              "aria-label": `${isText ? "Text" : "Highlight"}: ${colorLabel(color)}`,
+              "aria-pressed": pressed,
+              "data-none": isNone ? "" : void 0,
+              "data-forced-code": COLOR_FORCED_CODE[color],
+              ...isText ? { "data-text-color": color } : { "data-background-color": color },
+              onMouseEnter: () => setPreviewIndex(flatIndex),
+              onMouseLeave: () => setPreviewIndex(null),
+              onFocus: () => {
+                setFocusedIndex(flatIndex);
+                setPreviewIndex(flatIndex);
+              },
+              onMouseDown: (event) => event.preventDefault(),
+              onKeyDown: (event) => onCellKeyDown(flatIndex, event),
+              onClick: () => apply(kind, color),
+              children: isNone ? null : isText ? /* @__PURE__ */ jsx("span", { children: "A" }) : null
+            },
+            color
+          );
+        }) })
+      ] }, kind);
+    })
+  ] });
 }
+export {
+  ColorSwatchGrid,
+  NOTE_COLORS,
+  moveSwatchFocus
+};

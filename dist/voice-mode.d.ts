@@ -1,17 +1,10 @@
-import { type RefObject, type SVGProps } from "react";
+import { type RefObject } from "react";
 import { type FormatTransitionStyleInput } from "./format-transition.ts";
 import { type TextJustifyMode } from "./fast-justify.ts";
 import type { UseVoiceNoteController } from "./use-voice-note.ts";
 import type { VoiceDetectedLanguage, VoiceFormattedBlock, VoiceNoteRecord } from "./voice.ts";
-export type MicrophoneIconProps = Omit<SVGProps<SVGSVGElement>, "ref"> & {
-    size?: number | string;
-    absoluteStrokeWidth?: boolean;
-};
-/**
- * Open Icon Library ships `svg/microphone.svg` but no React export, so this wraps the same
- * 24x24 Lucide geometry with the library's stroke rules, so it matches its neighbors.
- */
-export declare function MicrophoneIcon({ size, strokeWidth, absoluteStrokeWidth, ...props }: MicrophoneIconProps): import("react").JSX.Element;
+export { MicrophoneIcon, type MicrophoneIconProps } from "./editor-icons.tsx";
+export { shortVoiceModel } from "./voice-model.ts";
 export type VoiceSample = {
     id: string;
     /** Button label, e.g. "EN + 中文 mixed". */
@@ -20,11 +13,9 @@ export type VoiceSample = {
     text: string;
 };
 /** "EN + 中文", "English" or "中文" for the detected languages. */
-export declare function formatVoiceLanguages(languages: readonly VoiceDetectedLanguage[] | undefined): "" | "中文" | "English" | "EN + 中文";
+export declare function formatVoiceLanguages(languages: readonly VoiceDetectedLanguage[] | undefined): "EN + 中文" | "中文" | "English" | "";
 /** m:ss for an elapsed or recorded duration. */
 export declare function formatVoiceClock(ms: number): string;
-/** The model name without its organization and quantization suffix. */
-export declare function shortVoiceModel(model: string | undefined): string;
 /** Structured voice blocks in the note's own typography. Checklist boxes stay interactive. */
 export declare function VoiceFormattedPreview({ blocks, docRef, hidden, split, checks, onCheck, linked, onLink, id, labelledBy, textJustify, }: {
     blocks: readonly VoiceFormattedBlock[];

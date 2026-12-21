@@ -240,6 +240,49 @@ test("measureFirstLine measures text, headings, code blocks, tables, media, and 
   })
 })
 
+test("first-line positioning reuses the anchor and only measures glyphs for a missing line box", () => {
+  withMockDom(() => {
+    const { doc, editorRoot } = createMockDoc({ "--one-side-offset": "7px" })
+    let ranges = 0
+    let rootStyleReads = 0
+    const { createRange } = doc
+    doc.createRange = () => { ranges++; return createRange() }
+    const { getComputedStyle } = doc.defaultView
+    doc.defaultView.innerWidth = 1200
+    doc.defaultView.getComputedStyle = element => {
+      if (element === editorRoot) rootStyleReads++
+      return getComputedStyle(element)
+    }
+    const inline = new MockElement({
+      doc, classes: ["bn-inline-content"], style: { lineHeight: "28px" },
+      rect: { top: 100, left: 180, width: 300, height: 56 },
+      clientRects: [{ top: 104, width: 200, height: 17 }],
+    })
+    const block = new MockElement({
+      doc, classes: ["bn-block-content"], children: [inline],
+      rect: { top: 100, left: 180, width: 300, height: 56 },
+    })
+    block.closestSelectorMap.set(".one-editor", editorRoot)
+    const fixedRect = block.getBoundingClientRect()
+    block.getBoundingClientRect = () => assert.fail("anchor was already measured")
+    const pos = createFirstLineMiddleware().fn({
+      x: 138, y: 100, placement: "left-start", fixedRect,
+      elements: { reference: block, floating: new MockElement({ doc }) },
+      rects: { reference: fixedRect, floating: { width: 42, height: 24 } },
+    })
+    assert.deepEqual(pos, { x: 131, y: 102 })
+    assert.equal(rootStyleReads, 1)
+    assert.equal(ranges, 0)
+    inline._style.lineHeight = "normal"
+    assert.deepEqual(measureFirstLine(block), { top: 100, height: 17 })
+    assert.equal(ranges, 1)
+    inline._style.lineHeight = "28px"
+    inline._rect.height = 0
+    assert.deepEqual(measureFirstLine(block), { top: 104, height: 28 })
+    assert.equal(ranges, 2)
+  })
+})
+
 test("readCssPx and createFirstLineMiddleware adjust x and y cleanly in LTR and RTL", () => {
   withMockDom(() => {
     const { doc, editorRoot } = createMockDoc({

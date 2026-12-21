@@ -91,3 +91,26 @@ export const BLOCK_TYPE_ICONS: Record<NoteBlockTypeId, IconComponent> = {
   audio: Music2,
   file: FileIcon,
 }
+
+// --- Icon -----------------------------------------------------------------------------------
+
+export type MicrophoneIconProps = Omit<SVGProps<SVGSVGElement>, "ref"> & {
+  size?: number | string
+  absoluteStrokeWidth?: boolean
+}
+
+/**
+ * Open Icon Library ships `svg/microphone.svg` but no React export, so this wraps the same
+ * 24x24 Lucide geometry with the library's stroke rules, so it matches its neighbors.
+ */
+export function MicrophoneIcon({ size = 24, strokeWidth = 2, absoluteStrokeWidth = false, ...props }: MicrophoneIconProps) {
+  const stroke = absoluteStrokeWidth && Number(size) > 0 ? Number(strokeWidth) * 24 / Number(size) : strokeWidth
+  const named = Object.keys(props).some(key => key.startsWith("aria-") || key === "role")
+  return <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" focusable="false"
+    {...(named ? {} : { "aria-hidden": true })} {...props}>
+    <path d="M12 19v3" />
+    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+    <rect x="9" y="2" width="6" height="13" rx="3" />
+  </svg>
+}

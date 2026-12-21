@@ -2,6 +2,7 @@
   "name": "@phil8-li/open-note-editor",
   "version": "0.2.0",
   "type": "module",
+  "sideEffects": ["*.css"],
   "license": "MIT",
   "repository": "git+https://github.com/phil8-li/open-note-editor.git",
   "engines": {
@@ -100,6 +101,8 @@
   "devDependencies": {
     "@phil8-li/open-design-system": "https://codeload.github.com/phil8-li/open-design-system/tar.gz/36762a7c54f5110339369ff8755e227009a12ee2",
     "@phil8-li/open-icon-library": "https://codeload.github.com/phil8-li/open-icon-library/tar.gz/07d136d712383e7906f7e9004ca4657173cbf777",
+    "@tailwindcss/node": "4.3.2",
+    "@tailwindcss/oxide": "4.3.2",
     "@tailwindcss/postcss": "4.3.2",
     "@types/node": "20.19.43",
     "@types/react": "19.2.17",
@@ -111,8 +114,10 @@
     "typescript": "5.9.3"
   },
   "scripts": {
-    "build": "tsc",
-    "test": "npm run build && node --test test/*.test.mjs",
+    "build": "node scripts/build-js.mjs && tsc --emitDeclarationOnly",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/build-js.mjs --ensure-types && node --test test/*.test.mjs",
+    "check": "npm run typecheck && npm test",
     "build:demo": "node scripts/build-demo.mjs",
     "demo": "npm run build:demo && python3 -m http.server 8094 --bind 127.0.0.1 --directory .demo",
     "voice:server": "node scripts/voice-server.mjs",

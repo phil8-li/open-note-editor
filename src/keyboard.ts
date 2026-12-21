@@ -32,7 +32,7 @@ type KeyboardPluginMeta = {
   preserveSelectedBlockId?: boolean
 }
 
-export const noteKeyboardPluginKey = new PluginKey<string | null>("one-keyboard")
+export const noteKeyboardPluginKey = /* @__PURE__ */ new PluginKey<string | null>("one-keyboard")
 
 function isCursorInTable(state: EditorState): boolean {
   const { $from } = state.selection
@@ -135,7 +135,7 @@ function safeDeleteBlockIds(editor: BlockNoteEditor<any, any, any>, blockIds: re
   return true
 }
 
-export const createNoteKeyboardExtension = createExtension(({ editor }) => {
+export const createNoteKeyboardExtension = /* @__PURE__ */ createExtension(({ editor }) => {
   const store = createStore<NoteKeyboardState>({
     menuBlockId: null,
     selectedBlockId: null,
@@ -481,4 +481,4 @@ export const createNoteKeyboardExtension = createExtension(({ editor }) => {
   }
 })
 
-export const noteKeyboardExtension = createNoteKeyboardExtension()
+export const noteKeyboardExtension = /* @__PURE__ */ createNoteKeyboardExtension()

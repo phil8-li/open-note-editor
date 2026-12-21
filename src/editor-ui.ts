@@ -5,7 +5,7 @@
  * and tooltips always agree.
  */
 import type { FloatingUIOptions } from "@blocknote/react"
-import { prefersReducedMotion } from "./content-transform.ts"
+import { prefersReducedMotion } from "./reduced-motion.ts"
 
 // ---------------------------------------------------------------------------------------------
 // Platform & shortcuts
