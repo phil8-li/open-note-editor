@@ -234,6 +234,33 @@ test("empty input, allowed block types and a custom vocabulary", () => {
   assert.equal(formatVoiceTranscriptDeterministic("we tested qwen3-asr today", { vocabulary: ["Qwen3-ASR"] }).formattedBlocks[0].text, "We tested Qwen3-ASR today.")
 })
 
+test("repeated clauses retain dictionary-priority corrections and source spans", () => {
+  const clause = "we test api node js APIs and web speech with block note and open ai"
+  const raw = `${clause}, ${clause}`
+  const { formattedBlocks, corrections } = format(raw)
+  assertSpans(raw, formattedBlocks)
+  assert.equal(formattedBlocks[0].text,
+    "We test API Node.js APIs and Web Speech with BlockNote and OpenAI, we test API Node.js APIs and Web Speech with BlockNote and OpenAI.")
+  const order = ["Node.js", "Web Speech", "BlockNote", "OpenAI", "API"]
+  assert.deepEqual(corrections.filter(c => c.kind === "spelling").map(c => c.to), [...order, ...order])
+})
+
+test("mixed pauses count adjacent Latin runs before choosing a separator", () => {
+  assert.equal(format("one 中, two, three, 你好, hello").formattedBlocks[0].text, "One 中, two, three，你好, hello.")
+  assert.equal(format("we 中 go, two 中").formattedBlocks[0].text, "We 中 go，two 中.")
+})
+
+test("indented list numbers and abbreviations survive long preceding text", () => {
+  const raw = `the api works. dr. hu speaks.\n${" ".repeat(100)}1. open app\n\t2. select api`
+  const { formattedBlocks } = format(raw)
+  assertSpans(raw, formattedBlocks)
+  assert.deepEqual(formattedBlocks.map(b => [b.type, b.text]), [
+    ["paragraph", "The API works. Dr. hu speaks."],
+    ["numberedListItem", "Open app"],
+    ["numberedListItem", "Select API"],
+  ])
+})
+
 // --- Validation of model output ------------------------------------------------------
 
 test("readVoiceFormatResult normalizes valid replies and recomputes spans from the raw transcript", () => {
@@ -590,6 +617,58 @@ function fakeMicrophone() {
   }
   return mic
 }
+
+test("stop() aborts a pending interim before onstop, but lets the final upload finish", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const mic = fakeMicrophone()
+  try {
+    let recorder, interim, final
+    globalThis.MediaRecorder = class {
+      start() {
+        recorder = this
+        this.state = "recording"
+        this.ondataavailable({ data: new Blob(["audio"]) })
+      }
+      requestData() {}
+      stop() { this.state = "inactive" }
+    }
+    const provider = createLocalVoiceProvider({
+      interimIntervalMs: 600,
+      fetcher: async (url, { signal, body }) => {
+        if (url.endsWith("/health")) return Response.json(HEALTH)
+        if (body.get("interim") === "true") {
+          interim = signal
+          return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))
+        }
+        final = signal
+        return Response.json({ text: "full transcript" })
+      },
+    })
+    const started = Promise.withResolvers()
+    const ended = Promise.withResolvers()
+    const events = []
+    const session = provider.startCapture({
+      onStarted: started.resolve,
+      onInterim: text => events.push(text),
+      onFinal: result => events.push(result.text),
+      onError: error => events.push(error.code),
+      onEnd: ended.resolve,
+    })
+    await mic.requested
+    mic.requests[0].resolve(mic.stream)
+    await started.promise
+    t.mock.timers.tick(600)
+    assert.equal(interim.aborted, false)
+    session.stop()
+    assert.equal(interim.aborted, true)
+    assert.equal(final, undefined)
+    recorder.onstop()
+    await ended.promise
+    assert.equal(final.aborted, false)
+    assert.deepEqual(events, ["full transcript"])
+    assert.equal(mic.stoppedTracks, 1)
+  } finally { mic.restore() }
+})
 
 test("stop() while getUserMedia is still pending ends the take at once and releases a late stream", async () => {
   const mic = fakeMicrophone()
