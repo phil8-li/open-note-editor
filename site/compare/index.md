@@ -1,0 +1,126 @@
+# Compare Open Note Editor with other React block editors
+
+> Open Note Editor by Haoyang (Phil) Li is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.
+
+- **Canonical comparison page:** https://phil8-li.github.io/open-note-editor/compare/
+- **Homepage:** https://phil8-li.github.io/open-note-editor/
+- **Full-screen demo:** https://phil8-li.github.io/open-note-editor/demo/
+- **Coding-agent setup:** https://phil8-li.github.io/open-note-editor/setup.md
+- **LLM index:** https://phil8-li.github.io/open-note-editor/llms.txt
+- **GitHub (MIT):** https://github.com/phil8-li/open-note-editor
+- **Last updated:** 2026-12-21
+
+## Side-by-side comparison
+
+| Dimension | Open Note Editor | BlockNote | Tiptap | Plate | Lexical | Editor.js | Hosted note apps |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Core model | BlockNote 0.54 + ProseMirror | Block model on Tiptap / ProseMirror | Headless ProseMirror wrapper | Plugin kit on Slate (React) | Custom state engine (Meta) | Clean JSON block array | Proprietary workspace (category trait) |
+| UI styling | Standalone or unstyled ./react | Ready-made React UI kits | Headless; bring your own UI | Modular React + registry UI | Headless; pluggable React UI | Built-in block toolbar | Fixed vendor app (category trait) |
+| Exact-text AI contract | Built in (concat + grapheme check) | No; general AI add-on edits | No; build custom schema checks | No; build custom Slate checks | No; build custom node checks | No built-in AI contract | Vendor-controlled (category trait) |
+| Headless agent entry | Yes (./core, snapshot-checked tr) | Server helpers; no format contract | Node helpers via @tiptap/pm | Node Slate transforms | Headless Lexical state | Browser-focused JSON tools | REST API only (category trait) |
+| Format transitions | 3 content-only engines built in | None built in | None built in | None built in | None built in | None built in | Varies by app (category trait) |
+| Bilingual justification | Knuth-Plass + CJK Kinsoku built in | CSS text-align only | CSS text-align extension | CSS alignment plugin | CSS alignment support | Plugin-dependent CSS | Left-aligned default (category trait) |
+| Voice and raw transcripts | Built in (local MLX + Web Speech) | None built in | None built in | None built in | None built in | None built in | Varies; often cloud-only |
+| Real-time CRDT collab | Not bundled (0 Yjs deps) | Yjs integration available | Yjs and commercial collab | Yjs plugin available | Yjs plugin available | Community plugins only | Built in (category trait) |
+| Distribution | Pinned GitHub tarballs (not on npm) | npm registry | npm registry (+ private pro) | npm registry | npm registry | npm registry | SaaS subscription (no npm) |
+| License | MIT repo; BlockNote deps MPL-2.0 | MPL-2.0 core; XL GPL-3.0 or paid | MIT core; AI/Pro commercial | MIT core | MIT | Apache-2.0 | Proprietary SaaS |
+
+*Note:* Open Note Editor builds directly on BlockNote 0.54.0 and ProseMirror (@tiptap/pm 3.31.3) rather than competing with them as a general-purpose framework. Pricing tiers are omitted intentionally because vendor plans change; the final column summarizes general category traits of hosted note apps rather than one specific product.
+
+## When Open Note Editor fits well
+
+- **AI must restructure notes without rewriting words:** Both people clicking Format note and backend AI agents share proposeNoteFormat and exact string concatenation checks, so models can add headings and list splits without silently dropping or altering characters.
+- **You want one atomic Undo and stale-snapshot safety:** Every validated plan applies through a single closeHistory ProseMirror transaction and rejects stale snapshots with an explicit error if the user edited the note while a model ran.
+- **Your app serves English, Chinese, or mixed notes:** Fast-justify pairs Knuth-Plass line breaking with Latin, mixed, and CJK routing plus strict Kinsoku rules, while Voice Mode supports English, Chinese, and code-switching with verbatim rawTranscript retention.
+- **Persistence, auth, and model routing stay in your host:** Open Note Editor runs no hosted backend and stores no accounts or API keys. Wire your own storage, consent checks, OpenAI or custom model route, and optional local Apple Silicon MLX voice server.
+- **You need a React 19 UI or a headless Node core:** Use the standalone root entry with Open Design System and Open Icon Library, drop into an existing BlockNote app via ./react without those peers, or run ./core directly in Node.js 24+.
+- **You want calm content-only transition motion:** Siri Wave, Gemini, and Blueprint animate only text pixels with zero container glow, cancel synchronously on pointer press or Escape, and collapse to a 160 ms crossfade under reduced motion.
+
+## When another tool fits better
+
+- **BlockNote directly:** Choose upstream BlockNote when you want a standard npm-registry package, official XL extensions such as PDF/DOCX export or multi-column layouts, or no exact-text AI, Fast-justify, or voice subsystems.
+- **Tiptap:** Choose Tiptap when you need a headless ProseMirror editor for Vue, Svelte, or plain JavaScript, a custom non-block schema, or commercial extensions such as track changes and managed collaboration.
+- **Plate or Slate:** Choose Plate when your team already uses Slate data structures, wants pure MIT licensing without MPL-2.0 runtime dependencies, or needs a broad catalog of Slate plugins.
+- **Lexical:** Choose Lexical when you want Meta's non-ProseMirror state engine, MIT licensing across the full stack, or tight control over custom editor nodes and accessibility plugins.
+- **Editor.js:** Choose Editor.js when you prefer a framework-agnostic Apache-2.0 editor that emits flat JSON blocks and do not need ProseMirror inline marks, React 19 hooks, or nested block trees.
+- **Real-time multiplayer collaboration (Yjs / CRDT):** Open Note Editor ships zero Yjs or collaboration dependencies. If multiplayer cursors and CRDT sync are required out of the box, wire them at the host layer or start from BlockNote, Tiptap, Plate, or Lexical.
+- **Hosted note apps (category):** If you want a ready-made personal or team workspace with hosted sync, permissions, and mobile apps instead of embedding a React component inside your own software, pick a hosted note application.
+
+## Package entry points
+
+| Entry point | Kind | Exports | Peers | Role |
+| --- | --- | --- | --- | --- |
+| `@phil8-li/open-note-editor` | JS/TS (client) | 125 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
+| `@phil8-li/open-note-editor/react` | JS/TS (client) | 171 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
+| `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 126 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
+| `@phil8-li/open-note-editor/browser-speech` | JS/TS (browser) | 1 | None | browserDictation adapter for the Web Speech API |
+| `@phil8-li/open-note-editor/local-voice` | JS/TS (browser/Node) | 9 | None | Local MLX voice server client, health check, metering, and audio-blob transcription |
+| `@phil8-li/open-note-editor/format-detector` | JS/TS (pure) | 3 | None | Four bilingual structural opportunity detectors for note blocks and selections |
+| `@phil8-li/open-note-editor/transitions` | JS/TS (pure) | 12 | None | Unified transition dispatcher (siri-wave, gemini, blueprint, plus legacy aliases) |
+| `@phil8-li/open-note-editor/siri-wave` | JS/TS (pure) | 25 | None | Default WebGL2 wavefront transition with DOM fallback and press anticipation |
+| `@phil8-li/open-note-editor/gemini` | JS/TS (pure) | 16 | None | Shimmer and feathered vertical reveal transition |
+| `@phil8-li/open-note-editor/blueprint` | JS/TS (pure) | 16 | None | Dotted SVG wireframe and heading glyph outline transition |
+| `@phil8-li/open-note-editor/content-transform` | JS/TS (pure) | 41 | None | Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade |
+| `@phil8-li/open-note-editor/fast-justify` | JS/TS (pure + PM) | 18 | None | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
+
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave. Seven CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, and ./fast-justify.css (22 package.json exports total).
+
+## Supported runtimes and environments
+
+| Environment | Entry points | Requirements | Notes |
+| --- | --- | --- | --- |
+| React 19 and Next.js | Root (.), ./react | React 19+, Node.js 24+, "use client" boundary | Hydration-safe SSR loading skeleton; pass conditions: ["style"] when bundling with esbuild |
+| Node.js, route handlers, and AI agents | ./core, ./format-detector | Node.js 24+, ESM | Zero React, ODS, or OIL runtime imports; strict TypeScript NodeNext compatible |
+| Modern web browsers (voice fallback) | ./browser-speech, ./core | Web Speech API (optional) | Explicit on-device or browser-managed processing; unsupported browsers fall back cleanly |
+| Optional local voice server | ./local-voice + server/ | Apple Silicon Mac, Python 3.12, uv | Runs on 127.0.0.1:8765 with ~4.4 GB model download; localhost-only CORS; 200 MB upload cap |
+| Static hosting (GitHub Pages) | Bundled client demo | Static HTTP server | Demo uses deterministic draftStructure and bilingual-heuristic-v1 with zero live LLM or loopback calls |
+
+## Questions about Open Note Editor
+
+### What is Open Note Editor?
+
+Open Note Editor (@phil8-li/open-note-editor, version 0.2.0) is an open-source React 19 block editor library created by Haoyang (Phil) Li and built on BlockNote 0.54.0 and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js validation core.
+
+### What problem does exact-text AI formatting solve?
+
+Standard LLM formatting calls can silently paraphrase sentences, drop words, or corrupt inline links and code marks. Open Note Editor validates that every proposed segment concatenates back to the exact original characters, checks Intl.Segmenter grapheme boundaries, slices native ProseMirror fragments to preserve marks, and applies the change in one atomic Undo step.
+
+### Who is Open Note Editor for?
+
+It is built for frontend and full-stack engineers creating React 19 or Next.js note and document apps, teams building AI agents that need snapshot-checked ProseMirror transactions, and developers who want bilingual English and Chinese justification or local-first voice notes without vendor lock-in.
+
+### How do I install Open Note Editor if it is not on npm yet?
+
+Install it directly from its pinned GitHub codeload tarball URL with Node.js 24 or later. For the standalone React 19 editor, install the pinned open-note-editor tarball alongside its pinned open-design-system and open-icon-library peer tarballs. For headless Node.js formatting via ./core or hosted ./react, install only the open-note-editor tarball.
+
+### Which entry point should I import: root, ./react, or ./core?
+
+Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (171 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./core (126 runtime exports) in Node.js, route handlers, or AI agents with zero React or UI peer dependencies.
+
+### What license does Open Note Editor use?
+
+Source code in this repository is licensed under the MIT License (Copyright 2026 Haoyang Li). The package depends on upstream @blocknote/core, @blocknote/mantine, and @blocknote/react (0.54.0), which are licensed under MPL-2.0. Bundled landing-page web fonts Inter and Instrument Sans use SIL OFL 1.1, and custom editor icon paths follow Lucide geometry under the ISC License.
+
+### What happens if a user edits a note while an AI model is generating a format plan?
+
+All three transaction builders (createNoteFormatTransaction, createScopedNoteFormatTransaction, and createSelectionNoteFormatTransaction) compare the live editor state against the original snapshot with state.doc.eq(snapshot). If the document changed, they throw 'The note changed. Request a new format.' instead of applying a stale plan. After an inline format applies, any later edit also clears the anchored Undo chip.
+
+### Does the live demo on GitHub Pages call a hosted LLM or upload audio?
+
+No. The live landing-page playground and full-screen /demo/ route run in the browser using the deterministic draftStructure formatter validated through proposeNoteFormat, plus the built-in bilingual-heuristic-v1 voice formatter and three sample transcripts. Optional microphone dictation uses your browser's Web Speech API only when you start it, and static hosting never polls localhost or uploads audio files.
+
+### How do voice mode and the optional local MLX server work?
+
+Voice mode supports English, Chinese, and code-switching with Formatted, Raw, and Split review tabs, storing verbatim rawTranscript records alongside inserted block IDs even across Undo. On Apple Silicon Macs with Python 3.12 and uv, npm run voice:server runs a local FastAPI and MLX server on 127.0.0.1:8765 using Qwen3-ASR 1.7B and Qwen3-4B-Instruct (about 4.4 GB initial download). When offline, it falls back to Web Speech API dictation and bilingual-heuristic-v1 rules.
+
+### What are the three content-only format transitions?
+
+The library ships siri-wave (default, 980 ms forward / 680 ms reverse, WebGL2 refractive wavefront with DOM fallback), gemini (920 ms / 640 ms, shimmer lines and feathered reveal), and blueprint (900 ms / 640 ms, dotted wireframe and heading glyph outlines). Legacy aliases siri and waves delegate to siri-wave. Every style animates text pixels only and collapses to a 160 ms crossfade under prefers-reduced-motion. Siri Wave and Gemini are descriptive API names with no Apple or Google endorsement.
+
+### Does Open Note Editor include real-time collaboration or cloud storage?
+
+No. It bundles zero Yjs or CRDT dependencies and runs no hosted backend. The host application owns persistence, note identity, authentication, model routing, consent checks, and any collaboration layer.
+
+### How can I verify changes or contribute to the repository?
+
+Clone the repository with Node.js 24 or later and run npm ci followed by npm test, which compiles TypeScript to dist/ and runs all 22 JavaScript test files (310 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.

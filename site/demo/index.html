@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Interactive Demo — Open Note Editor</title>
+    <meta name="description" content="Try Open Note Editor full screen in your browser with four sample notes, deterministic formatting validation, three transitions, Fast-justify, and bilingual voice samples.">
+    <meta name="color-scheme" content="dark light">
+    <meta name="theme-color" content="#0a0a0a">
+    <link rel="canonical" href="https://phil8-li.github.io/open-note-editor/demo/">
+    <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+    <script>
+      if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+        document.documentElement.classList.remove("dark");
+        var tc = document.querySelector('meta[name="theme-color"]');
+        if (tc) tc.setAttribute("content", "#ffffff");
+      }
+    </script>
+    <link rel="stylesheet" href="./demo-app.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to editor</a>
+    <div id="app"></div>
+    <noscript>
+      <p style="font-family: system-ui, sans-serif; padding: 2rem; max-width: 38rem; margin: 0 auto;">
+        JavaScript is required to run the interactive editor demo. <a href="../">Return to the Open Note Editor overview</a>.
+      </p>
+    </noscript>
+    <script type="module" src="./demo-app.js"></script>
+  </body>
+</html>

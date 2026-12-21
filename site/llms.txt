@@ -1,0 +1,34 @@
+# Open Note Editor
+
+> Open-source React 19 block editor built on BlockNote and ProseMirror with exact-text AI formatting, three content-only transitions, bilingual Fast-justify, voice notes, and a headless core.
+
+Created and maintained by Haoyang (Phil) Li (`phil8-li`). Package `@phil8-li/open-note-editor` v0.2.0. MIT License for repository code; Upstream runtime dependencies @blocknote/core, @blocknote/mantine, and @blocknote/react (0.54.0) are licensed under MPL-2.0.
+
+## Start here
+
+- [Coding-agent setup guide (setup.md)](https://phil8-li.github.io/open-note-editor/setup.md): Ordered install, verification, headless core snippet, optional local voice server, and troubleshooting.
+- [Homepage overview (index.md)](https://phil8-li.github.io/open-note-editor/index.md): Flattened Markdown mirror of the landing page with all four subsystems, verified counts, and entry points.
+- [Compare editors and FAQ (compare/index.md)](https://phil8-li.github.io/open-note-editor/compare/index.md): Side-by-side comparison with BlockNote, Tiptap, Plate, Lexical, Editor.js, and hosted note apps, runtime support, and 12 FAQs.
+- [Interactive demo](https://phil8-li.github.io/open-note-editor/demo/): Full-screen client-side editor running deterministic formatting validation and bilingual voice samples.
+
+## Core verified facts
+
+- **Stack:** React 19, TypeScript, Node.js >=24, ESM, BlockNote 0.54.0, ProseMirror via `@tiptap/pm` 3.31.3 (4 runtime deps, zero Yjs/CRDT deps).
+- **Distribution:** Pinned GitHub codeload tarballs (not published to npm yet). Pinned commit: `72d1df54da87a996191817d0a7f1639ec162c35b`.
+- **Exact-text formatting:** Validates `segments.map(s => s.text).join("") === source.text` and `Intl.Segmenter` grapheme boundaries; up to 300 blocks / 60,000 chars / 600 output segments / 200,000-char response; single atomic `closeHistory` transaction; inline default with opt-in dialog mode.
+- **Transitions:** 3 canonical pure-TS content-only engines (`siri-wave` 980/680 ms, `gemini` 920/640 ms, `blueprint` 900/640 ms; 160 ms reduced motion) plus `siri` and `waves` aliases.
+- **Typography (`./fast-justify`):** Knuth-Plass dynamic line breaking, `latin`/`mixed`/`cjk` script routing, CJK Kinsoku rules, and automatic fallback to `left` below `34em`.
+- **Voice notes:** English, Chinese, and code-switching; verbatim `rawTranscript` persisted across formatting and Undo; Web Speech API + `bilingual-heuristic-v1` fallback; optional Apple Silicon Python 3.12 FastAPI/MLX server (`Qwen3-ASR 1.7B` + `Qwen3-4B-Instruct`, `127.0.0.1:8765`, ~4.4 GB download).
+- **Entry points:** 22 total exports (14 JS/TS, 7 CSS, 1 `./package.json`). Root `.` (125 exports), hosted `./react` (171 exports, no UI peers), headless `./core` (126 exports, no React or UI peers).
+- **Blocks and tests:** 16 featured block types (+7 extra slash-menu entries, 10 Turn into), 4 format detectors, 310 JS test cases (22 files), 61 Python static test cases.
+
+## Repository documentation
+
+- [GitHub repository (phil8-li/open-note-editor)](https://github.com/phil8-li/open-note-editor)
+- [README.md](https://github.com/phil8-li/open-note-editor/blob/main/README.md)
+- [INTEGRATION.md](https://github.com/phil8-li/open-note-editor/blob/main/INTEGRATION.md)
+- [server/README.md](https://github.com/phil8-li/open-note-editor/blob/main/server/README.md)
+- [examples/format-handler.mjs](https://github.com/phil8-li/open-note-editor/blob/main/examples/format-handler.mjs)
+- [CONTRIBUTING.md](https://github.com/phil8-li/open-note-editor/blob/main/CONTRIBUTING.md)
+- [LICENSE (MIT)](https://github.com/phil8-li/open-note-editor/blob/main/LICENSE)
+- [Issues](https://github.com/phil8-li/open-note-editor/issues)
