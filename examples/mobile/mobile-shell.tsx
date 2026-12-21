@@ -11,7 +11,7 @@ import {
 } from "../../src/mobile-posture.ts"
 import type { FormatTransitionOrigin } from "../../src/index.ts"
 import {
-  BLOCK_KINDS, activeMarks, applyLink, blockPosition, blockText, currentBlock, deleteBlock, duplicateBlock, insertBlock, kindOf,
+  BLOCK_KINDS, activeMarks, applyLink, normalizeLink, blockPosition, blockText, currentBlock, deleteBlock, duplicateBlock, insertBlock, kindOf,
   moveBlock, outlineOf, selectedText, toggleBlockKind, toggleMark, turnBlockInto, type BlockKind, type Editor, type OutlineEntry,
 } from "./editor-commands.ts"
 import * as I from "./icons.tsx"
@@ -20,10 +20,11 @@ import type { MobileDemoApi } from "./types.ts"
 
 type SheetName = "notes" | "insert" | "settings" | "voice" | "block" | "link"
 type DuoTab = "notes" | "voice" | "outline"
-type ShellState = { sheet: SheetName | null; sheetPane: "left" | "right"; blockId: string | null; focus: boolean; duoTab: DuoTab }
+type ShellState = { sheet: SheetName | null; sheetPane: "left" | "right"; blockId: string | null; focus: boolean; duoTab: DuoTab; query: string }
 
-// One tiny store shared by the chrome and the Duo side pane (two lazy roots of the same chunk).
-let shell: ShellState = { sheet: null, sheetPane: "right", blockId: null, focus: false, duoTab: "notes" }
+// One tiny store shared by the chrome and the Duo side pane. It lives above every posture branch,
+// so the notes search, open pane and focus mode survive fold / unfold verbatim.
+let shell: ShellState = { sheet: null, sheetPane: "right", blockId: null, focus: false, duoTab: "notes", query: "" }
 const listeners = new Set<() => void>()
 const setShell = (patch: Partial<ShellState>) => {
   shell = { ...shell, ...patch }
@@ -144,6 +145,13 @@ function VoiceLauncher({ api, onDone, compact = false }: { api: MobileDemoApi; o
   </div>
 }
 
+function NotesSearch({ query }: { query: string }) {
+  return <label className="mob-search"><I.Search size={17} />
+    <input type="search" placeholder="Search notes" aria-label="Search notes" value={query}
+      onChange={event => setShell({ query: event.target.value })} />
+  </label>
+}
+
 function NotesList({ api, onPick, query = "" }: { api: MobileDemoApi; onPick?: () => void; query?: string }) {
   const q = query.trim().toLowerCase()
   const notes = q ? api.notes.filter(note => `${note.title} ${note.excerpt}`.toLowerCase().includes(q)) : api.notes
@@ -256,27 +264,30 @@ function LinkBody({ editor, onDone }: { editor: Editor | null; onDone: () => voi
   const [url, setUrl] = useState("")
   const [text, setText] = useState(() => selectedText(editor))
   const hasSelection = Boolean(selectedText(editor))
-  return <form className="mob-link" onSubmit={event => { event.preventDefault(); if (editor && applyLink(editor, url, hasSelection ? undefined : text)) onDone() }}>
+  // Plain text with a URL keyboard: `example.com` is valid once normalized to https://example.com.
+  const href = normalizeLink(url)
+  return <form className="mob-link" onSubmit={event => { event.preventDefault(); if (editor && href && applyLink(editor, href, hasSelection ? undefined : text)) onDone() }}>
     <label className="mob-field"><span>Address</span>
-      <input type="url" inputMode="url" autoCapitalize="none" autoCorrect="off" placeholder="example.com" value={url} onChange={event => setUrl(event.target.value)} autoFocus />
+      <input type="text" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} enterKeyHint="done"
+        placeholder="example.com" value={url} onChange={event => setUrl(event.target.value)} aria-invalid={url.trim() && !href ? true : undefined} autoFocus />
     </label>
     {!hasSelection && <label className="mob-field"><span>Text</span>
       <input type="text" placeholder="Link text" value={text} onChange={event => setText(event.target.value)} />
     </label>}
-    <button type="submit" className="mob-primary" disabled={!url.trim()}>Add link</button>
+    <button type="submit" className="mob-primary" disabled={!href}>Add link</button>
   </form>
 }
 
 // ---- Chrome --------------------------------------------------------------------------------------
 
-function TopBar({ api, scrolled }: { api: MobileDemoApi; scrolled: boolean }) {
+function TopBar({ api, scrolled, live }: { api: MobileDemoApi; scrolled: boolean; live: boolean }) {
   const title = api.notes.find(note => note.id === api.activeId)?.title ?? "Note"
-  return <div className="mob-topbar" data-scrolled={scrolled ? "true" : "false"}>
+  return <div className="mob-topbar" data-scrolled={scrolled && !live ? "true" : "false"} data-live={live || undefined}>
     <button type="button" className="one-lg one-lg-btn one-lg-circle one-lg-sheen mob-nav" aria-label="Notes" data-control="notes-back"
       {...sheenHandlers()} onClick={() => setShell({ sheet: "notes", sheetPane: "right" })}>
       <I.ChevronLeft size={22} />
     </button>
-    <button type="button" className="one-lg one-lg-pill mob-title-pill" aria-hidden={!scrolled} tabIndex={scrolled ? 0 : -1}
+    <button type="button" className="one-lg one-lg-pill mob-title-pill" aria-hidden={!scrolled || live} tabIndex={scrolled && !live ? 0 : -1}
       data-control="title-pill" onClick={() => api.scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })}>
       <span>{title}</span>
     </button>
@@ -394,13 +405,18 @@ function KeyboardAccessory({ api, tick, onBlock, onLink }: { api: MobileDemoApi;
   </div>
 }
 
-function LiveStatus({ posture }: { posture: DevicePosture }) {
-  const status = useLiveStatus()
+type LiveState = ReturnType<typeof useLiveStatus>
+
+/**
+ * Compact Live Status pill. It takes the compact title's slot below the safe area (never the
+ * Dynamic Island or status bar) and, on Duo unfolded, stays inside the right pane.
+ */
+function LiveStatus({ status }: { status: LiveState }) {
   if (!status.kind) return null
   const seconds = Math.max(0, Math.floor((Date.now() - status.since) / 1000))
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
   const label = status.kind === "recording" ? "Recording" : status.kind === "connecting" ? "Starting mic" : "Formatting"
-  return <button type="button" className={`mob-live ${posture === "iphone-18-pro" ? "mob-live-island" : "one-lg one-lg-pill"}`}
+  return <button type="button" className="mob-live one-lg one-lg-pill"
     data-kind={status.kind} aria-live="polite" aria-label={`${label}${status.kind === "recording" ? ` ${clock}` : ""}`}
     onClick={() => document.querySelector(".one-editor .one-voice-collapse, .one-editor .one-actions")?.scrollIntoView({ block: "center", behavior: "smooth" })}>
     <span className="mob-live-lead">{status.kind === "formatting" ? <I.Sparkles size={14} /> : <span className="mob-live-dot" aria-hidden="true" />}{label}</span>
@@ -438,6 +454,7 @@ export function MobileChrome({ api }: { api: MobileDemoApi }) {
   const { minimized, scrolled, expand } = useScrollMinimize(api.scrollRef)
   const tick = useEditorTick(api.editorRef)
   const { toast, show, clear } = useToast()
+  const live = useLiveStatus()
   const duo = posture === "duo-open"
   const close = useCallback(() => setShell({ sheet: null }), [])
   const openBlock = useCallback(() => {
@@ -454,17 +471,13 @@ export function MobileChrome({ api }: { api: MobileDemoApi }) {
       if (event.origin !== location.origin || !isPreviewMessage(event.data)) return
       const params = previewParams(event.data)
       const { theme, ...rest } = params
-      applyPostureParams(rest, document.documentElement)
+      const root = document.documentElement
+      const keyboardWasOpen = root.dataset.virtualKeyboard === "open"
+      applyPostureParams(rest, root)
       if (theme) api.setDark(theme === "dark")
-      if (params.keyboard && params.keyboard > 0) {
-        const editor = api.editorRef.current
-        if (editor && !editor.isFocused()) {
-          const doc = editor.document
-          const last = doc[Math.min(1, doc.length - 1)]
-          try { if (last) editor.setTextCursorPosition(last.id, "end") } catch { /* empty doc */ }
-          editor.focus()
-        }
-      }
+      // Only an explicit keyboard activation focuses the editor, and it keeps the existing selection:
+      // posture syncs (fold / unfold) never move the caret.
+      if (!keyboardWasOpen && params.keyboard && params.keyboard > 0) api.editorRef.current?.focus()
     }
     window.addEventListener("message", onMessage)
     return () => window.removeEventListener("message", onMessage)
@@ -508,33 +521,39 @@ export function MobileChrome({ api }: { api: MobileDemoApi }) {
 
   return <>
     <div className="one-edge-scrim" data-edge="top" aria-hidden="true" />
-    {!keyboard.open && <div className="one-edge-scrim" data-edge="bottom" aria-hidden="true" />}
-    {!duo && <TopBar api={api} scrolled={scrolled} />}
+    <div className="one-edge-scrim" data-edge={keyboard.open ? "keyboard" : "bottom"} aria-hidden="true" />
+    {!duo && <TopBar api={api} scrolled={scrolled} live={Boolean(live.kind)} />}
     {duo && <DuoRightChrome />}
     {!keyboard.open && <BottomDock api={api} minimized={minimized} expand={expand} active={activeDock} posture={posture}
       hidden={Boolean(state.sheet) && !duo} />}
     {keyboard.open && <KeyboardAccessory api={api} tick={tick} onBlock={openBlock} onLink={() => setShell({ sheet: "link", sheetPane: "right" })} />}
     {!duo && <div className="mob-edge-swipe" aria-hidden="true" {...edgeHandlers} />}
-    <LiveStatus posture={posture} />
+    <LiveStatus status={live} />
     <ToastView toast={toast} onClose={clear} />
 
-    <Sheet name="notes" title="Notes" posture={sheetPosture} pane={pane} open={state.sheet === "notes"} onClose={close} detents={["medium", "large"]}>
-      <NotesList api={api} onPick={close} />
+    <Sheet name="notes" title="Notes" posture={sheetPosture} pane={pane} open={state.sheet === "notes"} onClose={close} detents={["medium", "large"]}
+      keyboardInset={keyboard.inset}>
+      <NotesSearch query={state.query} />
+      <NotesList api={api} onPick={close} query={state.query} />
     </Sheet>
-    <Sheet name="insert" title="Insert block" posture={sheetPosture} pane={pane} open={state.sheet === "insert"} onClose={close} detents={["medium", "large"]} initialDetent="large">
+    <Sheet name="insert" title="Insert block" posture={sheetPosture} pane={pane} open={state.sheet === "insert"} onClose={close} detents={["medium", "large"]} initialDetent="large"
+      keyboardInset={keyboard.inset}>
       <InsertGrid onPick={kind => { const editor = api.editorRef.current; close(); if (editor) setTimeout(() => insertBlock(editor, kind), 40) }} />
     </Sheet>
     <Sheet name="settings" title={duo && pane === "left" ? "Settings" : "Settings & More"} posture={sheetPosture} pane={pane}
-      open={state.sheet === "settings"} onClose={close} detents={["medium", "large"]} initialDetent="large">
+      open={state.sheet === "settings"} onClose={close} detents={["medium", "large"]} initialDetent="large" keyboardInset={keyboard.inset}>
       <SettingsBody api={api} onOpenVoice={voiceAction ?? (() => setShell({ sheet: null, duoTab: "voice" }))} onBlock={openBlock} />
     </Sheet>
-    <Sheet name="voice" title="Voice" posture={sheetPosture} pane={pane} open={state.sheet === "voice"} onClose={close} detents={["medium", "large"]} initialDetent="large">
+    <Sheet name="voice" title="Voice" posture={sheetPosture} pane={pane} open={state.sheet === "voice"} onClose={close} detents={["medium", "large"]} initialDetent="large"
+      keyboardInset={keyboard.inset}>
       <VoiceLauncher api={api} onDone={close} />
     </Sheet>
-    <Sheet name="block" title="Block actions" posture={sheetPosture} pane={pane} open={state.sheet === "block"} onClose={close} detents={["medium", "large"]}>
+    <Sheet name="block" title="Block actions" posture={sheetPosture} pane={pane} open={state.sheet === "block"} onClose={close} detents={["medium", "large"]}
+      keyboardInset={keyboard.inset}>
       <BlockActionsBody api={api} blockId={state.blockId} onDone={close} toast={show} />
     </Sheet>
-    <Sheet name="link" title="Add link" posture={sheetPosture} pane={pane} open={state.sheet === "link"} onClose={close} detents={["medium"]}>
+    <Sheet name="link" title="Add link" posture={sheetPosture} pane={pane} open={state.sheet === "link"} onClose={close} detents={["medium"]}
+      keyboardInset={keyboard.inset}>
       <LinkBody editor={api.editorRef.current} onDone={close} />
     </Sheet>
   </>
@@ -601,16 +620,13 @@ function FocusCover({ api }: { api: MobileDemoApi }) {
 }
 
 export function DuoSidePane({ api }: { api: MobileDemoApi }) {
-  const { duoTab, focus } = useShell()
-  const [query, setQuery] = useState("")
+  const { duoTab, focus, query } = useShell()
   return <aside className="mob-duo-left one-duo-pane" aria-label="Notes, voice and outline" data-focus={focus || undefined}>
     {focus ? <FocusCover api={api} /> : <>
       <div className="mob-duo-head"><DuoSwitcher tab={duoTab} /></div>
       <div className="mob-duo-body" role="tabpanel" data-panel={duoTab}>
         {duoTab === "notes" && <>
-          <label className="mob-search"><I.Search size={17} />
-            <input type="search" placeholder="Search notes" aria-label="Search notes" value={query} onChange={event => setQuery(event.target.value)} />
-          </label>
+          <NotesSearch query={query} />
           <p className="one-group-label">On this device</p>
           <NotesList api={api} query={query} />
         </>}

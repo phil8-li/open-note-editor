@@ -106,13 +106,17 @@ function nextScrollMinimizeState(state, top, options = {}) {
   return { minimized, scrolled, anchor, last: y, direction };
 }
 var rootOf = () => typeof document === "undefined" ? null : document.documentElement;
+var lastWritten;
 function readPosture() {
   const root = rootOf();
   if (!root || typeof window === "undefined" || typeof window.matchMedia !== "function") return "desktop";
-  const explicit = root.dataset.postureSource === "explicit" ? root.dataset.devicePosture ?? "desktop" : null;
+  const attribute = root.dataset.devicePosture;
+  if (root.dataset.postureSource !== "explicit" && isDevicePosture(attribute) && attribute !== lastWritten) {
+    root.dataset.postureSource = "explicit";
+  }
+  const explicit = root.dataset.postureSource === "explicit" ? attribute ?? "desktop" : null;
   return detectDevicePosture({ explicit, matches: (query) => window.matchMedia(query).matches });
 }
-var lastWritten;
 function writePosture(posture) {
   const root = rootOf();
   if (!root || root.dataset.postureSource === "explicit") return;

@@ -364,6 +364,14 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   inline-size: fit-content;
   margin-inline: auto;
 }
+/* Duo unfolded: every transient overlay centers inside the right pane (453..890pt), never across the hinge. */
+:root[data-device-posture="duo-open"] .one-editor .one-undo-chip[data-anchor="note"] {
+  inset-inline: calc(var(--duo-left-width) + var(--duo-hinge-width)) 0;
+  max-inline-size: calc(var(--duo-right-width) - 32px);
+}
+:root[data-device-posture="duo-open"] .one-toast-stack {
+  inset-inline: calc(var(--duo-left-width) + var(--duo-hinge-width) + 16px) 16px !important;
+}
 :root[data-device-posture] .one-editor :is(.one-undo-chip-action, .one-undo-chip-dismiss) {
   min-inline-size: 44px;
   min-block-size: 44px;
@@ -428,7 +436,10 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
 }
 :root[data-device-posture="duo-closed"] .one-voice-collapse[data-state="open"] { border-radius: 38px; }
 :root[data-device-posture] .one-voice-collapse .one-voice { margin-block-start: 0; border-radius: 30px; }
-:root[data-device-posture] .one-voice :is([data-slot="button"], [data-variant], .one-tabs > button) { min-block-size: 44px; }
+:root[data-device-posture] .one-voice :is([data-slot="button"], [data-variant], .one-tabs > button, .one-engine, .one-switch, .one-voice-meta, .one-more, .one-view-switch > button, button) {
+  min-block-size: 44px;
+}
+:root[data-device-posture] .one-voice :is(.one-engine, .one-more, .one-voice-meta) { min-inline-size: 44px; }
 
 /* The keyboard accessory owns formatting (and ⋯ Block actions) while the keyboard is up: no second
    floating toolbar and no trigger parked over the end of the line being typed. */
@@ -603,34 +614,33 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   position: fixed;
   z-index: 95;
   inset-inline: 0;
-  inset-block-start: calc(var(--mobile-safe-area-top) + 6px);
+  inset-block-start: calc(var(--mobile-safe-area-top) + 2px);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
+  box-sizing: border-box;
   inline-size: fit-content;
-  min-inline-size: 180px;
-  block-size: 36px;
+  min-inline-size: 168px;
+  max-inline-size: calc(100% - 140px);
+  block-size: 44px;
   margin-inline: auto;
-  padding: 0 14px;
+  padding: 0 18px;
   color: var(--lg-ink);
   font: inherit;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
-  animation: mob-island-in 520ms var(--lg-spring) both;
+  touch-action: manipulation;
+  animation: mob-island-in 520ms var(--lg-spring) backwards;
 }
-.mob-live-island {
-  inset-block-start: 11px;
-  min-inline-size: 252px;
-  block-size: 37px;
-  border: 0;
-  border-radius: 9999px;
-  corner-shape: round;
-  background: #000;
-  color: #fff;
+:root[data-device-posture="duo-open"] .mob-live {
+  inset-inline: calc(var(--duo-left-width) + var(--duo-hinge-width)) 0;
+  inset-block-start: calc(var(--mobile-safe-area-top) + 8px);
+  max-inline-size: calc(var(--duo-right-width) - 140px);
 }
+.mob-topbar[data-live] .mob-title-pill { opacity: 0; pointer-events: none !important; }
 .mob-live-lead, .mob-live-trail { display: inline-flex; align-items: center; gap: 7px; }
 .mob-live-dot {
   inline-size: 8px;
@@ -641,7 +651,10 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   box-shadow: 0 0 0 0 rgba(255, 69, 58, 0.6);
   animation: mob-pulse 1.4s ease-out infinite;
 }
-.mob-live[data-kind="formatting"] .mob-live-lead { color: #8ab4ff; }
+.mob-live[data-kind="recording"] .mob-live-lead { color: #d70015; }
+.dark .mob-live[data-kind="recording"] .mob-live-lead { color: #ff6961; }
+.mob-live[data-kind="formatting"] .mob-live-lead { color: var(--lg-tint); }
+.dark .mob-live[data-kind="formatting"] .mob-live-lead { color: #6cb0ff; }
 .mob-toast {
   position: fixed;
   z-index: 56;
@@ -679,8 +692,9 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
 .one-sheet-layer[data-posture="duo-closed"] .one-sheet { --sheet-radius: 38px; }
 .one-sheet-layer[data-posture="duo-open"] .one-sheet {
   --sheet-radius: 30px;
+  --sheet-inset: 12px;
   inset-inline: auto 12px;
-  inset-block-end: 12px;
+  inset-block-end: calc(12px + var(--mobile-keyboard-inset));
   inline-size: calc(var(--duo-right-width) - 24px);
 }
 .one-sheet-layer[data-posture="duo-open"][data-pane="left"] .one-sheet {

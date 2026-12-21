@@ -191,14 +191,19 @@ export function nextScrollMinimizeState(
 
 const rootOf = () => (typeof document === "undefined" ? null : document.documentElement)
 
+let lastWritten: string | undefined
+
 function readPosture(): DevicePosture {
   const root = rootOf()
   if (!root || typeof window === "undefined" || typeof window.matchMedia !== "function") return "desktop"
-  const explicit = root.dataset.postureSource === "explicit" ? root.dataset.devicePosture ?? "desktop" : null
+  // A value this module did not write (a host or preview set it, even before the first render) is explicit.
+  const attribute = root.dataset.devicePosture
+  if (root.dataset.postureSource !== "explicit" && isDevicePosture(attribute) && attribute !== lastWritten) {
+    root.dataset.postureSource = "explicit"
+  }
+  const explicit = root.dataset.postureSource === "explicit" ? attribute ?? "desktop" : null
   return detectDevicePosture({ explicit, matches: query => window.matchMedia(query).matches })
 }
-
-let lastWritten: string | undefined
 
 function writePosture(posture: DevicePosture) {
   const root = rootOf()

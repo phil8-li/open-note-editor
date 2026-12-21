@@ -62,7 +62,7 @@ class Device {
   constructor(posture: Posture, readonly name: string) {
     this.posture = posture
     this.frame = h("iframe", { title: `${name} live preview`, src: appUrl(posture), loading: "eager" }) as HTMLIFrameElement
-    this.keyboardEl = keyboard()
+    this.keyboardEl = h("div", { class: "st-keyboards" }, keyboard(), splitKeyboard())
     this.screen = h("div", { class: "st-screen" },
       this.frame,
       statusBar(),
@@ -129,9 +129,25 @@ function statusBar() {
   return h("div", { class: "st-status", "aria-hidden": "true" }, h("span", { class: "st-time" }, "9:41"), icons)
 }
 
+const key = (label: string, cls = "") => h("span", { class: `st-key${cls ? ` ${cls}` : ""}` }, label)
+
+/**
+ * Unfolded Duo: a thumb-split keyboard. Each half sits on its own panel, and nothing is drawn in
+ * the 437..453pt hinge column.
+ */
+function splitKeyboard() {
+  const half = (rows: (HTMLElement[])[]) => h("div", { class: "st-khalf" }, ...rows.map(keys => h("div", { class: "st-krow" }, ...keys)))
+  const letters = (text: string) => text.split("").map(c => key(c))
+  return h("div", { class: "st-keyboard st-keyboard-split", "aria-hidden": "true" },
+    half([letters("qwert"), letters("asdfg"), [key("⇧", "st-key-fn st-key-wide"), ...letters("zxcv")], [key("123", "st-key-fn"), key("☺", "st-key-fn"), key("space", "st-key-space")]]),
+    h("div", { class: "st-khinge" }),
+    half([letters("yuiop"), [...letters("hjkl"), key("’", "st-key-fn")], [...letters("bnm"), key("⌫", "st-key-fn st-key-wide")], [key("space", "st-key-space"), key("return", "st-key-fn st-key-return")]]),
+  )
+}
+
 function keyboard() {
   const row = (keys: string[], cls = "") => h("div", { class: `st-krow ${cls}` }, ...keys.map(k => h("span", { class: `st-key${k.length > 1 ? " st-key-fn" : ""}` }, k)))
-  return h("div", { class: "st-keyboard", "aria-hidden": "true" },
+  return h("div", { class: "st-keyboard st-keyboard-full", "aria-hidden": "true" },
     h("div", { class: "st-kpredict" }, h("span", {}, "“note”"), h("span", {}, "notes"), h("span", {}, "noted")),
     row("qwertyuiop".split("")),
     row("asdfghjkl".split(""), "st-krow-mid"),

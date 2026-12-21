@@ -288,6 +288,37 @@ html[data-hinge="true"] .st-device[data-posture="duo-open"]:not([data-animate]) 
 }
 :root.dark .st-keyboard { background: rgba(38, 38, 41, 0.95); }
 html[data-keyboard="true"] .st-keyboard { transform: none; }
+.st-keyboards { display: contents; }
+.st-keyboard-split { display: none; }
+.st-device[data-posture="duo-open"] .st-keyboard-full { display: none; }
+.st-device[data-posture="duo-open"] .st-keyboard-split {
+  display: grid;
+  grid-template-columns: 437px 16px 437px;
+  grid-template-rows: 100%;
+  align-content: stretch;
+  gap: 0;
+  padding: 0;
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+.st-khalf {
+  display: grid;
+  align-content: start;
+  gap: 11px;
+  block-size: 100%;
+  padding: 20px 18px 0;
+  background: rgba(208, 211, 218, 0.94);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  box-shadow: 0 -0.5px 0 rgba(0, 0, 0, 0.12);
+}
+:root.dark .st-khalf { background: rgba(38, 38, 41, 0.95); }
+.st-khalf .st-key { max-inline-size: 68px; }
+.st-khalf .st-key-space { flex: 3.4 1 0; max-inline-size: none; }
+.st-khalf .st-key-return { flex: 1.8 1 0; max-inline-size: 128px; }
+.st-khinge { pointer-events: none; }
 .st-kpredict { display: grid; grid-template-columns: repeat(3, 1fr); block-size: 36px; align-items: center; color: #1c1c1e; font-size: 16px; text-align: center; }
 .st-kpredict span + span { border-inline-start: 1px solid rgba(0, 0, 0, 0.14); }
 :root.dark .st-kpredict { color: #f2f2f7; }

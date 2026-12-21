@@ -24,7 +24,7 @@ import "../src/mobile-glass.css"
 import "./demo.css"
 
 // Deterministic previews (`?posture=…&theme=…&sat=…&sab=…&kbd=…`); a no-op without parameters.
-hydratePostureFromQuery()
+const previewTheme = hydratePostureFromQuery().theme
 
 // Phone chrome is a separate build entry (scripts/build-demo.mjs) next to demo.js: desktop never
 // fetches it, and it shares React and the editor modules with this bundle through common chunks.
@@ -655,7 +655,8 @@ function VoiceServerStatus() {
 
 function Demo() {
   const [dark, setDark] = useState(() => {
-    const initial = typeof document !== "undefined" && document.documentElement.classList.contains("dark")
+    // An explicit preview theme wins over the OS appearance (`?theme=light` on a dark system).
+    const initial = previewTheme ? previewTheme === "dark" : typeof document !== "undefined" && document.documentElement.classList.contains("dark")
       || (typeof window !== "undefined" && typeof window.matchMedia === "function"
         && window.matchMedia("(prefers-color-scheme: dark)").matches)
     if (typeof document !== "undefined") document.documentElement.classList.toggle("dark", initial)

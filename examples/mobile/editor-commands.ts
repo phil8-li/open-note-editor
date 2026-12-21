@@ -120,12 +120,26 @@ export function selectedText(editor: Editor | null | undefined): string {
   try { return editor.getSelectedText() } catch { return "" }
 }
 
+/** `example.com` -> `https://example.com`; returns null unless the result is a valid http(s)/mailto/tel URL. */
+export function normalizeLink(input: string): string | null {
+  const raw = input.trim()
+  if (!raw || /\s/u.test(raw)) return null
+  const candidate = /^[a-z][\w+.-]*:/iu.test(raw) ? raw : `https://${raw}`
+  try {
+    const url = new URL(candidate)
+    if (!["http:", "https:", "mailto:", "tel:"].includes(url.protocol)) return null
+    if ((url.protocol === "http:" || url.protocol === "https:") && !/^[^.]+\.[^.]+/u.test(url.hostname) && url.hostname !== "localhost") return null
+    return url.href
+  } catch {
+    return null
+  }
+}
+
 export function applyLink(editor: Editor, url: string, text?: string): boolean {
-  const href = url.trim()
+  const href = normalizeLink(url)
   if (!href) return false
-  const normalized = /^[a-z][\w+.-]*:/iu.test(href) ? href : `https://${href}`
   editor.focus()
-  editor.createLink(normalized, text?.trim() || (selectedText(editor) ? undefined : normalized))
+  editor.createLink(href, text?.trim() || (selectedText(editor) ? undefined : href))
   return true
 }
 

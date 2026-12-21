@@ -25,27 +25,35 @@ export type SheetProps = {
   action?: { label: string; icon: ReactNode; onClick: () => void }
   /** Stable hook for tests and styling. */
   name: string
+  /** Height of an on-screen keyboard; the sheet docks above it and shrinks to stay inside the safe viewport. */
+  keyboardInset?: number
 }
 
 const DISMISS_DISTANCE = 110
 const DISMISS_VELOCITY = 0.55
 const rubber = (distance: number, dimension: number) => (distance * dimension * 0.55) / (dimension + distance * 0.55)
 
-function geometry(posture: DevicePosture) {
+function geometry(posture: DevicePosture, keyboardInset = 0) {
   const vh = typeof window === "undefined" ? 800 : window.innerHeight
   const root = typeof document === "undefined" ? null : document.documentElement
   const safeTop = root ? Number.parseFloat(getComputedStyle(root).getPropertyValue("--mobile-safe-area-top")) || 0 : 0
-  const large = Math.round(vh - safeTop - 10)
-  if (posture === "iphone-18-pro") return { medium: Math.round(vh * 0.5), large, single: false }
-  if (posture === "duo-open") return { medium: Math.min(560, vh - safeTop - 28), large: Math.min(560, vh - safeTop - 28), single: true }
-  return { medium: Math.round(vh - safeTop - 18), large: Math.round(vh - safeTop - 18), single: true }
+  // Everything is measured inside the safe viewport above the keyboard, so the header never leaves it.
+  const room = Math.max(160, vh - keyboardInset)
+  const large = Math.round(room - safeTop - 10)
+  if (posture === "iphone-18-pro") return { medium: Math.min(large, Math.round(vh * 0.5)), large, single: false }
+  if (posture === "duo-open") {
+    const height = Math.min(560, Math.round(room - safeTop - 24))
+    return { medium: height, large: height, single: true }
+  }
+  const height = Math.round(room - safeTop - 18)
+  return { medium: height, large: height, single: true }
 }
 
-export function Sheet({ open, onClose, title, posture, children, detents = ["medium", "large"], initialDetent, pane = "right", action, name }: SheetProps) {
+export function Sheet({ open, onClose, title, posture, children, detents = ["medium", "large"], initialDetent, pane = "right", action, name, keyboardInset = 0 }: SheetProps) {
   const [mounted, setMounted] = useState(open)
   const [phase, setPhase] = useState<Phase>("enter")
   const [detent, setDetent] = useState<Detent>(initialDetent ?? detents[0] ?? "medium")
-  const [geo, setGeo] = useState(() => geometry(posture))
+  const [geo, setGeo] = useState(() => geometry(posture, keyboardInset))
   const panelRef = useRef<HTMLElement>(null)
   const returnFocus = useRef<HTMLElement | null>(null)
   const drag = useRef<{ id: number; y: number; t: number; h: number; samples: { y: number; t: number }[] } | null>(null)
@@ -58,7 +66,7 @@ export function Sheet({ open, onClose, title, posture, children, detents = ["med
     if (open) {
       returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
       setDetent(initialDetent ?? detents[0] ?? "medium")
-      setGeo(geometry(posture))
+      setGeo(geometry(posture, keyboardInset))
       setMounted(true)
       setPhase("enter")
       const frame = requestAnimationFrame(() => requestAnimationFrame(() => setPhase("open")))
@@ -72,10 +80,11 @@ export function Sheet({ open, onClose, title, posture, children, detents = ["med
 
   useEffect(() => {
     if (!mounted) return
-    const onResize = () => setGeo(geometry(posture))
+    const onResize = () => setGeo(geometry(posture, keyboardInset))
+    onResize()
     window.addEventListener("resize", onResize)
     return () => window.removeEventListener("resize", onResize)
-  }, [mounted, posture])
+  }, [mounted, posture, keyboardInset])
 
   // Modal: the page behind is inert while open; focus returns to the trigger afterwards.
   useEffect(() => {
