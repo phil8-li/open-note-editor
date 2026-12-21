@@ -167,4 +167,20 @@ test("the demo keeps on-demand features off the initial import graph", async () 
     assert.ok(metafile.inputs[`src/${path}`], `${path} should be reachable`)
     assert.ok(!paths.includes(`src/${path}`), `${path} is loaded before interaction`)
   }
+  // Phone chrome is a separate demo entry that demo.js fetches on phone postures only.
+  assert.ok(!paths.some(path => path.startsWith("examples/mobile/")), "the mobile shell stays off the desktop graph")
+  const demoBuild = await readFile(resolve(root, "scripts/build-demo.mjs"), "utf8")
+  assert.match(demoBuild, /"examples\/mobile\/mobile-shell\.tsx"/, "the demo build emits mobile-shell.js")
+})
+
+test("the mobile posture entry depends on React alone and ships its Liquid Glass stylesheet", async () => {
+  assert.deepEqual([...new Set(await externalImports("./mobile-posture"))], ["react"])
+  assert.equal(manifest.exports["./mobile-glass.css"], "./src/mobile-glass.css")
+  assert.ok(manifest.files.includes("src/mobile-glass.css"), "the packed tarball includes the glass stylesheet")
+  const css = await readFile(resolve(root, "src/mobile-glass.css"), "utf8")
+  // Pills and circles must opt out of a global squircle corner shape.
+  assert.match(css, /\.one-lg-pill, \.one-lg-circle[^{]*\{[^}]*corner-shape: round/)
+  for (const query of ["prefers-reduced-transparency: reduce", "forced-colors: active", "prefers-reduced-motion: reduce"]) {
+    assert.ok(css.includes(query), `glass layer handles ${query}`)
+  }
 })

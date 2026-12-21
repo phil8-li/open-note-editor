@@ -15,9 +15,44 @@ import { checkLocalVoiceServerHealth } from "../src/voice-health.ts"
 import { shortVoiceModel } from "../src/voice-model.ts"
 import { loadTransition, siriWave } from "../src/transition-loader.ts"
 import type { VoiceFormatter, VoiceNoteRecord, VoiceServerHealth } from "../src/voice.ts"
+import { hydratePostureFromQuery, useDevicePosture } from "../src/mobile-posture.ts"
+import type { Editor } from "./mobile/editor-commands.ts"
+import type { MobileDemoApi, MobileNote } from "./mobile/types.ts"
 import "@phil8-li/open-design-system/compiled-tailwind.css"
 import "../src/editor.css"
+import "../src/mobile-glass.css"
 import "./demo.css"
+
+// Deterministic previews (`?posture=…&theme=…&sat=…&sab=…&kbd=…`); a no-op without parameters.
+hydratePostureFromQuery()
+
+// Phone chrome is a separate build entry (scripts/build-demo.mjs) next to demo.js: desktop never
+// fetches it, and it shares React and the editor modules with this bundle through common chunks.
+type MobileShellModule = typeof import("./mobile/mobile-shell.tsx")
+const MOBILE_SHELL_URL = "./mobile-shell.js"
+let mobileShell: Promise<MobileShellModule> | undefined
+const loadMobileShell = () => (mobileShell ??= import(/* @vite-ignore */ MOBILE_SHELL_URL) as Promise<MobileShellModule>)
+
+function useMobileShell(enabled: boolean): MobileShellModule | null {
+  const [shell, setShell] = useState<MobileShellModule | null>(null)
+  useEffect(() => {
+    if (!enabled || shell) return
+    let alive = true
+    void loadMobileShell().then(module => { if (alive) setShell(module) })
+    return () => { alive = false }
+  }, [enabled, shell])
+  return enabled ? shell : null
+}
+
+function excerptOf(blocks: NoteEditorSnapshot["blocks"] | undefined, title: string): string {
+  for (const block of blocks ?? []) {
+    const content = (block as { content?: unknown }).content
+    const text = typeof content === "string" ? content
+      : Array.isArray(content) ? content.map(item => (item && typeof item === "object" && "text" in item ? String(item.text) : "")).join("") : ""
+    if (text.trim() && text.trim() !== title) return text.trim().slice(0, 120)
+  }
+  return ""
+}
 
 const VOICE_SERVER = "http://127.0.0.1:8765"
 
@@ -647,6 +682,11 @@ function Demo() {
   const note = notes.find(entry => entry.id === active) ?? notes[0]
   const isVoiceTab = note.id === "voice-sync"
   const theme = dark ? "dark" : "light"
+  const posture = useDevicePosture()
+  const mobile = posture !== "desktop"
+  const shell = useMobileShell(mobile)
+  const scrollRef = useRef<HTMLElement>(null)
+  const editorRef = useRef<Editor | null>(null)
 
   const clearReplayAnticipation = () => {
     replayAnticipationCleanupRef.current?.()
@@ -771,6 +811,13 @@ function Demo() {
     })
   }
 
+  const clipInput = <input ref={fileInput} type="file" hidden accept="audio/*,.wav,.mp3,.m4a,.webm,.ogg,.flac"
+    onChange={event => {
+      const file = event.currentTarget.files?.[0]
+      event.currentTarget.value = ""
+      if (file) void voiceHandle.current?.transcribeClip(file, file.name)
+    }} />
+
   const voiceBar = <section className="demo-voice-bar" aria-label="Voice mode demo">
     <div className="demo-health-row">
       <VoiceServerStatus />
@@ -790,17 +837,49 @@ function Demo() {
       <Button type="button" variant="ghost" onClick={() => fileInput.current?.click()}>
         <UploadCloudIcon size={16} />Test audio clip
       </Button>
-      <input ref={fileInput} type="file" hidden accept="audio/*,.wav,.mp3,.m4a,.webm,.ogg,.flac"
-        onChange={event => {
-          const file = event.currentTarget.files?.[0]
-          event.currentTarget.value = ""
-          if (file) void voiceHandle.current?.transcribeClip(file, file.name)
-        }} />
+      {clipInput}
     </div>
   </section>
 
+  const mobileNotes: MobileNote[] = notes.map(entry => ({
+    id: entry.id,
+    title: entry.title,
+    excerpt: excerptOf(drafts.current.get(entry.id) ?? entry.blocks, entry.title) || (entry.id === "voice-sync" ? "Dictate in English and 中文, then format" : ""),
+    voiceCount: entry.records.length,
+  }))
+  const mobileApi: MobileDemoApi | null = mobile ? {
+    posture,
+    notes: mobileNotes,
+    activeId: note.id,
+    setActive,
+    dark,
+    setDark,
+    transition,
+    setTransition,
+    transitionOptions: TRANSITION_OPTIONS,
+    alignment,
+    setAlignment,
+    alignmentOptions: ALIGNMENT_OPTIONS,
+    canReplay,
+    replay: origin => { if (canReplay) formatHandle.current?.replayLastTransition({ style: transition, origin }) },
+    format: origin => { void formatHandle.current?.format({ origin }) },
+    canReset: !isVoiceTab,
+    reset: resetCurrentNote,
+    samples: SAMPLES,
+    sampleMode: mode,
+    setSampleMode: setMode,
+    formatter,
+    setFormatter,
+    pickClip: () => fileInput.current?.click(),
+    health: <VoiceServerStatus />,
+    voiceHandle,
+    formatHandle,
+    editorRef,
+    scrollRef,
+  } : null
+
   return <main className="demo">
-    <header className="demo-header">
+    {mobile ? null : <header className="demo-header">
       <div className="demo-header-row">
         <span className="demo-brand">Open Note Editor</span>
         <div className="demo-header-actions">
@@ -856,15 +935,18 @@ function Demo() {
           </section>
         </div>
       </div>
-    </header>
-    <article className="demo-note">
+    </header>}
+    {mobileApi && posture === "duo-open"
+      ? shell ? <shell.DuoSidePane api={mobileApi} /> : <aside className="mob-duo-left one-duo-pane" />
+      : null}
+    <article className="demo-note" ref={scrollRef}>
       <div className="demo-title-row">
         <h1 className="demo-title">{note.title}</h1>
-        <div className="demo-notes" role="group" aria-label="Notes">
+        {mobile ? null : <div className="demo-notes" role="group" aria-label="Notes">
           {notes.map(entry => <button key={entry.id} type="button" aria-pressed={entry.id === active}
             onClick={() => setActive(entry.id)}>{entry.title}{entry.records.length ? <span className="demo-count" aria-label={`, ${entry.records.length} voice transcripts`}>{entry.records.length}</span> : null}</button>)}
-        </div>
-        <select
+        </div>}
+        {mobile ? null : <select
           className="demo-note-select"
           aria-label="Select sample note"
           value={active}
@@ -875,9 +957,9 @@ function Demo() {
               {entry.title}{entry.records.length ? ` (${entry.records.length})` : ""}
             </option>
           ))}
-        </select>
+        </select>}
       </div>
-      {isVoiceTab && voiceBar}
+      {isVoiceTab && !mobile && voiceBar}
       <div ref={editorHostRef}>
         <NoteEditor noteId={`${note.id}-${resetVersion}`} label={note.title}
           initialBlocks={initialBlocks}
@@ -891,10 +973,13 @@ function Demo() {
           onCanReplayChange={setCanReplay}
           voice={voice} voiceServerUrl={VOICE_SERVER} voiceHandleRef={voiceHandle}
           formatVoice={formatter === "rules" ? rulesFormatter : undefined}
+          editorRef={editorRef}
           onChange={save} />
       </div>
-      {!isVoiceTab && voiceBar}
+      {!isVoiceTab && !mobile && voiceBar}
     </article>
+    {mobileApi && shell ? <shell.MobileChrome api={mobileApi} /> : null}
+    {mobile ? clipInput : null}
   </main>
 }
 

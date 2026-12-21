@@ -98,6 +98,14 @@ Voice mode records speech in English, Chinese or both, keeps the exact words, an
 
 The local voice server runs open-source models with MLX on Apple Silicon: Qwen3-ASR 1.7B for speech (0.6B as a fallback) and Qwen3-4B-Instruct for formatting. Audio and text stay on the computer and cost nothing per request. When the server is offline, capture falls back to `fallbackDictation` and formatting falls back to the built-in bilingual rules, and the engine label says so. [Server guide](server/README.md) covers models, flags and measured speed.
 
+## Mobile postures
+
+`@phil8-li/open-note-editor/mobile-posture` is a React-only helper for phone layouts. `useDevicePosture()` returns `iphone-18-pro` (402 × 874 pt), `duo-closed` (iPhone Duo cover, 466 × 678 pt), `duo-open` (iPhone Duo inner screen, 890 × 626 pt, hinge at 437–453 pt) or `desktop`, and mirrors it on `<html data-device-posture>`. Detection order: an explicit `data-device-posture`, dual viewport segments, then the Duo and phone size classes. `useVisualKeyboard()` writes `--mobile-keyboard-inset` and `data-virtual-keyboard` from `visualViewport`. `useScrollMinimize()` reports when a floating bottom bar should minimize and a compact title should appear. `hydratePostureFromQuery()` applies `?posture=…&theme=…&sat=…&sab=…&kbd=…` for deterministic previews and does nothing without them. Switching postures never remounts the editor, so text, caret, undo history and voice state carry across a fold.
+
+`@phil8-li/open-note-editor/mobile-glass.css` holds the Liquid Glass control layer: shared optical tokens, capsule, circle and lens recipes, edge scrims, bottom sheets, grouped rows and the hinge-aware two-pane grid. Use glass on floating controls only, never on note content. Pills and circles opt out of a global `corner-shape: squircle`. Reduced transparency, forced colors and reduced motion have fallbacks.
+
+The demo's phone shell loads in its own chunk on phone postures only, so desktop downloads none of it. `npm run demo` also serves the hardware preview studio at `http://localhost:8094/mobile-studio.html`: live iPhone 18 Pro and iPhone Duo frames, an animated fold and unfold of the same live instance, Light and Dark, a simulated keyboard, and hinge and safe-area guides.
+
 ## Run locally
 
 Use Node 24. Run `npm ci`, then `npm run check` and `npm run demo`. Open `http://localhost:8094`. The demo uses a deterministic formatter for `Format with AI`.

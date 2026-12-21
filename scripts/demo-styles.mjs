@@ -32,6 +32,9 @@ async function designStyles() {
   })
   const scanner = new Scanner({ sources: [
     { base: process.cwd(), pattern: "{src,examples}/**/*.{tsx,html,css}", negated: false },
+    // The mobile shell, studio and glass layer use their own class names, never Tailwind utilities.
+    { base: process.cwd(), pattern: "examples/{mobile/**/*,mobile-studio.*}", negated: true },
+    { base: process.cwd(), pattern: "src/mobile-*", negated: true },
     { base: design, pattern: "src/components/ui/{button,tooltip,dropdown-menu}.tsx", negated: false },
     { base: design, pattern: "src/lib/{surface-radius,icon-tokens}.ts", negated: false },
   ] })
