@@ -1,5 +1,6 @@
 node_modules/
 .demo/
+.site/
 .local/
 .DS_Store
 *.tsbuildinfo

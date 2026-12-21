@@ -1,0 +1,1138 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Compare Open Note Editor with other React block editors</title>
+  <meta name="description" content="Compare Open Note Editor with BlockNote, Tiptap, Plate, Lexical, Editor.js, and hosted note apps on AI formatting, runtime, entry points, voice, and licensing.">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <link rel="canonical" href="https://phil8-li.github.io/open-note-editor/compare/">
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="alternate" type="text/markdown" href="./index.md" title="Compare Open Note Editor (Markdown)">
+  <link rel="alternate" type="text/plain" href="../llms.txt" title="Open Note Editor (llms.txt)">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Open Note Editor">
+  <meta property="og:title" content="Compare Open Note Editor with other React block editors">
+  <meta property="og:description" content="Compare Open Note Editor with BlockNote, Tiptap, Plate, Lexical, Editor.js, and hosted note apps on AI formatting, runtime, entry points, voice, and licensing.">
+  <meta property="og:url" content="https://phil8-li.github.io/open-note-editor/compare/">
+  <meta property="og:image" content="https://phil8-li.github.io/open-note-editor/assets/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Open Note Editor landing page showing the headline 'Open Note Editor for block notes in React 19' above a formatted release notes sheet with a Formatted Undo chip and the exact-text check segments.map(s =&gt; s.text).join(&quot;&quot;) === source.text.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Compare Open Note Editor with other React block editors">
+  <meta name="twitter:description" content="Compare Open Note Editor with BlockNote, Tiptap, Plate, Lexical, Editor.js, and hosted note apps on AI formatting, runtime, entry points, voice, and licensing.">
+  <meta name="twitter:image" content="https://phil8-li.github.io/open-note-editor/assets/og.jpg">
+  <meta name="twitter:image:alt" content="Open Note Editor landing page showing the headline 'Open Note Editor for block notes in React 19' above a formatted release notes sheet with a Formatted Undo chip and the exact-text check segments.map(s =&gt; s.text).join(&quot;&quot;) === source.text.">
+  <link rel="preload" href="../fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Person",
+      "@id": "https://phil8-li.github.io/open-note-editor/#author",
+      "name": "Haoyang (Phil) Li",
+      "alternateName": "phil8-li",
+      "url": "https://github.com/phil8-li",
+      "sameAs": [
+        "https://github.com/phil8-li"
+      ]
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://phil8-li.github.io/open-note-editor/#website",
+      "url": "https://phil8-li.github.io/open-note-editor/",
+      "name": "Open Note Editor",
+      "inLanguage": "en",
+      "publisher": {
+        "@id": "https://phil8-li.github.io/open-note-editor/#author"
+      }
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://phil8-li.github.io/open-note-editor/#software",
+      "name": "Open Note Editor",
+      "alternateName": "@phil8-li/open-note-editor",
+      "description": "Open Note Editor by Haoyang (Phil) Li: open-source React 19 block editor with exact-text AI formatting, Fast-justify, bilingual voice notes, and a headless core.",
+      "disambiguatingDescription": "Open-source (MIT) React 19 block editor library (@phil8-li/open-note-editor) by Haoyang (Phil) Li (phil8-li), built on BlockNote 0.54.0 and ProseMirror via @tiptap/pm 3.31.3. It pairs a standalone and hosted React surface with a headless Node.js formatting and validation core, three content-only format transitions, bilingual Knuth-Plass justification, and local-first English/Chinese voice notes while keeping persistence, model routing, and speech capture behind host interfaces.",
+      "applicationCategory": "DeveloperApplication",
+      "applicationSubCategory": "React block editor",
+      "operatingSystem": "Web, Node.js, macOS (optional local voice server)",
+      "softwareRequirements": "Node.js 24+, React 19+ (for UI entry points)",
+      "softwareVersion": "0.2.0",
+      "programmingLanguage": [
+        "TypeScript",
+        "JavaScript",
+        "CSS",
+        "Python"
+      ],
+      "runtimePlatform": [
+        "Web browser",
+        "Node.js 24+",
+        "React 19"
+      ],
+      "license": "https://opensource.org/licenses/MIT",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "url": "https://phil8-li.github.io/open-note-editor/",
+      "downloadUrl": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/72d1df54da87a996191817d0a7f1639ec162c35b",
+      "codeRepository": "https://github.com/phil8-li/open-note-editor",
+      "featureList": [
+        "Exact-text-preserving AI formatting contract validated with segments.map(s => s.text).join(\"\") === source.text and Intl.Segmenter grapheme boundaries",
+        "Single atomic closeHistory ProseMirror transactions with snapshot revision checks and opt-in dialog review (inline mode default with snapshot-guarded Undo chip)",
+        "Four bilingual proactive format opportunity detectors (ordinal-steps, parallel-list, dense-paragraph, section-heading) covering note, block, and selection scopes",
+        "Three zero-dependency, content-only format transitions (siri-wave default, gemini, blueprint) plus 160 ms reduced-motion crossfade",
+        "Bilingual Fast-justify typography engine using Knuth-Plass dynamic line breaking, Latin/mixed/CJK script routing, CJK Kinsoku rules, and automatic fallback below 34em",
+        "Bilingual voice mode and plain dictation for English, Chinese, and code-switching with persistent verbatim rawTranscript records across formatting and Undo",
+        "Optional local Apple Silicon Python 3.12 FastAPI and MLX voice server (Qwen3-ASR 1.7B and Qwen3-4B-Instruct) plus Web Speech API and bilingual-heuristic-v1 browser fallbacks",
+        "Headless @phil8-li/open-note-editor/core entry (126 runtime exports) for Node.js, route handlers, and AI agents with zero React or UI peer dependencies",
+        "Hosted @phil8-li/open-note-editor/react entry (171 runtime exports) for apps supplying their own BlockNote schema and styles without design-system or icon peers",
+        "16 featured block types, 7 extra slash-menu entries, 5 inline styles, 2x10 color swatch grid, 10 Turn into conversions, and keyboard-accessible menus"
+      ],
+      "author": {
+        "@id": "https://phil8-li.github.io/open-note-editor/#author"
+      },
+      "publisher": {
+        "@id": "https://phil8-li.github.io/open-note-editor/#author"
+      },
+      "sameAs": [
+        "https://github.com/phil8-li/open-note-editor"
+      ],
+      "dateModified": "2026-12-21"
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://phil8-li.github.io/open-note-editor/compare/#webpage",
+      "url": "https://phil8-li.github.io/open-note-editor/compare/",
+      "name": "Compare Open Note Editor with other React block editors",
+      "description": "Compare Open Note Editor with BlockNote, Tiptap, Plate, Lexical, Editor.js, and hosted note apps on AI formatting, runtime, entry points, voice, and licensing.",
+      "isPartOf": {
+        "@id": "https://phil8-li.github.io/open-note-editor/#website"
+      },
+      "about": {
+        "@id": "https://phil8-li.github.io/open-note-editor/#software"
+      },
+      "inLanguage": "en",
+      "dateModified": "2026-12-21"
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://phil8-li.github.io/open-note-editor/compare/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Open Note Editor",
+          "item": "https://phil8-li.github.io/open-note-editor/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Compare editors",
+          "item": "https://phil8-li.github.io/open-note-editor/compare/"
+        }
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://phil8-li.github.io/open-note-editor/compare/#faq",
+      "isPartOf": {
+        "@id": "https://phil8-li.github.io/open-note-editor/compare/#webpage"
+      },
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "What is Open Note Editor?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Open Note Editor (@phil8-li/open-note-editor, version 0.2.0) is an open-source React 19 block editor library created by Haoyang (Phil) Li and built on BlockNote 0.54.0 and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js validation core."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What problem does exact-text AI formatting solve?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Standard LLM formatting calls can silently paraphrase sentences, drop words, or corrupt inline links and code marks. Open Note Editor validates that every proposed segment concatenates back to the exact original characters, checks Intl.Segmenter grapheme boundaries, slices native ProseMirror fragments to preserve marks, and applies the change in one atomic Undo step."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Who is Open Note Editor for?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "It is built for frontend and full-stack engineers creating React 19 or Next.js note and document apps, teams building AI agents that need snapshot-checked ProseMirror transactions, and developers who want bilingual English and Chinese justification or local-first voice notes without vendor lock-in."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I install Open Note Editor if it is not on npm yet?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Install it directly from its pinned GitHub codeload tarball URL with Node.js 24 or later. For the standalone React 19 editor, install the pinned open-note-editor tarball alongside its pinned open-design-system and open-icon-library peer tarballs. For headless Node.js formatting via ./core or hosted ./react, install only the open-note-editor tarball."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Which entry point should I import: root, ./react, or ./core?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (171 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./core (126 runtime exports) in Node.js, route handlers, or AI agents with zero React or UI peer dependencies."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What license does Open Note Editor use?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Source code in this repository is licensed under the MIT License (Copyright 2026 Haoyang Li). The package depends on upstream @blocknote/core, @blocknote/mantine, and @blocknote/react (0.54.0), which are licensed under MPL-2.0. Bundled landing-page web fonts Inter and Instrument Sans use SIL OFL 1.1, and custom editor icon paths follow Lucide geometry under the ISC License."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What happens if a user edits a note while an AI model is generating a format plan?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "All three transaction builders (createNoteFormatTransaction, createScopedNoteFormatTransaction, and createSelectionNoteFormatTransaction) compare the live editor state against the original snapshot with state.doc.eq(snapshot). If the document changed, they throw 'The note changed. Request a new format.' instead of applying a stale plan. After an inline format applies, any later edit also clears the anchored Undo chip."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does the live demo on GitHub Pages call a hosted LLM or upload audio?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. The live landing-page playground and full-screen /demo/ route run in the browser using the deterministic draftStructure formatter validated through proposeNoteFormat, plus the built-in bilingual-heuristic-v1 voice formatter and three sample transcripts. Optional microphone dictation uses your browser's Web Speech API only when you start it, and static hosting never polls localhost or uploads audio files."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How do voice mode and the optional local MLX server work?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Voice mode supports English, Chinese, and code-switching with Formatted, Raw, and Split review tabs, storing verbatim rawTranscript records alongside inserted block IDs even across Undo. On Apple Silicon Macs with Python 3.12 and uv, npm run voice:server runs a local FastAPI and MLX server on 127.0.0.1:8765 using Qwen3-ASR 1.7B and Qwen3-4B-Instruct (about 4.4 GB initial download). When offline, it falls back to Web Speech API dictation and bilingual-heuristic-v1 rules."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What are the three content-only format transitions?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The library ships siri-wave (default, 980 ms forward / 680 ms reverse, WebGL2 refractive wavefront with DOM fallback), gemini (920 ms / 640 ms, shimmer lines and feathered reveal), and blueprint (900 ms / 640 ms, dotted wireframe and heading glyph outlines). Legacy aliases siri and waves delegate to siri-wave. Every style animates text pixels only and collapses to a 160 ms crossfade under prefers-reduced-motion. Siri Wave and Gemini are descriptive API names with no Apple or Google endorsement."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does Open Note Editor include real-time collaboration or cloud storage?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. It bundles zero Yjs or CRDT dependencies and runs no hosted backend. The host application owns persistence, note identity, authentication, model routing, consent checks, and any collaboration layer."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How can I verify changes or contribute to the repository?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Clone the repository with Node.js 24 or later and run npm ci followed by npm test, which compiles TypeScript to dist/ and runs all 23 JavaScript test files (312 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
+          }
+        }
+      ]
+    }
+  ]
+}
+  </script>
+  <style>
+    @font-face {
+      font-family: "Instrument Sans";
+      src: url("../fonts/InstrumentSans-latin.woff2") format("woff2");
+      font-weight: 400 700;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Inter";
+      src: url("../fonts/InterVariable-latin.woff2") format("woff2");
+      font-weight: 100 900;
+      font-style: normal;
+      font-display: swap;
+    }
+    :root {
+      color-scheme: dark;
+      --bg: #000000;
+      --surface: #0a0a0a;
+      --surface-2: #141414;
+      --text: #fafafa;
+      --text-2: #a1a1aa;
+      --text-3: #8a8a93;
+      --accent: #60a5fa;
+      --accent-text: #8ab4f8;
+      --accent-fill: #1d4ed8;
+      --accent-on: #ffffff;
+      --line: rgb(255 255 255 / 0.09);
+      --line-strong: rgb(255 255 255 / 0.16);
+      --btn-ink: #0b0b0b;
+      --btn-fill-hover: #ffffff;
+      --nav-frost: rgb(0 0 0 / 0.78);
+      --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --display: "Instrument Sans", var(--font);
+      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+      --wrap: 1120px;
+      --wrap-wide: 1240px;
+      --gutter: clamp(16px, 4vw, 40px);
+      --radius-control: 10px;
+      --radius-table: 14px;
+      --radius-frame: 20px;
+      --ease-hover: cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    @media (prefers-contrast: more) {
+      :root {
+        --text-2: var(--text);
+        --text-3: var(--text);
+        --line: rgb(255 255 255 / 0.34);
+        --line-strong: rgb(255 255 255 / 0.56);
+        --nav-frost: rgb(0 0 0 / 0.96);
+      }
+    }
+    @media (prefers-reduced-transparency: reduce) {
+      :root { --nav-frost: var(--bg); }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 16px;
+      line-height: 1.625;
+      font-feature-settings: "cv11", "ss01";
+      -webkit-text-size-adjust: 100%;
+      -webkit-tap-highlight-color: transparent;
+      -webkit-font-smoothing: antialiased;
+      scroll-behavior: smooth;
+      scroll-padding-block-start: 80px;
+    }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+    body { margin: 0; width: 100%; background: var(--bg); color: var(--text); overflow-x: clip; }
+    main:focus { outline: none; }
+    a {
+      color: var(--text);
+      text-decoration-color: rgb(255 255 255 / 0.32);
+      text-underline-offset: 3px;
+      text-decoration-thickness: 1px;
+      transition: color 150ms var(--ease-hover), text-decoration-color 150ms var(--ease-hover);
+    }
+    @media (hover: hover) and (pointer: fine) {
+      a:hover { text-decoration-color: currentColor; }
+    }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+    .skip-link {
+      position: fixed;
+      top: -120px;
+      left: 16px;
+      z-index: 120;
+      padding: 10px 16px;
+      border-radius: var(--radius-control);
+      background: var(--text);
+      color: var(--btn-ink);
+      font-size: 0.875rem;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .skip-link:focus { top: 14px; }
+    .wrap {
+      width: 100%;
+      max-width: calc(var(--wrap-wide) + 2 * var(--gutter));
+      margin-inline: auto;
+      padding-inline: var(--gutter);
+    }
+    .site-nav {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--nav-frost);
+      -webkit-backdrop-filter: blur(18px) saturate(1.6);
+      backdrop-filter: blur(18px) saturate(1.6);
+      border-bottom: 1px solid var(--line);
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px 24px;
+      min-height: 64px;
+      padding-block: 10px;
+      flex-wrap: wrap;
+    }
+    .brand-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 32px;
+      text-decoration: none;
+      font: 600 0.9375rem/1 var(--display);
+      letter-spacing: -0.02em;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    .crumb-sep { color: var(--text-3); font-family: var(--mono); font-size: 0.8125rem; }
+    .crumb-cur { color: var(--text-2); font-size: 0.875rem; white-space: nowrap; }
+    .nav-links { display: flex; align-items: center; gap: 10px 18px; flex-wrap: wrap; }
+    .nav-links a:not(.btn) {
+      text-decoration: none;
+      color: var(--text-2);
+      font-size: 0.875rem;
+      white-space: nowrap;
+      min-height: 32px;
+      display: inline-flex;
+      align-items: center;
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .nav-links a:not(.btn):hover { color: var(--text); }
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 0 18px;
+      border: 1px solid transparent;
+      border-radius: var(--radius-control);
+      font: 500 0.9375rem/1 var(--font);
+      letter-spacing: -0.01em;
+      text-decoration: none;
+      white-space: nowrap;
+      touch-action: manipulation;
+      transition: background-color 150ms var(--ease-hover), border-color 150ms var(--ease-hover), color 150ms var(--ease-hover);
+    }
+    .btn-sm { min-height: 36px; padding: 0 14px; font-size: 0.875rem; }
+    .btn-primary { background: var(--text); color: var(--btn-ink); }
+    .btn-secondary {
+      background: rgb(255 255 255 / 0.03);
+      color: var(--text);
+      border-color: var(--line-strong);
+    }
+    @media (hover: hover) and (pointer: fine) {
+      .btn-primary:hover { background: var(--btn-fill-hover); text-decoration: none; }
+      .btn-secondary:hover { background: rgb(255 255 255 / 0.07); text-decoration: none; }
+    }
+    .band { width: 100%; padding-block: clamp(48px, 6.5vw, 88px); border-bottom: 1px solid var(--line); }
+    .band-0 { background: var(--bg); }
+    .band-1 { background: var(--surface); }
+    .hero { padding-block: clamp(48px, 6.5vw, 84px) clamp(36px, 4.5vw, 60px); }
+    h1 {
+      margin: 0 0 18px;
+      font: 500 clamp(2rem, 4.6vw, 3.375rem)/1.12 var(--display);
+      letter-spacing: -0.035em;
+      color: var(--text);
+      text-wrap: balance;
+      max-width: 24ch;
+    }
+    .lead {
+      margin: 0 0 26px;
+      font-size: clamp(1rem, 1.3vw, 1.125rem);
+      line-height: 1.62;
+      color: var(--text-2);
+      max-width: 72ch;
+      text-wrap: pretty;
+    }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 20px;
+      padding-top: 18px;
+      border-top: 1px solid var(--line);
+      font-size: 0.875rem;
+      color: var(--text-3);
+    }
+    .meta-strip a { color: var(--accent-text); min-height: 32px; display: inline-flex; align-items: center; }
+    @media (hover: hover) and (pointer: fine) {
+      .meta-strip a:hover { color: var(--text); }
+    }
+    .section-head { margin-bottom: 28px; }
+    h2 {
+      margin: 0 0 10px;
+      font: 500 clamp(1.625rem, 3vw, 2.375rem)/1.14 var(--display);
+      letter-spacing: -0.03em;
+      color: var(--text);
+      text-wrap: balance;
+    }
+    .section-summary {
+      margin: 0;
+      font-size: 0.96875rem;
+      line-height: 1.6;
+      color: var(--text-2);
+      max-width: 72ch;
+      text-wrap: pretty;
+    }
+    h3 {
+      margin: 0 0 8px;
+      font: 600 1.0625rem/1.32 var(--display);
+      letter-spacing: -0.015em;
+      color: var(--text);
+    }
+    .scroll-hint { display: none; margin: 0 0 10px; font-family: var(--mono); font-size: 0.8125rem; color: var(--text-3); }
+    @media (max-width: 1180px) { .scroll-hint { display: block; } }
+    .table-scroll {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius-table);
+      background: var(--bg);
+    }
+    table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      text-align: left;
+      font-size: 0.875rem;
+      line-height: 1.5;
+    }
+    caption {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+    .compare-table { min-width: 1040px; font-size: 0.84375rem; line-height: 1.48; }
+    .support-table { min-width: 740px; }
+    .entry-table { min-width: 860px; }
+    thead th {
+      padding: 14px;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--text);
+      border-bottom: 1px solid var(--line-strong);
+      vertical-align: bottom;
+    }
+    tbody th, tbody td {
+      padding: 13px 14px;
+      vertical-align: top;
+      border-bottom: 1px solid var(--line);
+    }
+    tbody tr:last-child th, tbody tr:last-child td { border-bottom: 0; }
+    tbody th { font-weight: 500; color: var(--text); width: 172px; }
+    .entry-table tbody th { width: 320px; }
+    tbody td { color: var(--text-2); }
+    .num { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text); }
+    .compare-table thead th:first-child,
+    .compare-table tbody th,
+    .support-table thead th:first-child,
+    .support-table tbody th {
+      position: sticky;
+      left: 0;
+      z-index: 2;
+      background: var(--bg);
+      border-right: 1px solid var(--line);
+    }
+    .compare-table .col-featured {
+      position: relative;
+      z-index: 1;
+      background: var(--surface-2);
+      color: var(--text);
+      border-left: 1px solid var(--line-strong);
+      border-right: 1px solid var(--line-strong);
+    }
+    .compare-table thead .col-featured { box-shadow: inset 0 2px 0 0 var(--accent); }
+    .featured-tag { display: inline-flex; align-items: center; gap: 7px; color: var(--accent-text); }
+    .featured-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
+    .table-note {
+      margin: 16px 0 0;
+      font-size: 0.875rem;
+      line-height: 1.55;
+      color: var(--text-3);
+      max-width: 84ch;
+    }
+    code {
+      font-family: var(--mono);
+      font-size: 0.86em;
+      color: var(--text);
+      word-break: break-word;
+    }
+    .fit-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius-frame);
+      overflow: hidden;
+      background: rgb(255 255 255 / 0.02);
+    }
+    .fit-cell { padding: 24px 26px; border-bottom: 1px solid var(--line); }
+    .fit-cell:nth-child(odd) { border-right: 1px solid var(--line); }
+    .fit-cell:nth-last-child(-n+2) { border-bottom: 0; }
+    .fit-cell.span-2 { grid-column: 1 / -1; border-right: 0; border-bottom: 0; }
+    .fit-cell p { margin: 0; font-size: 0.9375rem; line-height: 1.6; color: var(--text-2); text-wrap: pretty; }
+    @media (max-width: 760px) {
+      .fit-grid { grid-template-columns: minmax(0, 1fr); }
+      .fit-cell:nth-child(odd) { border-right: 0; }
+      .fit-cell:nth-last-child(-n+2) { border-bottom: 1px solid var(--line); }
+      .fit-cell:last-child { border-bottom: 0; }
+      .fit-cell.span-2 { grid-column: auto; }
+      .compare-table tbody th, .support-table tbody th { width: 132px; }
+      .entry-table tbody th { width: 196px; }
+      .nav-inner { flex-wrap: nowrap; }
+      .nav-links a:not(.btn) { display: none; }
+    }
+    .alt-heading { margin-top: 44px; margin-bottom: 18px; }
+    .alt-list {
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius-frame);
+      overflow: hidden;
+      background: rgb(255 255 255 / 0.02);
+    }
+    .alt-row {
+      display: grid;
+      grid-template-columns: minmax(190px, 260px) minmax(0, 1fr);
+      gap: 8px 24px;
+      padding: 20px 26px;
+      border-bottom: 1px solid var(--line);
+    }
+    .alt-row:last-child { border-bottom: 0; }
+    .alt-name { margin: 0; font: 600 0.96875rem/1.4 var(--display); color: var(--text); }
+    .alt-body { margin: 0; font-size: 0.9375rem; line-height: 1.6; color: var(--text-2); text-wrap: pretty; }
+    @media (max-width: 680px) {
+      .alt-row { grid-template-columns: minmax(0, 1fr); padding: 18px 20px; }
+      .nav-links { gap: 8px 14px; }
+    }
+    @media (max-width: 520px) {
+      .crumb-sep, .crumb-cur { display: none; }
+      .nav-inner { gap: 10px 12px; }
+    }
+    .sub-heading { margin: 36px 0 14px; font-size: 1.125rem; }
+    .qa-list { border-top: 1px solid var(--line-strong); }
+    .qa-item { padding-block: 22px; border-bottom: 1px solid var(--line); }
+    .qa-item h3 { margin: 0 0 10px; font-size: 1.125rem; font-weight: 500; }
+    .qa-a { margin: 0; font-size: 0.96875rem; line-height: 1.65; color: var(--text-2); max-width: 78ch; text-wrap: pretty; }
+    .site-footer { background: var(--bg); padding-block: clamp(40px, 5vw, 64px); }
+    .footer-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px 28px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--line);
+    }
+    .footer-links {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 22px;
+      font-size: 0.875rem;
+    }
+    .footer-links a { color: var(--text-2); text-decoration: none; min-height: 32px; display: inline-flex; align-items: center; }
+    @media (hover: hover) and (pointer: fine) {
+      .footer-links a:hover { color: var(--text); text-decoration: underline; }
+    }
+    .footer-meta {
+      margin-top: 20px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px 18px;
+      font-size: 0.84375rem;
+      color: var(--text-3);
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-nav">
+    <div class="wrap nav-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><img src="../favicon.svg" width="24" height="24" alt="">Open Note Editor</a>
+        <span class="crumb-sep" aria-hidden="true">/</span>
+        <span class="crumb-cur">Compare</span>
+      </div>
+      <nav class="nav-links" aria-label="Comparison sections">
+        <a href="#comparison">Matrix</a>
+        <a href="#fit">When it fits</a>
+        <a href="#entrypoints">Entry points</a>
+        <a href="#faq">FAQ</a>
+        <a href="../setup.md">Setup guide</a>
+        <a class="btn btn-primary btn-sm" href="../demo/">Try the demo</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <section class="band band-0 hero" aria-labelledby="page-title">
+      <div class="wrap">
+        <h1 id="page-title">Compare Open Note Editor with other React block editors</h1>
+        <p class="lead">Open Note Editor by Haoyang (Phil) Li is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="../#playground">Try the editor</a>
+          <a class="btn btn-secondary" href="../demo/">Full-screen demo</a>
+          <a class="btn btn-secondary" href="../setup.md">Setup for agents</a>
+          <a class="btn btn-secondary" href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">GitHub</a>
+        </div>
+        <div class="meta-strip">
+          <span>Updated <time datetime="2026-12-21">December 21, 2026</time></span>
+          <span>v0.2.0 · MIT repo (BlockNote deps MPL-2.0) · 312 JS tests</span>
+          <a href="./index.md">Read as Markdown</a>
+          <a href="../llms.txt">llms.txt</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="band band-1" id="comparison" aria-labelledby="h-comparison">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="h-comparison">How Open Note Editor compares side by side</h2>
+          <p class="section-summary">Compare document model, styling surface, exact-text AI validation, headless agent support, transitions, bilingual typography, voice capture, collaboration, distribution, and licensing.</p>
+        </div>
+        <p class="scroll-hint" aria-hidden="true">Scroll horizontally to view all columns</p>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Block editor comparison table">
+          <table class="compare-table">
+            <caption>Comparison of Open Note Editor, BlockNote, Tiptap, Plate, Lexical, Editor.js, and hosted note apps across architecture, capabilities, distribution, and licensing</caption>
+            <thead>
+              <tr>
+                <th scope="col">Dimension</th>
+              <th scope="col" class="col-featured"><span class="featured-tag"><span class="featured-dot" aria-hidden="true"></span>Open Note Editor</span></th>
+              <th scope="col">BlockNote</th>
+              <th scope="col">Tiptap</th>
+              <th scope="col">Plate</th>
+              <th scope="col">Lexical</th>
+              <th scope="col">Editor.js</th>
+              <th scope="col">Hosted note apps</th>
+              </tr>
+            </thead>
+            <tbody>
+            <tr>
+              <th scope="row">Core model</th>
+              <td class="col-featured">BlockNote 0.54 + ProseMirror</td>
+              <td>Block model on Tiptap / ProseMirror</td>
+              <td>Headless ProseMirror wrapper</td>
+              <td>Plugin kit on Slate (React)</td>
+              <td>Custom state engine (Meta)</td>
+              <td>Clean JSON block array</td>
+              <td>Proprietary workspace (category trait)</td>
+            </tr>
+            <tr>
+              <th scope="row">UI styling</th>
+              <td class="col-featured">Standalone or unstyled ./react</td>
+              <td>Ready-made React UI kits</td>
+              <td>Headless; bring your own UI</td>
+              <td>Modular React + registry UI</td>
+              <td>Headless; pluggable React UI</td>
+              <td>Built-in block toolbar</td>
+              <td>Fixed vendor app (category trait)</td>
+            </tr>
+            <tr>
+              <th scope="row">Exact-text AI contract</th>
+              <td class="col-featured">Built in (concat + grapheme check)</td>
+              <td>No; general AI add-on edits</td>
+              <td>No; build custom schema checks</td>
+              <td>No; build custom Slate checks</td>
+              <td>No; build custom node checks</td>
+              <td>No built-in AI contract</td>
+              <td>Vendor-controlled (category trait)</td>
+            </tr>
+            <tr>
+              <th scope="row">Headless agent entry</th>
+              <td class="col-featured">Yes (./core, snapshot-checked tr)</td>
+              <td>Server helpers; no format contract</td>
+              <td>Node helpers via @tiptap/pm</td>
+              <td>Node Slate transforms</td>
+              <td>Headless Lexical state</td>
+              <td>Browser-focused JSON tools</td>
+              <td>REST API only (category trait)</td>
+            </tr>
+            <tr>
+              <th scope="row">Format transitions</th>
+              <td class="col-featured">3 content-only engines built in</td>
+              <td>None built in</td>
+              <td>None built in</td>
+              <td>None built in</td>
+              <td>None built in</td>
+              <td>None built in</td>
+              <td>Varies by app (category trait)</td>
+            </tr>
+            <tr>
+              <th scope="row">Bilingual justification</th>
+              <td class="col-featured">Knuth-Plass + CJK Kinsoku built in</td>
+              <td>CSS text-align only</td>
+              <td>CSS text-align extension</td>
+              <td>CSS alignment plugin</td>
+              <td>CSS alignment support</td>
+              <td>Plugin-dependent CSS</td>
+              <td>Left-aligned default (category trait)</td>
+            </tr>
+            <tr>
+              <th scope="row">Voice and raw transcripts</th>
+              <td class="col-featured">Built in (local MLX + Web Speech)</td>
+              <td>None built in</td>
+              <td>None built in</td>
+              <td>None built in</td>
+              <td>None built in</td>
+              <td>None built in</td>
+              <td>Varies; often cloud-only</td>
+            </tr>
+            <tr>
+              <th scope="row">Real-time CRDT collab</th>
+              <td class="col-featured">Not bundled (0 Yjs deps)</td>
+              <td>Yjs integration available</td>
+              <td>Yjs and commercial collab</td>
+              <td>Yjs plugin available</td>
+              <td>Yjs plugin available</td>
+              <td>Community plugins only</td>
+              <td>Built in (category trait)</td>
+            </tr>
+            <tr>
+              <th scope="row">Distribution</th>
+              <td class="col-featured">Pinned GitHub tarballs (not on npm)</td>
+              <td>npm registry</td>
+              <td>npm registry (+ private pro)</td>
+              <td>npm registry</td>
+              <td>npm registry</td>
+              <td>npm registry</td>
+              <td>SaaS subscription (no npm)</td>
+            </tr>
+            <tr>
+              <th scope="row">License</th>
+              <td class="col-featured">MIT repo; BlockNote deps MPL-2.0</td>
+              <td>MPL-2.0 core; XL GPL-3.0 or paid</td>
+              <td>MIT core; AI/Pro commercial</td>
+              <td>MIT core</td>
+              <td>MIT</td>
+              <td>Apache-2.0</td>
+              <td>Proprietary SaaS</td>
+            </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">Open Note Editor builds directly on BlockNote 0.54.0 and ProseMirror (@tiptap/pm 3.31.3) rather than competing with them as a general-purpose framework. Pricing tiers are omitted intentionally because vendor plans change; the final column summarizes general category traits of hosted note apps rather than one specific product.</p>
+      </div>
+    </section>
+
+    <section class="band band-0" id="fit" aria-labelledby="h-fit">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="h-fit">When Open Note Editor fits well</h2>
+          <p class="section-summary">Pick Open Note Editor when your application needs strict formatting validation, bilingual typography or voice notes, and full ownership of storage and models.</p>
+        </div>
+        <div class="fit-grid">
+        <article class="fit-cell">
+          <h3>AI must restructure notes without rewriting words</h3>
+          <p>Both people clicking Format note and backend AI agents share proposeNoteFormat and exact string concatenation checks, so models can add headings and list splits without silently dropping or altering characters.</p>
+        </article>
+        <article class="fit-cell">
+          <h3>You want one atomic Undo and stale-snapshot safety</h3>
+          <p>Every validated plan applies through a single closeHistory ProseMirror transaction and rejects stale snapshots with an explicit error if the user edited the note while a model ran.</p>
+        </article>
+        <article class="fit-cell">
+          <h3>Your app serves English, Chinese, or mixed notes</h3>
+          <p>Fast-justify pairs Knuth-Plass line breaking with Latin, mixed, and CJK routing plus strict Kinsoku rules, while Voice Mode supports English, Chinese, and code-switching with verbatim rawTranscript retention.</p>
+        </article>
+        <article class="fit-cell">
+          <h3>Persistence, auth, and model routing stay in your host</h3>
+          <p>Open Note Editor runs no hosted backend and stores no accounts or API keys. Wire your own storage, consent checks, OpenAI or custom model route, and optional local Apple Silicon MLX voice server.</p>
+        </article>
+        <article class="fit-cell">
+          <h3>You need a React 19 UI or a headless Node core</h3>
+          <p>Use the standalone root entry with Open Design System and Open Icon Library, drop into an existing BlockNote app via ./react without those peers, or run ./core directly in Node.js 24+.</p>
+        </article>
+        <article class="fit-cell">
+          <h3>You want calm content-only transition motion</h3>
+          <p>Siri Wave, Gemini, and Blueprint animate only text pixels with zero container glow, cancel synchronously on pointer press or Escape, and collapse to a 160 ms crossfade under reduced motion.</p>
+        </article>
+        </div>
+
+        <div class="section-head alt-heading">
+          <h2 id="h-alternatives">When another tool fits better</h2>
+          <p class="section-summary">Choose one of these alternatives when its licensing, framework support, collaboration stack, or distribution model matches your project better.</p>
+        </div>
+        <div class="alt-list">
+        <div class="alt-row">
+          <h3 class="alt-name">BlockNote directly</h3>
+          <p class="alt-body">Choose upstream BlockNote when you want a standard npm-registry package, official XL extensions such as PDF/DOCX export or multi-column layouts, or no exact-text AI, Fast-justify, or voice subsystems.</p>
+        </div>
+        <div class="alt-row">
+          <h3 class="alt-name">Tiptap</h3>
+          <p class="alt-body">Choose Tiptap when you need a headless ProseMirror editor for Vue, Svelte, or plain JavaScript, a custom non-block schema, or commercial extensions such as track changes and managed collaboration.</p>
+        </div>
+        <div class="alt-row">
+          <h3 class="alt-name">Plate or Slate</h3>
+          <p class="alt-body">Choose Plate when your team already uses Slate data structures, wants pure MIT licensing without MPL-2.0 runtime dependencies, or needs a broad catalog of Slate plugins.</p>
+        </div>
+        <div class="alt-row">
+          <h3 class="alt-name">Lexical</h3>
+          <p class="alt-body">Choose Lexical when you want Meta's non-ProseMirror state engine, MIT licensing across the full stack, or tight control over custom editor nodes and accessibility plugins.</p>
+        </div>
+        <div class="alt-row">
+          <h3 class="alt-name">Editor.js</h3>
+          <p class="alt-body">Choose Editor.js when you prefer a framework-agnostic Apache-2.0 editor that emits flat JSON blocks and do not need ProseMirror inline marks, React 19 hooks, or nested block trees.</p>
+        </div>
+        <div class="alt-row">
+          <h3 class="alt-name">Real-time multiplayer collaboration (Yjs / CRDT)</h3>
+          <p class="alt-body">Open Note Editor ships zero Yjs or collaboration dependencies. If multiplayer cursors and CRDT sync are required out of the box, wire them at the host layer or start from BlockNote, Tiptap, Plate, or Lexical.</p>
+        </div>
+        <div class="alt-row">
+          <h3 class="alt-name">Hosted note apps (category)</h3>
+          <p class="alt-body">If you want a ready-made personal or team workspace with hosted sync, permissions, and mobile apps instead of embedding a React component inside your own software, pick a hosted note application.</p>
+        </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="band band-1" id="entrypoints" aria-labelledby="h-entrypoints">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="h-entrypoints">Package entry points and supported runtimes</h2>
+          <p class="section-summary">Import only the layer your app requires. The standalone root entry pairs with Open Design System and Open Icon Library; <code>./react</code> and <code>./core</code> work without either peer.</p>
+        </div>
+
+        <h3 class="sub-heading">JavaScript and TypeScript entry points</h3>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Package entry points table">
+          <table class="support-table entry-table">
+            <caption>Primary JavaScript and TypeScript entry points exported by @phil8-li/open-note-editor</caption>
+            <thead>
+              <tr>
+                <th scope="col">Entry point</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Exports</th>
+                <th scope="col">Peers</th>
+                <th scope="col">Role</th>
+              </tr>
+            </thead>
+            <tbody>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor</code></th>
+              <td>JS/TS (client)</td>
+              <td class="num">125</td>
+              <td>React 19, ODS, OIL</td>
+              <td>Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/react</code></th>
+              <td>JS/TS (client)</td>
+              <td class="num">171</td>
+              <td>React 19</td>
+              <td>Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/core</code></th>
+              <td>JS/TS (Node/SSR)</td>
+              <td class="num">126</td>
+              <td>None</td>
+              <td>Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/browser-speech</code></th>
+              <td>JS/TS (browser)</td>
+              <td class="num">1</td>
+              <td>None</td>
+              <td>browserDictation adapter for the Web Speech API</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/local-voice</code></th>
+              <td>JS/TS (browser/Node)</td>
+              <td class="num">9</td>
+              <td>None</td>
+              <td>Local MLX voice server client, health check, metering, and audio-blob transcription</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/format-detector</code></th>
+              <td>JS/TS (pure)</td>
+              <td class="num">3</td>
+              <td>None</td>
+              <td>Four bilingual structural opportunity detectors for note blocks and selections</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/transitions</code></th>
+              <td>JS/TS (pure)</td>
+              <td class="num">12</td>
+              <td>None</td>
+              <td>Unified transition dispatcher (siri-wave, gemini, blueprint, plus legacy aliases)</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/siri-wave</code></th>
+              <td>JS/TS (pure)</td>
+              <td class="num">25</td>
+              <td>None</td>
+              <td>Default WebGL2 wavefront transition with DOM fallback and press anticipation</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/gemini</code></th>
+              <td>JS/TS (pure)</td>
+              <td class="num">16</td>
+              <td>None</td>
+              <td>Shimmer and feathered vertical reveal transition</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/blueprint</code></th>
+              <td>JS/TS (pure)</td>
+              <td class="num">16</td>
+              <td>None</td>
+              <td>Dotted SVG wireframe and heading glyph outline transition</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/content-transform</code></th>
+              <td>JS/TS (pure)</td>
+              <td class="num">41</td>
+              <td>None</td>
+              <td>Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/fast-justify</code></th>
+              <td>JS/TS (pure + PM)</td>
+              <td class="num">18</td>
+              <td>None</td>
+              <td>Bilingual Knuth-Plass justification engine and ProseMirror plugin</td>
+            </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave. Seven CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, and ./fast-justify.css (23 package.json exports total, including ./table-layout).</p>
+
+        <h3 class="sub-heading">Supported runtimes and environments</h3>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Supported runtimes table">
+          <table class="support-table">
+            <caption>Runtimes, frameworks, and voice environments supported by Open Note Editor</caption>
+            <thead>
+              <tr>
+                <th scope="col">Environment</th>
+                <th scope="col">Entry points</th>
+                <th scope="col">Requirements</th>
+                <th scope="col">Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+            <tr>
+              <th scope="row">React 19 and Next.js</th>
+              <td>Root (.), ./react</td>
+              <td>React 19+, Node.js 24+, &quot;use client&quot; boundary</td>
+              <td>Hydration-safe SSR loading skeleton; pass conditions: [&quot;style&quot;] when bundling with esbuild</td>
+            </tr>
+            <tr>
+              <th scope="row">Node.js, route handlers, and AI agents</th>
+              <td>./core, ./format-detector</td>
+              <td>Node.js 24+, ESM</td>
+              <td>Zero React, ODS, or OIL runtime imports; strict TypeScript NodeNext compatible</td>
+            </tr>
+            <tr>
+              <th scope="row">Modern web browsers (voice fallback)</th>
+              <td>./browser-speech, ./core</td>
+              <td>Web Speech API (optional)</td>
+              <td>Explicit on-device or browser-managed processing; unsupported browsers fall back cleanly</td>
+            </tr>
+            <tr>
+              <th scope="row">Optional local voice server</th>
+              <td>./local-voice + server/</td>
+              <td>Apple Silicon Mac, Python 3.12, uv</td>
+              <td>Runs on 127.0.0.1:8765 with ~4.4 GB model download; localhost-only CORS; 200 MB upload cap</td>
+            </tr>
+            <tr>
+              <th scope="row">Static hosting (GitHub Pages)</th>
+              <td>Bundled client demo</td>
+              <td>Static HTTP server</td>
+              <td>Demo uses deterministic draftStructure and bilingual-heuristic-v1 with zero live LLM or loopback calls</td>
+            </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="band band-0" id="faq" aria-labelledby="h-faq">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="h-faq">Questions about Open Note Editor</h2>
+          <p class="section-summary">Direct answers about exact-text AI formatting, installation, entry points, voice mode, transitions, licensing, and contributing.</p>
+        </div>
+        <div class="qa-list">
+        <article class="qa-item">
+          <h3>What is Open Note Editor?</h3>
+          <p class="qa-a">Open Note Editor (@phil8-li/open-note-editor, version 0.2.0) is an open-source React 19 block editor library created by Haoyang (Phil) Li and built on BlockNote 0.54.0 and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js validation core.</p>
+        </article>
+        <article class="qa-item">
+          <h3>What problem does exact-text AI formatting solve?</h3>
+          <p class="qa-a">Standard LLM formatting calls can silently paraphrase sentences, drop words, or corrupt inline links and code marks. Open Note Editor validates that every proposed segment concatenates back to the exact original characters, checks Intl.Segmenter grapheme boundaries, slices native ProseMirror fragments to preserve marks, and applies the change in one atomic Undo step.</p>
+        </article>
+        <article class="qa-item">
+          <h3>Who is Open Note Editor for?</h3>
+          <p class="qa-a">It is built for frontend and full-stack engineers creating React 19 or Next.js note and document apps, teams building AI agents that need snapshot-checked ProseMirror transactions, and developers who want bilingual English and Chinese justification or local-first voice notes without vendor lock-in.</p>
+        </article>
+        <article class="qa-item">
+          <h3>How do I install Open Note Editor if it is not on npm yet?</h3>
+          <p class="qa-a">Install it directly from its pinned GitHub codeload tarball URL with Node.js 24 or later. For the standalone React 19 editor, install the pinned open-note-editor tarball alongside its pinned open-design-system and open-icon-library peer tarballs. For headless Node.js formatting via ./core or hosted ./react, install only the open-note-editor tarball.</p>
+        </article>
+        <article class="qa-item">
+          <h3>Which entry point should I import: root, ./react, or ./core?</h3>
+          <p class="qa-a">Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (171 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./core (126 runtime exports) in Node.js, route handlers, or AI agents with zero React or UI peer dependencies.</p>
+        </article>
+        <article class="qa-item">
+          <h3>What license does Open Note Editor use?</h3>
+          <p class="qa-a">Source code in this repository is licensed under the MIT License (Copyright 2026 Haoyang Li). The package depends on upstream @blocknote/core, @blocknote/mantine, and @blocknote/react (0.54.0), which are licensed under MPL-2.0. Bundled landing-page web fonts Inter and Instrument Sans use SIL OFL 1.1, and custom editor icon paths follow Lucide geometry under the ISC License.</p>
+        </article>
+        <article class="qa-item">
+          <h3>What happens if a user edits a note while an AI model is generating a format plan?</h3>
+          <p class="qa-a">All three transaction builders (createNoteFormatTransaction, createScopedNoteFormatTransaction, and createSelectionNoteFormatTransaction) compare the live editor state against the original snapshot with state.doc.eq(snapshot). If the document changed, they throw 'The note changed. Request a new format.' instead of applying a stale plan. After an inline format applies, any later edit also clears the anchored Undo chip.</p>
+        </article>
+        <article class="qa-item">
+          <h3>Does the live demo on GitHub Pages call a hosted LLM or upload audio?</h3>
+          <p class="qa-a">No. The live landing-page playground and full-screen /demo/ route run in the browser using the deterministic draftStructure formatter validated through proposeNoteFormat, plus the built-in bilingual-heuristic-v1 voice formatter and three sample transcripts. Optional microphone dictation uses your browser's Web Speech API only when you start it, and static hosting never polls localhost or uploads audio files.</p>
+        </article>
+        <article class="qa-item">
+          <h3>How do voice mode and the optional local MLX server work?</h3>
+          <p class="qa-a">Voice mode supports English, Chinese, and code-switching with Formatted, Raw, and Split review tabs, storing verbatim rawTranscript records alongside inserted block IDs even across Undo. On Apple Silicon Macs with Python 3.12 and uv, npm run voice:server runs a local FastAPI and MLX server on 127.0.0.1:8765 using Qwen3-ASR 1.7B and Qwen3-4B-Instruct (about 4.4 GB initial download). When offline, it falls back to Web Speech API dictation and bilingual-heuristic-v1 rules.</p>
+        </article>
+        <article class="qa-item">
+          <h3>What are the three content-only format transitions?</h3>
+          <p class="qa-a">The library ships siri-wave (default, 980 ms forward / 680 ms reverse, WebGL2 refractive wavefront with DOM fallback), gemini (920 ms / 640 ms, shimmer lines and feathered reveal), and blueprint (900 ms / 640 ms, dotted wireframe and heading glyph outlines). Legacy aliases siri and waves delegate to siri-wave. Every style animates text pixels only and collapses to a 160 ms crossfade under prefers-reduced-motion. Siri Wave and Gemini are descriptive API names with no Apple or Google endorsement.</p>
+        </article>
+        <article class="qa-item">
+          <h3>Does Open Note Editor include real-time collaboration or cloud storage?</h3>
+          <p class="qa-a">No. It bundles zero Yjs or CRDT dependencies and runs no hosted backend. The host application owns persistence, note identity, authentication, model routing, consent checks, and any collaboration layer.</p>
+        </article>
+        <article class="qa-item">
+          <h3>How can I verify changes or contribute to the repository?</h3>
+          <p class="qa-a">Clone the repository with Node.js 24 or later and run npm ci followed by npm test, which compiles TypeScript to dist/ and runs all 23 JavaScript test files (312 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server &amp;&amp; uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.</p>
+        </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-row">
+        <a class="brand" href="../"><img src="../favicon.svg" width="24" height="24" alt="">Open Note Editor</a>
+        <ul class="footer-links">
+          <li><a href="../">Home</a></li>
+          <li><a href="../#playground">Live playground</a></li>
+          <li><a href="../demo/">Full-screen demo</a></li>
+          <li><a href="../setup.md">Setup for agents</a></li>
+          <li><a href="./index.md">Compare as Markdown</a></li>
+          <li><a href="../llms.txt">llms.txt</a></li>
+          <li><a href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">GitHub</a></li>
+          <li><a href="https://github.com/phil8-li/open-note-editor/blob/main/INTEGRATION.md" target="_blank" rel="noopener">Integration guide</a></li>
+        </ul>
+      </div>
+      <div class="footer-meta">
+        <span>Open Note Editor by Haoyang (Phil) Li · MIT License (BlockNote deps MPL-2.0) · 312 JS tests</span>
+        <span>Updated <time datetime="2026-12-21">December 21, 2026</time></span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

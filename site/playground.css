@@ -1,0 +1,461 @@
+/* Embedded live playground chrome — strictly prefixed (.pg-*) so it never
+   collides with the landing page's styles.css or the editor's .one-* classes.
+   Zero raw hex literals: inherits page tokens for the outer dark workbench chrome
+   and Open Design System semantic tokens inside .pg-host (matching Paper / Dark). */
+
+.pg-workbench {
+  display: grid;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-frame);
+  background: var(--surface);
+  overflow: clip;
+  font-family: var(--font);
+  color: var(--text);
+}
+
+.pg-toolbar-top,
+.pg-toolbar-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.pg-toolbar-sub {
+  padding: 9px 16px;
+  background: var(--surface-2);
+}
+
+.pg-notes-seg,
+.pg-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-tab-rail);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.pg-toolbar-sub .pg-seg {
+  background: var(--surface);
+}
+
+.pg-notes-seg > button,
+.pg-seg > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-tab);
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 140ms var(--ease-hover), color 140ms var(--ease-hover), border-color 140ms var(--ease-hover);
+}
+
+.pg-seg-sm > button {
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: 0.75rem;
+}
+
+.pg-notes-seg > button[aria-pressed="true"],
+.pg-seg > button[aria-pressed="true"] {
+  background: var(--pill);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.pg-notes-seg > button:focus-visible,
+.pg-seg > button:focus-visible,
+.pg-chip-btn:focus-visible,
+.pg-text-btn:focus-visible,
+.pg-format-btn:focus-visible,
+.pg-fullscreen-link:focus-visible,
+.pg-note-select:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+.pg-count {
+  color: var(--accent-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.pg-note-select-wrap {
+  display: none;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.pg-note-select {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 1rem;
+  font-weight: 500;
+}
+
+.pg-top-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.pg-format-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: var(--accent-fill);
+  color: var(--accent-on);
+  font-family: var(--font);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: opacity 140ms var(--ease-hover), transform 90ms var(--ease-out), background-color 140ms var(--ease-hover);
+}
+
+.pg-format-btn[aria-disabled="true"] {
+  opacity: 0.68;
+  cursor: wait;
+}
+
+.pg-format-btn:not([aria-disabled="true"]):active,
+.pg-chip-btn:not(:disabled):active,
+.pg-text-btn:not(:disabled):active {
+  transform: scale(0.96);
+}
+
+.pg-btn-stack {
+  display: grid;
+  place-items: center;
+}
+
+.pg-btn-stack > span {
+  grid-area: 1 / 1;
+}
+
+.pg-btn-stack > .is-hidden {
+  visibility: hidden;
+}
+
+.pg-fullscreen-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  color: var(--text);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: border-color 140ms var(--ease-hover), background-color 140ms var(--ease-hover);
+}
+
+.pg-control-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pg-meta-label {
+  color: var(--text-3);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.pg-sub-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+
+.pg-text-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-tab);
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: color 140ms var(--ease-hover), background-color 140ms var(--ease-hover), transform 90ms var(--ease-out);
+}
+
+.pg-text-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* Editable sheet container — switches cleanly between authentic Dark and Paper tones. */
+.pg-sheet {
+  padding: clamp(20px, 3vw, 34px) clamp(16px, 4vw, 44px) clamp(24px, 4vw, 40px);
+  background: var(--background);
+  color: var(--foreground);
+  color-scheme: dark;
+  min-height: 500px;
+}
+
+.pg-sheet[data-sheet-tone="paper"] {
+  color-scheme: light;
+}
+
+/* Restore Open Design System monochrome --accent inside the editor and its portals
+   so the landing page's signal-blue --accent never overrides ODS hover surfaces. */
+.pg-host,
+[data-radix-popper-content-wrapper],
+[data-base-ui-portal],
+[data-slot="dropdown-menu-content"],
+[data-slot="popover-content"],
+[data-slot="tooltip-content"] {
+  --accent: var(--sem-background-secondary-weakest);
+}
+
+.pg-host {
+  max-width: 48rem;
+  margin-inline: auto;
+  font-family: var(--font-sans);
+  color: var(--foreground);
+  min-width: 0;
+}
+
+@media (min-width: 540px) {
+  .pg-host {
+    padding-inline: clamp(4.75rem, 6.5vw, 5.25rem) clamp(0.75rem, 2vw, 1.5rem);
+  }
+}
+
+@media (pointer: coarse) {
+  .pg-host {
+    padding-inline: 0;
+  }
+}
+
+/* Keep the editor's sticky toolbar seated cleanly beneath the 64px post-hero nav. */
+.pg-host .one-toolbar {
+  top: 64px;
+  background: var(--background);
+}
+
+.pg-voice-bar {
+  display: grid;
+  gap: 10px;
+  margin-block: 24px 12px;
+  padding-block: 14px;
+  border-block: 1px solid var(--border);
+  font-family: var(--font);
+}
+
+.pg-voice-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pg-voice-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+.pg-voice-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--link, var(--accent-fill));
+}
+
+.pg-voice-bar .pg-seg {
+  background: var(--muted);
+  border-color: var(--border);
+}
+
+.pg-voice-bar .pg-seg > button {
+  color: var(--muted-foreground);
+}
+
+.pg-voice-bar .pg-seg > button[aria-pressed="true"] {
+  background: var(--background);
+  border-color: var(--border);
+  color: var(--foreground);
+}
+
+.pg-voice-samples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.pg-voice-bar .pg-meta-label {
+  color: var(--muted-foreground);
+}
+
+.pg-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-tab);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-family: var(--font);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 140ms var(--ease-hover), transform 90ms var(--ease-out);
+}
+
+.pg-voice-note {
+  flex: 1 0 100%;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.pg-voice-note code {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .pg-notes-seg > button:hover,
+  .pg-seg > button:hover,
+  .pg-text-btn:not(:disabled):hover {
+    color: var(--text);
+  }
+  .pg-voice-bar .pg-seg > button:hover {
+    color: var(--foreground);
+  }
+  .pg-text-btn:not(:disabled):hover {
+    background: var(--surface);
+  }
+  .pg-fullscreen-link:hover {
+    background: var(--surface-2);
+    border-color: var(--accent-text);
+  }
+  .pg-format-btn:not([aria-disabled="true"]):hover {
+    opacity: 0.92;
+  }
+  .pg-chip-btn:hover {
+    background: var(--muted);
+  }
+}
+
+@media (pointer: coarse) {
+  .pg-notes-seg > button,
+  .pg-seg > button,
+  .pg-seg-sm > button,
+  .pg-chip-btn,
+  .pg-text-btn,
+  .pg-format-btn,
+  .pg-fullscreen-link,
+  .pg-note-select {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 720px) {
+  .pg-notes-seg {
+    display: none;
+  }
+  .pg-note-select-wrap {
+    display: block;
+  }
+  .pg-toolbar-top {
+    align-items: stretch;
+  }
+  .pg-top-actions {
+    margin-inline-start: 0;
+    justify-content: space-between;
+    width: 100%;
+  }
+  .pg-control-group {
+    width: 100%;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+  }
+  .pg-sub-actions {
+    margin-inline-start: 0;
+  }
+  .pg-sheet {
+    padding: 16px 14px 24px;
+  }
+  .pg-host .one-toolbar {
+    position: static;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pg-notes-seg > button,
+  .pg-seg > button,
+  .pg-format-btn,
+  .pg-fullscreen-link,
+  .pg-text-btn,
+  .pg-chip-btn {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .pg-workbench,
+  .pg-notes-seg,
+  .pg-seg,
+  .pg-chip-btn,
+  .pg-format-btn,
+  .pg-fullscreen-link {
+    border: 1px solid CanvasText;
+  }
+  .pg-notes-seg > button[aria-pressed="true"],
+  .pg-seg > button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+  }
+}
