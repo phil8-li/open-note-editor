@@ -105,3 +105,9 @@ Use Node 24. Run `npm ci`, then `npm test` and `npm run demo`. Open `http://loca
 For voice mode, run `npm run voice:server` in a second terminal (the first start installs Python 3.12 packages with `uv` and downloads the models into `~/.cache/huggingface`), or run `npm run demo:voice` to build the demo and serve it with the voice server. The demo shows whether the local server is connected. It offers three sample transcripts (`EN + 中文 mixed`, `English product review`, `中文项目复盘`) in `Stream` or `Instant` playback, `Test audio clip` for a WAV, MP3, M4A or WebM file, a `Local model | Bilingual rules` formatter switch, and two notes to check that voice work stays with its note.
 
 [MIT license](LICENSE) for this repository's code. The package imports BlockNote from its upstream packages. Its MPL-2.0 terms apply to those dependencies. The standalone UI uses Open Design System and Open Icon Library as peers. The hosted React and core entry points work without those peers.
+
+## Maintainer handoff
+
+The /table-layout export offers pure column counting, width planning, nested table lookup and an optional DOM measurement helper. It understands colspan and uses the content box.
+
+Read the [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md) and [test guide](docs/TESTING.md).
