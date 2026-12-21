@@ -813,6 +813,8 @@ function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
               type: "button",
               role: "menuitem",
               className: "bn-menu-item one-block-menu-item one-block-menu-ai",
+              onPointerEnter: noteActions.preloadFormat,
+              onFocus: noteActions.preloadFormat,
               "aria-disabled": !aiState.enabled,
               "aria-busy": aiState.busy || void 0,
               onPointerDown: (event) => {

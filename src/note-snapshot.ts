@@ -12,17 +12,22 @@ export function noteSnapshot(
 ): NoteEditorSnapshot {
   const doc = editor.prosemirrorState.doc
   const blocks = editor.document as Block[]
-  let markdown: string | undefined
+  let markdown: string
+  let resolved = false
   return {
     blocks,
     get markdown() {
-      if (markdown !== undefined) return markdown
-      markdown = markdownByRevision.get(doc)
-      if (markdown === undefined) {
-        markdown = editor.blocksToMarkdownLossy(blocks)
-        markdownByRevision.set(doc, markdown)
-      }
+      if (resolved) return markdown
+      const cached = markdownByRevision.get(doc)
+      markdown = cached ?? editor.blocksToMarkdownLossy(blocks)
+      if (cached === undefined) markdownByRevision.set(doc, markdown)
+      resolved = true
       return markdown
+    },
+    set markdown(value: string) {
+      // Assignments override this snapshot, never another reader of the same revision.
+      markdown = value
+      resolved = true
     },
     ...(voiceRecords ? { voiceRecords: [...voiceRecords] } : {}),
   }

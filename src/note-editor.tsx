@@ -393,13 +393,15 @@ function structureSignature(doc: ProseMirrorNode): string {
 function staysInTextblock(transaction: Transaction): boolean {
   if (transaction.before.firstChild?.childCount !== transaction.doc.firstChild?.childCount) return false
   return transaction.mapping.maps.every((map, index) => {
-    let inline = false
+    let inline = true
+    let hasRange = false
     map.forEach((from, to, nextFrom, nextTo) => {
+      hasRange = true
       const before = transaction.docs[index].resolve(from)
       const after = (transaction.docs[index + 1] ?? transaction.doc).resolve(nextFrom)
-      inline = before.parent.isTextblock && to <= before.end() && nextTo <= after.end() && before.parent.sameMarkup(after.parent)
+      inline &&= before.parent.isTextblock && to <= before.end() && nextTo <= after.end() && before.parent.sameMarkup(after.parent)
     })
-    return inline
+    return hasRange && inline
   })
 }
 
@@ -1690,13 +1692,14 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     textJustify,
     busy: actionsBusy,
     busyBlockId,
+    preloadFormat: () => { void loadTransition(transitionStyle) },
     formatNote: trigger => noteActionsRef.current.formatNote(trigger),
     formatSelection: trigger => selectionActionsRef.current.format(trigger),
     formatBlock: (opportunity, trigger) => noteActionsRef.current.formatBlock(opportunity, trigger),
     pointerDownSelection: event => selectionActionsRef.current.pointerDown(event),
     pointerDownBlock: (opportunity, event) => noteActionsRef.current.pointerDownBlock(opportunity, event),
     announce: message => noteActionsRef.current.announce(message),
-  }), [editable, selectionFormatOn, textJustify, actionsBusy, busyBlockId])
+  }), [editable, selectionFormatOn, textJustify, actionsBusy, busyBlockId, transitionStyle])
 
   const dismiss = () => {
     pending.current?.abort()
@@ -2096,7 +2099,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       </div>
       {selectionFormatOn && <FormatPillLayer key={noteId} editor={editor} bodyRef={bodyRef} hidden={pillsHidden}
         busyBlockId={scopedBusy?.kind === "block" ? scopedBusy.blockId : null}
-        onPillPointerDown={onPillPointerDown} onPillActivate={onPillActivate} />}
+        preloadFormat={noteActions.preloadFormat} onPillPointerDown={onPillPointerDown} onPillActivate={onPillActivate} />}
       {renderFormatChip("block")}
     </div>
     {showRaw && <VoiceTranscriptView id={viewId} records={records} editable={editable && voiceOn} hasBlocks={hasBlocks}
@@ -2818,22 +2821,21 @@ function blockObstacles(outer: HTMLElement | undefined): Box[] {
   return [toBox(content.getBoundingClientRect())]
 }
 
-/** Horizontal room for an overhanging pill: the viewport, or the nearest ancestor that clips. */
-function horizontalBounds(el: HTMLElement): { left: number; right: number } {
+function horizontalClip(el: HTMLElement): HTMLElement | null {
   const doc = el.ownerDocument
-  const win = doc.defaultView
-  let left = 0
-  let right = doc.documentElement.clientWidth || win?.innerWidth || 0
   for (let node = el.parentElement; node && node !== doc.body && node !== doc.documentElement; node = node.parentElement) {
-    const overflowX = win?.getComputedStyle(node).overflowX
-    if (overflowX && overflowX !== "visible") {
-      const rect = node.getBoundingClientRect()
-      left = Math.max(left, rect.left)
-      right = Math.min(right, rect.right)
-      break
-    }
+    const overflowX = doc.defaultView?.getComputedStyle(node).overflowX
+    if (overflowX && overflowX !== "visible") return node
   }
-  return { left, right }
+  return null
+}
+
+/** Cache the clipping element, not its position: host sidebars can move it without resizing the note. */
+function horizontalBounds(el: HTMLElement, clip = horizontalClip(el)): { left: number; right: number } {
+  const doc = el.ownerDocument
+  const width = doc.documentElement.clientWidth || doc.defaultView?.innerWidth || 0
+  const rect = clip?.getBoundingClientRect()
+  return rect ? { left: Math.max(0, rect.left), right: Math.min(width, rect.right) } : { left: 0, right: width }
 }
 
 function estimatePillWidth(label: string): number {
@@ -2897,7 +2899,7 @@ function computeSingleSuggestionSlot(
   body: HTMLElement,
   opportunity: FormatOpportunity | null,
   expandedWidth: number,
-  geometry: RefObject<{ bounds: ReturnType<typeof horizontalBounds>; rtl: boolean } | null>,
+  geometry: RefObject<{ clip: HTMLElement | null; rtl: boolean } | null>,
 ): PillSlot | null {
   if (!opportunity || !body.isConnected) return null
   const live = body.querySelector<HTMLElement>(".one-note-live")
@@ -2918,10 +2920,11 @@ function computeSingleSuggestionSlot(
     : (inline && lineBoxesOf(inline)[0]) || content
 
   const win = body.ownerDocument.defaultView
-  const { rtl, bounds } = geometry.current ??= {
+  const { rtl, clip } = geometry.current ??= {
     rtl: win?.getComputedStyle(body).direction === "rtl",
-    bounds: horizontalBounds(body),
+    clip: horizontalClip(body),
   }
+  const bounds = horizontalBounds(body, clip)
   const desktop = (win?.innerWidth ?? 0) >= PILL_DESKTOP_MIN_WIDTH
   const centerY = (line: Box) => Math.round((line.top + line.bottom) / 2 - bodyBox.top - SUGGESTION_REST_SIZE / 2)
 
@@ -3011,7 +3014,8 @@ function pillAccessibleName(opportunity: FormatOpportunity, excerpt: string | un
   return excerpt ? `${opportunity.label}: ${detail}, “${excerpt}”` : `${opportunity.label}: ${detail}`
 }
 
-function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDown, onPillActivate }: {
+function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, onPillPointerDown, onPillActivate }: {
+  preloadFormat: () => void
   editor: BlockNoteEditor<any, any, any>
   bodyRef: RefObject<HTMLDivElement | null>
   hidden: boolean
@@ -3027,7 +3031,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
   const [composing, setComposing] = useState(false)
   const [selectionEmpty, setSelectionEmpty] = useState(true)
   const [overlayOpen, setOverlayOpen] = useState(false)
-  const geometry = useRef<{ bounds: ReturnType<typeof horizontalBounds>; rtl: boolean } | null>(null)
+  const geometry = useRef<{ clip: HTMLElement | null; rtl: boolean } | null>(null)
   const busyRef = useRef(busyBlockId)
   busyRef.current = busyBlockId
   const [dragging, setDragging] = useState(false)
@@ -3245,10 +3249,15 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
         attributes: true,
         attributeFilter: ["data-dragging", "hidden", "aria-hidden", "dir"],
       })
+      if (doc.documentElement !== root) rootObserver.observe(doc.documentElement, { attributeFilter: ["dir"] })
     }
 
     const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(relayout) : null
-    if (body) resizeObserver?.observe(body)
+    if (body && resizeObserver) {
+      resizeObserver.observe(body)
+      const clip = horizontalClip(body)
+      if (clip) resizeObserver.observe(clip)
+    }
 
     tiptap.on("transaction", onTransaction)
     dom?.addEventListener("keydown", onKeyDown, true)
@@ -3391,7 +3400,8 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
       aria-keyshortcuts={ariaKeyshortcuts(NOTE_SHORTCUTS.formatSelection)}
       aria-busy={busy || undefined}
       aria-disabled={busy || undefined}
-      onFocus={() => setPillFocused(true)}
+      onPointerEnter={preloadFormat}
+      onFocus={() => { preloadFormat(); setPillFocused(true) }}
       onBlur={() => setPillFocused(false)}
       onKeyDown={event => {
         if (event.key === "Escape") {

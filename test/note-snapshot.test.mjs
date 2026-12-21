@@ -13,6 +13,9 @@ test("Markdown is enumerable, lazy, pinned to the captured blocks and cached by 
   }
   const first = noteSnapshot(editor, [])
   const sameRevision = noteSnapshot(editor)
+  const overridden = noteSnapshot(editor)
+  overridden.markdown = "host override"
+  assert.equal(overridden.markdown, "host override")
   assert.deepEqual(Object.keys(first), ["blocks", "markdown", "voiceRecords"])
   assert.equal(calls, 0)
   editor.document = [{ content: "next" }]

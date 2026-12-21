@@ -214,13 +214,15 @@ function structureSignature(doc) {
 function staysInTextblock(transaction) {
   if (transaction.before.firstChild?.childCount !== transaction.doc.firstChild?.childCount) return false;
   return transaction.mapping.maps.every((map, index) => {
-    let inline = false;
+    let inline = true;
+    let hasRange = false;
     map.forEach((from, to, nextFrom, nextTo) => {
+      hasRange = true;
       const before = transaction.docs[index].resolve(from);
       const after = (transaction.docs[index + 1] ?? transaction.doc).resolve(nextFrom);
-      inline = before.parent.isTextblock && to <= before.end() && nextTo <= after.end() && before.parent.sameMarkup(after.parent);
+      inline &&= before.parent.isTextblock && to <= before.end() && nextTo <= after.end() && before.parent.sameMarkup(after.parent);
     });
-    return inline;
+    return hasRange && inline;
   });
 }
 function selectionBlockIds(state) {
@@ -1420,13 +1422,16 @@ function EditorSession(props) {
     textJustify,
     busy: actionsBusy,
     busyBlockId,
+    preloadFormat: () => {
+      void loadTransition(transitionStyle);
+    },
     formatNote: (trigger) => noteActionsRef.current.formatNote(trigger),
     formatSelection: (trigger) => selectionActionsRef.current.format(trigger),
     formatBlock: (opportunity, trigger) => noteActionsRef.current.formatBlock(opportunity, trigger),
     pointerDownSelection: (event) => selectionActionsRef.current.pointerDown(event),
     pointerDownBlock: (opportunity, event) => noteActionsRef.current.pointerDownBlock(opportunity, event),
     announce: (message) => noteActionsRef.current.announce(message)
-  }), [editable, selectionFormatOn, textJustify, actionsBusy, busyBlockId]);
+  }), [editable, selectionFormatOn, textJustify, actionsBusy, busyBlockId, transitionStyle]);
   const dismiss = () => {
     pending.current?.abort();
     pending.current = null;
@@ -1845,6 +1850,7 @@ function EditorSession(props) {
           bodyRef,
           hidden: pillsHidden,
           busyBlockId: scopedBusy?.kind === "block" ? scopedBusy.blockId : null,
+          preloadFormat: noteActions.preloadFormat,
           onPillPointerDown,
           onPillActivate
         },
@@ -2496,21 +2502,19 @@ function blockObstacles(outer) {
   if (inline) return lineBoxesOf(inline);
   return [toBox(content.getBoundingClientRect())];
 }
-function horizontalBounds(el) {
+function horizontalClip(el) {
   const doc = el.ownerDocument;
-  const win = doc.defaultView;
-  let left = 0;
-  let right = doc.documentElement.clientWidth || win?.innerWidth || 0;
   for (let node = el.parentElement; node && node !== doc.body && node !== doc.documentElement; node = node.parentElement) {
-    const overflowX = win?.getComputedStyle(node).overflowX;
-    if (overflowX && overflowX !== "visible") {
-      const rect = node.getBoundingClientRect();
-      left = Math.max(left, rect.left);
-      right = Math.min(right, rect.right);
-      break;
-    }
+    const overflowX = doc.defaultView?.getComputedStyle(node).overflowX;
+    if (overflowX && overflowX !== "visible") return node;
   }
-  return { left, right };
+  return null;
+}
+function horizontalBounds(el, clip = horizontalClip(el)) {
+  const doc = el.ownerDocument;
+  const width = doc.documentElement.clientWidth || doc.defaultView?.innerWidth || 0;
+  const rect = clip?.getBoundingClientRect();
+  return rect ? { left: Math.max(0, rect.left), right: Math.min(width, rect.right) } : { left: 0, right: width };
 }
 function estimatePillWidth(label) {
   return Math.ceil(label.length * 7.2) + 39;
@@ -2575,10 +2579,11 @@ function computeSingleSuggestionSlot(body, opportunity, expandedWidth, geometry)
   const measured = measureFirstLine(outer);
   const first = measured ? { ...content, top: measured.top, bottom: measured.top + measured.height } : inline && lineBoxesOf(inline)[0] || content;
   const win = body.ownerDocument.defaultView;
-  const { rtl, bounds } = geometry.current ??= {
+  const { rtl, clip } = geometry.current ??= {
     rtl: win?.getComputedStyle(body).direction === "rtl",
-    bounds: horizontalBounds(body)
+    clip: horizontalClip(body)
   };
+  const bounds = horizontalBounds(body, clip);
   const desktop = (win?.innerWidth ?? 0) >= PILL_DESKTOP_MIN_WIDTH;
   const centerY = (line) => Math.round((line.top + line.bottom) / 2 - bodyBox.top - SUGGESTION_REST_SIZE / 2);
   const gutterCircleX = rtl ? content.left - PILL_GUTTER_GAP - SUGGESTION_REST_SIZE : content.right + PILL_GUTTER_GAP;
@@ -2640,7 +2645,7 @@ function pillAccessibleName(opportunity, excerpt) {
   const detail = opportunity.tooltip ? `${opportunity.tooltip.charAt(0).toLowerCase()}${opportunity.tooltip.slice(1)}` : opportunity.ariaLabel;
   return excerpt ? `${opportunity.label}: ${detail}, \u201C${excerpt}\u201D` : `${opportunity.label}: ${detail}`;
 }
-function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDown, onPillActivate }) {
+function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, onPillPointerDown, onPillActivate }) {
   const [opportunities, setOpportunities] = useState(NO_OPPORTUNITIES);
   const [hoveredBlockId, setHoveredBlockId] = useState(null);
   const [caretBlockId, setCaretBlockId] = useState(null);
@@ -2843,9 +2848,14 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
         attributes: true,
         attributeFilter: ["data-dragging", "hidden", "aria-hidden", "dir"]
       });
+      if (doc.documentElement !== root) rootObserver.observe(doc.documentElement, { attributeFilter: ["dir"] });
     }
     const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(relayout) : null;
-    if (body) resizeObserver?.observe(body);
+    if (body && resizeObserver) {
+      resizeObserver.observe(body);
+      const clip = horizontalClip(body);
+      if (clip) resizeObserver.observe(clip);
+    }
     tiptap.on("transaction", onTransaction);
     dom?.addEventListener("keydown", onKeyDown, true);
     dom?.addEventListener("compositionstart", onCompositionStart);
@@ -2987,7 +2997,11 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, onPillPointerDo
       "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.formatSelection),
       "aria-busy": busy || void 0,
       "aria-disabled": busy || void 0,
-      onFocus: () => setPillFocused(true),
+      onPointerEnter: preloadFormat,
+      onFocus: () => {
+        preloadFormat();
+        setPillFocused(true);
+      },
       onBlur: () => setPillFocused(false),
       onKeyDown: (event) => {
         if (event.key === "Escape") {

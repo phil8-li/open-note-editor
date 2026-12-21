@@ -13,10 +13,10 @@ type RuntimeProps = Pick<NoteEditorProps, "voice" | "voiceCapture" | "dictation"
 
 // Only this leaf owns recording timers, health checks and transcript processing.
 export default memo(function VoiceRuntimeHost({ options, publish, voice, voiceCapture, dictation, formatVoice }: RuntimeProps) {
-  const voiceOptions: NoteEditorVoiceOptions = typeof voice === "object" && !("startCapture" in voice) ? voice : {}
+  const voiceOptions: NoteEditorVoiceOptions = voice && typeof voice === "object" && !("startCapture" in voice) ? voice : {}
   const { serverUrl } = options
   const provider = useMemo<VoiceProvider>(() => {
-    const base = voiceCapture ?? (typeof voice === "object" && "startCapture" in voice ? voice : createLocalVoiceProvider({
+    const base = voiceCapture ?? (voice && typeof voice === "object" && "startCapture" in voice ? voice : createLocalVoiceProvider({
       ...voiceOptions,
       serverUrl,
       fallbackDictation: voiceOptions.fallbackDictation ?? dictation,

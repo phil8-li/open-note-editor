@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import VoiceRuntimeHost from "../dist/voice-runtime.js"
 import { BlockNoteEditor, docToBlocks } from "@blocknote/core"
 import { Schema } from "@tiptap/pm/model"
 import { EditorState } from "@tiptap/pm/state"
@@ -259,6 +262,11 @@ test("indented list numbers and abbreviations survive long preceding text", () =
     ["numberedListItem", "Open app"],
     ["numberedListItem", "Select API"],
   ])
+})
+
+test("the lazy runtime accepts null voice options from JavaScript hosts", () => {
+  const host = createElement(VoiceRuntimeHost, { voice: null, options: { noteId: "test" }, publish() {} })
+  assert.equal(renderToStaticMarkup(host), "")
 })
 
 // --- Validation of model output ------------------------------------------------------

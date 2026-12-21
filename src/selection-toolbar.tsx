@@ -345,6 +345,8 @@ function SelectionAutoFormatButton({ eligibility }: { eligibility: ExecutableSel
           aria-disabled={disabled || undefined}
           aria-busy={ai.busy || undefined}
           data-slot="selection-auto-format"
+          onPointerEnter={api.preloadFormat}
+          onFocus={api.preloadFormat}
           aria-keyshortcuts={ariaKeyshortcuts(NOTE_SHORTCUTS.formatSelection)}
           onMouseDown={event => event.preventDefault()}
           onPointerDown={(event: ReactPointerEvent<HTMLButtonElement>) => {

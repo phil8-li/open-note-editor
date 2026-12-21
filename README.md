@@ -100,7 +100,7 @@ The local voice server runs open-source models with MLX on Apple Silicon: Qwen3-
 
 ## Run locally
 
-Use Node 24. Run `npm ci`, then `npm test` and `npm run demo`. Open `http://localhost:8094`. The demo uses a deterministic formatter for `Format with AI`.
+Use Node 24. Run `npm ci`, then `npm run check` and `npm run demo`. Open `http://localhost:8094`. The demo uses a deterministic formatter for `Format with AI`.
 
 For voice mode, run `npm run voice:server` in a second terminal (the first start installs Python 3.12 packages with `uv` and downloads the models into `~/.cache/huggingface`), or run `npm run demo:voice` to build the demo and serve it with the voice server. The demo shows whether the local server is connected. It offers three sample transcripts (`EN + 中文 mixed`, `English product review`, `中文项目复盘`) in `Stream` or `Instant` playback, `Test audio clip` for a WAV, MP3, M4A or WebM file, a `Local model | Bilingual rules` formatter switch, and two notes to check that voice work stays with its note.
 

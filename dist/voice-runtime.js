@@ -5,10 +5,10 @@ import { memo, useLayoutEffect, useMemo } from "react";
 import { createLocalVoiceProvider } from "./local-voice-provider.js";
 import { useVoiceNote } from "./use-voice-note.js";
 var voice_runtime_default = memo(function VoiceRuntimeHost({ options, publish, voice, voiceCapture, dictation, formatVoice }) {
-  const voiceOptions = typeof voice === "object" && !("startCapture" in voice) ? voice : {};
+  const voiceOptions = voice && typeof voice === "object" && !("startCapture" in voice) ? voice : {};
   const { serverUrl } = options;
   const provider = useMemo(() => {
-    const base = voiceCapture ?? (typeof voice === "object" && "startCapture" in voice ? voice : createLocalVoiceProvider({
+    const base = voiceCapture ?? (voice && typeof voice === "object" && "startCapture" in voice ? voice : createLocalVoiceProvider({
       ...voiceOptions,
       serverUrl,
       fallbackDictation: voiceOptions.fallbackDictation ?? dictation

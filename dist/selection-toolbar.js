@@ -322,6 +322,8 @@ function SelectionAutoFormatButton({ eligibility }) {
         "aria-disabled": disabled || void 0,
         "aria-busy": ai.busy || void 0,
         "data-slot": "selection-auto-format",
+        onPointerEnter: api.preloadFormat,
+        onFocus: api.preloadFormat,
         "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.formatSelection),
         onMouseDown: (event) => event.preventDefault(),
         onPointerDown: (event) => {
