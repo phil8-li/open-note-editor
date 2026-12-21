@@ -24,7 +24,8 @@ export const DEVICE_GEOMETRY = {
 /** Media queries in detection order (after an explicit `data-device-posture`). */
 export const POSTURE_QUERIES: readonly (readonly [query: string, posture: DevicePosture])[] = [
   ["(horizontal-viewport-segments: 2)", "duo-open"],
-  ["(min-width: 820px) and (max-width: 1020px) and (max-height: 700px) and (pointer: coarse)", "duo-open"],
+  // min-height keeps a landscape iPhone (874×402, 956×440) out of the two-pane Duo layout.
+  ["(min-width: 820px) and (max-width: 1020px) and (min-height: 560px) and (max-height: 700px) and (pointer: coarse)", "duo-open"],
   ["(min-width: 430px) and (max-width: 560px) and (max-height: 740px)", "duo-closed"],
   ["(max-width: 767px)", "iphone-18-pro"],
 ]

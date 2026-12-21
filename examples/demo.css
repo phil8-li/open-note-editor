@@ -411,7 +411,8 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   z-index: 60;
   inset-inline: 8px;
   inset-block: auto calc(8px + var(--mobile-keyboard-inset));
-  max-block-size: calc(100dvh - var(--mobile-safe-area-top) - 20px);
+  /* Leaves the 44px live status pill (safe top + 2px) clear above the sheet. */
+  max-block-size: calc(100dvh - var(--mobile-safe-area-top) - 56px - var(--mobile-keyboard-inset));
   overflow: hidden auto;
   overscroll-behavior: contain;
   padding: 18px 10px 10px;
@@ -435,6 +436,44 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   background: color-mix(in srgb, var(--lg-ink) 26%, transparent);
 }
 :root[data-device-posture="duo-closed"] .one-voice-collapse[data-state="open"] { border-radius: 38px; }
+/* Duo unfolded: the same floating review sheet, scoped to the right pane and kept below its top controls. */
+:root[data-device-posture="duo-open"] .one-voice-collapse[data-state="open"] {
+  position: fixed;
+  z-index: 60;
+  inset-inline: calc(var(--duo-left-width) + var(--duo-hinge-width) + 12px) 12px;
+  inset-block: auto calc(12px + var(--mobile-keyboard-inset));
+  max-block-size: calc(100dvh - var(--mobile-safe-area-top) - 64px - 12px - var(--mobile-keyboard-inset));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 10px;
+  border: 0.5px solid var(--lg-border);
+  border-radius: 30px;
+  background: var(--lg-sheet-bg);
+  box-shadow: var(--lg-shadow), 0 -8px 40px rgba(0, 0, 0, 0.12);
+  -webkit-backdrop-filter: var(--lg-filter);
+  backdrop-filter: var(--lg-filter);
+}
+/* The transcript scrolls inside the sheet; Cancel / Stop & format stay pinned and unobstructed. */
+:root[data-device-posture] .one-voice-collapse[data-state="open"] .one-voice-collapse-inner { overflow: clip; }
+:root[data-device-posture] .one-voice-collapse[data-state="open"] .one-voice-footer {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 2;
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
+  background: var(--card, var(--background));
+}
+/* While voice review is open, nothing else floats over the sheet: the dock steps aside and the
+   format Undo chip waits until the sheet closes. */
+:root[data-device-posture]:has(.one-voice-collapse[data-state="open"]) .mob-dock {
+  transform: translate3d(0, calc(100% + var(--mob-dock-bottom) + 12px), 0);
+  visibility: hidden;
+  transition: transform var(--lg-dur) var(--lg-spring), visibility 0s linear var(--lg-dur);
+}
+:root[data-device-posture]:has(.one-voice-collapse[data-state="open"]) :is(.one-undo-chip, .one-toast-stack .one-toast, .mob-toast) {
+  visibility: hidden;
+  pointer-events: none;
+}
 :root[data-device-posture] .one-voice-collapse .one-voice { margin-block-start: 0; border-radius: 30px; }
 :root[data-device-posture] .one-voice :is([data-slot="button"], [data-variant], .one-tabs > button, .one-engine, .one-switch, .one-voice-meta, .one-more, .one-view-switch > button, button) {
   min-block-size: 44px;
