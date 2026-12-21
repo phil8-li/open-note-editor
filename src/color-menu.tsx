@@ -7,7 +7,7 @@
  * SEAM owned by pkg:menus (layout, roving focus, styling).
  */
 import { useBlockNoteEditor, useEditorState } from "@blocknote/react"
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
 
 export const NOTE_COLORS = ["default", "gray", "brown", "red", "orange", "yellow", "green", "blue", "purple", "pink"] as const
 export type NoteColor = typeof NOTE_COLORS[number]
@@ -74,14 +74,19 @@ export function moveSwatchFocus(index: number, key: string, cols: number = COLS)
 export function ColorSwatchGrid({
   scope,
   autoFocus = false,
+  onLayout,
   onDone,
 }: {
   scope: ColorScope
   autoFocus?: boolean
+  onLayout?: () => void
   onDone?: (options?: { restoreTrigger?: boolean }) => void
 }) {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
   const cellRefs = useRef<(HTMLButtonElement | null)[]>([])
+
+  // A cold submenu's outer box exists before the grid chunk has supplied its dimensions.
+  useLayoutEffect(() => { onLayout?.() }, [onLayout])
 
   const active = useEditorState({
     editor,

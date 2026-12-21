@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, Callable, Optional
 
 HAN = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3005\u3007"
@@ -34,15 +35,18 @@ def is_han(ch: Optional[str]) -> bool:
 
 
 def is_latin(ch: Optional[str]) -> bool:
-    return bool(ch) and bool(re.match(r"[A-Za-z]", ch))  # type: ignore[arg-type]
+    return bool(ch and ch.isascii() and ch.isalpha())
 
 
 def is_space(ch: Optional[str]) -> bool:
     return bool(ch) and ch.isspace()  # type: ignore[union-attr]
 
 
+_WORD = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z]+)*")
+
+
 def words(text: str) -> list[str]:
-    return re.findall(r"[A-Za-z0-9]+(?:['’][A-Za-z]+)*", text)
+    return _WORD.findall(text)
 
 
 def han_count(text: str) -> int:
@@ -662,16 +666,7 @@ DEFAULT_TERMS = [
 ]
 
 
-@dataclass(frozen=True)
-class TermRule:
-    re: re.Pattern[str]
-    to: str
-
-
-def term_rule(term: str) -> Optional[TermRule]:
-    clean_term = term.strip()
-    if not clean_term or len(clean_term) > 60:
-        return None
+def term_pattern(clean_term: str) -> str:
     parts = [p for p in re.split(r"(\s+|\.)", clean_term) if p]
     pattern = ""
     for part in parts:
@@ -683,12 +678,24 @@ def term_rule(term: str) -> Optional[TermRule]:
             r"(?<=[a-z]{2})(?=[A-Z][a-z]{1,})|(?<=[a-z]{2})(?=[A-Z]{2,}$)", part
         )
         pattern += r"\s?".join(re.escape(p) for p in pieces)
-    return TermRule(
-        re.compile(rf"(?<![A-Za-z0-9])(?:{pattern})(?![A-Za-z0-9])", re.I), clean_term
-    )
+    return pattern
 
 
-DEFAULT_TERM_RULES = [r for r in (term_rule(t) for t in DEFAULT_TERMS) if r]
+_TERM_SEPARATORS = re.compile(r"[\s.]")
+
+
+def term_key(term: str) -> str:
+    # re.I also accepts dotless/dotted i, long s, and the Kelvin sign.
+    return _TERM_SEPARATORS.sub("", term.replace("İ", "i").replace("ı", "i").casefold())
+
+
+_TERM_ORDER = {term_key(term): i for i, term in enumerate(DEFAULT_TERMS)}
+_DEFAULT_TERM = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    + "|".join(map(term_pattern, DEFAULT_TERMS))
+    + r")(?![A-Za-z0-9])",
+    re.I,
+)
 WHISPER = re.compile(
     r"(?:(?<=MLX\s)|(?<=OpenAI\s)|(?<=ONNX\s)|(?<=faster\s))whisper(?![A-Za-z])"
     r"|(?<![A-Za-z])whisper(?=\s+(?:large|turbo|model|v3|tiny|base|small|medium)(?![A-Za-z]))"
@@ -717,8 +724,8 @@ KEEP_LOWER_START = {"npm", "pnpm", "iOS", "iPadOS", "macOS", "iPhone", "iPad", "
 class Ctx:
     raw: str
     corrections: list[Correction]
-    terms: list[TermRule]
     record: bool = True
+    clauses: dict[str, tuple[str, list[Correction]]] = field(default_factory=dict)
 
 
 def add(ctx: Ctx, kind: str, src: str, dst: str) -> None:
@@ -755,7 +762,7 @@ _AND_LIKE = re.compile(
     r"(?P<pre>(?<!\S)(?:and|but|so|or))\s+like\s*,?\s+(?=" + _LIKE_NEXT + ")", re.I
 )
 _AND_LIKE_END = re.compile(r"(?P<pre>(?<!\S)(?:and|but|so|or))\s+like\s*$", re.I)
-_YOU_KNOW_END = re.compile(r"\s*,?\s*you know\s*$", re.I)
+_YOU_KNOW_END = re.compile(r"(?<!\s)\s*(?:,\s*)?you know\s*$", re.I)
 _NAGE_REPEAT = re.compile(r"(那个)(?:\s*那个)+")
 _NAGE_BEFORE_HAN = re.compile(rf"那个(?=\s+[{HAN}])")
 _ZH_CLAUSE_FILLER = re.compile(r"([，,]\s*)(就是说|然后呢)")
@@ -870,23 +877,39 @@ def remove_repeats(ctx: Ctx, text: str) -> str:
     return _ZH_REPEAT.sub(zh, _EN_REPEAT.sub(en, text))
 
 
+_WHITESPACE = re.compile(r"\s+")
+_ASCII_SPACE = re.compile(r" +([,.!?;:%)\]}])")
+_ZH_SPACE = re.compile(r" *([，。！？；：、）」』]) *")
+_ZH_OPEN = re.compile(r"([（「『]) +")
+_HAN_COMMA = re.compile(rf"([{HAN}])\s*,\s*")
+_COMMA_HAN = re.compile(rf"\s*,\s*(?=[{HAN}])")
+_HAN_MARK = re.compile(rf"([{HAN}])\s*([?!:;])")
+_HAN_PERIOD = re.compile(rf"([{HAN}])\.(?=\s|$)")
+_LEADING_MARKS = re.compile(r"^[\s,，、.。:：;；]+")
+_TRAILING_MARKS = re.compile(r"[\s,，、]+$")
+_HAN_FINAL = re.compile(rf"([{HAN}])([.!?])([\"”’」』)）]*)$")
 _SP_HAN_HAN = re.compile(rf"([{HAN}]) (?=[{HAN}])")
 _SP_HAN_WORD = re.compile(rf"([{HAN}])([A-Za-z0-9][A-Za-z0-9.+#_\-]*)")
-_SP_WORD_HAN = re.compile(rf"([A-Za-z0-9%][A-Za-z0-9.+#_%\-]*?)([{HAN}])")
+# Consume the full token even without Han, rather than retrying at every letter.
+_SP_WORD_HAN = re.compile(rf"([A-Za-z0-9%][A-Za-z0-9.+#_%\-]*)([{HAN}])?")
 
 
 def fix_spacing(ctx: Ctx, text: str) -> str:
-    text = re.sub(r"\s+", " ", text)
+    text = _WHITESPACE.sub(" ", text)
+    if text.isascii():
+        return _ASCII_SPACE.sub(r"\1", text)
     text = _SP_HAN_HAN.sub(r"\1", text)
-    text = re.sub(r" +([,.!?;:%)\]}])", r"\1", text)
-    text = re.sub(r" *([，。！？；：、）」』]) *", r"\1", text)
-    text = re.sub(r"([（「『]) +", r"\1", text)
+    text = _ASCII_SPACE.sub(r"\1", text)
+    text = _ZH_SPACE.sub(r"\1", text)
+    text = _ZH_OPEN.sub(r"\1", text)
 
     def han_word(m: re.Match[str]) -> str:
         add(ctx, "spacing", m.group(1) + m.group(2), f"{m.group(1)} {m.group(2)}")
         return f"{m.group(1)} {m.group(2)}"
 
     def word_han(m: re.Match[str]) -> str:
+        if not m.group(2):
+            return m.group(1)
         add(ctx, "spacing", m.group(1) + m.group(2), f"{m.group(1)} {m.group(2)}")
         return f"{m.group(1)} {m.group(2)}"
 
@@ -900,14 +923,21 @@ _LOWER_I = re.compile(
 
 
 def fix_terms(ctx: Ctx, text: str) -> str:
-    for rule in ctx.terms:
+    # Group by dictionary priority so the correction log keeps its original order.
+    changes: dict[int, list[str]] = {}
 
-        def fn(m: re.Match[str], to: str = rule.to) -> str:
-            if m.group(0) != to:
-                add(ctx, "spelling", m.group(0), to)
-            return to
+    def term(m: re.Match[str]) -> str:
+        match = m.group(0)
+        order = _TERM_ORDER[term_key(match)]
+        to = DEFAULT_TERMS[order]
+        if ctx.record and match != to:
+            changes.setdefault(order, []).append(match)
+        return to
 
-        text = rule.re.sub(fn, text)
+    text = _DEFAULT_TERM.sub(term, text)
+    for order in sorted(changes):
+        for match in changes[order]:
+            add(ctx, "spelling", match, DEFAULT_TERMS[order])
 
     def whisper(m: re.Match[str]) -> str:
         add(ctx, "spelling", "whisper", "Whisper")
@@ -940,10 +970,10 @@ def fix_punctuation(ctx: Ctx, text: str) -> str:
         add(ctx, "punctuation", m.group(0), f"{m.group(1)}。")
         return f"{m.group(1)}。"
 
-    text = re.sub(rf"([{HAN}])\s*,\s*", han_comma, text)
-    text = re.sub(rf"\s*,\s*(?=[{HAN}])", comma_han, text)
-    text = re.sub(rf"([{HAN}])\s*([?!:;])", han_mark, text)
-    return re.sub(rf"([{HAN}])\.(?=\s|$)", han_period, text)
+    text = _HAN_COMMA.sub(han_comma, text)
+    text = _COMMA_HAN.sub(comma_han, text)
+    text = _HAN_MARK.sub(han_mark, text)
+    return _HAN_PERIOD.sub(han_period, text)
 
 
 def clean(ctx: Ctx, text: str, record: bool = True) -> str:
@@ -954,16 +984,31 @@ def clean(ctx: Ctx, text: str, record: bool = True) -> str:
         text = remove_repeats(ctx, text)
         text = fix_spacing(ctx, text)
         text = fix_terms(ctx, text)
-        text = fix_punctuation(ctx, text)
-        text = re.sub(r"^[\s,，、.。:：;；]+", "", text)
-        return re.sub(r"[\s,，、]+$", "", text).strip()
+        if not text.isascii():
+            text = fix_punctuation(ctx, text)
+        text = _LEADING_MARKS.sub("", text)
+        return _TRAILING_MARKS.sub("", text).strip()
     finally:
         ctx.record = previous
 
 
-def style_of(text: str) -> str:
-    han = han_count(text)
-    latin = len(re.findall(r"[A-Za-z]+", text))
+def clean_clause(ctx: Ctx, text: str, emit: bool) -> str:
+    # Structural checks need the same cleanup as rendering. Only emit corrections
+    # when the corresponding clause is rendered, in final document order.
+    if text not in ctx.clauses:
+        corrections: list[Correction] = []
+        ctx.clauses[text] = (clean(Ctx(ctx.raw, corrections), text), corrections)
+    cleaned, changes = ctx.clauses[text]
+    if emit:
+        for change in changes:
+            add(ctx, change["kind"], change["from"], change["to"])
+    return cleaned
+
+
+_LATIN_RUN = re.compile(r"[A-Za-z]+")
+
+
+def style_of(han: int, latin: int) -> str:
     return "zh" if han > 0 and han / 1.6 >= latin * 0.5 else "en"
 
 
@@ -1005,7 +1050,7 @@ def tail(text: str) -> str:
 
 def finalize(ctx: Ctx, text: str, mode: str) -> str:
     text = capitalize(ctx, text.strip())
-    style = style_of(text)
+    style = style_of(han_count(text), len(_LATIN_RUN.findall(text)))
     text = re.sub(r"[\s,，、;；:：\-–—]+$", "", text)
     if not text:
         return text
@@ -1027,7 +1072,7 @@ def finalize(ctx: Ctx, text: str, mode: str) -> str:
             add(ctx, "punctuation", m.group(0), m.group(1) + mark + m.group(3))
             return m.group(1) + mark + m.group(3)
 
-        return re.sub(rf"([{HAN}])([.!?])([\"”’」』)）]*)$", full, text, count=1)
+        return _HAN_FINAL.sub(full, text, count=1)
     question = is_question(text, style)
     mark = ("？" if question else "。") if style == "zh" else ("?" if question else ".")
     add(ctx, "punctuation", tail(text), tail(text) + mark)
@@ -1035,15 +1080,13 @@ def finalize(ctx: Ctx, text: str, mode: str) -> str:
 
 
 def join_sentences(sentences: list[str]) -> str:
-    joined = ""
+    chunks: list[str] = []
     for sentence in sentences:
-        if not joined:
-            joined = sentence
-        elif re.search(r"[。！？；：，、」』）]$", joined):
-            joined += sentence
-        else:
-            joined += " " + sentence
-    return joined
+        if chunks and chunks[-1][-1] not in "。！？；：，、」』）":
+            chunks.append(" ")
+        if sentence:
+            chunks.append(sentence)
+    return "".join(chunks)
 
 
 # --- Segmentation -----------------------------------------------------------------------
@@ -1087,6 +1130,9 @@ class Piece:
     tag: Optional[str] = None  # "intro" | "quote"
 
 
+_ABBREVIATION = re.compile(r"[A-Za-z.]+$")
+
+
 def is_sentence_end(raw: str, index: int) -> bool:
     if raw[index] != ".":
         return True
@@ -1099,13 +1145,18 @@ def is_sentence_end(raw: str, index: int) -> bool:
         and nxt not in TERMINALS
     ):
         return False
-    before = raw[:index]
-    m = re.search(r"([A-Za-z.]+)$", before)
-    if m and m.group(1).lower() in ABBREVIATIONS:
+    # Longest abbreviation plus one character to rule out matching a suffix.
+    m = _ABBREVIATION.search(raw, max(0, index - 7), index)
+    if m and m.group(0).lower() in ABBREVIATIONS:
         return False
-    if re.search(r"(?:^|\n)[ \t]*\d{1,3}$", before):
-        return False
-    return True
+    i = index
+    while i > 0 and index - i < 3 and raw[i - 1].isdecimal():
+        i -= 1
+    if i == index:
+        return True
+    while i > 0 and raw[i - 1] in " \t":
+        i -= 1
+    return i != 0 and raw[i - 1] != "\n"
 
 
 _STOP_CHARS = set(".,!?。，！？;；\n")
@@ -1132,15 +1183,15 @@ def is_pause(raw: str, frm: int, to: int) -> bool:
     nxt = char_at(raw, to)
     if is_han(previous) and is_han(nxt):
         return True
-    rest = raw[to:]
     if (
         previous
-        and re.match(r"[A-Za-z0-9]", previous)
+        and previous.isascii()
+        and previous.isalnum()
         and is_han(nxt)
         and (
             latin_words_back(raw, frm) >= 4
-            or ZH_HARD_START.match(rest)
-            or re.match(r"^(?:然后|所以)", rest)
+            or ZH_HARD_START.match(raw[to : to + 4])
+            or raw.startswith(("然后", "所以"), to)
         )
     ):
         return True
@@ -1167,6 +1218,8 @@ def segment(raw: str) -> list[Piece]:
 
     index = 0
     n = len(raw)
+    # Spaces only create pauses adjacent to a Han character.
+    ascii_only = raw.isascii()
     while index < n:
         ch = raw[index]
         if ch in "\n\r":
@@ -1186,7 +1239,7 @@ def segment(raw: str) -> list[Piece]:
         ):
             flush(index, "soft")
             state["start"] = index + 1
-        elif ch.isspace():
+        elif not ascii_only and ch.isspace():
             end = index
             while end < n and raw[end].isspace() and raw[end] not in "\r\n":
                 end += 1
@@ -1204,44 +1257,65 @@ def segment(raw: str) -> list[Piece]:
     return pieces
 
 
-def word_before(raw: str, lo: int, index: int) -> Optional[str]:
-    m = re.search(r"([A-Za-z'’-]+)\s*$", raw[lo:index])
-    return m.group(1).lower() if m else None
+_WORD_CHAR = re.compile(r"[A-Za-z'’-]")
+_NEXT_WORD = re.compile(r"\s*([A-Za-z'’-]+)")
+_TODO_NOUN = re.compile(r"\s*(?:lists?|apps?|items?)(?![A-Za-z])", re.I)
+
+
+def word_start(raw: str, lo: int, end: int) -> int:
+    while end > lo and _WORD_CHAR.match(raw[end - 1]):
+        end -= 1
+    return end
+
+
+def word_before(raw: str, lo: int, index: int) -> str:
+    while index > lo and raw[index - 1].isspace():
+        index -= 1
+    return raw[word_start(raw, lo, index) : index].lower()
 
 
 def word_after(raw: str, index: int) -> Optional[str]:
-    m = re.match(r"\s*([A-Za-z'’-]+)", raw[index:])
+    m = _NEXT_WORD.match(raw, index)
     return m.group(1).lower() if m else None
 
 
-BACKOFF_EN = re.compile(
-    r"(?:^|\s)(?:and|so|then|also|okay|ok|plus|but|now|um+|uh+)[\s,]*$", re.I
-)
-BACKOFF_ZH = re.compile(
-    r"(?:所以|然后|还有|另外|而且|同时|那么|那个|嗯|呃|那)[\s，,]*$"
-)
+BACKOFF_EN = re.compile(r"and|so|then|also|okay|ok|plus|but|now|um+|uh+", re.I)
+BACKOFF_ZH = re.compile(r"(?:所以|然后|还有|另外|而且|同时|那么|那个|嗯|呃|那)$")
 
 
 def backoff(raw: str, lo: int, index: int) -> int:
     position = index
     for _ in range(4):
-        before = raw[lo:position]
-        m = BACKOFF_EN.search(before) or BACKOFF_ZH.search(before)
+        end = position
+        while end > lo and (raw[end - 1].isspace() or raw[end - 1] == ","):
+            end -= 1
+        start = word_start(raw, lo, end)
+        if (start == lo or raw[start - 1].isspace()) and BACKOFF_EN.fullmatch(
+            raw, start, end
+        ):
+            position = start
+            continue
+        while end > lo and (raw[end - 1].isspace() or raw[end - 1] in "，,"):
+            end -= 1
+        m = BACKOFF_ZH.search(raw, max(lo, end - 2), end)
         if not m:
             break
-        position = lo + m.start() + len(re.match(r"\s*", m.group(0)).group(0))  # type: ignore[union-attr]
+        position = m.start()
     return position
 
 
 def speaker_start(raw: str, lo: int, cue: int) -> Optional[int]:
-    before = raw[lo:cue]
-    tokens = list(re.finditer(r"[A-Za-z'’-]+", before))[-4:]
-    for token in reversed(tokens):
-        word = token.group(0).lower()
+    start = cue
+    for _ in range(4):
+        while start > lo and not _WORD_CHAR.match(raw[start - 1]):
+            start -= 1
+        end = start
+        start = word_start(raw, lo, end)
+        word = raw[start:end].lower()
         if word == "i":
             return None
         if word in SPEAKER_DET:
-            return lo + token.start()
+            return start
     return None
 
 
@@ -1251,8 +1325,9 @@ def enabled_families(raw: str) -> set[str]:
         values: set[int] = set()
         for m in rule.scan.finditer(raw):
             values.add(ordinal_value(m.group("n")) or len(values) + 1)
-        if len(values) >= 2:
-            enabled.add(rule.family)
+            if len(values) >= 2:
+                enabled.add(rule.family)
+                break
     return enabled
 
 
@@ -1262,8 +1337,7 @@ class Split:
     quote: bool = False
 
 
-def refine(raw: str, base: list[Piece]) -> list[Piece]:
-    families = enabled_families(raw)
+def refine(raw: str, base: list[Piece], families: set[str]) -> list[Piece]:
     refined: list[Piece] = []
     for piece in base:
         splits: dict[int, Split] = {}
@@ -1304,12 +1378,13 @@ def refine(raw: str, base: list[Piece]) -> list[Piece]:
             put(backoff(raw, ps, s), Split("cue"))
 
         def v_section_zh(s: int, e: int, m: re.Match[str]) -> None:
-            if ZH_PREV_BLOCK.search(raw[ps:s]) or char_at(raw, e) == "的":
+            if (s > ps and ZH_PREV_BLOCK.match(raw[s - 1])) or char_at(raw, e) == "的":
                 return
             put(backoff(raw, ps, s), Split("cue"))
 
         scan(SECTION_MID_EN, v_section_en)
-        scan(SECTION_MID_ZH, v_section_zh)
+        if not text.isascii():
+            scan(SECTION_MID_ZH, v_section_zh)
         for rule in ORDINALS:
             if rule.family not in families:
                 continue
@@ -1326,7 +1401,7 @@ def refine(raw: str, base: list[Piece]) -> list[Piece]:
                         and (word_after(raw, e) or "") in ORD_NOUNS
                     ):
                         return
-                elif rule.family != "zh-seq" and re.search(r"[的个]$", raw[ps:s]):
+                elif rule.family != "zh-seq" and s > ps and raw[s - 1] in "的个":
                     return
                 put(backoff(raw, ps, s), Split("cue"))
 
@@ -1334,11 +1409,9 @@ def refine(raw: str, base: list[Piece]) -> list[Piece]:
 
         def v_todo(s: int, e: int, m: re.Match[str]) -> None:
             previous = word_before(raw, ps, s)
-            if (previous and previous in DET_PREP) or re.search(r"的$", raw[ps:s]):
+            if (previous and previous in DET_PREP) or (s > ps and raw[s - 1] == "的"):
                 return
-            if re.match(
-                r"^\s*(?:list|lists|app|apps|items?)(?![A-Za-z])", raw[e:], re.I
-            ):
+            if _TODO_NOUN.match(raw, e):
                 return
             put(backoff(raw, ps, s), Split("cue"))
 
@@ -1355,7 +1428,8 @@ def refine(raw: str, base: list[Piece]) -> list[Piece]:
             put(backoff(raw, ps, s), Split("cue"))
             put(e, Split("hard"))
 
-        scan(TOPIC_MID_ZH, v_topic_zh)
+        if not text.isascii():
+            scan(TOPIC_MID_ZH, v_topic_zh)
 
         def v_speech_direct(s: int, e: int, m: re.Match[str]) -> None:
             if word_before(raw, ps, s) == "i":
@@ -1368,17 +1442,24 @@ def refine(raw: str, base: list[Piece]) -> list[Piece]:
         scan(SPEECH_DIRECT, v_speech_direct)
         scan(SPEECH_QUOTED, lambda s, e, m: put(e, Split("cue", True)))
         scan(SPEECH_EXPLICIT, lambda s, e, m: put(e, Split("cue", True)))
-        scan(SPEECH_ZH, lambda s, e, m: put(e, Split("cue", True)))
+        if not text.isascii():
+            scan(SPEECH_ZH, lambda s, e, m: put(e, Split("cue", True)))
+
+        third_word: Optional[int] = None
 
         def v_time(s: int, e: int, m: re.Match[str]) -> None:
-            if len(words(raw[ps:s])) < 3:
+            nonlocal third_word
+            if third_word is None:
+                third = next(islice(_WORD.finditer(text), 2, 3), None)
+                third_word = ps + third.start() if third else piece.end
+            if s <= third_word:
                 return
             if (word_before(raw, ps, s) or "") in TIME_SPLIT_BLOCK:
                 return
             put(e, Split("hard"))
 
         scan(TIME_SPLIT, v_time)
-        if han_count(text) >= 16:
+        if not text.isascii() and han_count(text) >= 16:
             scan(ZH_SOFT_MID, lambda s, e, m: put(s, Split("soft")))
             scan(ZH_HARD_MID, lambda s, e, m: put(s, Split("hard")))
 
@@ -1405,18 +1486,13 @@ def refine(raw: str, base: list[Piece]) -> list[Piece]:
                 quote = split.quote
             frm = cut
         # A cue split can leave a lead of pure fillers ("um", "所以"): fold it into the next part.
-        index = 0
-        while index < len(parts) - 1:
-            part = parts[index]
-            nxt = parts[index + 1]
-            if not is_junk_only(raw[part.start : part.end]) or nxt.tag == "quote":
-                index += 1
-                continue
-            parts[index + 1] = Piece(
-                part.start, nxt.end, stronger(part.boundary, nxt.boundary), nxt.tag
-            )
-            del parts[index]
-        refined.extend(parts)
+        for index, part in enumerate(parts):
+            nxt = parts[index + 1] if index + 1 < len(parts) else None
+            if nxt and nxt.tag != "quote" and is_junk_only(raw[part.start : part.end]):
+                nxt.start = part.start
+                nxt.boundary = stronger(part.boundary, nxt.boundary)
+            else:
+                refined.append(part)
 
     # A heading label followed by its content in one clause: split after the label.
     result: list[Piece] = []
@@ -1748,75 +1824,69 @@ LISTISH = {"numbered", "bullet", "todo", "callout", "quote", "markdown"}
 def has_body(ctx: Ctx, item: Item) -> bool:
     for piece in item.pieces:
         start = max(piece.start, item.body)
-        if start < piece.end and clean(ctx, ctx.raw[start : piece.end], False) != "":
+        if start < piece.end and clean_clause(ctx, ctx.raw[start : piece.end], False) != "":
             return True
     return False
 
 
 def adjust(ctx: Ctx, items_in: list[Item]) -> list[Item]:
     raw = ctx.raw
-    items = [
+    clauses = [
         item
         for item in items_in
         if item.role != "prose"
-        or any(clean(ctx, raw[p.start : p.end], False) for p in item.pieces)
+        or any(clean_clause(ctx, raw[p.start : p.end], False) for p in item.pieces)
     ]
-    # 1. A spoken cue with nothing after it ("step one", "第一", "待办") takes the next clause as its body.
+    # 1. Carry empty cues forward without repeatedly shifting the rest of the list.
+    grouped: list[Item] = []
+    pending: list[Piece] = []
     index = 0
-    while index < len(items):
-        item = items[index]
-        if item.role not in ("numbered", "bullet", "todo", "callout") or has_body(
+    while index < len(clauses):
+        item = clauses[index]
+        index += 1
+        if item.role in ("numbered", "bullet", "todo", "callout") and not has_body(
             ctx, item
         ):
-            index += 1
-            continue
-        nxt = items[index + 1] if index + 1 < len(items) else None
-        if nxt is not None and nxt.role == "prose":
-            item.pieces.extend(nxt.pieces)
-            del items[index + 1]
-        elif nxt is not None and nxt.role in (
-            "numbered",
-            "bullet",
-            "todo",
-            "callout",
-            "quote",
+            nxt = clauses[index] if index < len(clauses) else None
+            if nxt and nxt.role == "prose":
+                item.pieces.extend(nxt.pieces)
+                index += 1
+            elif nxt and nxt.role in ("numbered", "bullet", "todo", "callout", "quote"):
+                pending.extend(item.pieces)
+                continue
+            else:
+                item.role = "prose"
+                item.body = (pending or item.pieces)[0].start
+        if pending:
+            item.pieces = pending + item.pieces
+            pending = []
+        # 2. A soft pause continues the previous list item, quote or callout.
+        previous = grouped[-1] if grouped else None
+        if (
+            previous
+            and item.role == "prose"
+            and item.pieces[0].boundary == "soft"
+            and previous.role in LISTISH
+            and not (previous.role == "markdown" and previous.markdown == "heading")
         ):
-            nxt.pieces = item.pieces + nxt.pieces
-            del items[index]
-            continue
+            previous.pieces.extend(item.pieces)
         else:
-            item.role = "prose"
-            item.body = item.pieces[0].start
-        index += 1
-    # 2. A clause after a comma or pause continues the list item, quote or callout before it.
-    index = 1
-    while index < len(items):
-        item, previous = items[index], items[index - 1]
-        if (
-            item.role != "prose"
-            or item.pieces[0].boundary != "soft"
-            or previous.role not in LISTISH
-            or (previous.role == "markdown" and previous.markdown == "heading")
-        ):
-            index += 1
-            continue
-        previous.pieces.extend(item.pieces)
-        del items[index]
+            grouped.append(item)
     # 3. Prose between two items of one list belongs to the first.
-    index = 1
-    while index < len(items) - 1:
-        item, previous, nxt = items[index], items[index - 1], items[index + 1]
+    items: list[Item] = []
+    for index, item in enumerate(grouped):
+        previous = items[-1] if items else None
         if (
-            item.role != "prose"
-            or item.pieces[0].boundary == "line"
-            or not (
-                previous.role == nxt.role and previous.role in ("numbered", "bullet")
-            )
+            item.role == "prose"
+            and item.pieces[0].boundary != "line"
+            and previous
+            and previous.role in ("numbered", "bullet")
+            and index + 1 < len(grouped)
+            and previous.role == grouped[index + 1].role
         ):
-            index += 1
-            continue
-        previous.pieces.extend(item.pieces)
-        del items[index]
+            previous.pieces.extend(item.pieces)
+        else:
+            items.append(item)
     # 4. One spoken ordinal is not a list: keep the sentence as prose.
     index = 0
     while index < len(items):
@@ -1928,54 +1998,57 @@ CONJUNCTION_ONLY = re.compile(r"^(?:and|but|so|or|then|然后|所以|但是|而�
 
 def render_sentences(ctx: Ctx, parts: list[tuple[Piece, int]]) -> list[str]:
     sentences: list[str] = []
-    current = ""
+    chunks: list[str] = []
+    carry: list[str] = []
     previous_end = -1
-    carry = ""
+    suffix = ""
+    han = latin = 0
     for piece, frm in parts:
         start = max(piece.start, frm)
+        end = previous_end
+        previous_end = piece.end
         if start >= piece.end:
-            previous_end = piece.end
             continue
-        text = clean(ctx, ctx.raw[start : piece.end])
+        text = clean_clause(ctx, ctx.raw[start : piece.end], True)
         if not text:
-            previous_end = piece.end
             continue
         if CONJUNCTION_ONLY.match(text):
-            carry = f"{carry} {text}" if carry else text
-            previous_end = piece.end
+            carry.append(text)
             continue
         if carry:
-            text = (
-                carry + text
-                if is_han(carry[-1:]) and is_han(text[:1])
-                else f"{carry} {text}"
-            )
-            carry = ""
-        if not current:
-            current = text
-        elif piece.boundary == "soft":
-            separator = ctx.raw[previous_end : piece.start] if previous_end >= 0 else ""
-            zh = style_of(current + text) == "zh"
-            if re.search(r"[,，、;；:：]$", current):
-                current += ("" if zh or is_han(text[:1]) else " ") + text
+            space = "" if is_han(carry[-1][-1]) and is_han(text[0]) else " "
+            text = " ".join(carry) + space + text
+            carry.clear()
+        if chunks and piece.boundary != "soft":
+            sentences.append("".join(chunks))
+            chunks.clear()
+            suffix = ""
+            han = latin = 0
+        han += han_count(text)
+        latin += len(_LATIN_RUN.findall(text))
+        joiner = ""
+        if chunks:
+            # Adjacent Latin runs count as one word until the comma is inserted.
+            merged = is_latin(suffix[-1]) and is_latin(text[0])
+            zh = style_of(han, latin - merged) == "zh"
+            if suffix[-1] in ",，、;；:：":
+                joiner = "" if zh or is_han(text[0]) else " "
             else:
                 comma = "，" if zh else ","
-                if comma not in separator:
+                joiner = "，" if zh else ", "
+                if comma not in ctx.raw[end : piece.start]:
                     add(
                         ctx,
                         "punctuation",
-                        f"{tail(current)} {text[:8]}",
-                        f"{tail(current)}{comma}{'' if zh else ' '}{text[:8]}",
+                        f"{suffix} {text[:8]}",
+                        f"{suffix}{joiner}{text[:8]}",
                     )
-                current += comma + ("" if zh else " ") + text
-        else:
-            sentences.append(current)
-            current = text
-        previous_end = piece.end
+        chunks.extend((joiner, text))
+        suffix = tail(suffix + joiner + tail(text))
     if carry:
-        current = f"{current} {carry}" if current else carry
-    if current:
-        sentences.append(current)
+        chunks.extend((" " if chunks else "", " ".join(carry)))
+    if chunks:
+        sentences.append("".join(chunks))
     return sentences
 
 
@@ -1984,11 +2057,10 @@ def _parts(items: list[Item]) -> list[tuple[Piece, int]]:
 
 
 def span_of(raw: str, items: list[Item]) -> Optional[dict[str, Any]]:
-    pieces = [p for item in items for p in item.pieces]
-    if not pieces:
+    if not items:
         return None
-    start = min(p.start for p in pieces)
-    end = max(p.end for p in pieces)
+    start = items[0].pieces[0].start
+    end = items[-1].pieces[-1].end
     return {"start": start, "end": end, "rawText": raw[start:end]}
 
 
@@ -2042,6 +2114,7 @@ def build(
     raw = ctx.raw
     drafts: list[dict[str, Any]] = []
     paragraph: list[Item] = []
+    sentence_count = length = 0
 
     def structure(block: dict[str, Any], cue: str) -> None:
         add(
@@ -2052,6 +2125,7 @@ def build(
         )
 
     def flush() -> None:
+        nonlocal sentence_count, length
         if not paragraph:
             return
         sentences = render_sentences(ctx, _parts(paragraph))
@@ -2073,19 +2147,21 @@ def build(
                 }
             )
         paragraph.clear()
+        sentence_count = length = 0
 
     for item in items:
         if item.role in ("prose", "intro"):
             if paragraph:
-                pieces = [p for entry in paragraph for p in entry.pieces]
-                sentence_count = sum(1 for p in pieces if p.boundary != "soft")
-                length = sum(p.end - p.start for p in pieces)
                 first = item.pieces[0].boundary
                 if first == "line" or (
                     first != "soft" and (sentence_count >= 4 or length >= 320)
                 ):
                     flush()
             paragraph.append(item)
+            for piece in item.pieces:
+                if piece.boundary != "soft":
+                    sentence_count += 1
+                length += piece.end - piece.start
             if item.role == "intro" or item.enum_lead:
                 flush()
             continue
@@ -2177,10 +2253,11 @@ def structure_spoken(
 
     if not raw.strip():
         return [], []
-    ctx = Ctx(raw, [], list(DEFAULT_TERM_RULES))
+    ctx = Ctx(raw, [])
     pieces: list[Piece] = []
     carried: Optional[str] = None
-    for piece in refine(raw, segment(raw)):
+    families = enabled_families(raw)
+    for piece in refine(raw, segment(raw), families):
         if is_junk_only(raw[piece.start : piece.end]) and piece.tag != "quote":
             clean(ctx, raw[piece.start : piece.end])
             carried = stronger(carried, piece.boundary) if carried else piece.boundary
@@ -2191,7 +2268,7 @@ def structure_spoken(
             )
         pieces.append(piece)
         carried = None
-    items = adjust(ctx, classify(ctx, pieces, enabled_families(raw)))
+    items = adjust(ctx, classify(ctx, pieces, families))
     return build(ctx, items, new_id), ctx.corrections
 
 

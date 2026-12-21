@@ -127,9 +127,17 @@ Voice mode records speech in English, Chinese, or both, keeps the exact words, a
 
 The optional local voice server runs open-weight models with MLX on Apple Silicon: `mlx-community/Qwen3-ASR-1.7B-8bit` for speech (`0.6B` and `whisper-large-v3-turbo-asr-fp16` as fallbacks) and `mlx-community/Qwen3-4B-Instruct-2507-4bit` for formatting (about 4.4 GB initial download). Audio and text stay on the computer. When the server is offline, capture falls back to `fallbackDictation` and formatting falls back to the built-in `bilingual-heuristic-v1` rules, and the engine label reports the active mode. [Server guide](server/README.md) covers models, endpoints, settings, and flags.
 
+## Mobile postures
+
+`@phil8-li/open-note-editor/mobile-posture` is a React-only helper for phone layouts. `useDevicePosture()` returns `iphone-18-pro` (402 × 874 pt), `duo-closed` (iPhone Duo cover, 466 × 678 pt), `duo-open` (iPhone Duo inner screen, 890 × 626 pt, hinge at 437–453 pt) or `desktop`, and mirrors it on `<html data-device-posture>`. Detection order: an explicit `data-device-posture`, dual viewport segments, then the Duo and phone size classes. `useVisualKeyboard()` writes `--mobile-keyboard-inset` and `data-virtual-keyboard` from `visualViewport`. `useScrollMinimize()` reports when a floating bottom bar should minimize and a compact title should appear. `hydratePostureFromQuery()` applies `?posture=…&theme=…&sat=…&sab=…&kbd=…` for deterministic previews and does nothing without them. Switching postures never remounts the editor, so text, caret, undo history and voice state carry across a fold.
+
+`@phil8-li/open-note-editor/mobile-glass.css` holds the Liquid Glass control layer: shared optical tokens, capsule, circle and lens recipes, edge scrims, bottom sheets, grouped rows and the hinge-aware two-pane grid. Use glass on floating controls only, never on note content. Pills and circles opt out of a global `corner-shape: squircle`. Reduced transparency, forced colors and reduced motion have fallbacks.
+
+The demo's phone shell loads in its own chunk on phone postures only, so desktop downloads none of it. `npm run demo` also serves the hardware preview studio at `http://localhost:8094/mobile-studio.html`: live iPhone 18 Pro and iPhone Duo frames, an animated fold and unfold of the same live instance, Light and Dark, a simulated keyboard, and hinge and safe-area guides.
+
 ## Run locally
 
-Use Node.js 24 or later. Run `npm ci`, then `npm test` (23 JavaScript test files, 312 test cases) and `npm run demo`. Open `http://127.0.0.1:8094`. `Format note` (tooltip: `Format with AI`) uses a deterministic formatter (`draftStructure`) validated through `proposeNoteFormat` with no live LLM call.
+Use Node.js 24 or later. Run `npm ci`, then `npm run check` (TypeScript check + 27 JavaScript test files) and `npm run demo`. Open `http://127.0.0.1:8094`. `Format note` (tooltip: `Format with AI`) uses a deterministic formatter (`draftStructure`) validated through `proposeNoteFormat` with no live LLM call.
 
 For the local voice server on Apple Silicon (Python 3.12 + `uv`), run `npm run voice:server` in a second terminal (the first start installs packages and downloads models into `~/.cache/huggingface`), or run `npm run demo:voice` to build the demo and serve both `127.0.0.1:8094` and `127.0.0.1:8765`. The demo shows whether the local server is connected, ships four sample notes (`Editorial essay`, `Product review`, `EN + 中文 sync`, `Voice mode sync`) and three bilingual voice transcript samples (`EN + 中文 mixed`, `English product review`, `中文项目复盘`) in `Stream` or `Instant` playback, supports `Test audio clip` for local WAV/MP3/M4A/WebM uploads (up to 200 MB on the local server), and includes a `Local model | Bilingual rules` formatter switch.
 

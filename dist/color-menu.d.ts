@@ -8,9 +8,10 @@ export type ColorScope = {
 };
 /** Computes the next flat cell index (0..19) for roving arrow-key navigation (default 2×10, or 4×5 on coarse screens). */
 export declare function moveSwatchFocus(index: number, key: string, cols?: number): number | null;
-export declare function ColorSwatchGrid({ scope, autoFocus, onDone, }: {
+export declare function ColorSwatchGrid({ scope, autoFocus, onLayout, onDone, }: {
     scope: ColorScope;
     autoFocus?: boolean;
+    onLayout?: () => void;
     onDone?: (options?: {
         restoreTrigger?: boolean;
     }) => void;

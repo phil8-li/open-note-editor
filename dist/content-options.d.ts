@@ -10,7 +10,7 @@ import { type TextJustifyMode } from "./fast-justify.ts";
  * falls back to ragged left alignment; explicit "native-justify" and "left" remain unchanged.
  */
 export declare function effectiveJustification(requestedMode: TextJustifyMode, contentWidthPx: number, fontSizePx: number): TextJustifyMode;
-export declare function effectiveJustificationForElement(root: HTMLElement | null | undefined, requestedMode: TextJustifyMode): TextJustifyMode;
+export declare function effectiveJustificationForElement(root: HTMLElement | null | undefined, requestedMode: TextJustifyMode, measuredWidth?: number): TextJustifyMode;
 export type NoteContentOptionsInput = {
     label: string;
     editable: boolean;

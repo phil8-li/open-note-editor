@@ -18,6 +18,8 @@ export type NoteActions = {
     textJustify: TextJustifyMode;
     /** Block whose scoped format is in flight (suggestion / block-menu spinner), else null. */
     busyBlockId: string | null;
+    /** Warm the selected engine when the user approaches a format control. */
+    preloadFormat: () => void;
     /** Format the whole note ("Format note"). `trigger` anchors the transition origin. */
     formatNote: (trigger?: HTMLElement | null) => void;
     /** Format the current non-empty text selection ("Format"). */

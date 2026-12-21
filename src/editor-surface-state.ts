@@ -71,6 +71,7 @@ const INITIAL_STATE: EditorSurfaceState = {
 }
 
 export interface EditorSurfaceStore {
+  reset: () => void
   getState: () => EditorSurfaceState
   subscribe: (listener: () => void) => () => void
   openBlockMenu: (params: {
@@ -145,6 +146,7 @@ function createEditorSurfaceStore(): EditorSurfaceStore {
   }
 
   return {
+    reset: () => emit(INITIAL_STATE),
     getState: () => state,
     subscribe(listener) {
       listeners.add(listener)

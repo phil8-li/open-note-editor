@@ -1,22 +1,58 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 import { createRoot } from "react-dom/client"
-import { Button } from "@phil8-li/open-design-system/react"
+import { Button } from "@phil8-li/open-design-system/react/button"
 import { Moon, Play, RotateCcw, Sun, UploadCloudIcon } from "@phil8-li/open-icon-library/react"
+import { NoteEditor } from "../src/note-editor.tsx"
 import {
-  NoteEditor, startSiriWaveAnticipation,
   type FormatTransitionOrigin, type FormatTransitionStyle, type NoteEditorFormatHandle, type NoteEditorSnapshot,
   type NoteEditorVoiceHandle, type NoteFormatRequestContext, type SiriWaveAnticipationHandle, type SiriWaveHandoff,
   type TextJustifyMode,
 } from "../src/index.ts"
 import { browserDictation } from "../src/browser-speech.ts"
-import { proposeNoteFormat, type NoteFormatPlan, type NoteFormatSegment, type NoteFormatSource } from "../src/core.ts"
-import { checkLocalVoiceServerHealth, createLocalVoiceProvider } from "../src/local-voice-provider.ts"
-import { formatVoiceTranscriptHeuristic } from "../src/voice-format.ts"
-import { shortVoiceModel } from "../src/voice-mode.tsx"
+import { proposeNoteFormat } from "../src/auto-format-server.ts"
+import type { NoteFormatPlan, NoteFormatSegment, NoteFormatSource } from "../src/core.ts"
+import { checkLocalVoiceServerHealth } from "../src/voice-health.ts"
+import { shortVoiceModel } from "../src/voice-model.ts"
+import { loadTransition, siriWave } from "../src/transition-loader.ts"
 import type { VoiceFormatter, VoiceNoteRecord, VoiceServerHealth } from "../src/voice.ts"
+import { hydratePostureFromQuery, useDevicePosture } from "../src/mobile-posture.ts"
+import type { Editor } from "./mobile/editor-commands.ts"
+import type { MobileDemoApi, MobileNote } from "./mobile/types.ts"
 import "@phil8-li/open-design-system/compiled-tailwind.css"
 import "../src/editor.css"
+import "../src/mobile-glass.css"
 import "./demo.css"
+
+// Deterministic previews (`?posture=…&theme=…&sat=…&sab=…&kbd=…`); a no-op without parameters.
+const previewTheme = hydratePostureFromQuery().theme
+
+// Phone chrome is a separate build entry (scripts/build-demo.mjs) next to demo.js: desktop never
+// fetches it, and it shares React and the editor modules with this bundle through common chunks.
+type MobileShellModule = typeof import("./mobile/mobile-shell.tsx")
+const MOBILE_SHELL_URL = "./mobile-shell.js"
+let mobileShell: Promise<MobileShellModule> | undefined
+const loadMobileShell = () => (mobileShell ??= import(/* @vite-ignore */ MOBILE_SHELL_URL) as Promise<MobileShellModule>)
+
+function useMobileShell(enabled: boolean): MobileShellModule | null {
+  const [shell, setShell] = useState<MobileShellModule | null>(null)
+  useEffect(() => {
+    if (!enabled || shell) return
+    let alive = true
+    void loadMobileShell().then(module => { if (alive) setShell(module) })
+    return () => { alive = false }
+  }, [enabled, shell])
+  return enabled ? shell : null
+}
+
+function excerptOf(blocks: NoteEditorSnapshot["blocks"] | undefined, title: string): string {
+  for (const block of blocks ?? []) {
+    const content = (block as { content?: unknown }).content
+    const text = typeof content === "string" ? content
+      : Array.isArray(content) ? content.map(item => (item && typeof item === "object" && "text" in item ? String(item.text) : "")).join("") : ""
+    if (text.trim() && text.trim() !== title) return text.trim().slice(0, 120)
+  }
+  return ""
+}
 
 const VOICE_SERVER = "http://127.0.0.1:8765"
 
@@ -35,14 +71,14 @@ const ALIGNMENT_OPTIONS: readonly { value: TextJustifyMode; label: string }[] = 
 // Live microphone: local Qwen3-ASR through the voice server; browser speech only when it is offline.
 const onDevice = typeof window !== "undefined" ? browserDictation({ processing: "on-device" }) : null
 const speech = onDevice ?? (typeof window !== "undefined" ? browserDictation({ processing: "browser-managed" }) : null)
-const voice = createLocalVoiceProvider({
+const voice: import("../src/note-editor.tsx").NoteEditorVoiceOptions = {
   serverUrl: VOICE_SERVER,
   fallbackDictation: speech ?? undefined,
   fallbackKind: onDevice ? "browser-on-device" : "browser-managed",
   hotwords: ["BlockNote", "Open Note Editor", "Qwen3", "MLX"],
-})
+}
 /** The built-in bilingual rules, in the browser, for comparing against the local model. */
-const rulesFormatter: VoiceFormatter = async request => formatVoiceTranscriptHeuristic(request)
+const rulesFormatter: VoiceFormatter = async request => (await import("../src/voice-format.ts")).formatVoiceTranscriptHeuristic(request)
 
 /** Realistic raw ASR output: fillers, no punctuation, CJK and Latin run together. */
 const SAMPLES = [
@@ -566,18 +602,33 @@ function useVoiceServerHealth(url: string) {
   const [health, setHealth] = useState<VoiceServerHealth | null | undefined>(undefined)
   useEffect(() => {
     let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let checking = false
+    let previous: string | undefined
+    let delay = 5000
     const check = async () => {
+      clearTimeout(timer)
+      if (checking || document.hidden) return
+      checking = true
       const next = await checkLocalVoiceServerHealth(url, { timeoutMs: 1200 })
-      if (alive) setHealth(next)
+      checking = false
+      if (!alive || document.hidden) return
+      const serialized = JSON.stringify(next)
+      if (serialized !== previous) {
+        previous = serialized
+        setHealth(next)
+      }
+      delay = next ? 5000 : Math.min(60000, delay * 2)
+      timer = setTimeout(check, delay)
     }
     void check()
-    const timer = setInterval(() => { void check() }, 5000)
-    const onFocus = () => { void check() }
-    window.addEventListener("focus", onFocus)
+    window.addEventListener("focus", check)
+    document.addEventListener("visibilitychange", check)
     return () => {
       alive = false
-      clearInterval(timer)
-      window.removeEventListener("focus", onFocus)
+      clearTimeout(timer)
+      window.removeEventListener("focus", check)
+      document.removeEventListener("visibilitychange", check)
     }
   }, [url])
   return health
@@ -594,9 +645,18 @@ function healthLine(health: VoiceServerHealth | null | undefined) {
   return { tone: "offline", text: health.asr.error ?? "The local speech model did not load." }
 }
 
+function VoiceServerStatus() {
+  const status = healthLine(useVoiceServerHealth(VOICE_SERVER))
+  return <p className="demo-health" data-tone={status.tone}>
+    <span className="demo-health-dot corner-round" aria-hidden="true" />
+    <span>{status.text}</span>
+  </p>
+}
+
 function Demo() {
   const [dark, setDark] = useState(() => {
-    const initial = typeof document !== "undefined" && document.documentElement.classList.contains("dark")
+    // An explicit preview theme wins over the OS appearance (`?theme=light` on a dark system).
+    const initial = previewTheme ? previewTheme === "dark" : typeof document !== "undefined" && document.documentElement.classList.contains("dark")
       || (typeof window !== "undefined" && typeof window.matchMedia === "function"
         && window.matchMedia("(prefers-color-scheme: dark)").matches)
     if (typeof document !== "undefined") document.documentElement.classList.toggle("dark", initial)
@@ -619,11 +679,15 @@ function Demo() {
   const replayAnticipationCleanupRef = useRef<(() => void) | null>(null)
   const replayHandoffRef = useRef<{ handoff: SiriWaveHandoff; timer: ReturnType<typeof setTimeout> } | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
-  const health = useVoiceServerHealth(VOICE_SERVER)
-  const status = healthLine(health)
+  const drafts = useRef(new Map<string, NoteEditorSnapshot["blocks"]>())
   const note = notes.find(entry => entry.id === active) ?? notes[0]
   const isVoiceTab = note.id === "voice-sync"
   const theme = dark ? "dark" : "light"
+  const posture = useDevicePosture()
+  const mobile = posture !== "desktop"
+  const shell = useMobileShell(mobile)
+  const scrollRef = useRef<HTMLElement>(null)
+  const editorRef = useRef<Editor | null>(null)
 
   const clearReplayAnticipation = () => {
     replayAnticipationCleanupRef.current?.()
@@ -650,15 +714,25 @@ function Demo() {
     clearReplayHandoff()
   }, [transition, active, resetVersion])
 
-  const save = (id: string, snapshot: NoteEditorSnapshot) => setNotes(current => current.map(entry => entry.id === id
-    ? { ...entry, blocks: snapshot.blocks, records: snapshot.voiceRecords ?? entry.records }
-    : entry))
+  useEffect(() => {
+    if (canReplay) void loadTransition(transition)
+  }, [canReplay, transition])
+
+  // Capture a new seed only on a note switch or reset. Normal edits need no React work.
+  const initialBlocks = useMemo(() => drafts.current.get(note.id) ?? note.blocks, [note.id, resetVersion])
+  const save = useCallback((snapshot: NoteEditorSnapshot) => {
+    drafts.current.set(note.id, snapshot.blocks)
+    const records = snapshot.voiceRecords
+    if (!records || (records.length === note.records.length && records.every((record, i) => record === note.records[i]))) return
+    setNotes(current => current.map(entry => entry.id === note.id ? { ...entry, records } : entry))
+  }, [note])
 
   const resetCurrentNote = () => {
     clearReplayAnticipation()
     clearReplayHandoff()
     const fresh = makeRawNotes().find(entry => entry.id === note.id)
     if (!fresh) return
+    drafts.current.delete(note.id)
     setNotes(current => current.map(entry => entry.id === note.id ? fresh : entry))
     setResetVersion(version => version + 1)
     setCanReplay(false)
@@ -673,7 +747,8 @@ function Demo() {
     clearReplayAnticipation()
     clearReplayHandoff()
     // Content-only press anticipation: the note's words breathe; the editor frame never changes.
-    const anticipation = startSiriWaveAnticipation({
+    if (!siriWave) return
+    const anticipation = siriWave.startSiriWaveAnticipation({
       stageEl: bodyEl,
       targetEl: bodyEl.querySelector<HTMLElement>(".one-note-live") ?? bodyEl,
       origin,
@@ -737,12 +812,16 @@ function Demo() {
     })
   }
 
+  const clipInput = <input ref={fileInput} type="file" hidden accept="audio/*,.wav,.mp3,.m4a,.webm,.ogg,.flac"
+    onChange={event => {
+      const file = event.currentTarget.files?.[0]
+      event.currentTarget.value = ""
+      if (file) void voiceHandle.current?.transcribeClip(file, file.name)
+    }} />
+
   const voiceBar = <section className="demo-voice-bar" aria-label="Voice mode demo">
     <div className="demo-health-row">
-      <p className="demo-health" data-tone={status.tone}>
-        <span className="demo-health-dot corner-round" aria-hidden="true" />
-        <span>{status.text}</span>
-      </p>
+      <VoiceServerStatus />
       <div className="demo-segmented" role="group" aria-label="Voice formatter">
         <button type="button" aria-pressed={formatter === "model"} onClick={() => setFormatter("model")}>Local model</button>
         <button type="button" aria-pressed={formatter === "rules"} onClick={() => setFormatter("rules")}>Bilingual rules</button>
@@ -759,17 +838,49 @@ function Demo() {
       <Button type="button" variant="ghost" onClick={() => fileInput.current?.click()}>
         <UploadCloudIcon size={16} />Test audio clip
       </Button>
-      <input ref={fileInput} type="file" hidden accept="audio/*,.wav,.mp3,.m4a,.webm,.ogg,.flac"
-        onChange={event => {
-          const file = event.currentTarget.files?.[0]
-          event.currentTarget.value = ""
-          if (file) void voiceHandle.current?.transcribeClip(file, file.name)
-        }} />
+      {clipInput}
     </div>
   </section>
 
+  const mobileNotes: MobileNote[] = notes.map(entry => ({
+    id: entry.id,
+    title: entry.title,
+    excerpt: excerptOf(drafts.current.get(entry.id) ?? entry.blocks, entry.title) || (entry.id === "voice-sync" ? "Dictate in English and 中文, then format" : ""),
+    voiceCount: entry.records.length,
+  }))
+  const mobileApi: MobileDemoApi | null = mobile ? {
+    posture,
+    notes: mobileNotes,
+    activeId: note.id,
+    setActive,
+    dark,
+    setDark,
+    transition,
+    setTransition,
+    transitionOptions: TRANSITION_OPTIONS,
+    alignment,
+    setAlignment,
+    alignmentOptions: ALIGNMENT_OPTIONS,
+    canReplay,
+    replay: origin => { if (canReplay) formatHandle.current?.replayLastTransition({ style: transition, origin }) },
+    format: origin => { void formatHandle.current?.format({ origin }) },
+    canReset: !isVoiceTab,
+    reset: resetCurrentNote,
+    samples: SAMPLES,
+    sampleMode: mode,
+    setSampleMode: setMode,
+    formatter,
+    setFormatter,
+    pickClip: () => fileInput.current?.click(),
+    health: <VoiceServerStatus />,
+    voiceHandle,
+    formatHandle,
+    editorRef,
+    scrollRef,
+  } : null
+
   return <main className="demo">
-    <header className="demo-header">
+    {mobile ? null : <header className="demo-header">
       <div className="demo-header-row">
         <span className="demo-brand">Open Note Editor</span>
         <div className="demo-header-actions">
@@ -825,15 +936,18 @@ function Demo() {
           </section>
         </div>
       </div>
-    </header>
-    <article className="demo-note">
+    </header>}
+    {mobileApi && posture === "duo-open"
+      ? shell ? <shell.DuoSidePane api={mobileApi} /> : <aside className="mob-duo-left one-duo-pane" />
+      : null}
+    <article className="demo-note" ref={scrollRef}>
       <div className="demo-title-row">
         <h1 className="demo-title">{note.title}</h1>
-        <div className="demo-notes" role="group" aria-label="Notes">
+        {mobile ? null : <div className="demo-notes" role="group" aria-label="Notes">
           {notes.map(entry => <button key={entry.id} type="button" aria-pressed={entry.id === active}
             onClick={() => setActive(entry.id)}>{entry.title}{entry.records.length ? <span className="demo-count" aria-label={`, ${entry.records.length} voice transcripts`}>{entry.records.length}</span> : null}</button>)}
-        </div>
-        <select
+        </div>}
+        {mobile ? null : <select
           className="demo-note-select"
           aria-label="Select sample note"
           value={active}
@@ -844,12 +958,12 @@ function Demo() {
               {entry.title}{entry.records.length ? ` (${entry.records.length})` : ""}
             </option>
           ))}
-        </select>
+        </select>}
       </div>
-      {isVoiceTab && voiceBar}
+      {isVoiceTab && !mobile && voiceBar}
       <div ref={editorHostRef}>
-        <NoteEditor key={`${note.id}-${resetVersion}`} noteId={`${note.id}-${resetVersion}`} label={note.title}
-          initialBlocks={note.blocks?.map(block => ({ ...block }))}
+        <NoteEditor noteId={`${note.id}-${resetVersion}`} label={note.title}
+          initialBlocks={initialBlocks}
           initialVoiceRecords={note.records}
           theme={theme}
           formatTransition={transition}
@@ -860,10 +974,13 @@ function Demo() {
           onCanReplayChange={setCanReplay}
           voice={voice} voiceServerUrl={VOICE_SERVER} voiceHandleRef={voiceHandle}
           formatVoice={formatter === "rules" ? rulesFormatter : undefined}
-          onChange={snapshot => save(note.id, snapshot)} />
+          editorRef={editorRef}
+          onChange={save} />
       </div>
-      {!isVoiceTab && voiceBar}
+      {!isVoiceTab && !mobile && voiceBar}
     </article>
+    {mobileApi && shell ? <shell.MobileChrome api={mobileApi} /> : null}
+    {mobile ? clipInput : null}
   </main>
 }
 

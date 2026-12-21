@@ -142,12 +142,24 @@
 /* ---- Transient Content-Only Layer (zero backdrop, zero frame, zero container effects) ------- */
 
 .one-gem-layer {
+  contain: layout style;
   position: absolute;
   inset: 0;
   z-index: 25;
   overflow: visible;
   background: transparent;
   pointer-events: none;
+}
+
+[data-gem-phase="prepare"] .one-gem-source-group,
+[data-gem-phase="active"] .one-gem-source-group,
+[data-gem-phase="active"] .one-gem-content-rich,
+[data-gem-phase="reveal"] .one-gem-content-rich {
+  will-change: opacity;
+}
+
+:is([data-gem-phase="active"], [data-gem-phase="reveal"]) :is(.one-gem-content-bar, .one-gem-sparkle) {
+  will-change: transform, opacity;
 }
 
 .one-gem-layer,
@@ -164,7 +176,6 @@
   position: absolute;
   inset: 0;
   background: transparent;
-  will-change: opacity;
 }
 
 .one-gem-source-glyph {
@@ -191,7 +202,6 @@
   margin: 0;
   padding: 0;
   overflow: hidden;
-  will-change: opacity;
 }
 
 /* ---- Phase 2 (15–52%): Clean Content-Fitted Cool Periwinkle Shimmer Lines ------------------- */
@@ -213,7 +223,6 @@
   background-size: 280% 100%;
   background-repeat: no-repeat;
   animation: one-gem-shimmer 1400ms linear infinite;
-  will-change: transform, opacity;
 }
 
 .one-gem-content-bar.is-heading {
@@ -255,7 +264,6 @@
   background-size: 280% 100%;
   background-repeat: no-repeat;
   animation: one-gem-shimmer 1400ms linear infinite;
-  will-change: opacity;
 }
 
 /* ---- Phase 3–4 (44–100%): Scoped Cobalt / Ice-Blue Chromatic Ink Settle --------------------- */
@@ -274,7 +282,6 @@
   display: block;
   overflow: visible;
   transform-origin: center;
-  will-change: transform, opacity;
 }
 
 /* ---- Crisp 1400ms 105deg Linear Shimmer Wave ------------------------------------------------ */

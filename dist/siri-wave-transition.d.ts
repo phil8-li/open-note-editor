@@ -41,6 +41,8 @@
  *
  * MIT licensed. Original implementation for @phil8-li/open-note-editor.
  */
+import { imageIsSafe } from "./content-transform.ts";
+export { imageIsSafe };
 export type SiriWaveDirection = "raw-to-formatted" | "formatted-to-raw";
 export type SiriWavePhase = "prepare" | "active" | "reveal" | "settle" | "done";
 export type SiriWaveBlockType = "heading" | "paragraph" | "bulletListItem" | "numberedListItem" | "checkListItem" | "quote" | "image" | "table" | "codeBlock" | "file" | "other";
@@ -395,6 +397,8 @@ export declare function combineSiriWavePressSignal(signal: SiriWavePressSignal, 
  * `prefers-color-scheme: dark`.
  */
 export declare function detectSiriWaveTheme(el: Element | null | undefined, override?: "light" | "dark"): "light" | "dark";
+/** Release all idle contexts immediately. A running transition owns its context exclusively. */
+export declare function disposeSiriWaveGlPool(): void;
 /**
  * Plays the content-only Siri Wave transform: the source content dissolves and the formatted
  * content materializes in place under one origin-anchored refractive wavefront. Never touches

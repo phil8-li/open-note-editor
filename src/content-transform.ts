@@ -134,6 +134,8 @@ export type RichUnit = {
   mediaRadius: string
   /** Owning block id (`data-voice-block-id` / blockOuter `data-id`); "" when the element has no block. */
   blockId: string
+  /** Live element for renderers that explicitly defer cloning. Never append this to an overlay. */
+  sourceEl?: Element
   /** Inert, sanitized clone stripped of contenteditable, ids, and resize handles. */
   clone: HTMLElement
 }
@@ -154,6 +156,12 @@ export type ContentBlockMeta = {
 }
 
 export type ExtractContentOptions = {
+  /** Skip blocks outside this vertical band in client coordinates (not stage coordinates). */
+  viewport?: { top: number; bottom: number }
+  /** Limit measurements to the selected block ids. */
+  blockIds?: ReadonlySet<string>
+  /** When false, defer sanitized clones until a DOM renderer actually requests them. */
+  cloneRich?: boolean
   /** Maximum word sprites emitted (default 220). Beyond this, adjacent tokens coalesce into phrases for 60fps. */
   maxWords?: number
   /** Fallback text when rootEl is hidden or empty (e.g., hidden rawEl in VoiceMode). */
@@ -1206,6 +1214,7 @@ type ExtractCtx = {
   rootBlock: BlockCtx | null
   ordinal: number
   rootTypo: TypographySnapshot | null
+  culled?: boolean
 }
 
 function emptyExtraction(): ContentExtraction {
@@ -1363,7 +1372,22 @@ function registerMarkerAnchor(ctx: ExtractCtx, el: Element): void {
   if (type && MARKER_TYPES.has(type)) blockForAnchor(ctx, anchor)
 }
 
-function collectItems(ctx: ExtractCtx, root: Element): Item[] {
+function collectItems(ctx: ExtractCtx, root: Element, { viewport, blockIds }: ExtractContentOptions): Item[] {
+  // Reject an entire anchor before any style reads or text measurements. A BlockNote
+  // blockContainer shares the bounds of its parent blockOuter; only measure the latter.
+  const skipBlock = (el: Element): boolean => {
+    if (!viewport && !blockIds) return false
+    const outer = attr(el, "data-node-type") === "blockOuter"
+    if (!isStrongAnchor(el) && !GENERIC_ANCHOR_TAGS.has(tagOf(el)) && !LIST_ANCHOR_TAGS.has(tagOf(el))) return false
+    if (blockIds) {
+      const id = attr(el, "data-voice-block-id") || attr(el, "data-id")
+      // A nested group may still contain selected children even if its parent isn't selected.
+      if (id && !blockIds.has(id) && !el.querySelector?.('[data-node-type="blockGroup"]')) return true
+    }
+    if (!viewport || (!outer && attr(parentElementOf(el), "data-node-type") === "blockOuter")) return false
+    const box = readRect(el)
+    return positive(box) && (box.y + box.h <= viewport.top || box.y >= viewport.bottom)
+  }
   const items: Item[] = []
   const rootRich = richKindOf(root)
   if (rootRich) {
@@ -1396,6 +1420,10 @@ function collectItems(ctx: ExtractCtx, root: Element): Item[] {
         run.text += data
       } else if (nodeType === ELEMENT_NODE) {
         const el = child as Element
+        if (skipBlock(el)) {
+          ctx.culled = true
+          continue
+        }
         if (isSkipped(ctx, el)) continue
         if (tagOf(el) === "BR") {
           pendingBreak = true
@@ -1509,7 +1537,7 @@ function measureRange(
 
 /**
  * Splits a token whose measured rects sit on two or more lines into one piece per line, measured
- * code point by code point. Returns null for a token on one line, and for coarse geometry (when a
+ * by binary search over code-point boundaries. Returns null for a token on one line, and for coarse geometry (when a
  * single character reports the same rect list as the whole token), so mock layouts never split.
  */
 function splitWrappedToken(
@@ -1518,44 +1546,48 @@ function splitWrappedToken(
   tok: ContentToken,
   measured: ContentRect[],
   stage: ContentRect,
+  hint: number,
 ): { start: number; end: number; measured: ContentRect[] }[] | null {
   if (!range || measured.length < 2) return null
   const first = measured[0]
   const onFirstLine = (r: ContentRect) => Math.abs(r.y + r.h / 2 - (first.y + first.h / 2)) <= Math.max(first.h, r.h) / 2
   if (measured.every(onFirstLine)) return null
   const signature = rectSignature(measured)
-  type Piece = { start: number; end: number; measured: ContentRect[]; cy: number; h: number }
-  const pieces: Piece[] = []
-  let hint = 0
-  for (let offset = tok.start; offset < tok.end; ) {
-    const cp = run.text.codePointAt(offset) ?? 0
-    const next = Math.min(tok.end, offset + (cp > 0xffff ? 2 : 1))
-    const si = locateSeg(run.segs, offset, false, hint)
-    const ei = locateSeg(run.segs, next, true, hint)
-    if (si >= 0) hint = si
-    const rects = si >= 0 && ei >= 0 ? measureRange(range, run.segs[si].node, offset - run.segs[si].start, run.segs[ei].node, next - run.segs[ei].start, stage) : []
-    if (rects.length > 1 && rectSignature(rects) === signature) return null
-    const r = rects[0]
-    const last = pieces[pieces.length - 1]
-    if (!r) {
-      // An unmeasurable character (zero width) stays with its neighbours.
-      if (last) last.end = next
-      else pieces.push({ start: offset, end: next, measured: [], cy: 0, h: 0 })
-    } else if (last && last.measured.length === 0) {
-      last.end = next
-      last.measured.push(r)
-      last.cy = r.y + r.h / 2
-      last.h = r.h
-    } else if (!last || Math.abs(r.y + r.h / 2 - last.cy) > Math.max(r.h, last.h) / 2) {
-      pieces.push({ start: offset, end: next, measured: [r], cy: r.y + r.h / 2, h: r.h })
-    } else {
-      last.end = next
-      last.measured.push(r)
-    }
-    offset = next
+  const offsets = [tok.start]
+  for (let i = tok.start; i < tok.end;) {
+    i = Math.min(tok.end, i + ((run.text.codePointAt(i) ?? 0) > 0xffff ? 2 : 1))
+    offsets.push(i)
   }
-  if (pieces.length < 2 || pieces.some(p => p.measured.length === 0 || !run.text.slice(p.start, p.end).trim())) return null
-  return pieces.map(p => ({ start: p.start, end: p.end, measured: [unionRects(p.measured)] }))
+  const pieces = []
+  for (let i = 0; i < offsets.length - 1;) {
+    const start = offsets[i]
+    const si = locateSeg(run.segs, start, false, hint)
+    if (si < 0) return null
+    hint = si
+    const probe = (end: number) => {
+      const ei = locateSeg(run.segs, end, true, si)
+      return ei < 0 ? [] : measureRange(range, run.segs[si].node, start - run.segs[si].start, run.segs[ei].node, end - run.segs[ei].start, stage)
+    }
+    let lo = i + 1
+    let hi = offsets.length
+    let line = probe(offsets[lo])
+    if (line.length > 1 && rectSignature(line) === signature) return null
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >>> 1
+      const rects = probe(offsets[mid])
+      const first = rects[0]
+      if (rects.some(r => Math.abs(r.y + r.h / 2 - (first.y + first.h / 2)) > Math.max(first.h, r.h) / 2)) {
+        hi = mid
+      } else {
+        lo = mid
+        line = rects
+      }
+    }
+    if (!line.length || !run.text.slice(start, offsets[lo]).trim()) return null
+    pieces.push({ start, end: offsets[lo], measured: [unionRects(line)] })
+    i = lo
+  }
+  return pieces.length > 1 ? pieces : null
 }
 
 function rectSignature(rects: ContentRect[]): string {
@@ -1867,6 +1899,43 @@ export function sanitizeRichClone(el: Element, rect?: ContentRect | null): HTMLE
   return clone
 }
 
+const imageSafety = new WeakMap<HTMLImageElement, { src: string; safe: boolean }>()
+const imageProbes = new WeakMap<Document, HTMLCanvasElement>()
+
+/** Verify a loaded image before it reaches a content raster. Unknown origins use a
+ * throwaway pixel, never the raster itself. Discard the probe after a failed read. */
+export function imageIsSafe(img: HTMLImageElement, doc: Document): boolean {
+  if (!img.complete || !(img.naturalWidth > 0 && img.naturalHeight > 0)) return false
+  const src = img.currentSrc || img.src
+  if (!src) return false
+  const prior = imageSafety.get(img)
+  if (prior?.src === src) return prior.safe
+  let safe = false
+  try {
+    const location = doc.defaultView?.location
+    if (location?.origin && location.origin !== "null") {
+      safe = src.startsWith("data:") || new URL(src, location.href).origin === location.origin
+    }
+    if (!safe) {
+      let probe = imageProbes.get(doc)
+      if (!probe) {
+        probe = doc.createElement("canvas")
+        probe.width = probe.height = 1
+        imageProbes.set(doc, probe)
+      }
+      const ctx = probe.getContext("2d", { willReadFrequently: true })
+      if (!ctx) return false
+      ctx.drawImage(img, 0, 0, 1, 1)
+      ctx.getImageData(0, 0, 1, 1)
+      safe = true
+    }
+  } catch {
+    imageProbes.delete(doc)
+  }
+  imageSafety.set(img, { src, safe })
+  return safe
+}
+
 function richIdentity(ctx: ExtractCtx, el: Element, kind: RichKind, ordinal: number): { matchKey: string; blockId: string } {
   let blockId = ""
   for (let n: Element | null = el, depth = 0; n && depth < 32; n = parentElementOf(n), depth++) {
@@ -2074,6 +2143,7 @@ function finalizeExtraction(
   maxWords: number,
   prefix: string,
   fallbackBounds: ContentRect | null,
+  retainWords: boolean,
 ): ContentExtraction {
   const placed = rawWords.filter(w => w.rect)
   assignLineIndices(placed)
@@ -2086,8 +2156,28 @@ function finalizeExtraction(
     blockWords.set(w.block, list)
   }
   const markers = buildMarkers(ctx, firstWord, blockWords, prefix)
+  const words = phraseUnits(placed, maxWords, prefix)
+  const all: ContentRect[] = [...words.map(w => w.rect), ...markers.map(m => m.rect), ...rich.map(r => r.rect)]
+  const union = unionRects(all)
+  const bounds = union.w > 0 || union.h > 0 ? roundRect(union) : roundRect(fallbackBounds ?? union)
+  const result = { words, markers, rich, bounds }
+  if (retainWords) wordRuns.set(result, { placed, prefix })
+  return result
+}
+
+// Only raster extractions retain the original token offsets for a possible DOM fallback.
+const wordRuns = new WeakMap<ContentExtraction, { placed: RawWord[]; prefix: string }>()
+
+/** Regroup measured words into same-line phrases without reading the DOM again. */
+export function coalesceContentWords(ext: ContentExtraction, maxWords = DEFAULT_MAX_WORDS): WordUnit[] {
+  const run = wordRuns.get(ext)
+  const budget = Number.isFinite(maxWords) && maxWords >= 1 ? Math.floor(maxWords) : DEFAULT_MAX_WORDS
+  return run && ext.words.length > budget ? phraseUnits(run.placed, budget, run.prefix) : ext.words
+}
+
+function phraseUnits(placed: RawWord[], maxWords: number, prefix: string): WordUnit[] {
   const groups = groupForBudget(placed, maxWords)
-  const words: WordUnit[] = groups.map((group, i) => {
+  return groups.map((group, i) => {
     const first = group.members[0]
     const last = group.members[group.members.length - 1]
     const text = group.members.length === 1 ? first.text : first.runText.slice(first.start, last.end).replace(/\s+/gu, " ")
@@ -2106,10 +2196,6 @@ function finalizeExtraction(
     if (first.block.type === "heading") unit.headingLevel = first.block.level === 3 ? 3 : 2
     return unit
   })
-  const all: ContentRect[] = [...words.map(w => w.rect), ...markers.map(m => m.rect), ...rich.map(r => r.rect)]
-  const union = unionRects(all)
-  const bounds = union.w > 0 || union.h > 0 ? roundRect(union) : roundRect(fallbackBounds ?? union)
-  return { words, markers, rich, bounds }
 }
 
 function synthesizeFallback(
@@ -2125,7 +2211,7 @@ function synthesizeFallback(
     sources.push({ block: syntheticBlock(ctx, "fallback", "paragraph"), text: fallbackText })
   } else if (options.blocks && options.blocks.length > 0) {
     options.blocks.forEach((meta, i) => {
-      if (!meta || !String(meta.text ?? "").trim()) return
+      if (!meta || !String(meta.text ?? "").trim() || (options.blockIds && !options.blockIds.has(meta.id))) return
       const type = toBlockType(meta.type) ?? "paragraph"
       sources.push({ block: syntheticBlock(ctx, meta.id || `block-${i}`, type, meta.level, meta.checked), text: String(meta.text) })
     })
@@ -2153,7 +2239,7 @@ function synthesizeFallback(
     cursorY = bottom + typography.fontSize * 0.5
     rawWords.push(...words)
   })
-  return finalizeExtraction(ctx, rawWords, [], maxWords, prefix, { x: area.x, y: area.y, w: area.w, h: cursorY - area.y })
+  return finalizeExtraction(ctx, rawWords, [], maxWords, prefix, { x: area.x, y: area.y, w: area.w, h: cursorY - area.y }, options.cloneRich === false)
 }
 
 /**
@@ -2208,7 +2294,7 @@ export function extractContentUnits(
   if (!rootEl) return fallback()
   if (isHiddenRoot(ctx, rootEl)) return fallback()
 
-  const items = collectItems(ctx, rootEl)
+  const items = collectItems(ctx, rootEl, options)
   let range: Range | null = null
   try {
     range = doc && typeof doc.createRange === "function" ? doc.createRange() : null
@@ -2241,12 +2327,13 @@ export function extractContentUnits(
       }
       cursorY = Math.max(cursorY, box.y + box.h + 8)
       started = true
-      const clone = sanitizeRichClone(item.el, box)
-      if (!clone) return
+      const el = item.el
+      let clone = options.cloneRich === false ? null : sanitizeRichClone(el, box)
+      if (!clone && options.cloneRich !== false) return
       const identity = richIdentity(ctx, item.el, item.richKind, ordinal)
       const borderRadius = borderRadiusOf(ctx, item.el)
       const media = innerMediaOf(ctx, item.el, box, borderRadius)
-      rich.push({
+      const unit = {
         id: `${prefix}-r${rich.length}`,
         matchKey: identity.matchKey,
         kind: item.richKind,
@@ -2255,7 +2342,13 @@ export function extractContentUnits(
         mediaRect: media.rect,
         mediaRadius: media.radius,
         blockId: identity.blockId,
-        clone,
+      }
+      rich.push(clone ? { ...unit, clone } : {
+        ...unit,
+        sourceEl: el,
+        get clone() {
+          return clone ??= sanitizeRichClone(el, box) ?? el.ownerDocument.createElement("div")
+        },
       })
       return
     }
@@ -2278,7 +2371,7 @@ export function extractContentUnits(
       const measured = measureRange(range, sSeg.node, tok.start - sSeg.start, eSeg.node, tok.end - eSeg.start, stage)
       // A token the browser broke across two lines (CJK clause, hyphenated word) becomes one unit
       // per line, so no sprite ever draws text running past the line end.
-      const pieces = splitWrappedToken(range, run, tok, measured, stage) ?? [{ start: tok.start, end: tok.end, measured }]
+      const pieces = splitWrappedToken(range, run, tok, measured, stage, si) ?? [{ start: tok.start, end: tok.end, measured }]
       for (const piece of pieces) {
         const text = run.text.slice(piece.start, piece.end)
         // A wrapped token that spans two inline spans (e.g. fast-justify line decorations) must
@@ -2321,9 +2414,9 @@ export function extractContentUnits(
 
   if (rawWords.length === 0 && rich.length === 0) {
     const hasFallback = Boolean(options.fallbackText?.trim()) || Boolean(options.blocks?.length)
-    if (hasFallback) return fallback()
+    if (hasFallback && !ctx.culled) return fallback()
   }
-  return finalizeExtraction(ctx, rawWords, rich, maxWords, prefix, rootRel)
+  return finalizeExtraction(ctx, rawWords, rich, maxWords, prefix, rootRel, options.cloneRich === false)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2358,17 +2451,31 @@ export function diceSimilarity(a: string, b: string): number {
   return (2 * overlap) / (A.length + B.length)
 }
 
-function fuzzyEqual(a: string, b: string, threshold: number): boolean {
-  if (!a || !b) return false
-  if (a === b) return true
-  const [short, long] = a.length <= b.length ? [a, b] : [b, a]
-  const shortLen = Array.from(short).length
-  const longLen = Array.from(long).length
-  if (long.includes(short)) {
-    const cjk = CJK_TEST.test(short)
-    if (cjk ? shortLen >= 1 && shortLen / longLen >= 0.34 : shortLen >= 2 && (shortLen / longLen >= 0.34 || shortLen >= 4)) return true
+// Construct these only in unmatched gaps: exact anchors need no Unicode work. Each
+// histogram is immutable, so comparing a word against a whole window allocates it once.
+function fuzzyKey(text: string) {
+  const length = Array.from(text).length
+  const counts = new Map<string, number>()
+  for (const g of bigrams(text)) counts.set(g, (counts.get(g) ?? 0) + 1)
+  return { text, length, cjk: CJK_TEST.test(text), size: Math.max(1, length - 1), counts }
+}
+
+type FuzzyKey = ReturnType<typeof fuzzyKey>
+
+function fuzzyEqual(a: FuzzyKey, b: FuzzyKey, threshold: number): boolean {
+  if (!a.text || !b.text) return false
+  if (a.text === b.text) return true
+  const short = a.text.length <= b.text.length ? a : b
+  const long = short === a ? b : a
+  if (long.text.includes(short.text)) {
+    const ratio = short.length / long.length
+    if (short.cjk ? ratio >= 0.34 : short.length >= 2 && (ratio >= 0.34 || short.length >= 4)) return true
   }
-  return diceSimilarity(a, b) >= threshold
+  const total = short.size + long.size
+  if ((2 * Math.min(short.size, long.size)) / total < threshold) return false
+  let overlap = 0
+  for (const [g, count] of short.counts) overlap += Math.min(count, long.counts.get(g) ?? 0)
+  return (2 * overlap) / total >= threshold
 }
 
 /**
@@ -2389,6 +2496,11 @@ export function matchWordSequence(
   const anchors: [number, number][] = []
   let si = 0
   let di = 0
+  // Index the next position of each key once. As the window advances, retire
+  // occurrences from its left edge instead of rebuilding the map at every gap.
+  let firstDest: Map<string, number> | undefined
+  let nextDest: Int32Array | undefined
+  let retired = 0
   while (si < S && di < D) {
     const a0 = sourceKeys[si]
     if (a0 && a0 === destKeys[di]) {
@@ -2397,30 +2509,41 @@ export function matchWordSequence(
       di++
       continue
     }
-    let found: [number, number] | null = null
-    search: for (let k = 1; k <= 2 * W; k++) {
-      for (let b = Math.max(0, k - W); b <= Math.min(k, W); b++) {
-        const a = k - b
-        if (si + a >= S || di + b >= D) continue
-        const key = sourceKeys[si + a]
-        if (key && key === destKeys[di + b]) {
-          found = [a, b]
-          break search
-        }
+    if (!firstDest || !nextDest) {
+      firstDest = new Map()
+      nextDest = new Int32Array(D)
+      for (let j = D - 1; j >= di; j--) {
+        nextDest[j] = firstDest.get(destKeys[j]) ?? -1
+        firstDest.set(destKeys[j], j)
+      }
+      retired = di
+    }
+    for (; retired < di; retired++) firstDest.set(destKeys[retired], nextDest[retired])
+    let best = Infinity
+    let bestB = Infinity
+    for (let a = 0; a <= W && si + a < S && a <= best; a++) {
+      const key = sourceKeys[si + a]
+      if (!key) continue
+      const j = firstDest.get(key)
+      if (j === undefined || j < di || j > di + W) continue
+      const b = j - di
+      if (a + b < best || (a + b === best && b < bestB)) {
+        best = a + b
+        bestB = b
       }
     }
-    if (found) {
-      si += found[0]
-      di += found[1]
+    if (best < Infinity) {
+      si += best - bestB
+      di += bestB
       continue
     }
     // Long insertions/deletions beyond the window: re-anchor on the current token if it recurs soon.
-    let far = -1
-    if (a0) for (let j = di + W + 1; j < Math.min(D, di + 4 * W); j++) if (destKeys[j] === a0) { far = j; break }
-    if (far >= 0) {
-      di = far
+    const farDest = a0 ? firstDest.get(a0) ?? -1 : -1
+    if (farDest > di + W && farDest < di + 4 * W) {
+      di = farDest
       continue
     }
+    let far = -1
     const d0 = destKeys[di]
     if (d0) for (let i = si + W + 1; i < Math.min(S, si + 4 * W); i++) if (sourceKeys[i] === d0) { far = i; break }
     if (far >= 0) {
@@ -2432,14 +2555,22 @@ export function matchWordSequence(
   }
 
   const pairs: [number, number][] = []
+  if (anchors.length === Math.min(S, D)) return anchors
+  const keys = new Map<string, FuzzyKey>()
+  const keyFor = (text: string) => {
+    let key = keys.get(text)
+    if (!key) keys.set(text, key = fuzzyKey(text))
+    return key
+  }
   const bounded: [number, number][] = [[-1, -1], ...anchors, [S, D]]
   for (let g = 0; g < bounded.length - 1; g++) {
     const [sPrev, dPrev] = bounded[g]
     const [sNext, dNext] = bounded[g + 1]
     let jStart = dPrev + 1
-    for (let i = sPrev + 1; i < sNext; i++) {
+    for (let i = sPrev + 1; i < sNext && jStart < dNext; i++) {
+      const a = keyFor(sourceKeys[i])
       for (let j = jStart; j < dNext && j <= jStart + W; j++) {
-        if (fuzzyEqual(sourceKeys[i], destKeys[j], threshold)) {
+        if (fuzzyEqual(a, keyFor(destKeys[j]), threshold)) {
           pairs.push([i, j])
           jStart = j + 1
           break
@@ -2448,7 +2579,6 @@ export function matchWordSequence(
     }
     if (g + 1 < bounded.length - 1) pairs.push(bounded[g + 1])
   }
-  pairs.sort((p, q) => p[0] - q[0])
   return pairs
 }
 
@@ -2622,19 +2752,18 @@ function rideFor(
 ): { ride: LineRide; moveS: number | null; slack: number } {
   if (lines.length === 0) return { ride: { dx: 0, dy: 0 }, moveS: null, slack: 0 }
   const cy = rect.y + rect.h * 0.5
-  let line = lines.find(l => cy >= l.top && cy <= l.bottom) ?? null
-  const sameLine = line !== null
-  if (!line) {
-    let best = Infinity
-    for (const l of lines) {
-      const dist = cy < l.top ? l.top - cy : cy - l.bottom
-      if (dist < best) {
-        best = dist
-        line = l
-      }
-    }
+  // bandRows starts a new line only beyond the previous bottom, so bottoms
+  // increase monotonically. Prefer the earlier line in overlaps and ties.
+  let lo = 0
+  let hi = lines.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (lines[mid].bottom < cy) lo = mid + 1
+    else hi = mid
   }
-  if (!line) return { ride: { dx: 0, dy: 0 }, moveS: null, slack: 0 }
+  const sameLine = lo < lines.length && lines[lo].top <= cy
+  if (!sameLine && lo > 0 && (lo === lines.length || cy - lines[lo - 1].bottom <= lines[lo].top - cy)) lo--
+  const line = lines[lo]
   let near = line.members[0]
   let best = Infinity
   for (const m of line.members) {
@@ -2663,7 +2792,16 @@ function rideFor(
 }
 
 /** A flying unit as the clearance check sees it: its destination box, FLIP vector and timing. */
-type Flyer = { toRect: ContentRect; dx: number; dy: number; scaleX: number; scaleY: number; moveS: number; sweep: ContentRect }
+type Flyer = {
+  toRect: ContentRect
+  dx: number
+  dy: number
+  scaleX: number
+  scaleY: number
+  sweep: ContentRect
+  /** Furthest bottom of this and every earlier sweep, in order of top edge. */
+  maxBottom: number
+}
 
 /** Morph step of the clearance scan (`rideClearSlack`). */
 const RIDE_CLEAR_STEP = 0.02
@@ -2682,38 +2820,67 @@ function boxesMeet(a: ContentRect, b: ContentRect, min = 0.5): boolean {
  * zero-gap CJK line, a diagonal re-flow); without this it would stand visible in that path.
  * Returns the slack in `rideReveal` / `rideFade` units (0 when the unit never meets a flyer).
  */
-function rideClearSlack(rect: ContentRect, ride: LineRide, moveS: number, flyers: readonly Flyer[], mode: "enter" | "exit"): number {
-  const sign = mode === "enter" ? 1 : -1
+function rideClearSlack(rect: ContentRect, ride: LineRide, flyers: readonly Flyer[] | undefined, mode: "enter" | "exit"): number {
+  if (!flyers || rect.w <= 0.5 || rect.h <= 0.5) return 0
+  const enter = mode === "enter"
+  const sign = enter ? 1 : -1
   const far = { ...rect, x: rect.x + sign * ride.dx, y: rect.y + sign * ride.dy }
   const sweep = unionRects([rect, far])
-  const near = flyers.filter(f => f.moveS === moveS && boxesMeet(sweep, f.sweep, 0))
-  if (near.length === 0) return 0
-  const meetsAt = (m: number): boolean => {
-    // Riding pose: entered units travel from rect + ride (m = 0) to rect; exited from rect to rect - ride.
-    const off = mode === "enter" ? 1 - m : m
-    const box = { ...rect, x: rect.x + sign * ride.dx * off, y: rect.y + sign * ride.dy * off }
-    for (const f of near) {
-      const p = flipAt(f, m)
-      if (boxesMeet(box, { x: f.toRect.x + p.tx, y: f.toRect.y + p.ty, w: f.toRect.w * p.sx, h: f.toRect.h * p.sy })) return true
-    }
-    return false
-  }
   const steps = Math.round(1 / RIDE_CLEAR_STEP)
-  if (mode === "enter") {
-    // Hidden through the last meeting: `rideReveal` opens at `start`.
-    let last = -1
-    for (let i = 0; i < steps; i++) if (meetsAt(i * RIDE_CLEAR_STEP)) last = i * RIDE_CLEAR_STEP
-    if (last < 0) return 0
-    const start = Math.min(0.98, last + RIDE_CLEAR_STEP)
-    return 4.9 / (1 - start)
+  let hit = enter ? -1 : steps + 1
+  let lo = 0
+  let hi = 0
+  const constrain = (start: number, end: number) => {
+    // Parallel half-pixel edges can round to either side at individual samples.
+    // Leave this degenerate constraint to the exact grid check below.
+    if (Math.abs(start - 0.5) < 1e-9 && Math.abs(end - 0.5) < 1e-9) return true
+    if (start < 0.5 - 1e-9 && end < 0.5 - 1e-9) return false
+    const slope = end - start
+    if (start < 0.5 - 1e-9) lo = Math.max(lo, Math.floor((0.5 - start) / slope / RIDE_CLEAR_STEP))
+    if (end < 0.5 - 1e-9) hi = Math.min(hi, Math.ceil((0.5 - start) / slope / RIDE_CLEAR_STEP))
+    return lo <= hi
   }
-  // Gone before the first meeting: `rideFade` closes at `end`.
-  for (let i = 1; i <= steps; i++) {
-    if (!meetsAt(i * RIDE_CLEAR_STEP)) continue
-    const end = Math.max(RIDE_CLEAR_STEP, (i - 1) * RIDE_CLEAR_STEP)
-    return 4.9 / end
+  // Even a full-document translation can put every flyer into a single timing
+  // group. Skip the non-intersecting prefix in logarithmic time.
+  let first = 0
+  let end = flyers.length
+  while (first < end) {
+    const mid = (first + end) >>> 1
+    if (flyers[mid].maxBottom <= sweep.y) first = mid + 1
+    else end = mid
   }
-  return 0
+  for (let index = first; index < flyers.length; index++) {
+    const f = flyers[index]
+    if (f.sweep.y >= sweep.y + sweep.h) break
+    if (!boxesMeet(sweep, f.sweep, 0)) continue
+    // Each edge gap is affine in morph. Intersect the open intervals where the
+    // gap exceeds 0.5px, including the flyer's own size for very thin media.
+    lo = enter ? 0 : 1
+    hi = enter ? steps - 1 : steps
+    const t = f.toRect
+    const x = t.x + f.dx - (enter ? far.x : rect.x)
+    const y = t.y + f.dy - (enter ? far.y : rect.y)
+    const endX = t.x - (enter ? rect.x : far.x)
+    const endY = t.y - (enter ? rect.y : far.y)
+    if (!constrain(rect.w - x, rect.w - endX) || !constrain(rect.h - y, rect.h - endY) ||
+        !constrain(x + t.w * f.scaleX, endX + t.w) || !constrain(y + t.h * f.scaleY, endY + t.h) ||
+        !constrain(t.w * f.scaleX, t.w) || !constrain(t.h * f.scaleY, t.h)) continue
+    // Check the rounded boundary on the original 0.02 grid with the original FLIP
+    // arithmetic (strict equality at a half-pixel edge is not a collision).
+    for (let i = enter ? hi : lo; i >= lo && i <= hi && (enter ? i > hit : i < hit); i -= sign) {
+      const m = i * RIDE_CLEAR_STEP
+      const off = enter ? 1 - m : m
+      const box = { ...rect, x: rect.x + sign * ride.dx * off, y: rect.y + sign * ride.dy * off }
+      const p = flipAt(f, m)
+      if (boxesMeet(box, { x: t.x + p.tx, y: t.y + p.ty, w: t.w * p.sx, h: t.h * p.sy })) {
+        hit = i
+        break
+      }
+    }
+  }
+  if (hit < 0 || hit > steps) return 0
+  if (enter) return 4.9 / (1 - Math.min(0.98, hit * RIDE_CLEAR_STEP + RIDE_CLEAR_STEP))
+  return 4.9 / Math.max(RIDE_CLEAR_STEP, (hit - 1) * RIDE_CLEAR_STEP)
 }
 
 /**
@@ -2725,6 +2892,12 @@ function rideWithLines(
   plan: Pick<ContentMatchResult, "matchedWords" | "matchedRich" | "enteredWords" | "exitedWords" | "enteredRich" | "exitedRich" | "enteredMarkers" | "exitedMarkers">,
   extent: ContentRect,
 ): void {
+  const riding = plan.enteredWords.length + plan.enteredRich.length + plan.enteredMarkers.length +
+    plan.exitedWords.length + plan.exitedRich.length + plan.exitedMarkers.length
+  if (!riding && !plan.matchedWords.some(m => m.handoff)) {
+    for (const m of plan.matchedWords) m.outS = m.inS = m.moveS
+    return
+  }
   const dest = lineMotions(plan.matchedWords, "dest")
   const source = lineMotions(plan.matchedWords, "source")
   for (const m of plan.matchedWords) {
@@ -2745,22 +2918,31 @@ function rideWithLines(
     if (out.slack > 0) m.outEnd = Math.round(Math.min(HANDOFF_OUT_END, 4.9 / out.slack) * 10000) / 10000
     if (inn.slack > 0) m.inStart = Math.round(Math.max(HANDOFF_IN_START, 1 - 4.9 / inn.slack) * 10000) / 10000
   }
-  const flyers: Flyer[] = [...plan.matchedWords.filter(m => !m.handoff), ...plan.matchedRich].map(f => ({
-    toRect: f.toRect,
-    dx: f.dx,
-    dy: f.dy,
-    scaleX: f.scaleX,
-    scaleY: f.scaleY,
-    moveS: f.moveS,
-    sweep: unionRects([f.toRect, f.fromRect]),
-  }))
+  if (!riding) return
+  const flyers = new Map<number, Flyer[]>()
+  for (const f of [...plan.matchedWords.filter(m => !m.handoff), ...plan.matchedRich]) {
+    const group = flyers.get(f.moveS) ?? []
+    group.push({
+      toRect: f.toRect, dx: f.dx, dy: f.dy, scaleX: f.scaleX, scaleY: f.scaleY,
+      sweep: unionRects([f.toRect, f.fromRect]), maxBottom: -Infinity,
+    })
+    flyers.set(f.moveS, group)
+  }
+  for (const group of flyers.values()) {
+    group.sort((a, b) => a.sweep.y - b.sweep.y)
+    let bottom = -Infinity
+    for (const f of group) {
+      bottom = Math.max(bottom, f.sweep.y + f.sweep.h)
+      f.maxBottom = bottom
+    }
+  }
   const withSlack = (r: { ride: LineRide; slack: number }, clear: number): LineRide => {
     const slack = Math.max(r.slack, clear)
     return slack > 0.5 ? { ...r.ride, slack: Math.round(slack * 100) / 100 } : r.ride
   }
   const enter = (e: { ride: LineRide; moveS: number }, rect: ContentRect): void => {
     const r = rideFor(dest, rect, "dest", extent)
-    e.ride = withSlack(r, rideClearSlack(rect, r.ride, e.moveS, flyers, "enter"))
+    e.ride = withSlack(r, rideClearSlack(rect, r.ride, flyers.get(e.moveS), "enter"))
   }
   for (const e of plan.enteredWords) enter(e, e.toRect)
   for (const e of plan.enteredRich) enter(e, e.toRect)
@@ -2768,7 +2950,7 @@ function rideWithLines(
   const exit = (x: { ride: LineRide; moveS: number }, rect: ContentRect): void => {
     const r = rideFor(source, rect, "source", extent)
     if (r.moveS !== null) x.moveS = r.moveS
-    x.ride = withSlack(r, rideClearSlack(rect, r.ride, x.moveS, flyers, "exit"))
+    x.ride = withSlack(r, rideClearSlack(rect, r.ride, flyers.get(x.moveS), "exit"))
   }
   for (const x of plan.exitedWords) exit(x, x.fromRect)
   for (const x of plan.exitedRich) exit(x, x.fromRect)
@@ -2855,6 +3037,26 @@ function assignMotionRows(
   })
 }
 
+/** Queues preserve source order, including duplicate ids. A later pass ignores all
+ * indices consumed by a higher-priority match. */
+function orderedIndex<T>(items: readonly T[], key: (item: T) => string, used: Set<number>) {
+  const index = new Map<string, number[]>()
+  for (let i = items.length - 1; i >= 0; i--) {
+    const k = key(items[i])
+    const entries = index.get(k) ?? []
+    entries.push(i)
+    index.set(k, entries)
+  }
+  return (k: string) => {
+    const entries = index.get(k)
+    while (entries?.length) {
+      const i = entries.pop()!
+      if (!used.has(i)) return i
+    }
+    return -1
+  }
+}
+
 /**
  * Matches source and destination units: words via the monotonic two-pass matcher, rich units by
  * matchKey → blockId → same kind in order, markers by block (or by the block their first word
@@ -2917,32 +3119,18 @@ export function matchContentUnits(
   const dr = dest?.rich ?? []
   const usedS = new Set<number>()
   const richPairs = new Map<number, number>()
-  dr.forEach((d, j) => {
-    const i = sr.findIndex((s, k) => !usedS.has(k) && s.matchKey === d.matchKey)
-    if (i >= 0) {
-      usedS.add(i)
-      richPairs.set(j, i)
-    }
-  })
-  dr.forEach((d, j) => {
-    if (richPairs.has(j) || !d.blockId) return
-    const i = sr.findIndex((s, k) => !usedS.has(k) && s.blockId === d.blockId)
-    if (i >= 0) {
-      usedS.add(i)
-      richPairs.set(j, i)
-    }
-  })
-  const lastByKind = new Map<RichKind, number>()
-  dr.forEach((d, j) => {
-    if (richPairs.has(j)) return
-    const after = lastByKind.get(d.kind) ?? -1
-    const i = sr.findIndex((s, k) => k > after && !usedS.has(k) && s.kind === d.kind)
-    if (i >= 0) {
-      usedS.add(i)
-      richPairs.set(j, i)
-      lastByKind.set(d.kind, i)
-    }
-  })
+  for (const key of ["matchKey", "blockId", "kind"] as const) {
+    if (!sr.length || richPairs.size === dr.length) break
+    const take = orderedIndex(sr, s => s[key], usedS)
+    dr.forEach((d, j) => {
+      if (richPairs.has(j) || (key === "blockId" && !d.blockId)) return
+      const i = take(d[key])
+      if (i >= 0) {
+        usedS.add(i)
+        richPairs.set(j, i)
+      }
+    })
+  }
   const matchedRich: MatchedRich[] = []
   const enteredRich: EnteredRich[] = []
   dr.forEach((d, j) => {
@@ -2972,20 +3160,21 @@ export function matchContentUnits(
   const sm = source?.markers ?? []
   const dm = dest?.markers ?? []
   const usedM = new Set<number>()
+  const takeMarker = orderedIndex(sm, s => `${s.kind}:${s.blockId}`, usedM)
   const firstDestWordByBlock = new Map<string, number>()
-  dw.forEach((w, j) => {
+  if (dm.length) dw.forEach((w, j) => {
     if (!firstDestWordByBlock.has(w.blockId)) firstDestWordByBlock.set(w.blockId, j)
   })
   const matchedMarkers: MatchedMarker[] = []
   const enteredMarkers: EnteredMarker[] = []
   for (const marker of dm) {
-    let i = sm.findIndex((s, k) => !usedM.has(k) && s.kind === marker.kind && s.blockId === marker.blockId)
+    let i = takeMarker(`${marker.kind}:${marker.blockId}`)
     if (i < 0) {
       const j = firstDestWordByBlock.get(marker.blockId)
       const si = j === undefined ? undefined : matchedD.get(j)
       if (si !== undefined) {
         const srcBlock = sw[si].blockId
-        i = sm.findIndex((s, k) => !usedM.has(k) && s.kind === marker.kind && s.blockId === srcBlock)
+        i = takeMarker(`${marker.kind}:${srcBlock}`)
       }
     }
     if (i >= 0) {
@@ -3058,11 +3247,11 @@ export function matchContentUnits(
   rows.push(...assignMotionRows(sourceUnits, "source", order, rows.length))
   rideWithLines({ matchedWords, matchedRich, enteredWords, exitedWords, enteredRich, exitedRich, enteredMarkers, exitedMarkers }, extent)
   // Exited units now carry their source line's moveS: keep each source row's value in step.
-  for (const row of rows) {
-    if (row.space !== "source") continue
-    const members = [...exitedWords, ...exitedRich, ...exitedMarkers].filter(x => x.row === row.index)
-    if (members.length) row.moveS = Math.min(...members.map(x => x.moveS))
+  const minMoveSByRow = new Map<number, number>()
+  for (const x of [...exitedWords, ...exitedRich, ...exitedMarkers]) {
+    minMoveSByRow.set(x.row, Math.min(x.moveS, minMoveSByRow.get(x.row) ?? Infinity))
   }
+  for (const [i, moveS] of minMoveSByRow) rows[i].moveS = moveS
 
   const denom = Math.max(sw.length, dw.length)
   return {
@@ -3252,7 +3441,7 @@ export function createStyleLedger(): StyleLedger {
       }
       if (!entry.attrs.has(name)) entry.attrs.set(name, attr(el, name))
       try {
-        el.removeAttribute(name)
+        if (el.hasAttribute?.(name) !== false) el.removeAttribute(name)
       } catch {
         // ignore
       }
@@ -3311,6 +3500,48 @@ export function createStyleLedger(): StyleLedger {
   return ledger
 }
 
+/** Vertical band in client coordinates; allow extra room for the incoming wave. */
+export function transitionViewport(view: Window | null) {
+  const height = finite(view?.innerHeight)
+  return height > 0 ? { top: -160, bottom: height + 160 } : undefined
+}
+
+/** Move one fixed gradient instead of reparsing its color stops every frame.
+ * `edge` is the transparent edge, measured from the leading side. Until the
+ * feather enters fully, scale the mask to keep the solid stop at the origin. */
+export function createFeatherMask(ledger: StyleLedger, el: Element | null, height: number, feather: number, forward = true) {
+  const span = Math.ceil(height / feather) + 2
+  const direction = forward ? "bottom" : "top"
+  const gradient = `linear-gradient(to ${direction}, #000 0%, #000 ${100 - 100 / span}%, transparent 100%)`
+  const set = (prop: string, value: string) => {
+    ledger.setStyle(el, `mask-${prop}`, value)
+    ledger.setStyle(el, `-webkit-mask-${prop}`, value)
+  }
+  let active: boolean | undefined
+  return (edge: number | null) => {
+    if (edge === null) {
+      if (active === false) return
+      set("image", "")
+      if (active) {
+        set("repeat", "")
+        set("position", "")
+        set("size", "")
+      }
+      active = false
+      return
+    }
+    if (!active) {
+      set("image", gradient)
+      set("repeat", "no-repeat")
+      active = true
+    }
+    const size = clamp(edge, 0, feather) * span
+    const offset = r2(edge - size)
+    set("size", `100% ${r2(size)}px`)
+    set("position", forward ? `0 ${offset}px` : `left 0px bottom ${offset}px`)
+  }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Reduced-motion crossfade
 // ---------------------------------------------------------------------------------------------
@@ -3351,7 +3582,7 @@ function cubicBezier(x1: number, y1: number, x2: number, y2: number): (x: number
 }
 
 /** Luminous standard easing `cubic-bezier(.4, 0, .2, 1)`. */
-export const easeStandard = cubicBezier(0.4, 0, 0.2, 1)
+export const easeStandard = /* @__PURE__ */ cubicBezier(0.4, 0, 0.2, 1)
 
 function defaultScheduler(view: ViewLike | null): ContentTransformScheduler | null {
   const g = (view ?? (globalThis as unknown as ViewLike)) as ViewLike
@@ -3384,15 +3615,7 @@ function isRendered(el: Element | null | undefined): boolean {
   return styles.prop(el, "visibility") !== "hidden"
 }
 
-/** True when `prefers-reduced-motion: reduce` matches (false during SSR). */
-export function prefersReducedMotion(el?: Element | null): boolean {
-  const view = viewOf(el ?? null)
-  try {
-    return Boolean(view?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches)
-  } catch {
-    return false
-  }
-}
+export { prefersReducedMotion } from "./reduced-motion.ts"
 
 /**
  * 140ms opacity-only crossfade: the target fades 0 → 1 and a visible source fades 1 → 0.

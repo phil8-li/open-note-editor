@@ -8,7 +8,7 @@
  */
 import type { Block } from "@blocknote/core"
 import { SuggestionMenu } from "@blocknote/core/extensions"
-import { useBlockNoteEditor, useDictionary, useEditorState, useExtension, useExtensionState } from "@blocknote/react"
+import { useBlockNoteEditor, useDictionary, useEditorState, useExtension } from "@blocknote/react"
 import { closeHistory } from "@tiptap/pm/history"
 import {
   ArrowUp,
@@ -58,7 +58,7 @@ import {
   type BlockLike,
   type TableMenuAction,
 } from "./block-actions.ts"
-import { ColorSwatchGrid } from "./color-menu.tsx"
+import { ColorSwatchGrid } from "./lazy-menu.tsx"
 import {
   AlignCenterIcon,
   AlignJustifyIcon,
@@ -321,6 +321,11 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
     }
     syncScrollCue()
   }, [blockId, blockMenu.anchorEl, blockMenu.source, closing, editor, openSubmenu, syncScrollCue])
+
+  // Warm children mount before the parent ref. Only a delayed grid needs a second measurement.
+  const onGridLayout = useCallback(() => {
+    if (submenuRef.current) updatePositions()
+  }, [updatePositions])
 
   useLayoutEffect(() => {
     updatePositions()
@@ -858,6 +863,8 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
               aria-haspopup="true"
               aria-expanded={!closing && openSubmenu === "color"}
               data-submenu="color"
+              onPointerEnter={ColorSwatchGrid.preload}
+              onFocus={ColorSwatchGrid.preload}
               className="bn-menu-item one-block-menu-item"
               data-menu-active={!closing && openSubmenu === "color" ? "" : undefined}
               onMouseDown={event => event.preventDefault()}
@@ -905,6 +912,8 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
               type="button"
               role="menuitem"
               className="bn-menu-item one-block-menu-item one-block-menu-ai"
+              onPointerEnter={noteActions.preloadFormat}
+              onFocus={noteActions.preloadFormat}
               aria-disabled={!aiState.enabled}
               aria-busy={aiState.busy || undefined}
               onPointerDown={event => {
@@ -1088,6 +1097,7 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
         >
           <ColorSwatchGrid
             scope={{ kind: "block", blockIds: targetIds }}
+            onLayout={onGridLayout}
             autoFocus={submenuOpenedByKeyboard}
             onDone={opts => {
               if (opts?.restoreTrigger) closeSubmenuToTrigger("color")
@@ -1259,12 +1269,10 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
   )
 }
 
-/**
- * Mounted inside `NoteEditorSurface`. Owns the single portaled `BlockActionsMenu` for grip clicks,
- * coarse-pointer taps, `Mod+/`, and step-1 Escape -> `Enter`, plus the screen-reader announcement
- * for step-1 block selection.
- */
-export function NoteBlockMenuHost() {
+export { NoteBlockMenuHost } from "./menu-controllers.tsx"
+
+/** The announcement lives in the eager host, separate from this portaled menu. */
+export function BlockMenuPopover() {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
   const surfaceStore = getEditorSurfaceStore(editor)
   const surfaceState = useEditorSurfaceState(editor)
@@ -1274,10 +1282,6 @@ export function NoteBlockMenuHost() {
   const keyboardExt = useMemo(() => {
     try { return editor.getExtension(createNoteKeyboardExtension) } catch { return undefined }
   }, [editor])
-  const selectedBlockId = useExtensionState(createNoteKeyboardExtension, {
-    selector: state => state?.selectedBlockId ?? null,
-  })
-
   const [renderedState, setRenderedState] = useState<BlockMenuSurfaceState | null>(null)
   const renderedStateRef = useRef<BlockMenuSurfaceState | null>(null)
   const [closing, setClosing] = useState(false)
@@ -1403,19 +1407,8 @@ export function NoteBlockMenuHost() {
   }, [editor, keyboardExt, renderedState, surfaceState.blockMenu, surfaceStore])
 
   const portalTarget = editor.portalElement ?? (typeof document !== "undefined" ? document.body : null)
-  const selectedAnnouncement = selectedBlockId
-    ? "Block selected. Press Enter for actions, Backspace or Delete to remove, or Escape again to exit the editor."
-    : ""
-
-  return (
-    <>
-      <div className="one-sr-only" aria-live="polite">
-        {selectedAnnouncement}
-      </div>
-      {renderedState && portalTarget && createPortal(
-        <BlockActionsMenu blockMenu={renderedState} closing={closing} onDismiss={onDismiss} />,
-        portalTarget,
-      )}
-    </>
+  return renderedState && portalTarget && createPortal(
+    <BlockActionsMenu blockMenu={renderedState} closing={closing} onDismiss={onDismiss} />,
+    portalTarget,
   )
 }

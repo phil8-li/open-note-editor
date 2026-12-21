@@ -199,7 +199,7 @@ export const FAST_JUSTIFY_DEFAULTS = Object.freeze({
   minWordLength: 5,
 })
 
-export const FAST_JUSTIFY_PLUGIN_KEY = new PluginKey<FastJustifyPluginState>("one-fast-justify")
+export const FAST_JUSTIFY_PLUGIN_KEY = /* @__PURE__ */ new PluginKey<FastJustifyPluginState>("one-fast-justify")
 
 /* -------------------------------------------------------------------------- */
 /* Exact Knuth–Plass & Bilingual Constants                                    */
@@ -236,7 +236,7 @@ const START_QUOTE_RE = /^[“‘"'«‹»›„‚]/
 
 const graphemeSegmenter =
   typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
-    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    ? /* @__PURE__ */ new Intl.Segmenter(undefined, { granularity: "grapheme" })
     : null
 
 function isAsciiSpace(code: number): boolean {
@@ -259,10 +259,23 @@ export function classifyParagraphScript(text: string): { tier: JustifyScriptTier
 
   let visible = 0
   let cjk = 0
-  for (const ch of text) {
-    if (!VISIBLE_CHAR_RE.test(ch)) continue
-    visible++
-    if (CJK_COUNT_RE.test(ch)) cjk++
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) {
+      if (code !== 0x20 && (code < 0x09 || code > 0x0d)) visible++
+    } else if (code >= 0x4e00 && code <= 0x9fff) {
+      visible++
+      cjk++
+    } else {
+      // Keep the Unicode tables authoritative for whitespace, ignorable characters,
+      // and supplementary-plane ideographs (one visible character per code point).
+      const point = text.codePointAt(i)!
+      if (point > 0xffff) i++
+      const ch = String.fromCodePoint(point)
+      if (!VISIBLE_CHAR_RE.test(ch)) continue
+      visible++
+      if (CJK_COUNT_RE.test(ch)) cjk++
+    }
   }
 
   if (visible === 0) return { tier: "latin", cjkRatio: 0 }
@@ -877,18 +890,59 @@ export function prepareParagraph(
   const runs: readonly JustifyRun[] =
     typeof input === "string" ? [{ text: input, style: "", kind: "text" }] : input
 
+  return prepareTokens(tokenizeParagraph(runs), measure, options)
+}
+
+function tokenizeParagraph(runs: readonly JustifyRun[]) {
   let fullText = ""
   for (let i = 0; i < runs.length; i++) fullText += runs[i].text
-
   const { tier, cjkRatio } = classifyParagraphScript(fullText)
+  const baseStyle = runs[0]?.style ?? ""
+  const rawTokens = tier === "latin" ? tokenizeLatinRuns(runs) : tokenizeBilingualRuns(runs)
+  return { fullText, tier, cjkRatio, baseStyle, rawTokens }
+}
+
+type ParagraphTokens = ReturnType<typeof tokenizeParagraph>
+
+// Prime exactly the substrings the solver reads, including optical punctuation,
+// explicit hyphen fragments, mixed-script runs, and soft-hyphen-free words.
+type WidthProbe = { text: string; style?: string; fragment?: boolean }
+
+function queueTokenWidths(tokens: ParagraphTokens, pending: WidthProbe[]): void {
+  const queue = (text: string, style: string, fragment = false) => {
+    if (text && !style.startsWith("atom:")) pending.push({ text, style, fragment })
+  }
+  queue(" ", tokens.baseStyle)
+  if (tokens.tier !== "latin") queue("中", tokens.baseStyle)
+  let afterHyphen = false
+  for (const token of tokens.rawTokens) {
+    const beforeHyphen = token.gapKindAfter === "explicit-hyphen"
+    let text = ""
+    for (const piece of token.pieces) {
+      text += piece.text
+      queue(piece.text.replaceAll("\u00ad", ""), piece.style, beforeHyphen || afterHyphen)
+    }
+    afterHyphen = beforeHyphen
+    if (token.gapKindAfter === "space") queue(" ", token.gapSpaceStyle)
+    const start = START_QUOTE_RE.exec(text)
+    if (start) queue(start[0], token.pieces[0].style, true)
+    const end = token.gapKindAfter === "explicit-hyphen" ? text.slice(-1)
+      : (tokens.tier !== "latin" ? CJK_END_HANG_RE.exec(text)?.[0] : undefined) ?? LATIN_END_HANG_RE.exec(text)?.[0]
+    if (end) queue(end, token.pieces[token.pieces.length - 1].style, end !== "-")
+  }
+}
+
+function prepareTokens(
+  { fullText, tier, cjkRatio, baseStyle, rawTokens }: ParagraphTokens,
+  measure: TextMeasurer,
+  options?: JustifyOptions,
+): PreparedParagraph {
   const measureCache = new Map<string, Map<string, number>>()
-  const baseStyle = runs.length > 0 ? (runs[0].style ?? "") : ""
   const rawSpace = measureCached(measureCache, measure, " ", baseStyle)
   const spaceWidth = rawSpace > 0 ? rawSpace : 4
   const cjkEmWidth =
     tier !== "latin" ? Math.max(spaceWidth * 2, measureCached(measureCache, measure, "中", baseStyle)) : spaceWidth * 2
 
-  const rawTokens = tier === "latin" ? tokenizeLatinRuns(runs) : tokenizeBilingualRuns(runs)
   const wordCount = rawTokens.length
 
   const words: PreparedWord[] = new Array(wordCount)
@@ -2220,45 +2274,53 @@ function buildFontForStyle(
   return `${fs} ${fw} ${fz} ${ff}`
 }
 
-function readHostBaseFont(hostEl: HTMLElement): {
-  fontStyle: string
-  fontWeight: string
-  fontSize: string
-  fontFamily: string
-  sizePx: number
-} {
+function readHostBaseFont(hostEl: HTMLElement) {
   const win = hostEl?.ownerDocument?.defaultView
   const cs = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(hostEl) : null
   const fontStyle = cs?.fontStyle || "normal"
   const fontWeight = cs?.fontWeight || "400"
   const fontSize = cs?.fontSize || "16px"
   const fontFamily = cs?.fontFamily || "sans-serif"
-  return { fontStyle, fontWeight, fontSize, fontFamily, sizePx: parsePx(fontSize) || 16 }
+  const letterSpacing = cs?.letterSpacing || "normal"
+  const wordSpacing = cs?.wordSpacing || "normal"
+  const signature = `${fontStyle}|${fontWeight}|${fontSize}|${fontFamily}|${letterSpacing}|${wordSpacing}`
+  return { fontStyle, fontWeight, fontSize, fontFamily, letterSpacing, wordSpacing, signature, sizePx: parsePx(fontSize) || 16 }
 }
 
-/**
- * Batched single-flush DOM probe text measurer with Canvas2D and proportional fallbacks.
- * Disables ligatures and enables kerning to match rendered `.one-fj-block` geometry.
- */
-export function createDomTextMeasurer(hostEl: HTMLElement): DomTextMeasurer {
-  const cache = new Map<string, Map<string, number>>()
-  let canvasCtx: CanvasRenderingContext2D | null | undefined
+type HostFont = ReturnType<typeof readHostBaseFont>
 
-  const getCanvasCtx = (): CanvasRenderingContext2D | null => {
-    if (canvasCtx !== undefined) return canvasCtx
-    try {
-      const doc = hostEl?.ownerDocument
-      if (!doc || typeof doc.createElement !== "function") {
-        canvasCtx = null
-        return null
-      }
-      const canvas = doc.createElement("canvas")
-      const ctx = typeof canvas.getContext === "function" ? canvas.getContext("2d") : null
-      canvasCtx = ctx && typeof ctx.measureText === "function" ? ctx : null
-    } catch {
-      canvasCtx = null
-    }
-    return canvasCtx
+// Keep widths local to the document's font set and bound retention even across
+// long editing sessions. Never share estimates or entire long text runs.
+const documentWidths = new WeakMap<Document, Map<string, number>>()
+const MAX_SHARED_WIDTHS = 4096
+
+function sharedWidths(doc: Document): Map<string, number> {
+  const cached = documentWidths.get(doc)
+  if (cached) return cached
+  const widths = new Map<string, number>()
+  documentWidths.set(doc, widths)
+  doc.fonts?.addEventListener?.("loadingdone", () => widths.clear())
+  return widths
+}
+
+function probeContainer(host: HTMLElement): HTMLElement {
+  const parent = host.parentElement
+  if (parent && !parent.isContentEditable) return parent
+  return host.ownerDocument.body ?? host
+}
+
+/** Batched DOM measurement with the same kerning and ligature rules as `.one-fj-block`. */
+export function createDomTextMeasurer(hostEl: HTMLElement): DomTextMeasurer {
+  return makeTextMeasurer(hostEl)
+}
+
+function makeTextMeasurer(hostEl: HTMLElement) {
+  const cache = new Map<string, Map<string, number>>()
+  let baseFont: HostFont | undefined
+  const font = () => baseFont ??= readHostBaseFont(hostEl)
+  const reset = (base?: HostFont) => {
+    cache.clear()
+    baseFont = base
   }
 
   const getStyleMap = (style: string): Map<string, number> => {
@@ -2271,41 +2333,63 @@ export function createDomTextMeasurer(hostEl: HTMLElement): DomTextMeasurer {
   }
 
   const prime = (
-    runs: readonly { text: string; style?: string }[],
+    runs: readonly WidthProbe[],
     fontCssForStyle?: (style: string) => string,
   ): void => {
     const doc = hostEl?.ownerDocument
     if (!doc || typeof doc.createElement !== "function" || !hostEl.isConnected) return
 
-    const pending: { style: string; text: string }[] = []
+    const base = font()
+    const widths = sharedWidths(doc)
+    const defaultFont = buildFontForStyle(base, "")
+    const fonts = new Map<string, string>()
+    const pending: { style: string; text: string; key: string; css: string; repeats: number }[] = []
     const seen = new Set<string>()
-    const queue = (style: string, text: string) => {
-      if (!text) return
-      const byStyle = cache.get(style)
-      if (byStyle?.has(text)) return
-      const key = `${style}\u0000${text}`
-      if (seen.has(key)) return
-      seen.add(key)
-      pending.push({ style, text })
+    const queue = (style: string, text: string, fragment = false) => {
+      if (!text || cache.get(style)?.has(text)) return
+      const id = `${style}\u0000${text}`
+      if (seen.has(id)) return
+      seen.add(id)
+      let css = fonts.get(style)
+      if (!css) {
+        css = fontCssForStyle?.(style) ?? buildFontForStyle(base, style)
+        fonts.set(style, css)
+      }
+      // Browser layout snaps each box to a subpixel grid. For a word split at
+      // an explicit hyphen or optical punctuation, amortize that rounding over
+      // multiple independent runs instead of rounding each fragment separately.
+      const repeats = fragment && text.length <= 64 ? 32 : 1
+      const key = text.length <= 128 ? `${css}|${base.letterSpacing}|${base.wordSpacing}|${repeats}\u0000${text}` : ""
+      const hit = widths.get(key)
+      if (hit !== undefined) {
+        widths.delete(key)
+        widths.set(key, hit)
+        getStyleMap(style).set(text, hit)
+      } else {
+        pending.push({ style, text, key, css, repeats })
+      }
     }
 
     const styles = new Set<string>()
     for (let i = 0; i < runs.length; i++) {
       const st = runs[i].style ?? ""
       styles.add(st)
-      queue(st, runs[i].text)
+      if (!runs[i].fragment) queue(st, runs[i].text)
     }
     for (const st of styles) {
       queue(st, " ")
       queue(st, "-")
     }
+    for (const run of runs) {
+      if (run.fragment) queue(run.style ?? "", run.text, true)
+    }
     if (pending.length === 0) return
 
-    const base = readHostBaseFont(hostEl)
     const probeHost = doc.createElement("div")
     probeHost.setAttribute("aria-hidden", "true")
     probeHost.style.cssText =
       "position:absolute;visibility:hidden;pointer-events:none;top:-99999px;left:-99999px;" +
+      `font:${defaultFont};letter-spacing:${base.letterSpacing};word-spacing:${base.wordSpacing};` +
       "white-space:pre;font-variant-ligatures:none;font-kerning:normal;contain:layout style;"
 
     const spans: HTMLSpanElement[] = new Array(pending.length)
@@ -2314,23 +2398,27 @@ export function createDomTextMeasurer(hostEl: HTMLElement): DomTextMeasurer {
     for (let i = 0; i < pending.length; i++) {
       const item = pending[i]
       const span = doc.createElement("span")
-      span.style.cssText = `display:inline-block;white-space:pre;font:${
-        fontCssForStyle ? fontCssForStyle(item.style) : buildFontForStyle(base, item.style)
-      };font-variant-ligatures:none;font-kerning:normal;`
-      span.textContent = item.text
+      if (item.css === defaultFont) span.style.display = "inline-block"
+      else span.style.cssText = `display:inline-block;font:${item.css};font-variant-ligatures:none;font-kerning:normal;`
+      span.textContent = item.repeats === 1 ? item.text : `${item.text}\u200b`.repeat(item.repeats)
       spans[i] = span
       frag.appendChild(span)
     }
 
     if (frag !== probeHost) probeHost.appendChild(frag)
-    hostEl.appendChild(probeHost)
+    probeContainer(hostEl).appendChild(probeHost)
     try {
       // Single batched layout flush across all spans.
       for (let i = 0; i < pending.length; i++) {
         const rect = typeof spans[i].getBoundingClientRect === "function" ? spans[i].getBoundingClientRect() : null
-        const w = rect?.width ?? 0
+        const w = (rect?.width ?? 0) / pending[i].repeats
         if (w > 0) {
-          getStyleMap(pending[i].style).set(pending[i].text, w)
+          const { key, style, text } = pending[i]
+          getStyleMap(style).set(text, w)
+          if (key) {
+            widths.set(key, w)
+            if (widths.size > MAX_SHARED_WIDTHS) widths.delete(widths.keys().next().value!)
+          }
         }
       }
     } finally {
@@ -2344,27 +2432,22 @@ export function createDomTextMeasurer(hostEl: HTMLElement): DomTextMeasurer {
     const hit = byStyle.get(text)
     if (hit !== undefined) return hit
 
-    const base = readHostBaseFont(hostEl)
-    const ctx = getCanvasCtx()
-    if (ctx) {
-      ctx.font = buildFontForStyle(base, style)
-      const w = ctx.measureText(text).width
-      if (Number.isFinite(w) && w > 0) {
-        byStyle.set(text, w)
-        return w
-      }
+    if (hostEl?.isConnected) {
+      prime([{ text, style }])
+      const measured = byStyle.get(text)
+      if (measured !== undefined) return measured
     }
-
-    const est = estimateGlyphWidth(text, base.sizePx, style)
+    const est = estimateGlyphWidth(text, font().sizePx, style)
     byStyle.set(text, est)
     return est
   }
 
   const clear = (): void => {
-    cache.clear()
+    reset()
+    documentWidths.get(hostEl?.ownerDocument)?.clear()
   }
 
-  return { measure, prime, clear }
+  return { measure, prime, clear, reset }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -2426,8 +2509,8 @@ function getElementContentWidth(el: HTMLElement): number {
   const cs = win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(el) : null
   const padL = parsePx(cs?.paddingLeft)
   const padR = parsePx(cs?.paddingRight)
-  const rectW = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect().width : 0
-  const rawW = el.clientWidth > 0 ? el.clientWidth : rectW
+  const clientWidth = el.clientWidth
+  const rawW = clientWidth > 0 ? clientWidth : el.getBoundingClientRect?.().width ?? 0
   return Math.max(0, rawW - padL - padR)
 }
 
@@ -2435,7 +2518,7 @@ function collectDomRunsFromNodes(
   nodes: readonly Node[],
   wrappers: HTMLElement[],
   out: StyledDomRun[],
-  state: { offset: number; style: string; inCode: boolean; codeEdgePx: number },
+  state: { offset: number; style: string; inCode: boolean; codeEdgePx: () => number },
 ): void {
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i]
@@ -2449,8 +2532,8 @@ function collectDomRunsFromNodes(
         text,
         style: state.style,
         kind: state.inCode ? "unbreakable" : "text",
-        startEdge: state.inCode ? state.codeEdgePx : 0,
-        endEdge: state.inCode ? state.codeEdgePx : 0,
+        startEdge: state.inCode ? state.codeEdgePx() : 0,
+        endEdge: state.inCode ? state.codeEdgePx() : 0,
         startOffset: start,
         endOffset: state.offset,
         wrappers: [...wrappers],
@@ -2610,7 +2693,7 @@ export function applyFastJustify(
   let activeMode: TextJustifyMode = options?.textMode ?? "fast-justify"
   const minBlockChars = options?.minBlockChars ?? 60
   const snapshots = new Map<HTMLElement, DomSnapshot>()
-  const measurer = createDomTextMeasurer(containerEl)
+  const measurer = makeTextMeasurer(containerEl)
   let destroyed = false
   let rafId: number | null = null
   let lastWidth = -1
@@ -2638,12 +2721,14 @@ export function applyFastJustify(
       el: HTMLElement
       snap: DomSnapshot
       runs: StyledDomRun[]
-      text: string
-      tier: JustifyScriptTier
+      tokens: ParagraphTokens
       width: number
     }[] = []
 
-    const primePieces: { text: string; style?: string }[] = []
+    const primePieces: WidthProbe[] = []
+    const base = readHostBaseFont(containerEl)
+    measurer.reset(base)
+    const codeMetrics = lazyCodeMetrics(containerEl, base)
 
     for (const el of blocks) {
       const text = (el.textContent ?? "").trim()
@@ -2672,7 +2757,6 @@ export function applyFastJustify(
         continue
       }
 
-      const codeMetrics = measureHostCodeMetrics(containerEl)
       const runs: StyledDomRun[] = []
       collectDomRunsFromNodes(snap.originalChildren, [], runs, {
         offset: 0,
@@ -2680,29 +2764,16 @@ export function applyFastJustify(
         inCode: false,
         codeEdgePx: codeMetrics.edgePx,
       })
-      for (const r of runs) {
-        if (r.kind === "unbreakable") {
-          if (r.text) primePieces.push({ text: r.text, style: r.style })
-        } else {
-          for (const word of r.text.split(/\s+/)) {
-            if (word) primePieces.push({ text: word, style: r.style })
-          }
-        }
-      }
-      preparedEntries.push({ el, snap, runs, text, tier, width: blockW })
+      const tokens = tokenizeParagraph(runs)
+      queueTokenWidths(tokens, primePieces)
+      preparedEntries.push({ el, snap, runs, tokens, width: blockW })
     }
 
     if (preparedEntries.length === 0) return
-    const hostCodeMetrics = measureHostCodeMetrics(containerEl)
-    measurer.prime(
-      primePieces,
-      hostCodeMetrics.fontCss
-        ? style => (style.includes("code") ? hostCodeMetrics.fontCss! : buildFontForStyle(readHostBaseFont(containerEl), style))
-        : undefined,
-    )
+    measurer.prime(primePieces, codeMetrics.font)
 
     for (const entry of preparedEntries) {
-      const prepared = prepareParagraph(entry.runs, measurer.measure, options)
+      const prepared = prepareTokens(entry.tokens, measurer.measure, options)
       const layout = breakLines(prepared, entry.width, options)
       if (layout.lines.length < 2) {
         restoreElementSnapshot(entry.snap)
@@ -2730,7 +2801,7 @@ export function applyFastJustify(
 
   const scheduleRefresh = () => {
     if (destroyed) return
-    const raf = win?.requestAnimationFrame ?? (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null)
+    const raf = win?.requestAnimationFrame?.bind(win) ?? (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null)
     if (raf) {
       if (rafId !== null) return
       rafId = raf(() => {
@@ -2766,7 +2837,7 @@ export function applyFastJustify(
       destroyed = true
       if (rafId !== null) {
         const caf =
-          win?.cancelAnimationFrame ?? (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : null)
+          win?.cancelAnimationFrame?.bind(win) ?? (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : null)
         if (caf) caf(rafId)
         rafId = null
       }
@@ -2775,7 +2846,7 @@ export function applyFastJustify(
         resizeObserver = null
       }
       restoreAll()
-      measurer.clear()
+      measurer.reset()
     },
   }
 }
@@ -2903,7 +2974,7 @@ function extractBlockSegments(
   body: ProseMirrorNode,
   bodyPos: number,
   view: EditorView,
-  codeEdgePx: number,
+  codeEdgePx: () => number,
 ): ExtractedParagraphSegment[] {
   const segments: ExtractedParagraphSegment[] = []
   let runs: JustifyRun[] = []
@@ -2923,9 +2994,9 @@ function extractBlockSegments(
     hasAtoms = false
   }
 
-  const contentStart = bodyPos + 1
+  // Keep offsets relative to the block: edits above it only shift bodyPos.
   body.forEach((child, offset) => {
-    const pmStart = contentStart + offset
+    const pmStart = 1 + offset
     const pmEnd = pmStart + child.nodeSize
     if (child.isText && child.text) {
       const { style, isCode } = styleKeyFromMarks(child.marks)
@@ -2934,8 +3005,8 @@ function extractBlockSegments(
         text: child.text,
         style,
         kind: isCode ? "unbreakable" : "text",
-        startEdge: isCode ? codeEdgePx : 0,
-        endEdge: isCode ? codeEdgePx : 0,
+        startEdge: isCode ? codeEdgePx() : 0,
+        endEdge: isCode ? codeEdgePx() : 0,
       })
       posMap.push({ charStart: charOffset, charEnd: charOffset + len, pmStart, pmEnd, isAtom: false })
       text += child.text
@@ -2944,7 +3015,7 @@ function extractBlockSegments(
       flush()
     } else if (child.isInline && child.isAtom) {
       hasAtoms = true
-      const atomWidth = measureInlineAtomWidth(view, pmStart)
+      const atomWidth = measureInlineAtomWidth(view, bodyPos + pmStart)
       runs.push({
         text: "\uFFFC",
         style: `atom:${Math.round(atomWidth * 10)}`,
@@ -2962,7 +3033,7 @@ function extractBlockSegments(
 
 function collectEligibleBlocks(doc: ProseMirrorNode): EligibleBlock[] {
   const blocks: EligibleBlock[] = []
-  doc.descendants((node, pos) => {
+  doc.descendants((node, pos, parent) => {
     const name = node.type.name
     if (name === "blockContainer") {
       const body = node.firstChild
@@ -2986,8 +3057,7 @@ function collectEligibleBlocks(doc: ProseMirrorNode): EligibleBlock[] {
     if (SKIP_BODY_TYPES.has(name)) return false
     // Support plain ProseMirror schemas without BlockNote blockContainer wrappers.
     if (name === "paragraph" || name === "quote" || name === "blockquote") {
-      const parent = doc.resolve(pos).parent
-      if (parent.type.name !== "blockContainer") {
+      if (parent?.type.name !== "blockContainer") {
         const align = node.attrs?.textAlignment
         const explicitLeft = node.attrs?.textAlignOverride === true
         if ((!align || align === "left") && !explicitLeft) {
@@ -3001,14 +3071,21 @@ function collectEligibleBlocks(doc: ProseMirrorNode): EligibleBlock[] {
   return blocks
 }
 
-function findBlockPosContainingSelection(blocks: readonly EligibleBlock[], selPos: number): number | null {
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i]
-    if (selPos >= b.bodyPos && selPos <= b.bodyPos + b.body.nodeSize) {
-      return b.bodyPos
+// A text edit replaces only the nodes on the cursor path. Compare sibling
+// identities without walking their descendants or touching the live DOM.
+function onlyActiveBlockChanged(state: EditorState, previous: ProseMirrorNode): boolean {
+  const { $from } = state.selection
+  if (!$from.depth || !$from.parent.isTextblock || !ELIGIBLE_BODY_TYPES.has($from.parent.type.name)) return false
+  for (let depth = 0; depth < $from.depth; depth++) {
+    const node = $from.node(depth)
+    if (node.childCount !== previous.childCount || !node.sameMarkup(previous)) return false
+    const index = $from.index(depth)
+    for (let i = 0; i < node.childCount; i++) {
+      if (i !== index && node.child(i) !== previous.child(i)) return false
     }
+    previous = previous.child(index)
   }
-  return null
+  return $from.parent.sameMarkup(previous)
 }
 
 function resolveBlockWidth(view: EditorView, bodyPos: number, fallbackWidth: number): number {
@@ -3032,19 +3109,31 @@ type HostCodeMetrics = {
 
 const codeMetricsCache = new WeakMap<HTMLElement, HostCodeMetrics>()
 
+function lazyCodeMetrics(host: HTMLElement, base: HostFont) {
+  let metrics: ReturnType<typeof codeMetricsForFont> | undefined
+  const get = () => metrics ??= codeMetricsForFont(host, base)
+  return {
+    edgePx: () => get().edgePx,
+    font: (style: string) => (style.includes("code") && get().fontCss) || buildFontForStyle(base, style),
+  }
+}
+
 /**
  * Measures actual rendered inline `<code>` typography and horizontal padding + border once per
  * host font signature instead of assuming a hard-coded 4px edge padding.
  */
 export function measureHostCodeMetrics(hostEl: HTMLElement | null | undefined): { edgePx: number; fontCss: string | null } {
   if (!hostEl) return { edgePx: 16 * 0.875 * 0.35, fontCss: null }
-  const fontSig = readFontSignature(hostEl)
+  return codeMetricsForFont(hostEl, readHostBaseFont(hostEl))
+}
+
+function codeMetricsForFont(hostEl: HTMLElement, base: HostFont) {
+  const fontSig = base.signature
   const cached = codeMetricsCache.get(hostEl)
   if (cached && cached.fontSig === fontSig) {
     return { edgePx: cached.edgePx, fontCss: cached.fontCss }
   }
 
-  const base = readHostBaseFont(hostEl)
   const fallbackEdge = base.sizePx * 0.875 * 0.35
   const doc = hostEl.ownerDocument
   const win = doc?.defaultView
@@ -3082,11 +3171,8 @@ export function measureHostCodeMetrics(hostEl: HTMLElement | null | undefined): 
   probe.textContent = "x"
   wrap.appendChild(probe)
   // Prefer the non-editable container wrapper so we never append/remove DOM nodes inside live contenteditable.
-  const outerHost = (typeof hostEl.closest === "function" ? hostEl.closest<HTMLElement>(".one-note") : null)
-    ?? hostEl.parentElement
-  const probeParent = outerHost && typeof outerHost.appendChild === "function" && outerHost.isContentEditable !== true
-    ? outerHost
-    : hostEl
+  const outerHost = hostEl.closest?.<HTMLElement>(".one-note")
+  const probeParent = outerHost && !outerHost.isContentEditable ? outerHost : probeContainer(hostEl)
   probeParent.appendChild(wrap)
   let edgePx = fallbackEdge
   let fontCss: string | null = null
@@ -3103,11 +3189,6 @@ export function measureHostCodeMetrics(hostEl: HTMLElement | null | undefined): 
   }
   codeMetricsCache.set(hostEl, { edgePx, fontCss, fontSig })
   return { edgePx, fontCss }
-}
-
-function readFontSignature(dom: HTMLElement): string {
-  const b = readHostBaseFont(dom)
-  return `${b.fontStyle}|${b.fontWeight}|${b.fontSize}|${b.fontFamily}`
 }
 
 /**
@@ -3133,9 +3214,28 @@ export function refreshFastJustify(view: EditorView): void {
   view.dispatch(tr)
 }
 
+type RelativeDecoration = { from: number; to: number; attrs: Record<string, string> }
+
+function relative(from: number, to: number, attrs: Record<string, string>): RelativeDecoration {
+  return { from, to, attrs }
+}
+
 type PreparedCacheEntry = {
   fontSig: string
+  tier: JustifyScriptTier
+  text: string
   preparedSegments: { seg: ExtractedParagraphSegment; prepared: PreparedParagraph }[]
+  width?: number
+  relDecorations?: RelativeDecoration[]
+}
+
+const solvedViews = new WeakMap<EditorView, { state: FastJustifyPluginState; width: number; font: string }>()
+
+/** True only if this connected view has already been solved at its current size and mode. */
+export function isFastJustifyCurrent(view: EditorView): boolean {
+  const solved = solvedViews.get(view)
+  return !!solved && view.dom.isConnected && solved.state === FAST_JUSTIFY_PLUGIN_KEY.getState(view.state)
+    && solved.width === getElementContentWidth(view.dom) && solved.font === readHostBaseFont(view.dom).signature
 }
 
 /**
@@ -3221,7 +3321,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
       let fontVersion = 0
 
       const preparedCache = new WeakMap<ProseMirrorNode, PreparedCacheEntry>()
-      const measurer = createDomTextMeasurer(editorView.dom)
+      const measurer = makeTextMeasurer(editorView.dom)
 
       const dispatchDecorations = (decorations: DecorationSet, mode: TextJustifyMode) => {
         isDispatching = true
@@ -3256,8 +3356,9 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
         deferredBlockPos = null
       }
 
-      const recompute = (skipBlockPos: number | null = null) => {
+      const recompute = (reuseWidths = false) => {
         if (destroyed || isDispatching || editorView.composing) return
+        clearDebounce()
         const pluginState = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state)
         if (!pluginState) return
         const mode = pluginState.mode
@@ -3271,34 +3372,34 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
 
         const doc = editorView.state.doc
         const blocks = collectEligibleBlocks(doc)
-        const editorW = getElementContentWidth(editorView.dom) || 560
-        lastEditorWidth = editorW
+        const width = getElementContentWidth(editorView.dom)
+        const editorW = width || 560
+        reuseWidths &&= width === lastEditorWidth
+        lastEditorWidth = width
 
-        const fontSig = `${readFontSignature(editorView.dom)}#${fontVersion}`
+        const baseFont = readHostBaseFont(editorView.dom)
+        const connected = editorView.dom.isConnected && width > 0
+        const fontSig = `${baseFont.signature}#${fontVersion}#${connected}`
         if (fontSig !== lastFontSig) {
-          measurer.clear()
           codeMetricsCache.delete(editorView.dom)
           lastFontSig = fontSig
         }
-        const hostCodeMetrics = measureHostCodeMetrics(editorView.dom)
-        const baseFont = readHostBaseFont(editorView.dom)
-
+        // Retain only this batch locally; the shared bounded LRU backs subsequent batches.
+        measurer.reset(baseFont)
+        const codeMetrics = lazyCodeMetrics(editorView.dom, baseFont)
         const decos: Decoration[] = []
 
-        // Preserve existing mapped decorations for a debounced active typing block so it never jitters.
-        const preserveSkippedBlock = (b: EligibleBlock) => {
-          const existing = pluginState.decorations.find(b.bodyPos, b.bodyPos + b.body.nodeSize)
-          for (let i = 0; i < existing.length; i++) decos.push(existing[i])
-        }
-
         if (mode === "native-justify") {
-          for (let i = 0; i < blocks.length; i++) {
-            const b = blocks[i]
-            const txt = b.body.textContent.trim()
-            if (!txt) continue
+          const short = new Map<EligibleBlock, string>()
+          for (const b of blocks) {
+            const text = b.body.textContent.trim()
             const threshold = b.isListItem ? Math.max(90, minBlockChars) : minBlockChars
-            const blockW = resolveBlockWidth(editorView, b.bodyPos, editorW)
-            if (txt.length < threshold && measureWithAtoms(txt, "") <= blockW) continue
+            if (!text || text.length < threshold) short.set(b, text)
+          }
+          if (short.size) measurer.prime(Array.from(short.values(), text => ({ text })))
+          for (const b of blocks) {
+            const text = short.get(b)
+            if (text !== undefined && (!text || measureWithAtoms(text) <= resolveBlockWidth(editorView, b.bodyPos, editorW))) continue
             decos.push(
               Decoration.node(b.bodyPos, b.bodyPos + b.body.nodeSize, {
                 class: "one-fj-native",
@@ -3308,102 +3409,65 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
           }
         } else {
           // Mode === "fast-justify": batch-prime uncached runs once before solving.
-          const uncachedBlocks: { block: EligibleBlock; segments: ExtractedParagraphSegment[] }[] = []
-          const primePieces: { text: string; style?: string }[] = []
-
-          for (let i = 0; i < blocks.length; i++) {
-            const b = blocks[i]
-            if (skipBlockPos !== null && b.bodyPos === skipBlockPos) continue
-            const txt = b.body.textContent.trim()
-            if (!txt) continue
-            const { tier } = classifyParagraphScript(txt)
-            if (tier === "cjk") continue
-            const cached = preparedCache.get(b.body)
-            if (cached && cached.fontSig === fontSig) continue
-
-            const segs = extractBlockSegments(b.body, b.bodyPos, editorView, hostCodeMetrics.edgePx)
-            uncachedBlocks.push({ block: b, segments: segs })
-            for (const seg of segs) {
-              for (const run of seg.runs) {
-                if (run.style?.startsWith("atom:")) continue
-                if (run.kind === "unbreakable") {
-                  if (run.text) primePieces.push({ text: run.text, style: run.style })
-                } else {
-                  for (const piece of run.text.split(/\s+/)) {
-                    if (piece) primePieces.push({ text: piece, style: run.style })
-                  }
-                }
-              }
-            }
-          }
-
-          if (primePieces.length > 0) {
-            measurer.prime(
-              primePieces,
-              hostCodeMetrics.fontCss
-                ? style => (style.includes("code") ? hostCodeMetrics.fontCss! : buildFontForStyle(baseFont, style))
-                : undefined,
-            )
-          }
-
-          for (const item of uncachedBlocks) {
-            const preparedSegments = item.segments.map((seg) => ({
-              seg,
-              prepared: prepareParagraph(seg.runs, measureWithAtoms, justifyOpts),
-            }))
-            preparedCache.set(item.block.body, { fontSig, preparedSegments })
-          }
-
-          for (let i = 0; i < blocks.length; i++) {
-            const b = blocks[i]
-            if (skipBlockPos !== null && b.bodyPos === skipBlockPos) {
-              preserveSkippedBlock(b)
-              continue
-            }
-
-            const txt = b.body.textContent.trim()
-            if (!txt) continue
-            const threshold = b.isListItem ? Math.max(90, minBlockChars) : minBlockChars
-            const blockW = resolveBlockWidth(editorView, b.bodyPos, editorW)
-            const targetW = Math.max(40, blockW - LIVE_WIDTH_CUSHION)
-            const { tier } = classifyParagraphScript(txt)
-
+          const pending: { entry: PreparedCacheEntry; seg: ExtractedParagraphSegment; tokens: ParagraphTokens }[] = []
+          const primePieces: WidthProbe[] = []
+          for (const b of blocks) {
+            if (preparedCache.get(b.body)?.fontSig === fontSig) continue
+            const text = b.body.textContent.trim()
+            const { tier } = classifyParagraphScript(text)
+            const entry: PreparedCacheEntry = { fontSig, tier, text, preparedSegments: [] }
+            preparedCache.set(b.body, entry)
+            if (!text) continue
             if (tier === "cjk") {
-              if (txt.length < threshold && measureWithAtoms(txt, "") <= blockW) continue
-              decos.push(
-                Decoration.node(b.bodyPos, b.bodyPos + b.body.nodeSize, {
-                  class: "one-fj-cjk",
-                  "data-fj-tier": "cjk",
-                  "data-fj-mode": "fast-justify",
-                }),
-              )
+              if (text.length < (b.isListItem ? Math.max(90, minBlockChars) : minBlockChars)) primePieces.push({ text })
               continue
             }
-
-            let entry = preparedCache.get(b.body)
-            if (!entry || entry.fontSig !== fontSig) {
-              const segs = extractBlockSegments(b.body, b.bodyPos, editorView, hostCodeMetrics.edgePx)
-              entry = {
-                fontSig,
-                preparedSegments: segs.map((seg) => ({
-                  seg,
-                  prepared: prepareParagraph(seg.runs, measureWithAtoms, justifyOpts),
-                })),
-              }
-              preparedCache.set(b.body, entry)
+            for (const seg of extractBlockSegments(b.body, b.bodyPos, editorView, codeMetrics.edgePx)) {
+              const tokens = tokenizeParagraph(seg.runs)
+              queueTokenWidths(tokens, primePieces)
+              pending.push({ entry, seg, tokens })
             }
+          }
+          if (primePieces.length) measurer.prime(primePieces, codeMetrics.font)
+          for (const { entry, seg, tokens } of pending) {
+            entry.preparedSegments.push({ seg, prepared: prepareTokens(tokens, measureWithAtoms, justifyOpts) })
+          }
 
-            // Re-extract posMap offsets cleanly against current bodyPos (node may have shifted up/down).
-            const currentSegs = extractBlockSegments(b.body, b.bodyPos, editorView, hostCodeMetrics.edgePx)
+          for (let i = 0; i < blocks.length; i++) {
+            const b = blocks[i]
+            const entry = preparedCache.get(b.body)!
+            const { tier, text } = entry
+            if (!text) continue
+            const blockW = reuseWidths && entry.width !== undefined ? entry.width : resolveBlockWidth(editorView, b.bodyPos, editorW)
+            const append = (d: RelativeDecoration) => {
+              const make = d.from === 0 ? Decoration.node : Decoration.inline
+              decos.push(make(b.bodyPos + d.from, b.bodyPos + d.to, d.attrs))
+            }
+            if (entry.width === blockW && entry.relDecorations) {
+              entry.relDecorations.forEach(append)
+              continue
+            }
+            entry.width = blockW
+            entry.relDecorations = []
+            const threshold = b.isListItem ? Math.max(90, minBlockChars) : minBlockChars
+            const targetW = Math.max(40, blockW - LIVE_WIDTH_CUSHION)
+            if (tier === "cjk") {
+              if (text.length < threshold && measureWithAtoms(text, "") <= blockW) continue
+              entry.relDecorations.push(relative(0, b.body.nodeSize, {
+                class: "one-fj-cjk",
+                "data-fj-tier": "cjk",
+                "data-fj-mode": "fast-justify",
+              }))
+              entry.relDecorations.forEach(append)
+              continue
+            }
             let anyMultiLine = false
             let firstLineStartHang = 0
             let blockTier: JustifyScriptTier = tier
-            const blockInlineDecos: Decoration[] = []
+            const blockInlineDecos: RelativeDecoration[] = []
 
             for (let sIdx = 0; sIdx < entry.preparedSegments.length; sIdx++) {
-              const { prepared } = entry.preparedSegments[sIdx]
-              const seg = currentSegs[sIdx]
-              if (!seg) continue
+              const { seg, prepared } = entry.preparedSegments[sIdx]
               const wCount = prepared.words.length
               const fullNaturalW =
                 wCount > 0 ? prepared.prefixWordWidth[wCount] + prepared.prefixGapWidth[wCount - 1] : 0
@@ -3437,7 +3501,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
                 }
                 if (styleParts.length > 0) {
                   blockInlineDecos.push(
-                    Decoration.inline(pmFrom, pmTo, {
+                    relative(pmFrom, pmTo, {
                       class: "one-fj-line",
                       "data-fj-line": String(k),
                       style: styleParts.join(";"),
@@ -3451,7 +3515,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
                   const hTo = charOffsetToPmPos(seg.posMap, line.endHangRange.end, "end")
                   if (hFrom !== null && hTo !== null && hFrom < hTo) {
                     blockInlineDecos.push(
-                      Decoration.inline(hFrom, hTo, {
+                      relative(hFrom, hTo, {
                         class: "one-fj-hang-end",
                         style: `margin-inline-end:-${fmtPx(line.endHang)}px`,
                       }),
@@ -3465,7 +3529,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
                   const hTo = charOffsetToPmPos(seg.posMap, line.startHangRange.end, "end")
                   if (hFrom !== null && hTo !== null && hFrom < hTo) {
                     blockInlineDecos.push(
-                      Decoration.inline(hFrom, hTo, {
+                      relative(hFrom, hTo, {
                         class: "one-fj-hang-start",
                         style: `margin-inline-start:-${fmtPx(line.startHang)}px`,
                       }),
@@ -3484,45 +3548,50 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
               if (firstLineStartHang > 0.05) {
                 nodeAttrs.style = `text-indent:-${fmtPx(firstLineStartHang)}px`
               }
-              decos.push(Decoration.node(b.bodyPos, b.bodyPos + b.body.nodeSize, nodeAttrs))
-              for (let d = 0; d < blockInlineDecos.length; d++) decos.push(blockInlineDecos[d])
+              blockInlineDecos.unshift(relative(0, b.body.nodeSize, nodeAttrs))
+              entry.relDecorations = blockInlineDecos
+              entry.relDecorations.forEach(append)
             }
           }
         }
 
         const nextSet = decos.length > 0 ? DecorationSet.create(doc, decos) : DecorationSet.empty
         dispatchDecorations(nextSet, mode)
+        const state = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state)
+        if (connected && state && state.decorations === nextSet) {
+          solvedViews.set(editorView, { state, width, font: baseFont.signature })
+        }
       }
 
       const scheduleResizeRecompute = () => {
         if (destroyed || editorView.composing) return
         const win = editorView.dom?.ownerDocument?.defaultView
         const raf =
-          win?.requestAnimationFrame ?? (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null)
+          win?.requestAnimationFrame?.bind(win) ?? (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null)
         if (raf) {
           if (rafId !== null) return
           rafId = raf(() => {
             rafId = null
-            recompute(null)
+            recompute()
           })
         } else {
-          recompute(null)
+          recompute()
         }
       }
 
-      const onCompositionEnd = () => {
-        if (destroyed) return
+      const defer = (pos: number | null) => {
         clearDebounce()
-        debounceTimer = setTimeout(() => {
-          debounceTimer = null
-          deferredBlockPos = null
-          recompute(null)
-        }, activeDebounceMs)
+        deferredBlockPos = pos
+        debounceTimer = setTimeout(() => recompute(pos !== null), activeDebounceMs)
+      }
+      const onCompositionEnd = () => {
+        if (!destroyed) defer(null)
       }
 
       const onFontsLoaded = () => {
         if (destroyed) return
         fontVersion += 1
+        solvedViews.delete(editorView)
         measurer.clear()
         codeMetricsCache.delete(editorView.dom)
         scheduleResizeRecompute()
@@ -3545,9 +3614,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
       }
 
       // Compute initial decorations if started in a non-"left" mode.
-      if (initialMode !== "left") {
-        recompute(null)
-      }
+      if (FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state)?.mode !== "left") recompute()
 
       return {
         update(view: EditorView, prevState: EditorState) {
@@ -3557,40 +3624,27 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
           if (!curr || !prev) return
 
           // Explicit mode switch or manual refresh always updates immediately.
-          if (curr.version !== prev.version) {
+          if (curr.version !== prev.version || curr.mode !== prev.mode) {
             clearDebounce()
-            if (curr.mode !== "left") recompute(null)
+            if (curr.mode !== "left") recompute()
             return
           }
-
           if (curr.mode === "left") return
-
-          const blocks = collectEligibleBlocks(view.state.doc)
-          const activePos = findBlockPosContainingSelection(blocks, view.state.selection.from)
-
-          if (view.state.doc !== prevState.doc) {
-            // Re-solve all non-active blocks immediately (O(1) WeakMap hit),
-            // and debounce the actively edited paragraph by activeDebounceMs (300ms).
-            recompute(activePos)
-            clearDebounce()
-            deferredBlockPos = activePos
-            if (activeDebounceMs <= 0) {
-              deferredBlockPos = null
-              recompute(null)
-            } else {
-              debounceTimer = setTimeout(() => {
-                debounceTimer = null
-                deferredBlockPos = null
-                recompute(null)
-              }, activeDebounceMs)
-            }
-            return
-          }
-
-          // Caret left the actively debounced paragraph: flush it immediately.
+          const docChanged = view.state.doc !== prevState.doc
+          if (!docChanged && deferredBlockPos === null) return
+          const { $from } = view.state.selection
+          const activePos = $from.depth ? $from.before() : null
           if (deferredBlockPos !== null && activePos !== deferredBlockPos) {
-            clearDebounce()
-            recompute(null)
+            // The caret left a dirty paragraph. Flush it even on a selection-only transaction.
+            recompute(!docChanged)
+          } else if (docChanged) {
+            // apply() already mapped all decorations. ResizeObserver and font events
+            // invalidate width/typography separately, so don't force layout here.
+            if (activeDebounceMs > 0 && rafId === null && onlyActiveBlockChanged(view.state, prevState.doc)) {
+              defer(activePos)
+            } else {
+              recompute()
+            }
           }
         },
         destroy() {
@@ -3598,7 +3652,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
           clearDebounce()
           if (rafId !== null) {
             const caf =
-              win?.cancelAnimationFrame ?? (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : null)
+              win?.cancelAnimationFrame?.bind(win) ?? (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : null)
             if (caf) caf(rafId)
             rafId = null
           }
@@ -3608,7 +3662,8 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
           }
           dom?.removeEventListener?.("compositionend", onCompositionEnd)
           doc?.fonts?.removeEventListener?.("loadingdone", onFontsLoaded)
-          measurer.clear()
+          solvedViews.delete(editorView)
+          measurer.reset()
         },
       }
     },

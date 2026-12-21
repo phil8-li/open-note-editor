@@ -1,313 +1,283 @@
+// src/floating-position.ts
 import { useEffect, useMemo, useState } from "react";
-import { prefersReducedMotion } from "./content-transform.js";
+import { prefersReducedMotion } from "./reduced-motion.js";
 import { floatingTransition } from "./editor-ui.js";
-/** Reactive `prefers-reduced-motion` hook subscribing to OS/media-query changes. */
-export function usePrefersReducedMotion() {
-    const [reduced, setReduced] = useState(() => prefersReducedMotion());
-    useEffect(() => {
-        if (typeof window === "undefined" || typeof window.matchMedia !== "function")
-            return;
-        const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-        setReduced(mq.matches);
-        const onChange = () => setReduced(mq.matches);
-        if (typeof mq.addEventListener === "function") {
-            mq.addEventListener("change", onChange);
-            return () => mq.removeEventListener("change", onChange);
-        }
-        return undefined;
-    }, []);
-    return reduced;
+function usePrefersReducedMotion() {
+  const [reduced, setReduced] = useState(() => prefersReducedMotion());
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReduced(mq.matches);
+    const onChange = () => setReduced(mq.matches);
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    return void 0;
+  }, []);
+  return reduced;
 }
-/** Reactive `useTransitionStylesProps` for BlockNote controllers honoring reduced-motion changes. */
-export function useFloatingTransition(kind) {
-    const reduced = usePrefersReducedMotion();
-    return useMemo(() => floatingTransition(kind, reduced), [kind, reduced]);
+function useFloatingTransition(kind) {
+  const reduced = usePrefersReducedMotion();
+  return useMemo(() => floatingTransition(kind, reduced), [kind, reduced]);
 }
 function makeRect(left, top, right, bottom) {
-    const safeRight = Math.max(left, right);
-    const safeBottom = Math.max(top, bottom);
-    return {
-        x: left,
-        y: top,
-        left,
-        top,
-        right: safeRight,
-        bottom: safeBottom,
-        width: safeRight - left,
-        height: safeBottom - top,
+  const safeRight = Math.max(left, right);
+  const safeBottom = Math.max(top, bottom);
+  return {
+    x: left,
+    y: top,
+    left,
+    top,
+    right: safeRight,
+    bottom: safeBottom,
+    width: safeRight - left,
+    height: safeBottom - top
+  };
+}
+function intersectRects(a, b) {
+  return makeRect(
+    Math.max(a.left, b.left),
+    Math.max(a.top, b.top),
+    Math.min(a.right, b.right),
+    Math.min(a.bottom, b.bottom)
+  );
+}
+function getViewportRect(padding = 0) {
+  if (typeof window === "undefined") {
+    return makeRect(padding, padding, 1280 - padding, 900 - padding);
+  }
+  const vv = window.visualViewport;
+  const left = (vv?.offsetLeft ?? 0) + padding;
+  const top = (vv?.offsetTop ?? 0) + padding;
+  const width = vv?.width ?? window.innerWidth;
+  const height = vv?.height ?? window.innerHeight;
+  return makeRect(left, top, left + Math.max(0, width - padding * 2), top + Math.max(0, height - padding * 2));
+}
+function getEditorSafeBoundaryRect(editor, padding = 8) {
+  const dom = editor.domElement;
+  const body = dom?.closest(".one-body");
+  if (!body) return void 0;
+  const editorRoot = dom?.closest(".one-editor");
+  const toolbar = editorRoot?.querySelector(".one-toolbar");
+  const vp = getViewportRect(padding);
+  const bodyRect = body.getBoundingClientRect();
+  let left = Math.max(vp.left, bodyRect.left);
+  let right = Math.min(vp.right, bodyRect.right);
+  let top = vp.top;
+  let bottom = vp.bottom;
+  const win = body.ownerDocument.defaultView;
+  let ancestor = body;
+  while (ancestor && ancestor !== body.ownerDocument.documentElement) {
+    const cs = win?.getComputedStyle(ancestor);
+    if (cs) {
+      const ovX = cs.overflowX;
+      const ovY = cs.overflowY;
+      const clipX = ovX === "hidden" || ovX === "clip" || ovX === "auto" || ovX === "scroll";
+      const clipY = ovY === "hidden" || ovY === "clip" || ovY === "auto" || ovY === "scroll";
+      if (clipX || clipY) {
+        const ar = ancestor === body ? bodyRect : ancestor.getBoundingClientRect();
+        if (clipX) {
+          left = Math.max(left, ar.left + padding);
+          right = Math.min(right, ar.right - padding);
+        }
+        if (clipY) {
+          top = Math.max(top, ar.top + padding);
+          bottom = Math.min(bottom, ar.bottom - padding);
+        }
+      }
+    }
+    ancestor = ancestor.parentElement;
+  }
+  if (toolbar) {
+    const tr = toolbar.getBoundingClientRect();
+    if (tr.height > 0 && tr.bottom > 0) {
+      top = Math.max(top, tr.bottom + 4);
+    }
+  }
+  if (bodyRect.top > top) {
+    top = bodyRect.top;
+  }
+  const clippedBodyBottom = Math.min(bottom, bodyRect.bottom);
+  if (clippedBodyBottom - top >= 220) {
+    bottom = clippedBodyBottom;
+  } else {
+    let siblingLimit = bottom;
+    const inspectSibling = (startEl) => {
+      let el = startEl?.nextElementSibling ?? null;
+      while (el) {
+        if (el instanceof HTMLElement && !el.hidden) {
+          const sr = el.getBoundingClientRect();
+          if (sr.height > 0 && sr.top >= bodyRect.bottom - 2 && !el.classList.contains("one-toast-stack") && !el.classList.contains("one-sr-only") && el.querySelector("button, a[href], input, select, textarea, [tabindex], [role='button']")) {
+            siblingLimit = Math.min(siblingLimit, sr.top - padding);
+            break;
+          }
+        }
+        el = el.nextElementSibling;
+      }
     };
-}
-export function intersectRects(a, b) {
-    return makeRect(Math.max(a.left, b.left), Math.max(a.top, b.top), Math.min(a.right, b.right), Math.min(a.bottom, b.bottom));
-}
-export function getViewportRect(padding = 0) {
-    if (typeof window === "undefined") {
-        return makeRect(padding, padding, 1280 - padding, 900 - padding);
+    inspectSibling(body);
+    inspectSibling(editorRoot);
+    if (siblingLimit - top >= 140) {
+      bottom = Math.min(bottom, siblingLimit);
     }
-    const vv = window.visualViewport;
-    const left = (vv?.offsetLeft ?? 0) + padding;
-    const top = (vv?.offsetTop ?? 0) + padding;
-    const width = vv?.width ?? window.innerWidth;
-    const height = vv?.height ?? window.innerHeight;
-    return makeRect(left, top, left + Math.max(0, width - padding * 2), top + Math.max(0, height - padding * 2));
-}
-/**
- * Computes the safe boundary rectangle in viewport coordinates for any floating surface belonging
- * to `editor`: intersects visual viewport, `.one-body` (and any scrolling/clipping ancestors),
- * and pushes `top` below any visible `.one-toolbar` so menus/toolbars never collide with sticky chrome.
- */
-export function getEditorSafeBoundaryRect(editor, // eslint-disable-line @typescript-eslint/no-explicit-any
-padding = 8) {
-    const dom = editor.domElement;
-    const body = dom?.closest(".one-body");
-    if (!body)
-        return undefined;
-    const editorRoot = dom?.closest(".one-editor");
-    const toolbar = editorRoot?.querySelector(".one-toolbar");
-    const vp = getViewportRect(padding);
-    const bodyRect = body.getBoundingClientRect();
-    let left = Math.max(vp.left, bodyRect.left);
-    let right = Math.min(vp.right, bodyRect.right);
-    let top = vp.top;
-    let bottom = vp.bottom;
-    // Respect horizontal/vertical scroll/clipping ancestors around .one-body.
-    const win = body.ownerDocument.defaultView;
-    let ancestor = body;
-    while (ancestor && ancestor !== body.ownerDocument.documentElement) {
-        const cs = win?.getComputedStyle(ancestor);
-        if (cs) {
-            const ovX = cs.overflowX;
-            const ovY = cs.overflowY;
-            const ar = ancestor.getBoundingClientRect();
-            if (ovX === "hidden" || ovX === "clip" || ovX === "auto" || ovX === "scroll") {
-                left = Math.max(left, ar.left + padding);
-                right = Math.min(right, ar.right - padding);
-            }
-            if (ovY === "hidden" || ovY === "clip" || ovY === "auto" || ovY === "scroll") {
-                top = Math.max(top, ar.top + padding);
-                bottom = Math.min(bottom, ar.bottom - padding);
-            }
-        }
-        ancestor = ancestor.parentElement;
-    }
-    // Push safe top below the editor's sticky toolbar and intersect vertically with .one-body.
-    if (toolbar) {
-        const tr = toolbar.getBoundingClientRect();
-        if (tr.height > 0 && tr.bottom > 0) {
-            top = Math.max(top, tr.bottom + 4);
-        }
-    }
-    if (bodyRect.top > top) {
-        top = bodyRect.top;
-    }
-    // Constrain bottom to the visible .one-body rectangle whenever the visible body region is tall
-    // enough to house a menu; for very short notes (e.g. a 1-block empty note), allow controlled
-    // fallback below .one-body while avoiding interactive sibling regions below .one-body/.one-editor.
-    const clippedBodyBottom = Math.min(bottom, bodyRect.bottom);
-    if (clippedBodyBottom - top >= 220) {
-        bottom = clippedBodyBottom;
-    }
-    else {
-        let siblingLimit = bottom;
-        const inspectSibling = (startEl) => {
-            let el = startEl?.nextElementSibling ?? null;
-            while (el) {
-                if (el instanceof HTMLElement && !el.hidden) {
-                    const sr = el.getBoundingClientRect();
-                    if (sr.height > 0
-                        && sr.top >= bodyRect.bottom - 2
-                        && !el.classList.contains("one-toast-stack")
-                        && !el.classList.contains("one-sr-only")
-                        && el.querySelector("button, a[href], input, select, textarea, [tabindex], [role='button']")) {
-                        siblingLimit = Math.min(siblingLimit, sr.top - padding);
-                        break;
-                    }
-                }
-                el = el.nextElementSibling;
-            }
-        };
-        inspectSibling(body);
-        inspectSibling(editorRoot);
-        if (siblingLimit - top >= 140) {
-            bottom = Math.min(bottom, siblingLimit);
-        }
-    }
-    if (right < left)
-        right = left;
-    if (bottom < top)
-        bottom = top;
-    return makeRect(left, top, right, bottom);
+  }
+  if (right < left) right = left;
+  if (bottom < top) bottom = top;
+  return makeRect(left, top, right, bottom);
 }
 function flipPlacementVertical(placement) {
-    if (placement.startsWith("top"))
-        return placement.replace(/^top/, "bottom");
-    if (placement.startsWith("bottom"))
-        return placement.replace(/^bottom/, "top");
-    return placement;
+  if (placement.startsWith("top")) return placement.replace(/^top/, "bottom");
+  if (placement.startsWith("bottom")) return placement.replace(/^bottom/, "top");
+  return placement;
 }
-/**
- * Shared Floating UI middleware array: configurable main-axis offset, vertical flip within the
- * safe editor boundary + viewport (never overlapping sticky `.one-toolbar`), and both-axis shift
- * inside the safe boundary and visual viewport.
- */
-export function noteToolbarMiddleware(editor, // eslint-disable-line @typescript-eslint/no-explicit-any
-distance = 8, padding = 8, options) {
-    const maxBlockVar = options?.maxBlockVar;
-    const minHeight = options?.minHeight ?? 64;
-    const middlewares = [
-        {
-            name: "oneOffset",
-            fn(state) {
-                const side = String(state.placement).split("-")[0];
-                if (side === "top")
-                    return { y: state.y - distance };
-                if (side === "bottom")
-                    return { y: state.y + distance };
-                if (side === "left")
-                    return { x: state.x - distance };
-                if (side === "right")
-                    return { x: state.x + distance };
-                return {};
-            },
-        },
-        {
-            name: "oneFlip",
-            async fn(state) {
-                const safe = getEditorSafeBoundaryRect(editor, padding) ?? getViewportRect(padding);
-                const prev = state.middlewareData?.oneFlip;
-                if (prev?.done)
-                    return {};
-                const floating = state.elements?.floating;
-                const refEl = state.elements?.reference;
-                if (maxBlockVar && floating && !prev?.triedOpposite) {
-                    // Clear previous max-height cap before deciding placement so a prior tight placement does not prevent flipping.
-                    floating.style.removeProperty(maxBlockVar);
-                }
-                const side = String(state.placement).split("-")[0];
-                if (refEl?.getBoundingClientRect) {
-                    const refRect = refEl.getBoundingClientRect();
-                    const floatingRect = floating?.getBoundingClientRect();
-                    const desiredHeight = Math.max(floatingRect?.height ?? 0, Number(state.rects?.floating?.height ?? 0));
-                    const spaceBelow = Math.floor(safe.bottom - (refRect.bottom + distance));
-                    const spaceAbove = Math.floor((refRect.top - distance) - safe.top);
-                    const availableHere = side === "top" ? spaceAbove : spaceBelow;
-                    const availableOpposite = side === "top" ? spaceBelow : spaceAbove;
-                    if (!prev?.triedOpposite) {
-                        if (availableHere >= desiredHeight || availableOpposite <= availableHere) {
-                            return { data: { done: true } };
-                        }
-                        const opposite = flipPlacementVertical(String(state.placement));
-                        if (opposite === state.placement)
-                            return { data: { done: true } };
-                        return {
-                            data: { triedOpposite: true, initialPlacement: state.placement, initialSpace: availableHere },
-                            reset: { placement: opposite },
-                        };
-                    }
-                    return { data: { done: true } };
-                }
-                return { data: { done: true } };
-            },
-        },
-    ];
-    if (maxBlockVar) {
-        middlewares.push({
-            name: "oneSize",
-            fn(state) {
-                const floating = state.elements?.floating;
-                const refEl = state.elements?.reference;
-                if (!floating || !refEl?.getBoundingClientRect)
-                    return {};
-                const safe = getEditorSafeBoundaryRect(editor, padding) ?? getViewportRect(padding);
-                const refRect = refEl.getBoundingClientRect();
-                const side = String(state.placement).split("-")[0];
-                let available = safe.height;
-                if (side === "bottom") {
-                    available = Math.floor(safe.bottom - (refRect.bottom + distance));
-                }
-                else if (side === "top") {
-                    available = Math.floor((refRect.top - distance) - safe.top);
-                }
-                else {
-                    available = Math.floor(safe.bottom - Math.max(safe.top, refRect.top));
-                }
-                const clamped = Math.max(Math.min(minHeight, Math.floor(safe.height)), available);
-                const preHeight = Number(state.rects?.floating?.height ?? 0) || floating.getBoundingClientRect().height;
-                floating.style.setProperty(maxBlockVar, `${clamped}px`);
-                // Re-read post-cap height and keep top-flipped menus anchored `distance` px above reference.
-                const postHeight = floating.getBoundingClientRect().height || Math.min(preHeight, clamped);
-                if (side === "top" && Math.abs(preHeight - postHeight) > 0.5) {
-                    return { y: Number(state.y) + (preHeight - postHeight) };
-                }
-                return {};
-            },
-        });
-    }
-    middlewares.push({
-        name: "oneShift",
-        async fn(state) {
-            const boundary = getEditorSafeBoundaryRect(editor, padding);
-            let x = state.x;
-            let y = state.y;
-            if (boundary) {
-                const bd = await state.platform.detectOverflow({ ...state, x, y }, { boundary, rootBoundary: "viewport", padding: 0 });
-                if (bd.left > 0)
-                    x += bd.left;
-                else if (bd.right > 0)
-                    x -= bd.right;
-                if (bd.top > 0)
-                    y += bd.top;
-                else if (bd.bottom > 0)
-                    y -= bd.bottom;
-            }
-            const vp = await state.platform.detectOverflow({ ...state, x, y }, { rootBoundary: "viewport", padding });
-            if (vp.left > 0)
-                x += vp.left;
-            else if (vp.right > 0)
-                x -= vp.right;
-            if (vp.top > 0)
-                y += vp.top;
-            else if (vp.bottom > 0)
-                y -= vp.bottom;
-            return { x, y };
-        },
-    });
-    return middlewares;
-}
-/**
- * Floating UI middleware for the insert/slash menu: 6px offset, bottom-start preference with
- * vertical flip inside safe editor boundary (never overlapping `.one-toolbar`), `--one-slash-max-h`
- * height cap calculated in viewport coordinates BEFORE top-alignment correction, and 8px shift.
- */
-export function noteSlashMiddleware(editor, // eslint-disable-line @typescript-eslint/no-explicit-any
-distance = 6, padding = 8) {
-    return noteToolbarMiddleware(editor, distance, padding, {
-        maxBlockVar: "--one-slash-max-h",
-        minHeight: 72,
-    });
-}
-/** Compute fixed-viewport position for a right-anchored menu (or reference-rect popover) within safe bounds. */
-export function clampMenuViewportPosition(params) {
-    const { anchorRect, menuWidth, menuHeight, safe, placement = "bottom-start", gap = 6 } = params;
-    if (placement === "right-start") {
-        let left = anchorRect.right + gap;
-        if (left + menuWidth > safe.right) {
-            left = Math.max(safe.left, anchorRect.left - menuWidth - gap);
+function noteToolbarMiddleware(editor, distance = 8, padding = 8, options) {
+  const maxBlockVar = options?.maxBlockVar;
+  const minHeight = options?.minHeight ?? 64;
+  const middlewares = [
+    {
+      name: "oneOffset",
+      fn(state) {
+        const side = String(state.placement).split("-")[0];
+        if (side === "top") return { y: state.y - distance };
+        if (side === "bottom") return { y: state.y + distance };
+        if (side === "left") return { x: state.x - distance };
+        if (side === "right") return { x: state.x + distance };
+        return {};
+      }
+    },
+    {
+      name: "oneFlip",
+      async fn(state) {
+        const safe = getEditorSafeBoundaryRect(editor, padding) ?? getViewportRect(padding);
+        const prev = state.middlewareData?.oneFlip;
+        if (prev?.done) return {};
+        const floating = state.elements?.floating;
+        const refEl = state.elements?.reference;
+        if (maxBlockVar && floating && !prev?.triedOpposite) {
+          floating.style.removeProperty(maxBlockVar);
         }
-        left = Math.max(safe.left, Math.min(left, Math.max(safe.left, safe.right - menuWidth)));
-        const maxHeight = Math.max(120, Math.floor(safe.bottom - safe.top));
-        const effH = Math.min(menuHeight, maxHeight);
-        const top = Math.max(safe.top, Math.min(anchorRect.top, Math.max(safe.top, safe.bottom - effH)));
-        return { left, top, maxHeight, placement: "right-start" };
+        const side = String(state.placement).split("-")[0];
+        if (refEl?.getBoundingClientRect) {
+          const refRect = refEl.getBoundingClientRect();
+          const floatingRect = floating?.getBoundingClientRect();
+          const desiredHeight = Math.max(floatingRect?.height ?? 0, Number(state.rects?.floating?.height ?? 0));
+          const spaceBelow = Math.floor(safe.bottom - (refRect.bottom + distance));
+          const spaceAbove = Math.floor(refRect.top - distance - safe.top);
+          const availableHere = side === "top" ? spaceAbove : spaceBelow;
+          const availableOpposite = side === "top" ? spaceBelow : spaceAbove;
+          if (!prev?.triedOpposite) {
+            if (availableHere >= desiredHeight || availableOpposite <= availableHere) {
+              return { data: { done: true } };
+            }
+            const opposite = flipPlacementVertical(String(state.placement));
+            if (opposite === state.placement) return { data: { done: true } };
+            return {
+              data: { triedOpposite: true, initialPlacement: state.placement, initialSpace: availableHere },
+              reset: { placement: opposite }
+            };
+          }
+          return { data: { done: true } };
+        }
+        return { data: { done: true } };
+      }
     }
-    const spaceBelow = Math.floor(safe.bottom - (anchorRect.bottom + gap));
-    const spaceAbove = Math.floor((anchorRect.top - gap) - safe.top);
-    const useTop = spaceBelow < menuHeight && spaceAbove > spaceBelow;
-    const chosenPlacement = useTop ? "top-start" : "bottom-start";
-    const availH = Math.max(80, useTop ? spaceAbove : spaceBelow);
-    const effH = Math.min(menuHeight, availH);
-    const rawTop = useTop ? anchorRect.top - gap - effH : anchorRect.bottom + gap;
-    const top = Math.max(safe.top, Math.min(rawTop, Math.max(safe.top, safe.bottom - effH)));
-    const left = Math.max(safe.left, Math.min(anchorRect.left, Math.max(safe.left, safe.right - menuWidth)));
-    return { left, top, maxHeight: availH, placement: chosenPlacement };
+  ];
+  if (maxBlockVar) {
+    middlewares.push({
+      name: "oneSize",
+      fn(state) {
+        const floating = state.elements?.floating;
+        const refEl = state.elements?.reference;
+        if (!floating || !refEl?.getBoundingClientRect) return {};
+        const safe = getEditorSafeBoundaryRect(editor, padding) ?? getViewportRect(padding);
+        const refRect = refEl.getBoundingClientRect();
+        const side = String(state.placement).split("-")[0];
+        let available = safe.height;
+        if (side === "bottom") {
+          available = Math.floor(safe.bottom - (refRect.bottom + distance));
+        } else if (side === "top") {
+          available = Math.floor(refRect.top - distance - safe.top);
+        } else {
+          available = Math.floor(safe.bottom - Math.max(safe.top, refRect.top));
+        }
+        const clamped = Math.max(Math.min(minHeight, Math.floor(safe.height)), available);
+        const preHeight = Number(state.rects?.floating?.height ?? 0) || floating.getBoundingClientRect().height;
+        floating.style.setProperty(maxBlockVar, `${clamped}px`);
+        const postHeight = floating.getBoundingClientRect().height || Math.min(preHeight, clamped);
+        if (side === "top" && Math.abs(preHeight - postHeight) > 0.5) {
+          return { y: Number(state.y) + (preHeight - postHeight) };
+        }
+        return {};
+      }
+    });
+  }
+  middlewares.push({
+    name: "oneShift",
+    async fn(state) {
+      const boundary = getEditorSafeBoundaryRect(editor, padding);
+      let x = state.x;
+      let y = state.y;
+      if (boundary) {
+        const bd = await state.platform.detectOverflow(
+          { ...state, x, y },
+          { boundary, rootBoundary: "viewport", padding: 0 }
+        );
+        if (bd.left > 0) x += bd.left;
+        else if (bd.right > 0) x -= bd.right;
+        if (bd.top > 0) y += bd.top;
+        else if (bd.bottom > 0) y -= bd.bottom;
+      }
+      const vp = await state.platform.detectOverflow(
+        { ...state, x, y },
+        { rootBoundary: "viewport", padding }
+      );
+      if (vp.left > 0) x += vp.left;
+      else if (vp.right > 0) x -= vp.right;
+      if (vp.top > 0) y += vp.top;
+      else if (vp.bottom > 0) y -= vp.bottom;
+      return { x, y };
+    }
+  });
+  return middlewares;
 }
+function noteSlashMiddleware(editor, distance = 6, padding = 8) {
+  return noteToolbarMiddleware(editor, distance, padding, {
+    maxBlockVar: "--one-slash-max-h",
+    minHeight: 72
+  });
+}
+function clampMenuViewportPosition(params) {
+  const { anchorRect, menuWidth, menuHeight, safe, placement = "bottom-start", gap = 6 } = params;
+  if (placement === "right-start") {
+    let left2 = anchorRect.right + gap;
+    if (left2 + menuWidth > safe.right) {
+      left2 = Math.max(safe.left, anchorRect.left - menuWidth - gap);
+    }
+    left2 = Math.max(safe.left, Math.min(left2, Math.max(safe.left, safe.right - menuWidth)));
+    const maxHeight = Math.max(120, Math.floor(safe.bottom - safe.top));
+    const effH2 = Math.min(menuHeight, maxHeight);
+    const top2 = Math.max(safe.top, Math.min(anchorRect.top, Math.max(safe.top, safe.bottom - effH2)));
+    return { left: left2, top: top2, maxHeight, placement: "right-start" };
+  }
+  const spaceBelow = Math.floor(safe.bottom - (anchorRect.bottom + gap));
+  const spaceAbove = Math.floor(anchorRect.top - gap - safe.top);
+  const useTop = spaceBelow < menuHeight && spaceAbove > spaceBelow;
+  const chosenPlacement = useTop ? "top-start" : "bottom-start";
+  const availH = Math.max(80, useTop ? spaceAbove : spaceBelow);
+  const effH = Math.min(menuHeight, availH);
+  const rawTop = useTop ? anchorRect.top - gap - effH : anchorRect.bottom + gap;
+  const top = Math.max(safe.top, Math.min(rawTop, Math.max(safe.top, safe.bottom - effH)));
+  const left = Math.max(safe.left, Math.min(anchorRect.left, Math.max(safe.left, safe.right - menuWidth)));
+  return { left, top, maxHeight: availH, placement: chosenPlacement };
+}
+export {
+  clampMenuViewportPosition,
+  getEditorSafeBoundaryRect,
+  getViewportRect,
+  intersectRects,
+  noteSlashMiddleware,
+  noteToolbarMiddleware,
+  useFloatingTransition,
+  usePrefersReducedMotion
+};

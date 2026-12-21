@@ -741,6 +741,34 @@ test("tokens spanning inline marks become one WordUnit; marks keep their own typ
   assert.equal(out.words[1].typography.textDecoration, "none")
 })
 
+test("a viewport or block filter rejects entire blocks before measuring or cloning", () => {
+  const specs = [
+    { id: "a", type: "paragraph", text: "first words here" },
+    { id: "b", type: "paragraph", text: "second" },
+    { id: "c", type: "image", src: "photo.png" },
+  ]
+  const { root, refs, stage } = noteExtraction(specs)
+  const box = stage.getBoundingClientRect()
+  let clones = 0
+  const clone = refs.c.content.cloneNode.bind(refs.c.content)
+  refs.c.content.cloneNode = deep => { clones++; return clone(deep) }
+  const first = extractContentUnits(root, box, { viewport: { top: 0, bottom: refs.b.outer.rect.y } })
+  assert.deepEqual(first.words.map(w => w.text), ["first", "words", "here"])
+  assert.equal(first.rich.length, 0)
+  assert.equal(clones, 0)
+  const filtered = extractContentUnits(root, box, { blockIds: new Set(["b", "c"]), cloneRich: false })
+  assert.deepEqual(filtered.words.map(w => w.text), ["second"])
+  assert.equal(filtered.rich[0].sourceEl, refs.c.content)
+  assert.equal(clones, 0)
+  assert.notEqual(filtered.rich[0].clone, refs.c.content)
+  assert.equal(filtered.rich[0].clone, filtered.rich[0].clone)
+  assert.equal(clones, 1)
+  const none = extractContentUnits(root, box, { viewport: { top: -100, bottom: 0 }, blocks: specs })
+  assert.deepEqual(none.words, [], "culled content must not be synthesized again")
+  const fine = extractContentUnits(root, box, { maxWords: 100, cloneRich: false })
+  assert.deepEqual(mod.coalesceContentWords(fine, 2), extractContentUnits(root, box, { maxWords: 2 }).words)
+})
+
 test("skip filter ignores floating chrome, aria-hidden, style/script and display:none (root inside an aria-hidden stage still extracts)", () => {
   const { doc } = createDoc()
   const hiddenSpan = h(doc, "span", { "aria-hidden": "true" }, "HIDDEN")
@@ -1149,6 +1177,15 @@ test("pass 2 recovers CJK segmentation shifts and punctuation edits inside monot
   for (let i = 1; i < noCross.length; i++) assert.ok(noCross[i][0] > noCross[i - 1][0] && noCross[i][1] > noCross[i - 1][1])
 })
 
+test("parallel half-pixel contacts preserve the original 0.02 clearance grid", () => {
+  const word = (norm, y, h) => ({ norm, rect: { x: 160, y, w: 30.9, h }, typography: { fontSize: 16 } })
+  const source = { words: [word("extra", 348.2, 47.5), word("keep", 395.2, 50.6)] }
+  const dest = { words: [word("keep", 168.2, 42.8)] }
+  const { exitedWords } = matchContentUnits(source, dest)
+  // At m = 0.26, floating-point FLIP arithmetic puts the overlap just above 0.5px.
+  assert.deepEqual(exitedWords[0].ride, { dx: 0, dy: 227, slack: r2(4.9 / 0.24) })
+})
+
 test("pass 1 tie-break prefers the smaller destination skip; long insertions re-anchor", () => {
   // (a=1, b=0) and (a=0, b=1) tie on a+b=1; the smaller destination skip (b=0) wins.
   assert.deepEqual(matchWordSequence(["x", "a"], ["a", "x"]), [[1, 0]])
@@ -1294,6 +1331,31 @@ test("StyleLedger restores exact inline style strings and attributes, idempotent
   styled.setAttribute("data-x", "host-change")
   ledger.restoreAll()
   assert.equal(styled.getAttribute("data-x"), "host-change", "second restore is a no-op")
+})
+
+test("a feathered reveal moves one gradient and clears both mask aliases", () => {
+  const { doc } = createDoc()
+  const el = h(doc, "div", { style: "mask-position: 20% 15%;" })
+  const before = el.getAttribute("style")
+  for (const forward of [true, false]) {
+    const ledger = createStyleLedger()
+    const paint = mod.createFeatherMask(ledger, el, 400, 80, forward)
+    paint(120)
+    const gradient = el.style.getPropertyValue("mask-image")
+    const position = el.style.getPropertyValue("mask-position")
+    assert.ok(gradient.startsWith(`linear-gradient(to ${forward ? "bottom" : "top"},`))
+    paint(180)
+    assert.equal(el.style.getPropertyValue("mask-image"), gradient)
+    assert.notEqual(el.style.getPropertyValue("mask-position"), position)
+    assert.equal(el.style.getPropertyValue("mask-position"), el.style.getPropertyValue("-webkit-mask-position"))
+    paint(null)
+    for (const prop of ["image", "size", "repeat", "position"]) {
+      assert.equal(el.style.getPropertyValue(`mask-${prop}`), "")
+      assert.equal(el.style.getPropertyValue(`-webkit-mask-${prop}`), "")
+    }
+    ledger.restoreAll()
+    assert.equal(el.getAttribute("style"), before)
+  }
 })
 
 test("StyleLedger is alias-safe for mask-image / -webkit-mask-image (no residue)", () => {

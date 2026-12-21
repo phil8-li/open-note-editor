@@ -13,6 +13,9 @@ export type FloatingFirstLineMiddlewareState = {
     x: number;
     y: number;
     placement: string;
+    /** Already measured by the fixed-position side menu. */
+    fixedRect?: DOMRect;
+    offsets?: ReturnType<typeof readSideMenuOffsets>;
     elements: {
         reference: unknown;
         floating: HTMLElement;
@@ -39,6 +42,12 @@ export type FloatingFirstLineMiddleware = {
 };
 /** Reads a numeric pixel CSS custom property from an element, returning `fallback` if unset. */
 export declare function readCssPx(el: Element | null | undefined, token: string, fallback: number): number;
+/** All three properties inherit through the editor. Read them once per opening, not per hover. */
+export declare function readSideMenuOffsets(el: Element | null): {
+    rtl: boolean;
+    baseOffset: number;
+    tableExtraOffset: number;
+};
 /** Finds this block's direct `.bn-block-content`, avoiding nested child blocks in `.bn-block-group`. */
 export declare function ownBlockContent(blockEl: Element): Element | null;
 /**
@@ -57,6 +66,7 @@ export declare function measureFirstLine(blockEl: Element): FirstLineRect | null
 export declare function computeSideMenuOffset(options: {
     blockEl: Element;
     menuHeight: number;
+    blockRect?: DOMRect;
     baseOffset?: number;
     tableExtraOffset?: number;
 }): {

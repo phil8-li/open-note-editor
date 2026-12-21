@@ -1,0 +1,433 @@
+/*
+ * Open Note Editor: Liquid Glass control layer for mobile postures (iOS 26/27 HIG).
+ *
+ * Glass is for floating interactive chrome only: nav circles, the compact title pill, the bottom
+ * capsule and its detached island, sliding lenses, the keyboard accessory, sheet chrome, the live
+ * status pill and undo toasts. Note prose, list rows and cards stay calm opaque surfaces, and glass
+ * never stacks on glass. Every pill and circle sets `corner-shape: round` so a global squircle
+ * corner shape never squares it off.
+ *
+ * Pair with `useDevicePosture()` / `useVisualKeyboard()` from `@phil8-li/open-note-editor/mobile-posture`.
+ */
+
+:root {
+  /* Device and posture contract (shared with open-design-system). Previews override these inline. */
+  --mobile-safe-area-top: env(safe-area-inset-top, 0px);
+  --mobile-safe-area-bottom: env(safe-area-inset-bottom, 0px);
+  --mobile-safe-area-left: env(safe-area-inset-left, 0px);
+  --mobile-safe-area-right: env(safe-area-inset-right, 0px);
+  --mobile-keyboard-inset: 0px;
+  --duo-hinge-width: 16px;
+  --duo-left-width: env(viewport-segment-width 0 0, calc(50% - var(--duo-hinge-width) / 2));
+  --duo-right-width: env(viewport-segment-width 1 0, calc(50% - var(--duo-hinge-width) / 2));
+
+  /* Shared optical tokens: one GPU-composited recipe, no per-pill SVG filter stacks. */
+  --lg-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(250, 250, 252, 0.54) 100%);
+  --lg-bg-strong: linear-gradient(180deg, rgba(255, 255, 255, 0.86) 0%, rgba(247, 247, 250, 0.74) 100%);
+  --lg-lens-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(244, 245, 248, 0.78) 100%);
+  --lg-border: rgba(255, 255, 255, 0.68);
+  --lg-border-outer: rgba(15, 23, 42, 0.08);
+  --lg-specular-top: rgba(255, 255, 255, 0.92);
+  --lg-specular-bottom: rgba(15, 23, 42, 0.06);
+  --lg-shadow: 0 12px 32px -8px rgba(15, 23, 42, 0.14), 0 2px 8px -1px rgba(15, 23, 42, 0.07), 0 0 0 0.5px var(--lg-border-outer);
+  --lg-shadow-lens: 0 2px 8px rgba(15, 23, 42, 0.10), 0 0.5px 1px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  /* 20px (60 device px at 3x) stays inside every compositor's blur budget, including software rasterizers. */
+  --lg-filter: blur(20px) saturate(185%) brightness(1.04);
+  --lg-ink: #111318;
+  --lg-ink-muted: rgba(17, 19, 24, 0.64);
+  --lg-fill: rgba(17, 19, 24, 0.06);
+  --lg-fill-strong: rgba(17, 19, 24, 0.1);
+  --lg-tint: #0a66d6;
+  --lg-tint-ink: #ffffff;
+  --lg-record: #e5243b;
+  --lg-scrim-edge: linear-gradient(to top, color-mix(in srgb, var(--canvas, var(--background)) 88%, transparent) 0%, transparent 100%);
+  --lg-sheet-scrim: rgba(10, 12, 16, 0.24);
+  --lg-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
+  --lg-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --lg-dur: 420ms;
+  --lg-dur-fast: 220ms;
+}
+:root.dark, .dark {
+  --lg-bg: linear-gradient(180deg, rgba(46, 50, 58, 0.68) 0%, rgba(28, 31, 37, 0.54) 100%);
+  --lg-bg-strong: linear-gradient(180deg, rgba(50, 54, 62, 0.84) 0%, rgba(30, 33, 39, 0.74) 100%);
+  --lg-lens-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.12) 100%);
+  --lg-border: rgba(255, 255, 255, 0.20);
+  --lg-border-outer: rgba(0, 0, 0, 0.42);
+  --lg-specular-top: rgba(255, 255, 255, 0.34);
+  --lg-specular-bottom: rgba(0, 0, 0, 0.35);
+  --lg-shadow: 0 14px 36px -8px rgba(0, 0, 0, 0.56), 0 2px 10px -1px rgba(0, 0, 0, 0.36), 0 0 0 0.5px var(--lg-border-outer);
+  --lg-shadow-lens: 0 2px 8px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  --lg-filter: blur(20px) saturate(165%) brightness(1.08);
+  --lg-ink: #f5f6f8;
+  --lg-ink-muted: rgba(245, 246, 248, 0.66);
+  --lg-fill: rgba(255, 255, 255, 0.08);
+  --lg-fill-strong: rgba(255, 255, 255, 0.14);
+  --lg-tint: #0a6ce0;
+  --lg-record: #ff3b4f;
+  --lg-scrim-edge: linear-gradient(to top, color-mix(in srgb, var(--canvas, var(--background)) 90%, transparent) 0%, transparent 100%);
+  --lg-sheet-scrim: rgba(0, 0, 0, 0.46);
+}
+
+/* ---- Material recipe ------------------------------------------------------------------------ */
+
+.one-lg {
+  position: relative;
+  isolation: isolate;
+  border: 0.5px solid var(--lg-border);
+  background: var(--lg-bg);
+  color: var(--lg-ink);
+  box-shadow: var(--lg-shadow), inset 0 1px 0.5px var(--lg-specular-top), inset 0 -0.5px 0.5px var(--lg-specular-bottom);
+  -webkit-backdrop-filter: var(--lg-filter);
+  backdrop-filter: var(--lg-filter);
+}
+.one-lg-strong { background: var(--lg-bg-strong); }
+.one-lg-pill, .one-lg-circle, .one-lg-lens, .one-seg, .one-seg-thumb, .one-seg > button {
+  border-radius: 9999px;
+  corner-shape: round;
+}
+/* Diagonal specular sheen that follows the finger (`--lg-px` / `--lg-py` set on pointer moves). */
+.one-lg-sheen::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  corner-shape: inherit;
+  background:
+    radial-gradient(120% 90% at var(--lg-px, 30%) var(--lg-py, 0%), rgba(255, 255, 255, 0.42), transparent 58%),
+    linear-gradient(115deg, transparent 38%, rgba(255, 255, 255, 0.16) 50%, transparent 62%);
+  opacity: 0.55;
+  pointer-events: none;
+  transition: opacity var(--lg-dur-fast) var(--lg-ease-out);
+}
+.dark .one-lg-sheen::before { opacity: 0.22; }
+.one-lg-sheen:active::before { opacity: 0.9; }
+.dark .one-lg-sheen:active::before { opacity: 0.4; }
+
+/* ---- Controls --------------------------------------------------------------------------------- */
+
+.one-lg-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform var(--lg-dur) var(--lg-spring), opacity var(--lg-dur-fast) var(--lg-ease-out), background-color var(--lg-dur-fast) var(--lg-ease-out);
+}
+.one-lg-btn:active { transform: scale(0.92); }
+.one-lg-btn:focus-visible { outline: 2px solid var(--lg-tint); outline-offset: 2px; }
+.one-lg-btn[disabled], .one-lg-btn[aria-disabled="true"] { opacity: 0.38; cursor: default; }
+.one-lg-btn svg { flex: none; pointer-events: none; }
+.one-lg-circle {
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+}
+.one-lg-circle.one-lg-btn:active { transform: scale(0.9); }
+
+/* Sliding lens: positioned with translate3d + width so the radius never distorts. */
+.one-lg-lens {
+  position: absolute;
+  inset-block: 4px;
+  inset-inline-start: 0;
+  z-index: 0;
+  inline-size: var(--lens-w, 0px);
+  transform: translate3d(var(--lens-x, 0px), 0, 0);
+  background: var(--lg-lens-bg);
+  box-shadow: var(--lg-shadow-lens);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform var(--lg-dur) var(--lg-spring), inline-size var(--lg-dur) var(--lg-spring), opacity var(--lg-dur-fast) var(--lg-ease-out);
+}
+.one-lg-lens[data-visible="true"] { opacity: 1; }
+
+/* Native segmented control on an opaque track (never glass on glass inside sheets or panes). */
+.one-seg {
+  position: relative;
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  padding: 3px;
+  background: var(--lg-fill-strong);
+  isolation: isolate;
+}
+.one-seg-thumb {
+  position: absolute;
+  inset-block: 3px;
+  inset-inline-start: 3px;
+  z-index: -1;
+  inline-size: calc((100% - 6px) / var(--seg-count, 2));
+  transform: translate3d(calc(100% * var(--seg-index, 0)), 0, 0);
+  background: var(--background, #fff);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.12), 0 1px 1px rgba(0, 0, 0, 0.04);
+  transition: transform var(--lg-dur) var(--lg-spring);
+}
+.dark .one-seg-thumb { background: #5b5e66; box-shadow: 0 3px 8px rgba(0, 0, 0, 0.3); }
+.one-seg > button {
+  appearance: none;
+  min-block-size: 44px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--lg-ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.one-seg > button[aria-pressed="true"], .one-seg > button[aria-selected="true"] { font-weight: 600; }
+.one-seg > button:focus-visible { outline: 2px solid var(--lg-tint); outline-offset: -2px; }
+
+/* ---- Progressive edge scrims ------------------------------------------------------------------- */
+
+.one-edge-scrim {
+  position: fixed;
+  inset-inline: 0;
+  z-index: 30;
+  pointer-events: none;
+}
+/* A soft fade plus a light progressive blur, so prose dissolves under the bars instead of colliding. */
+.one-edge-scrim[data-edge="top"] {
+  inset-block-start: 0;
+  /* Ends just above a resting large title (safe top + 64px) so the title itself is never softened. */
+  block-size: calc(var(--mobile-safe-area-top) + 66px);
+  background: linear-gradient(to bottom,
+    color-mix(in srgb, var(--canvas, var(--background)) 98%, transparent) 0,
+    color-mix(in srgb, var(--canvas, var(--background)) 94%, transparent) calc(var(--mobile-safe-area-top) + 24px),
+    color-mix(in srgb, var(--canvas, var(--background)) 66%, transparent) calc(var(--mobile-safe-area-top) + 48px),
+    color-mix(in srgb, var(--canvas, var(--background)) 0%, transparent) 100%);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(var(--mobile-safe-area-top) + 40px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(var(--mobile-safe-area-top) + 40px), transparent 100%);
+}
+.one-edge-scrim[data-edge="bottom"], .one-edge-scrim[data-edge="keyboard"] {
+  inset-block-end: 0;
+  block-size: calc(var(--mobile-safe-area-bottom) + 104px);
+  background: linear-gradient(to top,
+    color-mix(in srgb, var(--canvas, var(--background)) 96%, transparent) 0%,
+    color-mix(in srgb, var(--canvas, var(--background)) 86%, transparent) 50%,
+    color-mix(in srgb, var(--canvas, var(--background)) 0%, transparent) 100%);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  -webkit-mask-image: linear-gradient(to top, #000 0%, #000 55%, transparent 100%);
+  mask-image: linear-gradient(to top, #000 0%, #000 55%, transparent 100%);
+}
+/* Above a keyboard the scrim sits on the keyboard's top edge, behind the formatting accessory. */
+.one-edge-scrim[data-edge="keyboard"] {
+  inset-block-end: var(--mobile-keyboard-inset);
+  block-size: 92px;
+}
+
+/* ---- Bottom sheets ------------------------------------------------------------------------------ */
+
+.one-sheet-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  pointer-events: none;
+}
+.one-sheet-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--lg-sheet-scrim);
+  opacity: 0;
+  pointer-events: auto;
+  transition: opacity var(--lg-dur) var(--lg-ease-out);
+}
+.one-sheet-layer[data-phase="open"] .one-sheet-scrim { opacity: 1; }
+.one-sheet {
+  --sheet-inset: 8px;
+  --sheet-radius: 44px;
+  position: absolute;
+  inset-inline: var(--sheet-inset);
+  inset-block-end: calc(var(--sheet-inset) + var(--mobile-keyboard-inset));
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  block-size: var(--sheet-h, 50%);
+  /* Docked above any on-screen keyboard and never taller than the safe viewport left above it,
+     so the grabber and header always stay visible and the body scrolls instead. */
+  max-block-size: calc(100% - var(--mobile-safe-area-top) - 8px - var(--mobile-keyboard-inset) - var(--sheet-inset));
+  overflow: hidden;
+  border-radius: var(--sheet-radius);
+  color: var(--lg-ink);
+  pointer-events: auto;
+  transform: translate3d(0, calc(100% + 24px), 0);
+  transition:
+    transform var(--lg-dur) var(--lg-spring),
+    block-size var(--lg-dur) var(--lg-spring),
+    inset var(--lg-dur) var(--lg-spring),
+    border-radius var(--lg-dur) var(--lg-spring);
+  will-change: transform;
+  outline: none;
+}
+.one-sheet.one-lg { background: var(--lg-bg-strong); }
+.one-sheet-layer[data-phase="open"] .one-sheet { transform: translate3d(0, var(--sheet-dy, 0px), 0); }
+.one-sheet[data-dragging="true"] { transition: none; }
+/* Large detent: flush to the bottom edge with concentric top corners. */
+.one-sheet[data-detent="large"] {
+  --sheet-inset: 0px;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  border-start-start-radius: 38px;
+  border-start-end-radius: 38px;
+}
+.one-sheet-header {
+  flex: none;
+  padding: 6px 12px 4px;
+  touch-action: none;
+  cursor: grab;
+}
+.one-sheet-grabber {
+  inline-size: 36px;
+  block-size: 5px;
+  margin: 0 auto 6px;
+  border-radius: 9999px;
+  corner-shape: round;
+  background: color-mix(in srgb, var(--lg-ink) 26%, transparent);
+}
+.one-sheet-titlebar {
+  display: grid;
+  grid-template-columns: 44px 1fr 44px;
+  align-items: center;
+  gap: 8px;
+}
+.one-sheet-title {
+  margin: 0;
+  overflow: hidden;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.02em;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Sheet header buttons sit on the glass sheet: a quiet opaque-ink fill, never a second glass layer. */
+.one-sheet-action {
+  border-radius: 9999px;
+  corner-shape: round;
+  background: var(--lg-fill-strong);
+  color: var(--lg-ink);
+}
+.one-sheet-action[data-tone="primary"] { background: var(--lg-tint); color: var(--lg-tint-ink); }
+.one-sheet-body {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px 16px calc(16px + var(--mobile-safe-area-bottom) * 0.5);
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Grouped inset rows (content): opaque surfaces, hairline separators, 44px+ rows. */
+.one-group {
+  margin: 0 0 18px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 22px;
+  background: var(--card, var(--background));
+  list-style: none;
+}
+.dark .one-group { background: color-mix(in srgb, var(--card, #1c1d21) 92%, #ffffff 8%); }
+.one-group-label {
+  margin: 0 0 6px;
+  padding-inline: 16px;
+  color: var(--lg-ink-muted);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.one-row {
+  appearance: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  inline-size: 100%;
+  min-block-size: 52px;
+  margin: 0;
+  padding: 10px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--lg-ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.one-row + .one-row::before, li + li > .one-row::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 16px 0;
+  border-block-start: 0.5px solid color-mix(in srgb, var(--lg-ink) 16%, transparent);
+}
+.one-row:active { background: var(--lg-fill); }
+.one-row:focus-visible { outline: 2px solid var(--lg-tint); outline-offset: -2px; }
+
+/* ---- Duo unfolded: hinge-aware book spread ------------------------------------------------------- */
+
+.one-duo-spread {
+  display: grid;
+  grid-template-columns: var(--duo-left-width) var(--duo-hinge-width) var(--duo-right-width);
+  block-size: 100dvh;
+}
+.one-duo-pane {
+  min-inline-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  contain: layout style;
+}
+.one-duo-hinge { grid-column: 2; pointer-events: none; }
+
+/* ---- Accessibility and preferences ----------------------------------------------------------------- */
+
+@media (prefers-reduced-transparency: reduce) {
+  :root, :root.dark, .dark {
+    --lg-bg: var(--popover, var(--card, #ffffff));
+    --lg-bg-strong: var(--popover, var(--card, #ffffff));
+    --lg-lens-bg: var(--secondary, var(--muted, #ececf0));
+    --lg-border: color-mix(in srgb, var(--lg-ink) 28%, transparent);
+  }
+  .one-lg { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .one-lg-sheen::before { display: none; }
+}
+@media (forced-colors: active) {
+  .one-lg, .one-sheet.one-lg, .one-lg-lens, .one-seg, .one-seg-thumb {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    forced-color-adjust: none;
+  }
+  .one-lg-lens[data-visible="true"], .one-seg-thumb { outline: 2px solid Highlight; }
+  .one-lg-sheen::before, .one-edge-scrim { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .one-lg-btn, .one-lg-lens, .one-seg-thumb, .one-sheet, .one-sheet-scrim, .one-lg-sheen::before {
+    transition-duration: 0.01ms !important;
+  }
+  .one-lg-btn:active, .one-lg-circle.one-lg-btn:active { transform: none; }
+}

@@ -1,11 +1,11 @@
-import type { DictationProvider, VoiceFormatter, VoiceLanguageMode, VoiceProvider, VoiceServerHealth, VoiceTranscriptionResult } from "./voice.ts";
+import type { DictationProvider, VoiceFormatter, VoiceLanguageMode, VoiceProvider, VoiceTranscriptionResult } from "./voice.ts";
+export { checkLocalVoiceServer, checkLocalVoiceServerHealth, DEFAULT_LOCAL_VOICE_SERVER_URL } from "./voice-health.ts";
 /**
  * Browser adapter for the local open-source voice server (`npm run voice:server`,
  * MLX Qwen3-ASR + a local formatter LLM on 127.0.0.1). Every browser API is used
  * inside functions behind feature checks, so importing this module is safe in
  * Node, workers and server rendering.
  */
-export declare const DEFAULT_LOCAL_VOICE_SERVER_URL = "http://127.0.0.1:8765";
 export type LocalVoiceProviderOptions = {
     serverUrl?: string;
     fetcher?: typeof fetch;
@@ -36,14 +36,6 @@ export declare class LocalVoiceServerError extends Error {
         cause?: unknown;
     });
 }
-/** `GET /health`. Resolves null when the server is unreachable, slow (default 1500 ms) or answers nonsense. */
-export declare function checkLocalVoiceServerHealth(serverUrl?: string, options?: {
-    fetcher?: typeof fetch;
-    signal?: AbortSignal;
-    timeoutMs?: number;
-}): Promise<VoiceServerHealth | null>;
-/** Alias of `checkLocalVoiceServerHealth`. */
-export declare const checkLocalVoiceServer: typeof checkLocalVoiceServerHealth;
 /**
  * Transcribe recorded, uploaded or sample audio with the local server
  * (`POST /transcribe`, multipart). EN, ZH and code-switched speech are
@@ -76,4 +68,3 @@ export declare function measureVoiceBands(spectrum: ArrayLike<number>, sampleRat
  * `abort()` releases the microphone, audio graph, timers and requests at once.
  */
 export declare function createLocalVoiceProvider(options?: LocalVoiceProviderOptions): VoiceProvider;
-export {};

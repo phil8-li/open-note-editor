@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+import { build } from "esbuild"
 import { BlockNoteEditor } from "@blocknote/core"
 import { getDefaultSlashMenuItems } from "@blocknote/core/extensions"
 
@@ -12,6 +13,24 @@ import { buildSlashMenuItems, CATALOG_TO_BN_KEY, ONE_MORE_BLOCKS_KEY } from "../
 import { findWordUnderCaret, normalizeLinkUrl } from "../dist/link-toolbar.js"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
+
+test("the five floating menu bodies stay off the synchronous controller import graph", async () => {
+  const { metafile } = await build({
+    absWorkingDir: root, entryPoints: ["src/menu-controllers.tsx"], packages: "external",
+    bundle: true, splitting: true, format: "esm", outdir: "menus", write: false, metafile: true,
+  })
+  const eager = new Set(["src/menu-controllers.tsx"])
+  for (const path of eager) {
+    for (const dependency of metafile.inputs[path].imports) {
+      if (!dependency.external && dependency.kind !== "dynamic-import") eager.add(dependency.path)
+    }
+  }
+  for (const menu of ["block-menu", "selection-toolbar", "insert-menu", "link-toolbar", "color-menu"]) {
+    const path = `src/${menu}.tsx`
+    assert.ok(metafile.inputs[path], `${menu} must be reachable`)
+    assert.ok(!eager.has(path), `${menu} should load on demand`)
+  }
+})
 
 test("slash item adapter preserves NOTE_BLOCK_TYPES order, maps by key, and merges rare items on query", () => {
   const editor = BlockNoteEditor.create()

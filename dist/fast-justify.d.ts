@@ -238,10 +238,7 @@ export declare function computeJustifiedLines(input: string | readonly JustifyRu
  * max/min word-space ratio, spacing standard deviation, right-edge error, river count, and last-line fill.
  */
 export declare function measureJustificationQuality(layout: JustifiedLayout, naturalSpaceWidth: number): JustificationQualityMetrics;
-/**
- * Batched single-flush DOM probe text measurer with Canvas2D and proportional fallbacks.
- * Disables ligatures and enables kerning to match rendered `.one-fj-block` geometry.
- */
+/** Batched DOM measurement with the same kerning and ligature rules as `.one-fj-block`. */
 export declare function createDomTextMeasurer(hostEl: HTMLElement): DomTextMeasurer;
 /**
  * Applies fast-justify safely to read-only note preview containers (`.one-voice-doc`,
@@ -271,6 +268,8 @@ export declare function setFastJustifyMode(view: EditorView, mode: TextJustifyMo
  * Requests an immediate fast-justify decoration refresh (`addToHistory: false`).
  */
 export declare function refreshFastJustify(view: EditorView): void;
+/** True only if this connected view has already been solved at its current size and mode. */
+export declare function isFastJustifyCurrent(view: EditorView): boolean;
 /**
  * Zero-corruption live ProseMirror plugin for BlockNote / TipTap editors:
  * - Emits ONLY `Decoration.node` and `Decoration.inline` (zero `Decoration.widget`,

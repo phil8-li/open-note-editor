@@ -43,7 +43,10 @@
  */
 
 import {
+  coalesceContentWords,
   computeWaveMetric,
+  transitionViewport,
+  imageIsSafe,
   createStyleLedger,
   extractContentUnits,
   normalizeWaveMetrics,
@@ -52,7 +55,6 @@ import {
   resolveWaveOrigin,
   runReducedMotionCrossfade,
   unionRects,
-  RICH_CONTENT_SELECTOR,
   type ContentExtraction,
   type ContentRect,
   type MarkerUnit,
@@ -60,6 +62,8 @@ import {
   type StyleLedger,
   type WordUnit,
 } from "./content-transform.ts"
+
+export { imageIsSafe }
 
 // ---------------------------------------------------------------------------------------------
 // Public types (structurally compatible with FormatTransitionOptions & FormatTransitionHandle)
@@ -450,6 +454,7 @@ type Rgb = readonly [number, number, number]
 const PHASE_ORDER: readonly SiriWavePhase[] = ["prepare", "active", "reveal", "settle", "done"]
 const IRIDESCENT_FIELD_PX = 420
 const VIEW_MARGIN_PX = 160
+
 const MAX_CANVAS_PX = 4096
 const MAX_RICH_UNIFORMS = 8
 const FRINGE_CYAN: Rgb = [70, 160, 255]
@@ -744,8 +749,8 @@ function rgbCss(rgb: Rgb): string {
   return `rgb(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])})`
 }
 
-const DARK_SPECTRUM_RGB: readonly Rgb[] = SIRI_WAVE_SPECTRUM_DARK.map(h => parseColor(h)!.rgb)
-const LIGHT_SPECTRUM_RGB: readonly Rgb[] = SIRI_WAVE_SPECTRUM_LIGHT.map(h => parseColor(h)!.rgb)
+const DARK_SPECTRUM_RGB: readonly Rgb[] = /* @__PURE__ */ SIRI_WAVE_SPECTRUM_DARK.map(h => parseColor(h)!.rgb)
+const LIGHT_SPECTRUM_RGB: readonly Rgb[] = /* @__PURE__ */ SIRI_WAVE_SPECTRUM_LIGHT.map(h => parseColor(h)!.rgb)
 
 function spectrumStops(theme: "light" | "dark"): readonly Rgb[] {
   return theme === "dark" ? DARK_SPECTRUM_RGB : LIGHT_SPECTRUM_RGB
@@ -850,7 +855,7 @@ function pointerMetrics(ev: SiriWavePointerSample | undefined): { radiusPt: numb
   return { radiusPt, force }
 }
 
-let sharedCalibration: SiriWavePressCalibration = createSiriWavePressCalibration()
+let sharedCalibration: SiriWavePressCalibration = /* @__PURE__ */ createSiriWavePressCalibration()
 
 // ---------------------------------------------------------------------------------------------
 // DOM helpers
@@ -864,10 +869,14 @@ function viewOf(el: Element | null | undefined): ViewLike | null {
   return typeof window !== "undefined" ? (window as ViewLike) : null
 }
 
-function computedProp(view: ViewLike | null, el: Element | null | undefined, prop: string): string {
+function computedProp(view: ViewLike | null, el: Element | null | undefined, prop: string, cache?: WeakMap<Element, CSSStyleDeclaration>): string {
   if (!view || !el || typeof view.getComputedStyle !== "function") return ""
   try {
-    const cs = view.getComputedStyle(el)
+    let cs = cache?.get(el)
+    if (!cs) {
+      cs = view.getComputedStyle(el)
+      cache?.set(el, cs)
+    }
     const v = cs?.getPropertyValue?.(prop)
     if (typeof v === "string" && v.trim()) return v.trim()
     const camel = prop.replace(/-([a-z])/gu, (_m, c: string) => c.toUpperCase())
@@ -1173,7 +1182,7 @@ function tintFor(theme: "light" | "dark", side: Side): number {
   return theme === "dark" ? P.tintDstDark : P.tintDstLight
 }
 
-/** A renderer paints one normalized frame; `destroy` removes every node and GPU resource it made. */
+/** A renderer paints one normalized frame; `destroy` removes its nodes and releases its lease. */
 type Renderer = {
   kind: SiriWaveRenderer
   paint: (t: number) => void
@@ -1185,6 +1194,7 @@ type Renderer = {
 // ---------------------------------------------------------------------------------------------
 
 type RichSprite = {
+  retired?: boolean
   side: Side
   s: number
   paint: Paint
@@ -1205,7 +1215,7 @@ function buildRichSprite(ctx: RenderContext, side: Side, unit: RichUnit): RichSp
   paint.set("isolation", "isolate")
   paint.set("pointer-events", "none")
   try {
-    const clone = unit.clone.cloneNode(true) as HTMLElement
+    const clone = unit.clone
     clone.style?.setProperty?.("position", "absolute")
     clone.style?.setProperty?.("left", "0")
     clone.style?.setProperty?.("top", "0")
@@ -1245,10 +1255,12 @@ function buildRichSprite(ctx: RenderContext, side: Side, unit: RichUnit): RichSp
 
 function paintRichSprite(sprite: RichSprite, t: number, ctx: RenderContext, opts: FrameOptions): void {
   const P = SIRI_WAVE_PARAMS
+  if (sprite.retired) return
   const f = computeSiriWaveUnitFrame(sprite.s, t, opts)
   const target = sprite.side === "target"
   const op = target ? f.emerge : f.dissolve
   const soft = f.blurPx + (op > 0.004 && op < 0.996 ? P.dissolveBlurPx * (1 - op) * 0.6 : 0)
+  if (!target && op === 0) sprite.retired = true
   sprite.paint.set("opacity", fmt(op))
   sprite.paint.set("filter", soft > 0.02 && op > 0.004 ? `blur(${soft.toFixed(2)}px)` : "none")
   sprite.paint.set("transform", target && f.pushPx > 0.01 ? `translate3d(0, ${fmt(f.pushPx, 2)}px, 0)` : "none")
@@ -1257,7 +1269,7 @@ function paintRichSprite(sprite: RichSprite, t: number, ctx: RenderContext, opts
     const sheen = max * f.crest * (target ? f.emerge : f.dissolve)
     sprite.sheen.set("opacity", sheen > 0.004 ? fmt(sheen) : "0")
     // The band rides down the media with the crest (top → bottom), clipped to its silhouette.
-    sprite.sheen.set("background-position", `0 ${fmt(50 - 50 * clamp(f.d / (opts.crestWidth * 1.6), -1, 1), 1)}%`)
+    if (sheen > 0.004) sprite.sheen.set("background-position", `0 ${fmt(50 - 50 * clamp(f.d / (opts.crestWidth * 1.6), -1, 1), 1)}%`)
   }
 }
 
@@ -1268,6 +1280,8 @@ function paintRichSprite(sprite: RichSprite, t: number, ctx: RenderContext, opts
 type MarkerPaint = { paint: Paint; ink: Rgb; settled: string }
 
 type LineSprite = {
+  retired?: boolean
+  hidden?: boolean
   side: Side
   s: number
   paint: Paint
@@ -1304,8 +1318,8 @@ function applyWordTypography(paint: Paint, unit: WordUnit, color: string): void 
 type MarkerPlan = { marker: MarkerUnit; rect: ContentRect; pseudo: PseudoMarker | null; line: WordUnit | undefined }
 
 /** A marker's box: over the live `::before` label when there is one, else its unit rect. */
-function planMarker(ctx: RenderContext, marker: MarkerUnit, root: Element | null, firstWord: WordUnit | undefined): MarkerPlan {
-  const pseudo = pseudoMarkerOf(marker, root, ctx.view, ctx.stageBox, firstWord)
+function planMarker(ctx: RenderContext, marker: MarkerUnit, contents: Map<string, Element>, firstWord: WordUnit | undefined): MarkerPlan {
+  const pseudo = pseudoMarkerOf(marker, contents, ctx.view, ctx.stageBox, firstWord)
   const rect = pseudo
     ? { x: pseudo.left, y: firstWord?.rect.y ?? marker.rect.y, w: pseudo.width, h: firstWord?.rect.h ?? marker.rect.h }
     : marker.rect
@@ -1440,9 +1454,10 @@ function buildLineSprites(ctx: RenderContext, ext: ContentExtraction, side: Side
   for (const w of ext.words) if (!firstWordOf.has(w.blockId)) firstWordOf.set(w.blockId, w)
   const markersByLine = new Map<number, MarkerPlan[]>()
   const loose: MarkerPlan[] = []
+  const contents = blockContents(root, ext.markers)
   for (const m of ext.markers) {
     if (!ctx.inView(m.rect)) continue
-    const plan = planMarker(ctx, m, root, firstWordOf.get(m.blockId))
+    const plan = planMarker(ctx, m, contents, firstWordOf.get(m.blockId))
     const line = firstLine.get(m.blockId)
     if (line === undefined) loose.push(plan)
     else markersByLine.set(line, [...(markersByLine.get(line) ?? []), plan])
@@ -1457,10 +1472,14 @@ function buildLineSprites(ctx: RenderContext, ext: ContentExtraction, side: Side
 
 function paintLineSprite(line: LineSprite, t: number, ctx: RenderContext, opts: FrameOptions): void {
   const P = SIRI_WAVE_PARAMS
+  if (line.retired) return
   const f = computeSiriWaveUnitFrame(line.s, t, opts)
   const target = line.side === "target"
   const op = target ? f.emerge : f.dissolve
   const visible = op > 0.004
+  if (!target && !visible) line.retired = true
+  if (!visible && line.hidden) return
+  line.hidden = !visible
   line.paint.set("opacity", visible ? fmt(op) : "0")
   // Softness: the crest's own blur plus a gentle dissolve / materialize blur while half-visible.
   const soft = f.blurPx + (visible && op < 0.996 ? P.dissolveBlurPx * (1 - op) : 0)
@@ -1525,6 +1544,7 @@ type Ctx2D = CanvasRenderingContext2D & { letterSpacing?: string; fontKerning?: 
 type RasterFrame = { x: number; y: number; w: number; h: number; dpr: number; pw: number; ph: number }
 
 type RasterEnv = {
+  readStyle: (el: Element, prop: string) => string
   doc: Document
   view: ViewLike | null
   stageBox: ContentRect
@@ -1562,9 +1582,9 @@ function radiusPx(raw: string, w: number, h: number): number {
   return parsePx(v)
 }
 
-function radiiOf(view: ViewLike | null, el: Element, w: number, h: number): [number, number, number, number] {
-  const corner = (name: string) => radiusPx(computedProp(view, el, name), w, h)
-  const all = radiusPx(computedProp(view, el, "border-radius"), w, h)
+function radiiOf(env: RasterEnv, el: Element, w: number, h: number): [number, number, number, number] {
+  const corner = (name: string) => radiusPx(env.readStyle(el, name), w, h)
+  const all = radiusPx(env.readStyle(el, "border-radius"), w, h)
   const tl = corner("border-top-left-radius")
   const tr = corner("border-top-right-radius")
   const br = corner("border-bottom-right-radius")
@@ -1614,13 +1634,15 @@ function fillTextFitted(ctx: Ctx2D, text: string, rect: ContentRect, fontSize: n
   }
 }
 
-function drawWordUnit(ctx: Ctx2D, w: WordUnit, ink: string): void {
+function drawWordUnit(ctx: Ctx2D, w: WordUnit, ink: string, last: { font: string; spacing: string }): void {
   const t = w.typography
   if (!w.text.trim()) return
-  ctx.font = fontString(t.fontStyle, t.fontWeight, t.fontSize, t.fontFamily)
+  const font = fontString(t.fontStyle, t.fontWeight, t.fontSize, t.fontFamily)
+  if (font !== last.font) ctx.font = last.font = font
   ctx.fillStyle = parseColor(t.color) ? t.color : ink
   try {
-    if ("letterSpacing" in ctx) ctx.letterSpacing = t.letterSpacing && t.letterSpacing !== "normal" ? t.letterSpacing : "0px"
+    const spacing = t.letterSpacing && t.letterSpacing !== "normal" ? t.letterSpacing : "0px"
+    if (spacing !== last.spacing && "letterSpacing" in ctx) ctx.letterSpacing = last.spacing = spacing
   } catch {
     // Optional Canvas2D typography extension.
   }
@@ -1675,19 +1697,21 @@ function parsePseudoContent(raw: string): string {
   return m[2].replace(/\\([0-9a-fA-F]{1,6})\s?/gu, (_x, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
 }
 
-/** The block content element (BlockNote `[data-content-type]`) of `blockId` inside `root`. */
-function blockContentOf(root: Element | null, blockId: string): Element | null {
-  if (!root || !blockId || typeof root.querySelectorAll !== "function") return null
-  try {
-    for (const outer of Array.from(root.querySelectorAll('[data-node-type="blockOuter"]'))) {
-      const id = outer.getAttribute("data-id") ?? outer.getAttribute("data-voice-block-id")
-      if (id !== blockId && outer.getAttribute("data-voice-block-id") !== blockId) continue
-      return outer.querySelector("[data-content-type]")
-    }
-  } catch {
-    return null
+/** Build one index per side for the live BlockNote pseudo-markers. */
+function blockContents(root: Element | null, markers: readonly MarkerUnit[]): Map<string, Element> {
+  const contents = new Map<string, Element>()
+  if (!root || !markers.length || !root.querySelectorAll) return contents
+  const ids = new Set(markers.map(m => m.blockId))
+  for (const outer of root.querySelectorAll('[data-node-type="blockOuter"]')) {
+    const id = outer.getAttribute("data-id")
+    const voiceId = outer.getAttribute("data-voice-block-id")
+    if (!(id && ids.has(id)) && !(voiceId && ids.has(voiceId))) continue
+    const content = outer.querySelector("[data-content-type]")
+    if (!content) continue
+    if (id) contents.set(id, content)
+    if (voiceId) contents.set(voiceId, content)
   }
-  return null
+  return contents
 }
 
 type PseudoMarker = {
@@ -1708,9 +1732,9 @@ type PseudoMarker = {
  * justify, font and color), so both tiers draw the marker exactly over the live one. Null when the
  * block has no such pseudo-element (callers fall back to the marker's unit rect).
  */
-function pseudoMarkerOf(m: MarkerUnit, root: Element | null, view: ViewLike | null, stageBox: ContentRect, firstWord: WordUnit | undefined): PseudoMarker | null {
+function pseudoMarkerOf(m: MarkerUnit, contents: Map<string, Element>, view: ViewLike | null, stageBox: ContentRect, firstWord: WordUnit | undefined): PseudoMarker | null {
   if (m.kind !== "number" && m.kind !== "bullet") return null
-  const el = blockContentOf(root, m.blockId)
+  const el = contents.get(m.blockId)
   if (!el || !view || typeof view.getComputedStyle !== "function") return null
   let pseudo: CSSStyleDeclaration | null = null
   try {
@@ -1742,8 +1766,8 @@ function pseudoMarkerOf(m: MarkerUnit, root: Element | null, view: ViewLike | nu
 }
 
 /** Draws a number or bullet marker over BlockNote's live `::before` label, on the first line's baseline. */
-function drawPseudoMarker(ctx: Ctx2D, m: MarkerUnit, root: Element | null, env: RasterEnv, firstWord: WordUnit | undefined): boolean {
-  const pm = pseudoMarkerOf(m, root, env.view, env.stageBox, firstWord)
+function drawPseudoMarker(ctx: Ctx2D, m: MarkerUnit, contents: Map<string, Element>, env: RasterEnv, firstWord: WordUnit | undefined): boolean {
+  const pm = pseudoMarkerOf(m, contents, env.view, env.stageBox, firstWord)
   if (!pm) return false
   // Baseline of the block's first line, measured with that line's own font.
   let baseline: number
@@ -1764,30 +1788,12 @@ function drawPseudoMarker(ctx: Ctx2D, m: MarkerUnit, root: Element | null, env: 
   return true
 }
 
-/** True when drawing `img` cannot taint a canvas (probe-read on a 1×1 canvas never throws). */
-function imageIsSafe(img: HTMLImageElement, doc: Document): boolean {
-  try {
-    if (!img.complete || !(finiteOr(img.naturalWidth, 0) > 0) || !(finiteOr(img.naturalHeight, 0) > 0)) return false
-    const probe = doc.createElement("canvas") as HTMLCanvasElement
-    probe.width = 1
-    probe.height = 1
-    const p = probe.getContext?.("2d") as CanvasRenderingContext2D | null | undefined
-    if (!p) return false
-    p.drawImage(img, 0, 0, 1, 1)
-    p.getImageData(0, 0, 1, 1)
-    return true
-  } catch {
-    return false
-  }
-}
-
 function drawImageFitted(ctx: Ctx2D, img: HTMLImageElement, box: ContentRect, env: RasterEnv, radii: [number, number, number, number]): boolean {
   if (!imageIsSafe(img, env.doc)) return false
-  const view = env.view
-  const padL = parsePx(computedProp(view, img, "padding-left")) + parsePx(computedProp(view, img, "border-left-width"))
-  const padR = parsePx(computedProp(view, img, "padding-right")) + parsePx(computedProp(view, img, "border-right-width"))
-  const padT = parsePx(computedProp(view, img, "padding-top")) + parsePx(computedProp(view, img, "border-top-width"))
-  const padB = parsePx(computedProp(view, img, "padding-bottom")) + parsePx(computedProp(view, img, "border-bottom-width"))
+  const padL = parsePx(env.readStyle(img, "padding-left")) + parsePx(env.readStyle(img, "border-left-width"))
+  const padR = parsePx(env.readStyle(img, "padding-right")) + parsePx(env.readStyle(img, "border-right-width"))
+  const padT = parsePx(env.readStyle(img, "padding-top")) + parsePx(env.readStyle(img, "border-top-width"))
+  const padB = parsePx(env.readStyle(img, "padding-bottom")) + parsePx(env.readStyle(img, "border-bottom-width"))
   const cx = box.x + padL
   const cy = box.y + padT
   const cwid = Math.max(0, box.w - padL - padR)
@@ -1795,8 +1801,8 @@ function drawImageFitted(ctx: Ctx2D, img: HTMLImageElement, box: ContentRect, en
   if (cwid <= 0 || chei <= 0) return true
   const nw = img.naturalWidth
   const nh = img.naturalHeight
-  const fit = (computedProp(view, img, "object-fit") || "fill").toLowerCase()
-  const pos = (computedProp(view, img, "object-position") || "50% 50%").split(/\s+/u)
+  const fit = (env.readStyle(img, "object-fit") || "fill").toLowerCase()
+  const pos = (env.readStyle(img, "object-position") || "50% 50%").split(/\s+/u)
   const frac = (v: string | undefined, free: number) => {
     if (!v) return 0.5 * free
     if (v === "left" || v === "top") return 0
@@ -1833,15 +1839,14 @@ function drawImageFitted(ctx: Ctx2D, img: HTMLImageElement, box: ContentRect, en
 function drawTextNodeLines(ctx: Ctx2D, node: Text, parent: Element, env: RasterEnv): void {
   const raw = node.data ?? ""
   if (!raw.trim() || !env.range) return
-  const view = env.view
-  const fontSize = parsePx(computedProp(view, parent, "font-size")) || 15
+  const fontSize = parsePx(env.readStyle(parent, "font-size")) || 15
   ctx.font = fontString(
-    computedProp(view, parent, "font-style"),
-    computedProp(view, parent, "font-weight"),
+    env.readStyle(parent, "font-style"),
+    env.readStyle(parent, "font-weight"),
     fontSize,
-    computedProp(view, parent, "font-family"),
+    env.readStyle(parent, "font-family"),
   )
-  const color = computedProp(view, parent, "color")
+  const color = env.readStyle(parent, "color")
   ctx.fillStyle = parseColor(color) ? color : env.inkFallback
   const range = env.range
   const rel = (r: { left: number; top: number; width: number; height: number }): ContentRect => ({
@@ -1909,13 +1914,12 @@ function drawTextNodeLines(ctx: Ctx2D, node: Text, parent: Element, env: RasterE
  * element as a DOM sprite instead.
  */
 function drawRichElement(ctx: Ctx2D, el: Element, env: RasterEnv): boolean {
-  const view = env.view
   const tag = String(el.tagName ?? "").toUpperCase()
-  if (computedProp(view, el, "display") === "none") return true
+  if (env.readStyle(el, "display") === "none") return true
   if (RICH_SKIP_CLASSES.some(c => hasClassToken(el, c))) return true
-  if (computedProp(view, el, "visibility") === "hidden") return true
+  if (env.readStyle(el, "visibility") === "hidden") return true
   if (RICH_UNSAFE_TAGS.has(tag)) return false
-  const opacity = parseFloat(computedProp(view, el, "opacity"))
+  const opacity = parseFloat(env.readStyle(el, "opacity"))
   if (Number.isFinite(opacity) && opacity < 0.01) return true
   const vbox = boxOf(el)
   const box = vbox ? { x: vbox.x - env.stageBox.x, y: vbox.y - env.stageBox.y, w: vbox.w, h: vbox.h } : null
@@ -1931,24 +1935,24 @@ function drawRichElement(ctx: Ctx2D, el: Element, env: RasterEnv): boolean {
     }
     return true
   }
-  if (!box || box.w <= 0 || box.h <= 0) return computedProp(view, el, "display") === "contents" ? walkKids() : true
+  if (!box || box.w <= 0 || box.h <= 0) return env.readStyle(el, "display") === "contents" ? walkKids() : true
   ctx.save()
   if (Number.isFinite(opacity) && opacity < 1) ctx.globalAlpha *= clamp01(opacity)
-  const radii = radiiOf(view, el, box.w, box.h)
-  const bg = parseColor(computedProp(view, el, "background-color"))
+  const radii = radiiOf(env, el, box.w, box.h)
+  const bg = parseColor(env.readStyle(el, "background-color"))
   if (bg && bg.a > 0.004) {
     traceRoundedRect(ctx, box.x, box.y, box.w, box.h, radii)
     ctx.fillStyle = `rgba(${Math.round(bg.rgb[0])}, ${Math.round(bg.rgb[1])}, ${Math.round(bg.rgb[2])}, ${bg.a})`
     ctx.fill()
   }
-  const bw = parsePx(computedProp(view, el, "border-top-width"))
-  const bstyle = computedProp(view, el, "border-top-style")
-  const bcolor = parseColor(computedProp(view, el, "border-top-color"))
+  const bw = parsePx(env.readStyle(el, "border-top-width"))
+  const bstyle = env.readStyle(el, "border-top-style")
+  const bcolor = parseColor(env.readStyle(el, "border-top-color"))
   const uniform =
     bw > 0 &&
     bstyle !== "none" &&
     bstyle !== "hidden" &&
-    ["right", "bottom", "left"].every(side => Math.abs(parsePx(computedProp(view, el, `border-${side}-width`)) - bw) < 0.01)
+    ["right", "bottom", "left"].every(side => Math.abs(parsePx(env.readStyle(el, `border-${side}-width`)) - bw) < 0.01)
   if (uniform && bcolor && bcolor.a > 0.004) {
     const inset = bw / 2
     traceRoundedRect(ctx, box.x + inset, box.y + inset, Math.max(0, box.w - bw), Math.max(0, box.h - bw), [
@@ -1968,7 +1972,7 @@ function drawRichElement(ctx: Ctx2D, el: Element, env: RasterEnv): boolean {
     ctx.restore()
     return ok
   }
-  const ov = `${computedProp(view, el, "overflow")} ${computedProp(view, el, "overflow-x")} ${computedProp(view, el, "overflow-y")}`
+  const ov = `${env.readStyle(el, "overflow")} ${env.readStyle(el, "overflow-x")} ${env.readStyle(el, "overflow-y")}`
   if (/hidden|clip|auto|scroll/u.test(ov)) {
     traceRoundedRect(ctx, box.x, box.y, box.w, box.h, radii)
     ctx.clip()
@@ -1976,30 +1980,6 @@ function drawRichElement(ctx: Ctx2D, el: Element, env: RasterEnv): boolean {
   const ok = walkKids()
   ctx.restore()
   return ok
-}
-
-/** Live rich elements of `root`, keyed to the extracted unit whose box they occupy. */
-function liveRichElements(root: Element | null, units: readonly RichUnit[], stageBox: ContentRect): Map<RichUnit, Element> {
-  const out = new Map<RichUnit, Element>()
-  if (!root || units.length === 0 || typeof root.querySelectorAll !== "function") return out
-  let candidates: Element[] = []
-  try {
-    candidates = Array.from(root.querySelectorAll(RICH_CONTENT_SELECTOR))
-  } catch {
-    candidates = []
-  }
-  for (const unit of units) {
-    for (const el of candidates) {
-      const b = boxOf(el)
-      if (!b) continue
-      const r = { x: b.x - stageBox.x, y: b.y - stageBox.y, w: b.w, h: b.h }
-      if (Math.abs(r.x - unit.rect.x) <= 1.5 && Math.abs(r.y - unit.rect.y) <= 1.5 && Math.abs(r.w - unit.rect.w) <= 1.5 && Math.abs(r.h - unit.rect.h) <= 1.5) {
-        out.set(unit, el)
-        break
-      }
-    }
-  }
-  return out
 }
 
 type ContentRaster = {
@@ -2048,61 +2028,69 @@ function rasterizeContent(
   } catch {
     // optional
   }
-  for (const w of ext.words) if (inView(w.rect)) drawWordUnit(ctx, w, env.inkFallback)
+  const last = { font: "", spacing: "" }
+  for (const w of ext.words) if (inView(w.rect)) drawWordUnit(ctx, w, env.inkFallback, last)
   const firstWordOf = new Map<string, WordUnit>()
   for (const w of ext.words) if (!firstWordOf.has(w.blockId)) firstWordOf.set(w.blockId, w)
+  const contents = blockContents(root, ext.markers)
   for (const m of ext.markers) {
     if (!inView(m.rect)) continue
     const first = firstWordOf.get(m.blockId)
-    if (drawPseudoMarker(ctx, m, root, env, first)) continue
+    if (drawPseudoMarker(ctx, m, contents, env, first)) continue
     const typo = first?.typography
     drawMarkerUnit(ctx, m, { family: typo?.fontFamily || "sans-serif", weight: typo?.fontWeight || "400" }, env.inkFallback)
   }
   const drawnRich: RichUnit[] = []
   const domRich: RichUnit[] = []
-  const live = liveRichElements(root, ext.rich, env.stageBox)
+  // One scratch surface per side. Snap the crop outwards on the *same pixel grid*
+  // as the content frame, including when the media origin is fractional.
+  let scratch: HTMLCanvasElement | undefined
+  let sctx: Ctx2D | null = null
+  const sx = frame.pw / frame.w
+  const sy = frame.ph / frame.h
   for (const unit of ext.rich) {
-    if (!inView(unit.rect)) continue
-    const el = live.get(unit)
-    if (!el) {
-      domRich.push(unit)
-      continue
-    }
-    // Draw onto a scratch canvas first so a half-drawn unsafe element never lands on the raster.
-    let scratch: HTMLCanvasElement | null = null
-    let sctx: Ctx2D | null = null
-    try {
-      scratch = env.doc.createElement("canvas") as HTMLCanvasElement
-      scratch.width = frame.pw
-      scratch.height = frame.ph
-      sctx = (scratch.getContext?.("2d", { alpha: true }) as Ctx2D | null | undefined) ?? null
-    } catch {
-      sctx = null
-    }
-    if (!scratch || !sctx) {
-      domRich.push(unit)
-      continue
-    }
-    sctx.save()
-    sctx.scale(frame.pw / frame.w, frame.ph / frame.h)
-    sctx.translate(-frame.x, -frame.y)
-    sctx.textBaseline = "alphabetic"
-    const ok = drawRichElement(sctx, el, env)
-    sctx.restore()
-    if (!ok) {
+    const r = unit.rect
+    if (!inView(r)) continue
+    const x = Math.max(0, Math.floor((r.x - frame.x) * sx))
+    const y = Math.max(0, Math.floor((r.y - frame.y) * sy))
+    const width = Math.min(frame.pw, Math.ceil((r.x + r.w - frame.x) * sx)) - x
+    const height = Math.min(frame.ph, Math.ceil((r.y + r.h - frame.y) * sy)) - y
+    if (!unit.sourceEl || width <= 0 || height <= 0) {
       domRich.push(unit)
       continue
     }
     try {
+      scratch ??= env.doc.createElement("canvas")
+      if (scratch.width !== width) scratch.width = width
+      if (scratch.height !== height) scratch.height = height
+      sctx ??= scratch.getContext("2d", { alpha: true })
+      if (!sctx) {
+        domRich.push(unit)
+        continue
+      }
+      sctx.setTransform(1, 0, 0, 1, 0, 0)
+      sctx.clearRect(0, 0, width, height)
+      sctx.setTransform(sx, 0, 0, sy, -frame.x * sx - x, -frame.y * sy - y)
+      sctx.textBaseline = "alphabetic"
+      if (!drawRichElement(sctx, unit.sourceEl, env)) {
+        domRich.push(unit)
+        continue
+      }
       ctx.save()
-      ctx.setTransform(1, 0, 0, 1, 0, 0)
-      ctx.drawImage(scratch, 0, 0)
-      ctx.restore()
+      try {
+        ctx.setTransform(1, 0, 0, 1, 0, 0)
+        ctx.drawImage(scratch, x, y)
+      } finally {
+        ctx.restore()
+      }
       drawnRich.push(unit)
     } catch {
       domRich.push(unit)
+      // Reset any unbalanced clip/state left by a failed media draw.
+      if (scratch) scratch.width = 0
     }
   }
+  if (scratch) scratch.width = scratch.height = 0
   ctx.restore()
   return { canvas, drawnRich, domRich }
 }
@@ -2127,6 +2115,7 @@ uniform sampler2D uSrc;
 uniform sampler2D uDst;
 uniform vec2 uSize;
 uniform float uDpr;
+uniform float uCullLod;
 uniform vec2 uOrigin;
 uniform float uAspect;
 uniform float uEMin;
@@ -2172,7 +2161,7 @@ const vec3 SPECTRUM[5] = vec3[5](
 );
 
 vec4 tap(sampler2D tex, vec2 p) {
-  return texture(tex, p / uSize);
+  return textureLod(tex, p / uSize, 0.0);
 }
 
 // Soft Gaussian crest blur (9 taps, weights sum to 1).
@@ -2187,6 +2176,10 @@ vec4 softTap(sampler2D tex, vec2 p, float r) {
 
 // 5-tap white-preserving spectral dispersion along the wave normal (premultiplied-alpha safe).
 vec4 refracted(sampler2D tex, vec2 p, vec2 split, float r) {
+  // Avoid the dispersion kernel across empty areas; a simple one-tap lookup
+  // costs less than checking a mip first outside the moving crest.
+  if (dot(split, split) < 0.0625 && r < 0.3) return tap(tex, p);
+  if (uCullLod > 0.0 && textureLod(tex, p / uSize, uCullLod).a == 0.0) return vec4(0.0);
   if (dot(split, split) < 0.0625) return softTap(tex, p, r);
   vec3 rgb = vec3(0.0);
   vec3 aw = vec3(0.0);
@@ -2247,16 +2240,16 @@ void main() {
   float m = max(smoothstep(-uCw, uCw, x), uDone);
   float rise = max(smoothstep(-uEmergeLead * uCw, uSettleTrail * uCw, x), uDone);
   vec2 settle = vec2(0.0, uSettle * (1.0 - rise));
-  vec4 src = m < 0.999 ? refracted(uSrc, p - disp, split, blurR) : vec4(0.0);
-  vec4 dst = m > 0.001 ? refracted(uDst, p - disp - settle, split, blurR) : vec4(0.0);
+  // In-place swap through a thin mist: the source has faded by the time the formatted pixel rises.
+  float dissolve = min(1.0 - smoothstep(-uCw, uEmergeLead * uCw, x), 1.0 - uDone);
+  float emerge = max(smoothstep(-uEmergeLead * uCw, uCw, x), uDone);
+  vec4 src = m < 0.999 && dissolve > 0.0005 ? refracted(uSrc, p - disp, split, blurR) : vec4(0.0);
+  vec4 dst = m > 0.001 && emerge > 0.0005 ? refracted(uDst, p - disp - settle, split, blurR) : vec4(0.0);
   float contentAlpha = max(src.a, dst.a);
   if (contentAlpha < 0.0019) {
     outColor = vec4(0.0, 0.0, 0.0, 0.0);
     return;
   }
-  // In-place swap through a thin mist: the source has faded by the time the formatted pixel rises.
-  float dissolve = min(1.0 - smoothstep(-uCw, uEmergeLead * uCw, x), 1.0 - uDone);
-  float emerge = max(smoothstep(-uEmergeLead * uCw, uCw, x), uDone);
   vec4 col = src * dissolve + dst * emerge;
   if (col.a < 0.0019) {
     outColor = vec4(0.0, 0.0, 0.0, 0.0);
@@ -2298,7 +2291,6 @@ function compileProgram(gl: GL2): { program: WebGLProgram; shaders: WebGLShader[
     gl.shaderSource(sh, src)
     gl.compileShader(sh)
     shaders.push(sh)
-    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) return null
     return sh
   }
   const vs = make(gl.VERTEX_SHADER, VERT_SRC)
@@ -2327,11 +2319,13 @@ function uploadTexture(gl: GL2, source: HTMLCanvasElement | null): WebGLTexture 
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  const mipmaps = typeof gl.generateMipmap === "function"
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? gl.LINEAR_MIPMAP_NEAREST : gl.LINEAR)
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
   try {
     if (source) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source)
     else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4))
+    if (mipmaps) gl.generateMipmap(gl.TEXTURE_2D)
   } catch {
     gl.deleteTexture(tex)
     return null
@@ -2339,10 +2333,73 @@ function uploadTexture(gl: GL2, source: HTMLCanvasElement | null): WebGLTexture 
   return tex
 }
 
-type GlSetup = { canvas: HTMLCanvasElement; gl: GL2; program: WebGLProgram; shaders: WebGLShader[] }
+type GlSetup = {
+  canvas: HTMLCanvasElement
+  gl: GL2
+  program: WebGLProgram
+  shaders: WebGLShader[]
+  forced: boolean
+  loc: Map<string, WebGLUniformLocation | null>
+}
+
+type IdleGl = { setup: GlSetup; take: () => GlSetup; dispose: () => void }
+const glPool = new WeakMap<Document, Map<boolean, IdleGl>>()
+const idleSetups = new Set<IdleGl>()
+
+/** Release all idle contexts immediately. A running transition owns its context exclusively. */
+export function disposeSiriWaveGlPool(): void {
+  for (const entry of idleSetups) entry.dispose()
+}
+
+function recycleGlSetup(setup: GlSetup, textures: WebGLTexture[]): void {
+  const { canvas, gl, forced } = setup
+  const doc = canvas.ownerDocument
+  const pool = glPool.get(doc) ?? new Map<boolean, IdleGl>()
+  if (pool.has(forced) || gl.isContextLost?.()) {
+    destroyGlSetup(setup, textures)
+    return
+  }
+  try {
+    gl.activeTexture(gl.TEXTURE1)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, null)
+    for (const texture of textures) gl.deleteTexture(texture)
+    canvas.remove()
+    canvas.width = canvas.height = 1
+  } catch {
+    destroyGlSetup(setup, textures)
+    return
+  }
+  const entry: IdleGl = {
+    setup,
+    take() {
+      clearTimeout(timer)
+      canvas.removeEventListener("webglcontextlost", entry.dispose)
+      pool.delete(forced)
+      idleSetups.delete(entry)
+      return setup
+    },
+    dispose() {
+      if (idleSetups.has(entry)) destroyGlSetup(entry.take(), [])
+    },
+  }
+  const timer = setTimeout(entry.dispose, 30_000)
+  // Node-based renderers must not keep a process alive solely for eviction.
+  if (typeof timer === "object" && "unref" in timer) timer.unref()
+  canvas.addEventListener("webglcontextlost", entry.dispose)
+  pool.set(forced, entry)
+  glPool.set(doc, pool)
+  idleSetups.add(entry)
+}
 
 /** Creates the transparent WebGL2 canvas and compiles the content shader, or returns null. */
 function createGlSetup(doc: Document, forced: boolean): GlSetup | null {
+  const idle = glPool.get(doc)?.get(forced)
+  if (idle) {
+    if (!idle.setup.gl.isContextLost?.()) return idle.take()
+    idle.dispose()
+  }
   let canvas: HTMLCanvasElement
   let gl: GL2 | null = null
   try {
@@ -2370,7 +2427,7 @@ function createGlSetup(doc: Document, forced: boolean): GlSetup | null {
     }
     return null
   }
-  return { canvas, gl, program: compiled.program, shaders: compiled.shaders }
+  return { canvas, gl, ...compiled, forced, loc: new Map() }
 }
 
 function destroyGlSetup(setup: GlSetup, textures: (WebGLTexture | null)[]): void {
@@ -2446,7 +2503,7 @@ function createGlRenderer(
     for (const t of [texSrc, texDst]) if (t) gl.deleteTexture(t)
     return null
   }
-  const loc = new Map<string, WebGLUniformLocation | null>()
+  const loc = setup.loc
   const u = (name: string) => {
     if (!loc.has(name)) loc.set(name, gl.getUniformLocation(program, name))
     return loc.get(name) ?? null
@@ -2458,6 +2515,11 @@ function createGlRenderer(
   gl.uniform1i(u("uDst"), 1)
   gl.uniform2f(u("uSize"), frame.w, frame.h)
   gl.uniform1f(u("uDpr"), frame.dpr)
+  // The half-width of a culling texel must contain the 3.2 CSS-pixel kernel.
+  // Preserve the raster's existing DPR cap, but be conservative on high-DPR panels.
+  const dpr = Math.max(frame.dpr, finiteOr(ctx.view?.devicePixelRatio, 1))
+  const lod = Math.max(4, Math.ceil(Math.log2(Math.ceil(3.2 * dpr) * 2)))
+  gl.uniform1f(u("uCullLod"), typeof gl.generateMipmap === "function" ? lod : 0)
   gl.uniform2f(u("uOrigin"), ctx.field.ox - frame.x, ctx.field.oy - frame.y)
   gl.uniform1f(u("uAspect"), ctx.field.aspect)
   gl.uniform1f(u("uEMin"), ctx.field.eMin)
@@ -2505,7 +2567,9 @@ function createGlRenderer(
   gl.bindTexture(gl.TEXTURE_2D, texDst)
   gl.clearColor(0, 0, 0, 0)
 
+  let lost = false
   const onContextLost = (event: Event) => {
+    lost = true
     try {
       event.preventDefault()
     } catch {
@@ -2542,7 +2606,8 @@ function createGlRenderer(
     } catch {
       // ignore
     }
-    destroyGlSetup(setup, [texSrc, texDst])
+    if (lost) destroyGlSetup(setup, [texSrc, texDst])
+    else recycleGlSetup(setup, [texSrc, texDst])
   }
   return { kind: "webgl2", paint, destroy }
 }
@@ -2636,12 +2701,13 @@ export function runSiriWaveTransform(options: SiriWaveTransitionOptions): SiriWa
   const sourceEl = forward ? rawEl : formattedEl
   const targetEl = forward ? formattedEl : rawEl
   // In split view the visible raw pane stays live and untouched: only the formatted side moves.
+  const viewport = transitionViewport(view)
   const sourceLive = split && sourceEl === rawEl
   const extract = (fineGrained: boolean): { source: ContentExtraction | null; dest: ContentExtraction } | null => {
     const budget = fineGrained ? 100000 : options.maxWords
-    const rawOptions = { fallbackText: options.rawTranscript ?? "", maxWords: budget }
+    const rawOptions = { viewport, cloneRich: false, fallbackText: options.rawTranscript ?? "", maxWords: budget }
     // A hidden formatted element falls back to the typed block metadata (headings, lists, quotes).
-    const fmtOptions = { blocks, maxWords: budget }
+    const fmtOptions = { viewport, cloneRich: false, blocks, maxWords: budget }
     try {
       const source = sourceLive || (split && !forward)
         ? null
@@ -2652,7 +2718,7 @@ export function runSiriWaveTransform(options: SiriWaveTransitionOptions): SiriWa
       return null
     }
   }
-  let measured = extract(Boolean(glSetup))
+  const measured = extract(Boolean(glSetup))
   if (!measured) {
     if (glSetup) destroyGlSetup(glSetup, [])
     return settledHandle(onPhaseChange, onComplete, durationMs)
@@ -2679,7 +2745,7 @@ export function runSiriWaveTransform(options: SiriWaveTransitionOptions): SiriWa
     }
     return unionRects(rects)
   }
-  let extent = extentOf(measured)
+  const extent = extentOf(measured)
   if (!(extent.w > 0 && extent.h > 0)) {
     if (glSetup) destroyGlSetup(glSetup, [])
     return settledHandle(onPhaseChange, onComplete, durationMs)
@@ -2716,7 +2782,11 @@ export function runSiriWaveTransform(options: SiriWaveTransitionOptions): SiriWa
 
   let renderer: Renderer | null = null
   if (glSetup) {
-    const env: RasterEnv = { doc, view, stageBox, range: null, inkFallback: rgbCss(baseInk ?? inkFallback) }
+    const styles = new WeakMap<Element, CSSStyleDeclaration>()
+    const env: RasterEnv = {
+      doc, view, stageBox, range: null, inkFallback: rgbCss(baseInk ?? inkFallback),
+      readStyle: (el, prop) => computedProp(view, el, prop, styles),
+    }
     try {
       env.range = typeof doc.createRange === "function" ? doc.createRange() : null
     } catch {
@@ -2741,11 +2811,9 @@ export function runSiriWaveTransform(options: SiriWaveTransitionOptions): SiriWa
     if (!renderer) {
       destroyGlSetup(glSetup, [])
       while (layer.firstChild) layer.removeChild(layer.firstChild)
-      // Re-measure at the DOM tier's word budget.
-      const coarse = extract(false)
-      if (coarse) {
-        measured = coarse
-        extent = extentOf(coarse)
+      // Keep the original token offsets and geometry; no second DOM walk on fallback.
+      for (const ext of [measured.source, measured.dest]) {
+        if (ext) ext.words = coalesceContentWords(ext, options.maxWords)
       }
     }
   }
@@ -2763,7 +2831,7 @@ export function runSiriWaveTransform(options: SiriWaveTransitionOptions): SiriWa
   const targetOpacity = targetEl?.style?.getPropertyValue?.("opacity") ?? ""
   const hideTarget = Boolean(targetEl) && !(split && targetEl === rawEl)
   if (hideTarget) ledger.setStyle(targetEl, "opacity", "0")
-  const hasStackedSource = Boolean(sourceEl && sourceEl !== targetEl && !split && isVisible(view, sourceEl))
+  const hasStackedSource = Boolean(sourceEl && sourceEl !== targetEl && !split && (forward ? rawVisible : fmtVisible))
   // WebGL2 entry handoff: keep crisp DOM sourceEl visible at t=0 and fade the waking canvas over
   // it before refraction opens (gateOpen 0.10), eliminating the frame-0 font-smoothing weight pop.
   const entryHandoff = hasStackedSource && renderer.kind === "webgl2"
@@ -3000,13 +3068,17 @@ export function startSiriWaveAnticipation(options: SiriWaveAnticipationOptions):
     removeLayer()
     if (!mountEl || !doc || !targetEl || !isConnected(mountEl)) return
     const mountBox = boxOf(mountEl) ?? { x: 0, y: 0, w: 0, h: 0 }
+    const viewport = transitionViewport(view)
+    const scope = options.blockIds?.length ? new Set(options.blockIds) : undefined
     let units: WordUnit[] = []
     try {
-      units = extractContentUnits(targetEl, mountBox, { maxWords: 160, idPrefix: "sw-ant" }).words
+      units = extractContentUnits(targetEl, mountBox, {
+        viewport, blockIds: scope, cloneRich: false, maxWords: 160, idPrefix: "sw-ant",
+      }).words
     } catch {
       units = []
     }
-    const scope = options.blockIds && options.blockIds.length > 0 ? new Set(options.blockIds) : null
+    if (viewport) units = units.filter(({ rect }) => mountBox.y + rect.y + rect.h > viewport.top && mountBox.y + rect.y < viewport.bottom)
     if (scope) units = units.filter(w => scope.has(w.blockId))
     if (units.length === 0) return
     const o = resolveWaveOrigin(origin, mountBox, mountBox.w)
@@ -3031,6 +3103,7 @@ export function startSiriWaveAnticipation(options: SiriWaveAnticipationOptions):
     lp.set("inset", "0")
     lp.set("pointer-events", "none")
     lp.set("overflow", "visible")
+    const gradient = spectrumGradient(theme)
     words = units.map((unit, i) => {
       const paint = new Paint(makeNode(doc, "span", "one-sw-word is-glaze is-iridescent"))
       placeBox(paint, unit.rect, offset)
@@ -3063,7 +3136,7 @@ export function startSiriWaveAnticipation(options: SiriWaveAnticipationOptions):
       irid.set("left", "0")
       irid.set("top", "0")
       irid.set("white-space", "pre")
-      irid.set("background-image", spectrumGradient(theme))
+      irid.set("background-image", gradient)
       irid.set("background-size", `${IRIDESCENT_FIELD_PX}px 100%`)
       irid.set("background-repeat", "repeat-x")
       irid.set("-webkit-background-clip", "text")
@@ -3094,7 +3167,7 @@ export function startSiriWaveAnticipation(options: SiriWaveAnticipationOptions):
       const ripple = 0.72 + 0.28 * Math.cos(Math.PI * 2 * (w.waveS * 1.2 - holdMs / SIRI_WAVE_BREATH_CYCLE_MS))
       const op = intensity * ripple
       w.irid.set("opacity", op > 0.004 ? fmt(op) : "0")
-      w.irid.set("background-position", `${fmt(-w.layerX + (holdMs / 1000) * 90 + w.waveS * 140, 1)}px 0`)
+      if (op > 0.004) w.irid.set("background-position", `${fmt(-w.layerX + (holdMs / 1000) * 90 + w.waveS * 140, 1)}px 0`)
     }
   }
 

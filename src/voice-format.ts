@@ -4,7 +4,6 @@ import type {
   VoiceCorrection,
   VoiceCorrectionBreakdown,
   VoiceCorrectionKind,
-  VoiceDetectedLanguage,
   VoiceFormatRequest,
   VoiceFormatResult,
   VoiceFormattedBlock,
@@ -13,6 +12,9 @@ import type {
   VoiceRecordLiveState,
   VoiceSourceSpan,
 } from "./voice.ts"
+import { DEFAULT_LOCAL_VOICE_SERVER_URL } from "./voice-health.ts"
+import { detectVoiceLanguages } from "./voice-languages.ts"
+export { detectTranscriptLanguages, detectVoiceLanguages, type VoiceLanguageReport, type VoiceLanguageSpan } from "./voice-languages.ts"
 
 /**
  * Headless bilingual (English, Chinese and EN + ZH code-switching) voice
@@ -29,7 +31,6 @@ export const VOICE_BLOCK_TYPES: readonly VoiceBlockType[] = Object.freeze([
 ] as const)
 
 const HEURISTIC_MODEL = "bilingual-heuristic-v1"
-const DEFAULT_SERVER_URL = "http://127.0.0.1:8765"
 const CORRECTION_KINDS: readonly VoiceCorrectionKind[] = ["filler", "punctuation", "spelling", "spacing", "structure"]
 const blockTypes = new Set<string>(VOICE_BLOCK_TYPES)
 
@@ -40,65 +41,6 @@ function defaultNewId() {
 }
 
 const now = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now())
-
-// --- Language detection --------------------------------------------------------
-
-export type VoiceLanguageSpan = { start: number; end: number; language: VoiceDetectedLanguage }
-export type VoiceLanguageReport = {
-  detectedLanguages: VoiceDetectedLanguage[]
-  isMixedLanguage: boolean
-  language: "en" | "zh" | "mixed"
-  /** Han characters in the text. */
-  zhChars: number
-  /** Latin-script words in the text. */
-  enWords: number
-  /** Share of Chinese in word-equivalent units (about 1.6 Han characters per word), 0..1. */
-  zhShare: number
-  enShare: number
-  /** Script runs. Spaces, digits and punctuation between runs of one language join that run. */
-  spans: VoiceLanguageSpan[]
-}
-
-const RUN = /(\p{Script=Han}+)|([A-Za-z]+(?:['’][A-Za-z]+)*)/gu
-
-/** Detailed EN / ZH / code-switching report with the ratio and the script runs. */
-export function detectTranscriptLanguages(text: string): VoiceLanguageReport {
-  const source = typeof text === "string" ? text : ""
-  let zhChars = 0
-  let enWords = 0
-  const spans: VoiceLanguageSpan[] = []
-  for (const match of source.matchAll(RUN)) {
-    const language: VoiceDetectedLanguage = match[1] ? "zh" : "en"
-    if (match[1]) zhChars += match[1].length
-    else enWords++
-    const end = match.index + match[0].length
-    const last = spans.at(-1)
-    if (last?.language === language) last.end = end
-    else spans.push({ start: match.index, end, language })
-  }
-  const zhUnits = zhChars / 1.6
-  const total = zhUnits + enWords
-  const zhShare = total ? zhUnits / total : 0
-  const enShare = total ? enWords / total : 0
-  const hasZh = zhChars > 0 && (zhShare >= 0.12 || zhChars >= 4)
-  const hasEn = enWords > 0 && (enShare >= 0.12 || enWords >= 3)
-  const detectedLanguages: VoiceDetectedLanguage[] = []
-  if (hasEn) detectedLanguages.push("en")
-  if (hasZh) detectedLanguages.push("zh")
-  if (!detectedLanguages.length && total) detectedLanguages.push(zhUnits >= enWords ? "zh" : "en")
-  const isMixedLanguage = detectedLanguages.length === 2
-  const language = isMixedLanguage ? "mixed" : detectedLanguages[0] ?? "en"
-  return { detectedLanguages, isMixedLanguage, language, zhChars, enWords, zhShare, enShare, spans }
-}
-
-export function detectVoiceLanguages(text: string): {
-  detectedLanguages: VoiceDetectedLanguage[]
-  isMixedLanguage: boolean
-  language: "en" | "zh" | "mixed"
-} {
-  const { detectedLanguages, isMixedLanguage, language } = detectTranscriptLanguages(text)
-  return { detectedLanguages, isMixedLanguage, language }
-}
 
 export function summarizeVoiceCorrections(corrections: readonly VoiceCorrection[]): VoiceCorrectionBreakdown {
   const breakdown: VoiceCorrectionBreakdown = { filler: 0, punctuation: 0, spelling: 0, spacing: 0, structure: 0, total: 0 }
@@ -116,7 +58,8 @@ const HAN = String.raw`\p{Script=Han}`
 const isHan = (char: string | undefined) => Boolean(char) && /\p{Script=Han}/u.test(char!)
 const isLatin = (char: string | undefined) => Boolean(char) && /[A-Za-z]/.test(char!)
 const isSpace = (char: string | undefined) => Boolean(char) && /\s/u.test(char!)
-const words = (text: string) => text.match(/[A-Za-z0-9]+(?:['’][A-Za-z]+)*/g) ?? []
+const WORD = /[A-Za-z0-9]+(?:['’][A-Za-z]+)*/g
+const words = (text: string) => text.match(WORD) ?? []
 const hanCount = (text: string) => (text.match(/\p{Script=Han}/gu) ?? []).length
 
 /** Leading discourse noise: fillers, connectives and punctuation. Used to find structure cues, never to drop prose words. */
@@ -261,18 +204,30 @@ const DEFAULT_TERMS = [
   "Q1", "Q2", "Q3", "Q4", "B2B",
 ]
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-function termRule(term: string): TermRule | null {
-  const clean = term.trim()
-  if (!clean || clean.length > 60) return null
-  const parts = clean.split(/(\s+|\.)/).filter(Boolean)
-  const pattern = parts.map(part => {
+function termPattern(term: string) {
+  const parts = term.split(/(\s+|\.)/).filter(Boolean)
+  return parts.map(part => {
     if (/^\s+$/.test(part) || part === ".") return String.raw`[\s.]?`
     // Allow "block note" for BlockNote: optional space at lower-to-upper case changes between parts of 2+ letters.
     return part.split(/(?<=[a-z]{2})(?=[A-Z][a-z]{1,})|(?<=[a-z]{2})(?=[A-Z]{2,}$)/).map(escapeRe).join(String.raw`\s?`)
   }).join("")
-  return { re: new RegExp(String.raw`(?<![A-Za-z0-9])(?:${pattern})(?![A-Za-z0-9])`, "giu"), to: clean }
 }
-const DEFAULT_TERM_RULES = DEFAULT_TERMS.map(termRule).filter((rule): rule is TermRule => Boolean(rule))
+const termRegex = (pattern: string) => new RegExp(String.raw`(?<![A-Za-z0-9])(?:${pattern})(?![A-Za-z0-9])`, "giu")
+const termKey = (term: string) => term.toLowerCase().replace(/[\s.]/gu, "").replace(/ſ/g, "s")
+const DEFAULT_TERM_RE = termRegex(DEFAULT_TERMS.map(termPattern).join("|"))
+const TERM_ORDER = new Map(DEFAULT_TERMS.map((term, index) => [termKey(term), index]))
+
+// Custom rules may overlap one another and intentionally run before the built-ins.
+let lastVocabulary: { key: string; rules: TermRule[] } | undefined
+function customRules(vocabulary: readonly string[]) {
+  if (!vocabulary.length) return []
+  const key = JSON.stringify(vocabulary)
+  if (lastVocabulary?.key === key) return lastVocabulary.rules
+  const rules = vocabulary.map(term => term.trim()).filter(term => term && term.length <= 60)
+    .map(to => ({ re: termRegex(termPattern(to)), to }))
+  lastVocabulary = { key, rules }
+  return rules
+}
 const WHISPER = /(?<=(?:MLX|OpenAI|ONNX|faster)\s)whisper(?![A-Za-z])|(?<![A-Za-z])whisper(?=\s+(?:large|turbo|model|v3|tiny|base|small|medium)(?![A-Za-z]))/gu
 const KEEP_REPEAT = new Set(["had", "that", "very", "really", "so", "no", "bye", "ha", "haha", "ok", "okay", "yes", "yeah", "tsk", "is"])
 const KEEP_LOWER_START = new Set(["npm", "pnpm", "iOS", "iPadOS", "macOS", "iPhone", "iPad", "eBay"])
@@ -280,6 +235,7 @@ const KEEP_LOWER_START = new Set(["npm", "pnpm", "iOS", "iPadOS", "macOS", "iPho
 type Ctx = {
   raw: string
   corrections: VoiceCorrection[]
+  clauses: Map<string, { text: string; corrections: VoiceCorrection[] }>
   terms: TermRule[]
   record: boolean
 }
@@ -288,6 +244,17 @@ function add(ctx: Ctx, kind: VoiceCorrectionKind, from: string, to: string) {
   if (!ctx.record || from === to || ctx.corrections.length >= 2000) return
   ctx.corrections.push({ from, to, kind })
 }
+
+const FILLER_BEFORE_HAN = new RegExp(`那个(?=\\s+${HAN})`, "gu")
+const HAN_SPACE_HAN = new RegExp(`(${HAN}) (?=${HAN})`, "gu")
+const HAN_WORD = new RegExp(`(${HAN})([A-Za-z0-9][A-Za-z0-9.+#_\\-]*)`, "gu")
+// Consume the full token even without Han, rather than retrying at every letter.
+const WORD_HAN = new RegExp(`([A-Za-z0-9%][A-Za-z0-9.+#_%\\-]*)(${HAN})?`, "gu")
+const HAN_COMMA = new RegExp(`(${HAN})\\s*,\\s*`, "gu")
+const COMMA_HAN = new RegExp(`\\s*,\\s*(?=${HAN})`, "gu")
+const HAN_MARK = new RegExp(`(${HAN})\\s*([?!:;])`, "gu")
+const HAN_PERIOD = new RegExp(`(${HAN})\\.(?=\\s|$)`, "gu")
+const HAN_FINAL = new RegExp(`(${HAN})([.!?])(["”’」』)）]*)$`, "u")
 
 function removeFillers(ctx: Ctx, input: string) {
   let text = input
@@ -314,9 +281,9 @@ function removeFillers(ctx: Ctx, input: string) {
   text = text.replace(/(?<=(?:^|\s)(?:and|but|so|or))\s+like\s*,?\s+(?=(?:the|a|an|this|that|these|those|we|i|you|they|it|there|really|super|totally|just)(?![A-Za-z]))/giu,
     () => { add(ctx, "filler", "like", ""); return " " })
   text = text.replace(/(?<=(?:^|\s)(?:and|but|so|or))\s+like\s*$/iu, () => { add(ctx, "filler", "like", ""); return "" })
-  text = text.replace(/\s*,?\s*you know\s*$/iu, match => { add(ctx, "filler", match.replace(/,/g, "").trim(), ""); return "" })
+  text = text.replace(/(?<!\s)\s*(?:,\s*)?you know\s*$/iu, match => { add(ctx, "filler", match.replace(/,/g, "").trim(), ""); return "" })
   text = text.replace(/(那个)(?:\s*那个)+/gu, match => { add(ctx, "filler", match, "那个"); return "那个" })
-  text = text.replace(new RegExp(`那个(?=\\s+${HAN})`, "gu"), () => { add(ctx, "filler", "那个", ""); return "" })
+  text = text.replace(FILLER_BEFORE_HAN, () => { add(ctx, "filler", "那个", ""); return "" })
   text = text.replace(/([，,]\s*)(就是说|然后呢)/gu, (_match, pre: string, filler: string) => { add(ctx, "filler", filler, ""); return pre })
   text = text.replace(/(?<=这个|那个|我们|你们|他们|这边|那边|我|你)的话(?=\s|[，,]|$)/gu, () => { add(ctx, "filler", "的话", ""); return "" })
   return text
@@ -337,15 +304,17 @@ function removeRepeats(ctx: Ctx, input: string) {
 
 function fixSpacing(ctx: Ctx, input: string) {
   let text = input.replace(/\s+/gu, " ")
-  text = text.replace(new RegExp(`(${HAN}) (?=${HAN})`, "gu"), "$1")
+  text = text.replace(HAN_SPACE_HAN, "$1")
   text = text.replace(/ +([,.!?;:%)\]}])/g, "$1")
   text = text.replace(/ *([，。！？；：、）」』]) */gu, "$1")
   text = text.replace(/([（「『]) +/gu, "$1")
-  text = text.replace(new RegExp(`(${HAN})([A-Za-z0-9][A-Za-z0-9.+#_\\-]*)`, "gu"), (_match, han: string, word: string) => {
+  if (!/\p{Script=Han}/u.test(text)) return text
+  text = text.replace(HAN_WORD, (_match, han: string, word: string) => {
     add(ctx, "spacing", han + word, `${han} ${word}`)
     return `${han} ${word}`
   })
-  text = text.replace(new RegExp(`([A-Za-z0-9%][A-Za-z0-9.+#_%\\-]*?)(${HAN})`, "gu"), (_match, word: string, han: string) => {
+  text = text.replace(WORD_HAN, (_match, word: string, han?: string) => {
+    if (!han) return word
     add(ctx, "spacing", word + han, `${word} ${han}`)
     return `${word} ${han}`
   })
@@ -361,6 +330,21 @@ function fixTerms(ctx: Ctx, input: string) {
       return rule.to
     })
   }
+  // One scan, but keep corrections in their original dictionary order, not match order.
+  const changes = new Map<number, string[]>()
+  text = text.replace(DEFAULT_TERM_RE, match => {
+    const order = TERM_ORDER.get(termKey(match))!
+    const to = DEFAULT_TERMS[order]
+    if (ctx.record && match !== to) {
+      const previous = changes.get(order)
+      if (previous) previous.push(match)
+      else changes.set(order, [match])
+    }
+    return to
+  })
+  for (const order of [...changes.keys()].sort((a, b) => a - b)) {
+    for (const match of changes.get(order)!) add(ctx, "spelling", match, DEFAULT_TERMS[order])
+  }
   text = text.replace(WHISPER, () => { add(ctx, "spelling", "whisper", "Whisper"); return "Whisper" })
   text = text.replace(/(?<![A-Za-z'’])i(?!\.e\.)(?=(?:['’](?:m|ll|ve|d))?(?![A-Za-z'’]))/gu, () => { add(ctx, "spelling", "i", "I"); return "I" })
   return text
@@ -368,10 +352,10 @@ function fixTerms(ctx: Ctx, input: string) {
 
 const FULL: Record<string, string> = { "?": "？", "!": "！", ":": "：", ";": "；" }
 function fixPunctuation(ctx: Ctx, input: string) {
-  let text = input.replace(new RegExp(`(${HAN})\\s*,\\s*`, "gu"), (match, han: string) => { add(ctx, "punctuation", match.trim(), `${han}，`); return `${han}，` })
-  text = text.replace(new RegExp(`\\s*,\\s*(?=${HAN})`, "gu"), match => { add(ctx, "punctuation", match.trim(), "，"); return "，" })
-  text = text.replace(new RegExp(`(${HAN})\\s*([?!:;])`, "gu"), (match, han: string, mark: string) => { add(ctx, "punctuation", match, han + FULL[mark]); return han + FULL[mark] })
-  text = text.replace(new RegExp(`(${HAN})\\.(?=\\s|$)`, "gu"), (match, han: string) => { add(ctx, "punctuation", match, `${han}。`); return `${han}。` })
+  let text = input.replace(HAN_COMMA, (match, han: string) => { add(ctx, "punctuation", match.trim(), `${han}，`); return `${han}，` })
+  text = text.replace(COMMA_HAN, match => { add(ctx, "punctuation", match.trim(), "，"); return "，" })
+  text = text.replace(HAN_MARK, (match, han: string, mark: string) => { add(ctx, "punctuation", match, han + FULL[mark]); return han + FULL[mark] })
+  text = text.replace(HAN_PERIOD, (match, han: string) => { add(ctx, "punctuation", match, `${han}。`); return `${han}。` })
   return text
 }
 
@@ -388,10 +372,24 @@ function clean(ctx: Ctx, input: string, record = true) {
   } finally { ctx.record = previous }
 }
 
+// Structural checks need the same cleaned text as rendering. Record corrections
+// only once the clause is emitted, in final document order.
+function cleanClause(ctx: Ctx, input: string, emit: boolean) {
+  let clause = ctx.clauses.get(input)
+  if (!clause) {
+    const corrections: VoiceCorrection[] = []
+    clause = { text: clean({ ...ctx, corrections }, input), corrections }
+    ctx.clauses.set(input, clause)
+  }
+  if (emit) {
+    for (const { kind, from, to } of clause.corrections) add(ctx, kind, from, to)
+  }
+  return clause.text
+}
+
 type Style = "zh" | "en"
-function styleOf(text: string): Style {
-  const han = hanCount(text)
-  const latin = (text.match(/[A-Za-z]+/g) ?? []).length
+const latinCount = (text: string) => (text.match(/[A-Za-z]+/g) ?? []).length
+function styleOf(han: number, latin: number): Style {
   return han > 0 && han / 1.6 >= latin * 0.5 ? "zh" : "en"
 }
 
@@ -414,11 +412,13 @@ const tail = (text: string) => text.slice(-12)
 type FinalMode = "sentence" | "item" | "heading" | "intro"
 function finalize(ctx: Ctx, input: string, mode: FinalMode) {
   let text = capitalize(ctx, input.trim())
-  const style = styleOf(text)
+  const style = styleOf(hanCount(text), latinCount(text))
   text = text.replace(/[\s,，、;；:：\-–—]+$/u, "")
   if (!text) return text
   if (mode === "heading") return text.replace(/[.。!！…]+$/u, "")
-  if (mode === "item") return text.replace(/(?<![.。][^.。]*)[.。]$/u, "")
+  if (mode === "item") {
+    return /[.。]$/u.test(text) && !/[.。]/u.test(text.slice(0, -1)) ? text.slice(0, -1) : text
+  }
   if (mode === "intro") {
     text = text.replace(/[.。!！…]+$/u, "")
     const colon = style === "zh" || isHan(text.at(-1)) ? "：" : ":"
@@ -426,7 +426,7 @@ function finalize(ctx: Ctx, input: string, mode: FinalMode) {
     return text + colon
   }
   if (/[.!?。！？…]["”’」』)）]*$/u.test(text)) {
-    return text.replace(new RegExp(`(${HAN})([.!?])(["”’」』)）]*)$`, "u"), (match, han: string, mark: string, close: string) => {
+    return text.replace(HAN_FINAL, (match, han: string, mark: string, close: string) => {
       const full = mark === "." ? "。" : mark === "?" ? "？" : "！"
       add(ctx, "punctuation", match, han + full + close)
       return han + full + close
@@ -439,10 +439,12 @@ function finalize(ctx: Ctx, input: string, mode: FinalMode) {
 }
 
 function joinSentences(sentences: readonly string[]) {
-  return sentences.reduce((joined, sentence) => {
-    if (!joined) return sentence
-    return /[。！？；：，、」』）]$/u.test(joined) ? joined + sentence : `${joined} ${sentence}`
-  }, "")
+  const chunks: string[] = []
+  for (const sentence of sentences) {
+    if (chunks.length && !/[。！？；：，、」』）]$/u.test(chunks.at(-1)!)) chunks.push(" ")
+    if (sentence) chunks.push(sentence)
+  }
+  return chunks.join("")
 }
 
 // --- Segmentation --------------------------------------------------------------------
@@ -461,12 +463,16 @@ function isSentenceEnd(raw: string, index: number) {
   if (char !== ".") return true
   const next = raw[index + 1]
   if (next !== undefined && !isSpace(next) && !isHan(next) && !CLOSERS.has(next) && !TERMINALS.has(next)) return false
-  const before = raw.slice(0, index)
-  const word = /([A-Za-z.]+)$/.exec(before)?.[1]?.toLowerCase()
-  if (word && ABBREVIATIONS.has(word)) return false
+  // The longest abbreviation is six letters. Include an extra character so a
+  // suffix of a longer token cannot be mistaken for an abbreviation.
+  const word = /[A-Za-z.]+$/.exec(raw.slice(Math.max(0, index - 7), index))?.[0]
+  if (word && ABBREVIATIONS.has(word.toLowerCase())) return false
   // "1. item" at the start of a line is a list marker, not a sentence end.
-  if (/(?:^|\n)[ \t]*\d{1,3}$/.test(before)) return false
-  return true
+  let i = index
+  while (i > 0 && index - i < 3 && /\d/.test(raw[i - 1])) i--
+  if (i === index) return true
+  while (i > 0 && (raw[i - 1] === " " || raw[i - 1] === "\t")) i--
+  return i !== 0 && raw[i - 1] !== "\n"
 }
 
 function latinWordsBack(raw: string, index: number) {
@@ -485,7 +491,7 @@ function isPause(raw: string, from: number, to: number) {
   const previous = raw[from - 1]
   const next = raw[to]
   if (isHan(previous) && isHan(next)) return true
-  if (/[A-Za-z0-9]/.test(previous ?? "") && isHan(next) && (latinWordsBack(raw, from) >= 4 || ZH_HARD_START.test(raw.slice(to)) || /^(?:然后|所以)/u.test(raw.slice(to)))) return true
+  if (/[A-Za-z0-9]/.test(previous ?? "") && isHan(next) && (latinWordsBack(raw, from) >= 4 || ZH_HARD_START.test(raw.slice(to, to + 4)) || raw.startsWith("然后", to) || raw.startsWith("所以", to))) return true
   if (isHan(previous) && isLatin(next) && latinWordsForward(raw, to) >= 4) return true
   return false
 }
@@ -534,34 +540,52 @@ function segment(raw: string): Piece[] {
   return pieces
 }
 
+const WORD_CHAR = /[A-Za-z'’-]/u
+function wordStart(raw: string, min: number, end: number) {
+  while (end > min && WORD_CHAR.test(raw[end - 1])) end--
+  return end
+}
+
 function wordBefore(raw: string, min: number, index: number) {
-  return /([A-Za-z'’-]+)\s*$/u.exec(raw.slice(min, index))?.[1]?.toLowerCase()
+  while (index > min && isSpace(raw[index - 1])) index--
+  return raw.slice(wordStart(raw, min, index), index).toLowerCase()
 }
 
+const NEXT_WORD = /\s*([A-Za-z'’-]+)/uy
 function wordAfter(raw: string, index: number) {
-  return /^\s*([A-Za-z'’-]+)/u.exec(raw.slice(index))?.[1]?.toLowerCase()
+  NEXT_WORD.lastIndex = index
+  return NEXT_WORD.exec(raw)?.[1]?.toLowerCase()
 }
 
-const BACKOFF_EN = /(?:^|\s)(?:and|so|then|also|okay|ok|plus|but|now|um+|uh+)[\s,]*$/iu
-const BACKOFF_ZH = /(?:所以|然后|还有|另外|而且|同时|那么|那个|嗯|呃|那)[\s，,]*$/u
+const BACKOFF_EN = /^(?:and|so|then|also|okay|ok|plus|but|now|um+|uh+)$/iu
+const BACKOFF_ZH = /(?:所以|然后|还有|另外|而且|同时|那么|那个|嗯|呃|那)$/u
 function backoff(raw: string, min: number, index: number) {
   let position = index
   for (let pass = 0; pass < 4; pass++) {
-    const before = raw.slice(min, position)
-    const match = BACKOFF_EN.exec(before) ?? BACKOFF_ZH.exec(before)
+    let end = position
+    while (end > min && /[\s,]/u.test(raw[end - 1])) end--
+    const start = wordStart(raw, min, end)
+    if ((start === min || isSpace(raw[start - 1])) && BACKOFF_EN.test(raw.slice(start, end))) {
+      position = start
+      continue
+    }
+    while (end > min && /[\s，,]/u.test(raw[end - 1])) end--
+    const match = BACKOFF_ZH.exec(raw.slice(Math.max(min, end - 2), end))
     if (!match) break
-    position = min + match.index + (/^\s*/u.exec(match[0])?.[0].length ?? 0)
+    position = end - match[0].length
   }
   return position
 }
 
 function speakerStart(raw: string, min: number, cue: number) {
-  const before = raw.slice(min, cue)
-  const tokens = [...before.matchAll(/[A-Za-z'’-]+/gu)].slice(-4).reverse()
-  for (const token of tokens) {
-    const word = token[0].toLowerCase()
+  let start = cue
+  for (let i = 0; i < 4 && start > min; i++) {
+    while (start > min && !WORD_CHAR.test(raw[start - 1])) start--
+    const end = start
+    start = wordStart(raw, min, end)
+    const word = raw.slice(start, end).toLowerCase()
     if (word === "i") return undefined
-    if (SPEAKER_DET.has(word)) return min + token.index
+    if (SPEAKER_DET.has(word)) return start
   }
   return undefined
 }
@@ -570,16 +594,18 @@ function enabledFamilies(raw: string) {
   const enabled = new Set<string>()
   for (const rule of ORDINALS) {
     const values = new Set<number>()
-    for (const match of raw.matchAll(rule.scan)) values.add(ordinalValue(match.groups?.n ?? match[0]) || values.size + 1)
-    if (values.size >= 2) enabled.add(rule.family)
+    for (const match of raw.matchAll(rule.scan)) {
+      values.add(ordinalValue(match.groups?.n ?? match[0]) || values.size + 1)
+      if (values.size >= 2) { enabled.add(rule.family); break }
+    }
   }
   return enabled
 }
 
 type Split = { boundary: Boundary; quote?: boolean }
 
-function refine(raw: string, base: Piece[]): Piece[] {
-  const families = enabledFamilies(raw)
+const TODO_NOUN = /\s*(?:lists?|apps?|items?)(?![A-Za-z])/iuy
+function refine(raw: string, base: Piece[], families: Set<string>): Piece[] {
   const refined: Piece[] = []
   for (const piece of base) {
     const splits = new Map<number, Split>()
@@ -599,7 +625,7 @@ function refine(raw: string, base: Piece[]): Piece[] {
       put(backoff(raw, piece.start, start), { boundary: "cue" })
     })
     scan(SECTION_MID_ZH, (start, end) => {
-      if (ZH_PREV_BLOCK.test(raw.slice(piece.start, start)) || raw[end] === "的") return
+      if ((start > piece.start && ZH_PREV_BLOCK.test(raw[start - 1])) || raw[end] === "的") return
       put(backoff(raw, piece.start, start), { boundary: "cue" })
     })
     // Ordinals, only for families that really enumerate (two or more distinct values).
@@ -610,14 +636,15 @@ function refine(raw: string, base: Piece[]): Piece[] {
           const previous = wordBefore(raw, piece.start, start)
           if (previous && DET_PREP.has(previous) && rule.family !== "en-point") return
           if (rule.family === "en-ord" && ORD_NOUNS.has(wordAfter(raw, end) ?? "")) return
-        } else if (rule.family !== "zh-seq" && /[的个]$/u.test(raw.slice(piece.start, start))) return
+        } else if (rule.family !== "zh-seq" && start > piece.start && /[的个]/u.test(raw[start - 1])) return
         put(backoff(raw, piece.start, start), { boundary: "cue" })
       })
     }
     scan(TODO_MID, (start, end) => {
       const previous = wordBefore(raw, piece.start, start)
-      if ((previous && DET_PREP.has(previous)) || /的$/u.test(raw.slice(piece.start, start))) return
-      if (/^\s*(?:list|lists|app|apps|items?)(?![A-Za-z])/iu.test(raw.slice(end))) return
+      if ((previous && DET_PREP.has(previous)) || (start > piece.start && raw[start - 1] === "的")) return
+      TODO_NOUN.lastIndex = end
+      if (TODO_NOUN.test(raw)) return
       put(backoff(raw, piece.start, start), { boundary: "cue" })
     })
     scan(CALLOUT_MID, (start) => put(backoff(raw, piece.start, start), { boundary: "cue" }))
@@ -639,8 +666,14 @@ function refine(raw: string, base: Piece[]): Piece[] {
     scan(SPEECH_EXPLICIT, (_start, end) => put(end, { boundary: "cue", quote: true }))
     scan(SPEECH_ZH, (_start, end) => put(end, { boundary: "cue", quote: true }))
     // Run-on English: "... walkthrough today people found ..." -> two sentences.
+    let thirdWord: number | undefined
     scan(TIME_SPLIT, (start, end) => {
-      if (words(raw.slice(piece.start, start)).length < 3) return
+      if (thirdWord === undefined) {
+        const tokens = text.matchAll(WORD)
+        tokens.next(); tokens.next()
+        thirdWord = piece.start + (tokens.next().value?.index ?? Infinity)
+      }
+      if (start <= thirdWord) return
       if (TIME_SPLIT_BLOCK.has(wordBefore(raw, piece.start, start) ?? "")) return
       put(end, { boundary: "hard" })
     })
@@ -668,16 +701,14 @@ function refine(raw: string, base: Piece[]): Piece[] {
       from = cut
     }
     // A cue split can leave a lead of pure fillers ("um", "所以"): fold it into the next part.
-    for (let index = 0; index < parts.length - 1; index++) {
+    for (let index = 0; index < parts.length; index++) {
       const part = parts[index]
-      if (!isJunkOnly(raw.slice(part.start, part.end))) continue
       const next = parts[index + 1]
-      if (next.tag === "quote") continue
-      parts[index + 1] = { ...next, start: part.start, boundary: stronger(part.boundary, next.boundary) }
-      parts.splice(index, 1)
-      index--
+      if (next && next.tag !== "quote" && isJunkOnly(raw.slice(part.start, part.end))) {
+        next.start = part.start
+        next.boundary = stronger(part.boundary, next.boundary)
+      } else refined.push(part)
     }
-    refined.push(...parts)
   }
   // Heading label followed by its content in one clause: split after the label.
   const result: Piece[] = []
@@ -881,49 +912,50 @@ const LISTISH = new Set<Role>(["numbered", "bullet", "todo", "callout", "quote",
 function hasBody(ctx: Ctx, item: Item) {
   return item.pieces.some(piece => {
     const start = Math.max(piece.start, item.body)
-    return start < piece.end && clean(ctx, ctx.raw.slice(start, piece.end), false) !== ""
+    return start < piece.end && cleanClause(ctx, ctx.raw.slice(start, piece.end), false) !== ""
   })
 }
 
 function adjust(ctx: Ctx, input: Item[]) {
-  const items = input.filter(item => item.role !== "prose" || item.pieces.some(piece => clean(ctx, ctx.raw.slice(piece.start, piece.end), false)))
-  // 1. A spoken cue with nothing after it ("step one", "第一", "待办") takes the next clause as its body.
-  for (let index = 0; index < items.length; index++) {
-    const item = items[index]
-    if (!["numbered", "bullet", "todo", "callout"].includes(item.role) || hasBody(ctx, item)) continue
-    const next = items[index + 1]
-    if (next?.role === "prose") {
-      item.pieces.push(...next.pieces)
-      items.splice(index + 1, 1)
-    } else if (next && ["numbered", "bullet", "todo", "callout", "quote"].includes(next.role)) {
-      next.pieces.unshift(...item.pieces)
-      items.splice(index, 1)
-      index--
-    } else {
-      item.role = "prose"
-      item.body = item.pieces[0].start
+  const clauses = input.filter(item => item.role !== "prose" || item.pieces.some(piece => cleanClause(ctx, ctx.raw.slice(piece.start, piece.end), false)))
+  // 1. Carry empty cues forward without repeatedly moving the rest of the array.
+  const grouped: Item[] = []
+  let pending: Piece[] = []
+  for (let index = 0; index < clauses.length; index++) {
+    const item = clauses[index]
+    if (["numbered", "bullet", "todo", "callout"].includes(item.role) && !hasBody(ctx, item)) {
+      const next = clauses[index + 1]
+      if (next?.role === "prose") {
+        item.pieces.push(...next.pieces)
+        index++
+      } else if (next && ["numbered", "bullet", "todo", "callout", "quote"].includes(next.role)) {
+        pending.push(...item.pieces)
+        continue
+      } else {
+        item.role = "prose"
+        item.body = pending[0]?.start ?? item.pieces[0].start
+      }
     }
+    if (pending.length) {
+      item.pieces = pending.concat(item.pieces)
+      pending = []
+    }
+    // 2. A soft pause continues the previous list item, quote or callout.
+    const previous = grouped.at(-1)
+    if (previous && item.role === "prose" && item.pieces[0].boundary === "soft" && LISTISH.has(previous.role)
+      && !(previous.role === "markdown" && previous.markdown === "heading")) {
+      for (const piece of item.pieces) previous.pieces.push(piece)
+    } else grouped.push(item)
   }
-  // 2. A clause after a comma or pause continues the list item, quote or callout before it.
-  for (let index = 1; index < items.length; index++) {
-    const item = items[index]
-    const previous = items[index - 1]
-    if (item.role !== "prose" || item.pieces[0].boundary !== "soft" || !LISTISH.has(previous.role)) continue
-    if (previous.role === "markdown" && previous.markdown === "heading") continue
-    previous.pieces.push(...item.pieces)
-    items.splice(index, 1)
-    index--
-  }
-  // 3. Prose between two items of one list belongs to the first ("First, ... Then ... Second, ...").
-  for (let index = 1; index < items.length - 1; index++) {
-    const item = items[index]
-    const previous = items[index - 1]
-    const next = items[index + 1]
-    if (item.role !== "prose" || item.pieces[0].boundary === "line") continue
-    if (!(previous.role === next.role && (previous.role === "numbered" || previous.role === "bullet"))) continue
-    previous.pieces.push(...item.pieces)
-    items.splice(index, 1)
-    index--
+  // 3. Prose between two items of one list belongs to the first.
+  const items: Item[] = []
+  for (let index = 0; index < grouped.length; index++) {
+    const item = grouped[index]
+    const previous = items.at(-1)
+    if (item.role === "prose" && item.pieces[0].boundary !== "line" && previous
+      && (previous.role === "numbered" || previous.role === "bullet") && previous.role === grouped[index + 1]?.role) {
+      for (const piece of item.pieces) previous.pieces.push(piece)
+    } else items.push(item)
   }
   // 4. One spoken ordinal is not a list: keep the sentence as prose.
   for (let index = 0; index < items.length; index++) {
@@ -988,34 +1020,52 @@ function adjust(ctx: Ctx, input: Item[]) {
 
 function renderSentences(ctx: Ctx, parts: readonly { piece: Piece; from: number }[]) {
   const sentences: string[] = []
-  let current = ""
+  const chunks: string[] = []
+  const carry: string[] = []
   let previousEnd = -1
-  let carry = ""
+  let suffix = ""
+  let han = 0
+  let latin = 0
   for (const { piece, from } of parts) {
     const start = Math.max(piece.start, from)
-    if (start >= piece.end) { previousEnd = piece.end; continue }
-    let text = clean(ctx, ctx.raw.slice(start, piece.end))
-    if (!text) { previousEnd = piece.end; continue }
-    if (CONJUNCTION_ONLY.test(text)) { carry = carry ? `${carry} ${text}` : text; if (!current) current = ""; previousEnd = piece.end; continue }
-    if (carry) { text = isHan(carry.at(-1)) && isHan(text[0]) ? carry + text : `${carry} ${text}`; carry = "" }
-    if (!current) current = text
-    else if (piece.boundary === "soft") {
-      const separator = previousEnd >= 0 ? ctx.raw.slice(previousEnd, piece.start) : ""
-      const zh = styleOf(current + text) === "zh"
-      if (/[,，、;；:：]$/u.test(current)) current += (zh || isHan(text[0]) ? "" : " ") + text
+    const end = previousEnd
+    previousEnd = piece.end
+    if (start >= piece.end) continue
+    let text = cleanClause(ctx, ctx.raw.slice(start, piece.end), true)
+    if (!text) continue
+    if (CONJUNCTION_ONLY.test(text)) { carry.push(text); continue }
+    if (carry.length) {
+      const space = isHan(carry.at(-1)?.at(-1)) && isHan(text[0]) ? "" : " "
+      text = carry.join(" ") + space + text
+      carry.length = 0
+    }
+    if (chunks.length && piece.boundary !== "soft") {
+      sentences.push(chunks.join(""))
+      chunks.length = 0
+      suffix = ""
+      han = latin = 0
+    }
+    han += hanCount(text)
+    latin += latinCount(text)
+    let joiner = ""
+    if (chunks.length) {
+      // Before inserting the comma, adjacent Latin runs count as one word.
+      const merged = isLatin(suffix.at(-1)) && isLatin(text[0])
+      const zh = styleOf(han, latin - Number(merged)) === "zh"
+      if (/[,，、;；:：]$/u.test(suffix)) joiner = zh || isHan(text[0]) ? "" : " "
       else {
         const comma = zh ? "，" : ","
-        if (!separator.includes(comma)) add(ctx, "punctuation", `${tail(current)} ${text.slice(0, 8)}`, `${tail(current)}${comma}${zh ? "" : " "}${text.slice(0, 8)}`)
-        current += comma + (zh ? "" : " ") + text
+        joiner = zh ? "，" : ", "
+        if (!ctx.raw.slice(end, piece.start).includes(comma)) {
+          add(ctx, "punctuation", `${suffix} ${text.slice(0, 8)}`, `${suffix}${joiner}${text.slice(0, 8)}`)
+        }
       }
-    } else {
-      sentences.push(current)
-      current = text
     }
-    previousEnd = piece.end
+    chunks.push(joiner, text)
+    suffix = tail(suffix + joiner + tail(text))
   }
-  if (carry) current = current ? `${current} ${carry}` : carry
-  if (current) sentences.push(current)
+  if (carry.length) chunks.push(chunks.length ? " " : "", carry.join(" "))
+  if (chunks.length) sentences.push(chunks.join(""))
   return sentences
 }
 
@@ -1026,10 +1076,9 @@ function parts(items: readonly Item[]) {
 }
 
 function spanOf(raw: string, items: readonly Item[]): VoiceSourceSpan | undefined {
-  const pieces = items.flatMap(item => item.pieces)
-  if (!pieces.length) return undefined
-  const start = Math.min(...pieces.map(piece => piece.start))
-  const end = Math.max(...pieces.map(piece => piece.end))
+  if (!items.length) return undefined
+  const start = items[0].pieces[0].start
+  const end = items.at(-1)!.pieces.at(-1)!.end
   return { start, end, rawText: raw.slice(start, end) }
 }
 
@@ -1057,6 +1106,8 @@ type Draft = VoiceFormattedBlock & { kind?: "title" | "section" | "topic" | "mar
 function build(ctx: Ctx, items: readonly Item[], newId: () => string) {
   const drafts: Draft[] = []
   let paragraph: Item[] = []
+  let sentenceCount = 0
+  let length = 0
   const structure = (block: Draft, cue: string) => {
     const marker = voiceFormattedBlocksToMarkdown([{ ...block, level: block.level ?? 2 }]).slice(0, 80)
     add(ctx, "structure", cue.trim() || block.text.slice(0, 40), marker)
@@ -1069,15 +1120,18 @@ function build(ctx: Ctx, items: readonly Item[], newId: () => string) {
     const text = joinSentences(sentences.map((sentence, index) => finalize(ctx, sentence, index === sentences.length - 1 ? lastMode : "sentence")))
     if (text) drafts.push({ id: newId(), type: "paragraph", text, sourceSpan: spanOf(ctx.raw, paragraph) })
     paragraph = []
+    sentenceCount = length = 0
   }
   for (const item of items) {
     if (item.role === "prose" || item.role === "intro") {
       if (paragraph.length) {
-        const sentenceCount = paragraph.flatMap(entry => entry.pieces).filter(piece => piece.boundary !== "soft").length
-        const length = paragraph.flatMap(entry => entry.pieces).reduce((sum, piece) => sum + piece.end - piece.start, 0)
         if (item.pieces[0].boundary === "line" || (item.pieces[0].boundary !== "soft" && (sentenceCount >= 4 || length >= 320))) flush()
       }
       paragraph.push(item)
+      for (const piece of item.pieces) {
+        if (piece.boundary !== "soft") sentenceCount++
+        length += piece.end - piece.start
+      }
       if (item.role === "intro" || item.enumLead) flush()
       continue
     }
@@ -1149,12 +1203,13 @@ function runHeuristic(request: VoiceFormatRequest, newId: () => string, vocabula
     ? languages.detectedLanguages : [request.language]
   if (!raw.trim()) return { formattedBlocks: [], corrections: [], detectedLanguages, mode: "heuristic", inferenceMs: 0, model: HEURISTIC_MODEL }
   const corrections: VoiceCorrection[] = []
-  const terms = [...vocabulary.map(termRule).filter((rule): rule is TermRule => Boolean(rule)), ...DEFAULT_TERM_RULES]
-  const ctx: Ctx = { raw, corrections, terms, record: true }
+  const terms = customRules(vocabulary)
+  const ctx: Ctx = { raw, corrections, terms, clauses: new Map(), record: true }
   // Filler-only clauses carry no words; their boundary passes to the next clause.
   const pieces: Piece[] = []
   let carried: Boundary | undefined
-  for (const piece of refine(raw, segment(raw))) {
+  const families = enabledFamilies(raw)
+  for (const piece of refine(raw, segment(raw), families)) {
     if (isJunkOnly(raw.slice(piece.start, piece.end)) && piece.tag !== "quote") {
       clean(ctx, raw.slice(piece.start, piece.end))
       carried = carried ? stronger(carried, piece.boundary) : piece.boundary
@@ -1163,7 +1218,7 @@ function runHeuristic(request: VoiceFormatRequest, newId: () => string, vocabula
     pieces.push(carried ? { ...piece, boundary: stronger(carried, piece.boundary) } : piece)
     carried = undefined
   }
-  const items = adjust(ctx, classify(ctx, pieces, enabledFamilies(raw)))
+  const items = adjust(ctx, classify(ctx, pieces, families))
   const formattedBlocks = build(ctx, items, newId)
   const firstHeading = formattedBlocks.find(block => block.type === "heading")
   const result: VoiceFormatResult = {
@@ -1343,7 +1398,7 @@ export async function formatVoiceTranscript(request: VoiceFormatRequest, options
   options.signal?.addEventListener("abort", relay, { once: true })
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 20_000)
   try {
-    const response = await fetcher(`${(options.serverUrl ?? DEFAULT_SERVER_URL).replace(/\/+$/u, "")}/format-voice`, {
+    const response = await fetcher(`${(options.serverUrl ?? DEFAULT_LOCAL_VOICE_SERVER_URL).replace(/\/+$/u, "")}/format-voice`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({

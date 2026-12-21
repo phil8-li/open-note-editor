@@ -22,7 +22,7 @@ export type FormatNoteDocumentOptions = {
   pruneEmptyBlocks?: boolean
 }
 const kinds = new Set(["paragraph", "heading", "bulletListItem", "numberedListItem"])
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+const graphemes = /* @__PURE__ */ new Intl.Segmenter(undefined, { granularity: "grapheme" })
 const invalid = () => new Error("The format could not be checked. Try again. Your note has not changed.")
 
 function extractInlineText(content: Fragment | ProseMirrorNode): { text: string; plain: boolean } {

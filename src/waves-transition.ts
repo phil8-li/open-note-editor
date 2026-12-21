@@ -30,6 +30,7 @@
  */
 
 import {
+  imageIsSafe,
   combineSiriWavePressSignal,
   createSiriWavePressCalibration,
   runSiriWaveTransform,
@@ -1379,15 +1380,8 @@ function drawSafeImage(
     }
   }
   if (!safe) return
-  // Verify on a 1x1 probe canvas that reading pixels never throws SecurityError before touching main canvas.
+  if (!imageIsSafe(img, doc)) return
   try {
-    const probe = doc.createElement("canvas")
-    probe.width = 1
-    probe.height = 1
-    const pctx = probe.getContext("2d")
-    if (!pctx) return
-    pctx.drawImage(img, 0, 0, 1, 1)
-    pctx.getImageData(0, 0, 1, 1)
     ctx.drawImage(img, x, y, w, h)
   } catch {
     // Never taint the main raster canvas.

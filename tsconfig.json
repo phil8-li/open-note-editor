@@ -12,6 +12,8 @@
     "strict": true,
     "skipLibCheck": true,
     "declaration": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./.tsbuildinfo",
     "rootDir": "src",
     "outDir": "dist",
     "rewriteRelativeImportExtensions": true

@@ -12,10 +12,6 @@ export type BlockActionsMenuProps = {
  * and coarse-pointer action button. Mounts only while the menu is open or fading out.
  */
 export declare function BlockActionsMenu({ blockMenu, closing, onDismiss }: BlockActionsMenuProps): import("react").JSX.Element | null;
-/**
- * Mounted inside `NoteEditorSurface`. Owns the single portaled `BlockActionsMenu` for grip clicks,
- * coarse-pointer taps, `Mod+/`, and step-1 Escape -> `Enter`, plus the screen-reader announcement
- * for step-1 block selection.
- */
-export declare function NoteBlockMenuHost(): import("react").JSX.Element;
-export {};
+export { NoteBlockMenuHost } from "./menu-controllers.tsx";
+/** The announcement lives in the eager host, separate from this portaled menu. */
+export declare function BlockMenuPopover(): import("react").ReactPortal | null;

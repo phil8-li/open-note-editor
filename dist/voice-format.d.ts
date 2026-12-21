@@ -1,5 +1,6 @@
 import type { PartialBlock } from "@blocknote/core";
-import type { VoiceBlockType, VoiceCorrection, VoiceCorrectionBreakdown, VoiceDetectedLanguage, VoiceFormatRequest, VoiceFormatResult, VoiceFormattedBlock, VoiceLanguageMode, VoiceNoteRecord, VoiceRecordLiveState } from "./voice.ts";
+import type { VoiceBlockType, VoiceCorrection, VoiceCorrectionBreakdown, VoiceFormatRequest, VoiceFormatResult, VoiceFormattedBlock, VoiceLanguageMode, VoiceNoteRecord, VoiceRecordLiveState } from "./voice.ts";
+export { detectTranscriptLanguages, detectVoiceLanguages, type VoiceLanguageReport, type VoiceLanguageSpan } from "./voice-languages.ts";
 /**
  * Headless bilingual (English, Chinese and EN + ZH code-switching) voice
  * transcript polish and structuring. Pure TypeScript: no DOM, no React, no
@@ -10,32 +11,6 @@ import type { VoiceBlockType, VoiceCorrection, VoiceCorrectionBreakdown, VoiceDe
  * restore the speaker's words and animate raw lines into structured blocks.
  */
 export declare const VOICE_BLOCK_TYPES: readonly VoiceBlockType[];
-export type VoiceLanguageSpan = {
-    start: number;
-    end: number;
-    language: VoiceDetectedLanguage;
-};
-export type VoiceLanguageReport = {
-    detectedLanguages: VoiceDetectedLanguage[];
-    isMixedLanguage: boolean;
-    language: "en" | "zh" | "mixed";
-    /** Han characters in the text. */
-    zhChars: number;
-    /** Latin-script words in the text. */
-    enWords: number;
-    /** Share of Chinese in word-equivalent units (about 1.6 Han characters per word), 0..1. */
-    zhShare: number;
-    enShare: number;
-    /** Script runs. Spaces, digits and punctuation between runs of one language join that run. */
-    spans: VoiceLanguageSpan[];
-};
-/** Detailed EN / ZH / code-switching report with the ratio and the script runs. */
-export declare function detectTranscriptLanguages(text: string): VoiceLanguageReport;
-export declare function detectVoiceLanguages(text: string): {
-    detectedLanguages: VoiceDetectedLanguage[];
-    isMixedLanguage: boolean;
-    language: "en" | "zh" | "mixed";
-};
 export declare function summarizeVoiceCorrections(corrections: readonly VoiceCorrection[]): VoiceCorrectionBreakdown;
 /**
  * Instant, offline bilingual cleanup and structuring: EN / ZH filler removal,

@@ -31,6 +31,7 @@ export interface EditorSurfaceState {
     toolbarFocusTick: number;
 }
 export interface EditorSurfaceStore {
+    reset: () => void;
     getState: () => EditorSurfaceState;
     subscribe: (listener: () => void) => () => void;
     openBlockMenu: (params: {
