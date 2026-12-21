@@ -28,12 +28,22 @@
 /* ---- Layer ---------------------------------------------------------------------------------- */
 
 .one-bp-layer {
+  contain: layout style;
   position: absolute;
   inset: 0;
   z-index: 25;
   overflow: visible;
   pointer-events: none;
   color: var(--foreground, inherit);
+}
+
+[data-bp-phase="scan"] .one-bp-ghost,
+[data-bp-phase="morph"] .one-bp-stamp {
+  will-change: opacity;
+}
+
+:is([data-bp-phase="scan"], [data-bp-phase="morph"]) :is(.one-bp-marker, .one-bp-rich) {
+  will-change: transform, opacity;
 }
 
 .one-bp-layer,
@@ -60,7 +70,6 @@
   top: 0;
   white-space: pre;
   color: var(--foreground, currentColor);
-  will-change: opacity;
 }
 
 /* ---- Content-anchored architectural SVG drafting marks -------------------------------------- */
@@ -142,7 +151,6 @@
   top: 0;
   transform-origin: 0 0;
   color: var(--one-bp-ink);
-  will-change: transform, opacity;
 }
 
 .one-bp-marker-bullet {
@@ -180,7 +188,6 @@
   top: 0;
   transform-origin: 0 0;
   overflow: hidden;
-  will-change: transform, opacity;
 }
 
 /* ---- Quiet, minimal borderless monospace structural stamps (H2, H3, •, 1.) ------------------ */
@@ -197,7 +204,6 @@
   letter-spacing: 0.04em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  will-change: opacity;
 }
 
 /* ---- Accessibility & print ------------------------------------------------------------------ */

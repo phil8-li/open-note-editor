@@ -110,6 +110,8 @@ export type RichUnit = {
     mediaRadius: string;
     /** Owning block id (`data-voice-block-id` / blockOuter `data-id`); "" when the element has no block. */
     blockId: string;
+    /** Live element for renderers that explicitly defer cloning. Never append this to an overlay. */
+    sourceEl?: Element;
     /** Inert, sanitized clone stripped of contenteditable, ids, and resize handles. */
     clone: HTMLElement;
 };
@@ -127,6 +129,15 @@ export type ContentBlockMeta = {
     text: string;
 };
 export type ExtractContentOptions = {
+    /** Skip blocks outside this vertical band in client coordinates (not stage coordinates). */
+    viewport?: {
+        top: number;
+        bottom: number;
+    };
+    /** Limit measurements to the selected block ids. */
+    blockIds?: ReadonlySet<string>;
+    /** When false, defer sanitized clones until a DOM renderer actually requests them. */
+    cloneRich?: boolean;
     /** Maximum word sprites emitted (default 220). Beyond this, adjacent tokens coalesce into phrases for 60fps. */
     maxWords?: number;
     /** Fallback text when rootEl is hidden or empty (e.g., hidden rawEl in VoiceMode). */
@@ -518,6 +529,11 @@ export declare function estimateTextWidth(text: string, fontSize: number): numbe
  * sized placeholders (no reload); media never autoplays; the root ignores pointer and selection.
  */
 export declare function sanitizeRichClone(el: Element, rect?: ContentRect | null): HTMLElement | null;
+/** Verify a loaded image before it reaches a content raster. Unknown origins use a
+ * throwaway pixel, never the raster itself. Discard the probe after a failed read. */
+export declare function imageIsSafe(img: HTMLImageElement, doc: Document): boolean;
+/** Regroup measured words into same-line phrases without reading the DOM again. */
+export declare function coalesceContentWords(ext: ContentExtraction, maxWords?: number): WordUnit[];
 /**
  * Extracts word, marker and rich units from `rootEl` in coordinates relative to `stageRect`
  * (a viewport rect; defaults to the root's own rect). Floating editor chrome, `[aria-hidden]`
@@ -566,10 +582,18 @@ export declare function cssPropertyName(prop: string): string;
  * half-mutated element.
  */
 export declare function createStyleLedger(): StyleLedger;
+/** Vertical band in client coordinates; allow extra room for the incoming wave. */
+export declare function transitionViewport(view: Window | null): {
+    top: number;
+    bottom: number;
+} | undefined;
+/** Move one fixed gradient instead of reparsing its color stops every frame.
+ * `edge` is the transparent edge, measured from the leading side. Until the
+ * feather enters fully, scale the mask to keep the solid stop at the origin. */
+export declare function createFeatherMask(ledger: StyleLedger, el: Element | null, height: number, feather: number, forward?: boolean): (edge: number | null) => void;
 /** Luminous standard easing `cubic-bezier(.4, 0, .2, 1)`. */
 export declare const easeStandard: (x: number) => number;
-/** True when `prefers-reduced-motion: reduce` matches (false during SSR). */
-export declare function prefersReducedMotion(el?: Element | null): boolean;
+export { prefersReducedMotion } from "./reduced-motion.ts";
 /**
  * 140ms opacity-only crossfade: the target fades 0 → 1 and a visible source fades 1 → 0.
  * Mounts zero overlay layers and never writes transform or filter. Every inline style is

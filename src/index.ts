@@ -38,6 +38,7 @@ export {
 } from "./format-transition.ts"
 export {
   combineSiriWavePressSignal, computeSiriWaveFront, computeSiriWavePhase, computeSiriWaveUnitFrame, computeSiriWaveUnitTiming,
+  disposeSiriWaveGlPool,
   createSiriWavePressCalibration, detectSiriWaveTheme, runSiriWaveTransform, siriWaveCrestGain, siriWaveFrontSpeed, siriWaveTimeAtFront,
   updateSiriWavePressCalibration,
   SIRI_WAVE_BANNED_SELECTORS, SIRI_WAVE_BREATH_CYCLE_MS, SIRI_WAVE_DURATION_MS, SIRI_WAVE_FRINGE, SIRI_WAVE_LAYER_CLASS, SIRI_WAVE_PARAMS,

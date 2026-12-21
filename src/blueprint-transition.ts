@@ -32,7 +32,9 @@
  */
 
 import {
+  createFeatherMask,
   createStyleLedger,
+  transitionViewport,
   extractContentUnits,
   flipAt,
   matchContentUnits,
@@ -1498,12 +1500,16 @@ export function runBlueprintTransform(
     // 1. Extract visual lines, markers, and rich media via shared content-transform engine.
     const rawFallback = input.transcript
       ?? (input.rawEl ? ((input.rawEl as HTMLTextAreaElement).value ?? input.rawEl.textContent ?? "") : "")
+    const viewport = transitionViewport(w)
     const sourceExtraction = extractContentUnits(sourceEl, stageRect, {
+      viewport,
+      cloneRich: false,
       idPrefix: "bp-src",
       fallbackText: forward ? rawFallback : undefined,
       blocks: forward ? undefined : input.blocks,
     })
     const destExtraction = extractContentUnits(targetEl, stageRect, {
+      viewport,
       idPrefix: "bp-dst",
       fallbackText: forward ? undefined : rawFallback,
       blocks: forward ? input.blocks : undefined,
@@ -1541,7 +1547,7 @@ export function runBlueprintTransform(
     const lockValue = Math.max(0, lockH - boxExtras)
     const naturalValue = Math.max(0, naturalH - boxExtras)
     if (lockValue > 0) ledger.setStyle(stage, "min-block-size", px(lockValue))
-    if (lockValue > naturalValue + 0.5) {
+    if (lockValue > naturalValue + 0.5 && stage.nextSibling) {
       painters.push(f => {
         const k = EASE_REVEAL(span(f, 0.78, 1))
         ledger.setStyle(stage, "min-block-size", px(lerp(lockValue, naturalValue, k)))
@@ -1570,7 +1576,6 @@ export function runBlueprintTransform(
 
     if (ghostGroup) layer.appendChild(ghostGroup)
     layer.append(richGroup, markersGroup, marksSvg, stampsGroup)
-    stage.appendChild(layer)
 
     // 4. Phase 1 source dissolution & Phase 3 feathered top-to-bottom target resolve.
     if (targetEl) {
@@ -1619,6 +1624,8 @@ export function runBlueprintTransform(
       })
     }
 
+    const revealHeight = targetBox?.h || stageRect.h || 100
+    const revealMask = createFeatherMask(ledger, targetEl, revealHeight, revealHeight * 0.18)
     // Phase sync + Phase 3 clean feathered top-to-bottom reveal with brief --one-bp-ink tint.
     painters.push(f => {
       const phase = computePhaseProgress(f * duration, duration).phase
@@ -1627,8 +1634,7 @@ export function runBlueprintTransform(
       if (targetEl) {
         if (f < 0.60) {
           ledger.setStyle(targetEl, "opacity", "0")
-          ledger.setStyle(targetEl, "mask-image", "")
-          ledger.setStyle(targetEl, "-webkit-mask-image", "")
+          revealMask(null)
           ledger.setStyle(targetEl, "color", "")
           ledger.setStyle(targetEl, "--bn-colors-editor-text", "")
         } else {
@@ -1636,17 +1642,7 @@ export function runBlueprintTransform(
           const op = EASE_REVEAL(span(f, 0.60, 0.65))
           ledger.setStyle(targetEl, "opacity", String(Math.round(op * 1000) / 1000))
 
-          if (reveal < 0.995) {
-            const feather = 18
-            const edge = lerp(0, 100 + feather, reveal)
-            const solid = Math.max(0, edge - feather)
-            const mask = `linear-gradient(to bottom, #000 0%, #000 ${fmt(solid)}%, transparent ${fmt(edge)}%, transparent 100%)`
-            ledger.setStyle(targetEl, "mask-image", mask)
-            ledger.setStyle(targetEl, "-webkit-mask-image", mask)
-          } else {
-            ledger.setStyle(targetEl, "mask-image", "")
-            ledger.setStyle(targetEl, "-webkit-mask-image", "")
-          }
+          revealMask(reveal < 0.995 ? revealHeight * 1.18 * reveal : null)
 
           // Brief --one-bp-ink tint on resolving typography settling cleanly to var(--foreground).
           const tint = (1 - EASE_REVEAL(span(f, 0.62, 0.90))) * 0.44
@@ -1691,10 +1687,10 @@ export function runBlueprintTransform(
     // Wire guards. Each guard is fully on by the moment the mark it protects starts to draw.
     // - Heading band: a wire of another block fades while its line crosses a promoted heading.
     // - List gutter: a wire's left end steps to the list's text start while its line is in the run.
-    const headingGuards = marks.headingBands.map(band => ({ ...band, start: headingOutlineStart(band.normY) }))
+    const headingGuards = marks.headingBands.map(band => ({ ...band, on: 0, start: headingOutlineStart(band.normY) }))
     const gutterGuards = marks.listBands.flatMap(band => {
       const starts = band.blockIds.map(id => markerStartByBlock.get(id)).filter((s): s is number => s !== undefined)
-      return starts.length ? [{ ...band, start: Math.min(...starts) }] : []
+      return starts.length ? [{ ...band, on: 0, start: Math.min(...starts) }] : []
     })
 
     // 6. Phase 1 & 2 Dotted Line Wireframes (`.one-bp-wire`, Y-position and width ONLY).
@@ -1728,34 +1724,10 @@ export function runBlueprintTransform(
 
     painters.push(f => {
       const dashOffset = -14 * f
+      for (const g of gutterGuards) g.on = guardOn(f, g.start)
+      for (const g of headingGuards) g.on = guardOn(f, g.start)
       for (const item of wireNodes) {
         const s = item.spec
-        const glide = EASE_MORPH(span(f, item.glideStart, item.glideStart + 0.36))
-        let x1 = lerp(s.fromX, s.toX, glide)
-        const y = lerp(s.fromY, s.toY, glide)
-        let w = Math.max(2, lerp(s.fromW, s.toW, glide))
-
-        // List gutter guard: inside a run whose markers show, the left end sits at the text start.
-        for (const g of gutterGuards) {
-          if (x1 >= g.contentX) continue
-          const on = guardOn(f, g.start)
-          const k = on * (1 - clamp01(bandDistance(y, g.y1, g.y2) / GUTTER_FEATHER_PX))
-          if (k <= 0) continue
-          const right = x1 + w
-          x1 = lerp(x1, g.contentX, k)
-          w = Math.max(2, right - x1)
-        }
-
-        // Heading band guard: never slash across another block's promoted heading outline.
-        let yieldK = 1
-        for (const g of headingGuards) {
-          if (g.blockId === s.blockId) continue
-          const on = guardOn(f, g.start)
-          if (on <= 0) continue
-          const k = 1 - on * (1 - clamp01(bandDistance(y, g.y1, g.y2) / HEADING_FEATHER_PX))
-          if (k < yieldK) yieldK = k
-        }
-
         let op: number
         if (s.kind === "matched") {
           const fadeIn = EASE_REVEAL(span(f, 0.0, 0.22))
@@ -1775,6 +1747,36 @@ export function runBlueprintTransform(
           const fadeOut = 1 - EASE_REVEAL(span(f, 0.22, 0.44))
           op = fadeIn * fadeOut * 0.78
         }
+        if (op <= 0.001) {
+          paint.attr(item.el, "opacity", 0)
+          continue
+        }
+        const glide = EASE_MORPH(span(f, item.glideStart, item.glideStart + 0.36))
+        let x1 = lerp(s.fromX, s.toX, glide)
+        const y = lerp(s.fromY, s.toY, glide)
+        let w = Math.max(2, lerp(s.fromW, s.toW, glide))
+
+        // List gutter guard: inside a run whose markers show, the left end sits at the text start.
+        for (const g of gutterGuards) {
+          if (x1 >= g.contentX) continue
+          const on = g.on
+          const k = on * (1 - clamp01(bandDistance(y, g.y1, g.y2) / GUTTER_FEATHER_PX))
+          if (k <= 0) continue
+          const right = x1 + w
+          x1 = lerp(x1, g.contentX, k)
+          w = Math.max(2, right - x1)
+        }
+
+        // Heading band guard: never slash across another block's promoted heading outline.
+        let yieldK = 1
+        for (const g of headingGuards) {
+          if (g.blockId === s.blockId) continue
+          const on = g.on
+          if (on <= 0) continue
+          const k = 1 - on * (1 - clamp01(bandDistance(y, g.y1, g.y2) / HEADING_FEATHER_PX))
+          if (k < yieldK) yieldK = k
+        }
+
         op *= yieldK
 
         paint.attr(item.el, "x1", x1)
@@ -1850,6 +1852,10 @@ export function runBlueprintTransform(
         for (const item of outlineNodes) {
           const fadeIn = EASE_REVEAL(span(f, item.start, item.start + 0.16))
           const fadeOut = 1 - EASE_REVEAL(span(f, item.resolveStart, item.resolveStart + 0.16))
+          if (fadeIn * fadeOut <= 0.001) {
+            paint.attr(item.el, "opacity", 0)
+            continue
+          }
           const settleY = lerp(2, 0, fadeIn)
           paint.attr(item.el, "y", item.outline.baselineY + settleY)
           paint.attr(item.el, "stroke-dashoffset", glyphDashOffset)
@@ -2039,5 +2045,6 @@ export function runBlueprintTransform(
 
     // Immediate frame-0 paint before browser paints so there is zero flash of final state.
     for (const painter of painters) painter(0)
+    stage.appendChild(layer)
   }
 }

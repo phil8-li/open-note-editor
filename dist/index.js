@@ -1,15 +1,285 @@
 "use client";
-export { NoteEditor, } from "./note-editor.js";
-export { formatVoiceClock, formatVoiceLanguages, MicrophoneIcon, NoteViewSwitch, shortVoiceModel, VoiceFormattedPreview, VoiceMode, VoiceTranscriptView, VoiceUndoToast, } from "./voice-mode.js";
-export { useVoiceNote, } from "./use-voice-note.js";
-export { checkLocalVoiceServerHealth, createLocalVoiceFormatter, createLocalVoiceProvider, DEFAULT_LOCAL_VOICE_SERVER_URL, LocalVoiceServerError, transcribeAudioBlob, } from "./local-voice-provider.js";
-export { detectVoiceLanguages, formatVoiceTranscript, formatVoiceTranscriptHeuristic, resolveVoiceRecordLiveState, summarizeVoiceCorrections, voiceFormattedBlocksToMarkdown, } from "./voice-format.js";
-export { blueprintRawTag, blueprintTagForBlock, runBlueprintTransform, } from "./blueprint-transition.js";
-export { DEFAULT_FORMAT_TRANSITION_STYLE, FORMAT_TRANSITION_DURATIONS, FORMAT_TRANSITION_STYLES, isSiriWaveStyle, LEGACY_FORMAT_TRANSITION_STYLES, normalizeFormatTransitionStyle, PRIMARY_FORMAT_TRANSITION_STYLES, rasterizeSurfaceToCanvas, runFormatTransition, startSiriPondering, startSiriWaveAnticipation, startWavesAnticipation, } from "./format-transition.js";
-export { combineSiriWavePressSignal, computeSiriWaveFront, computeSiriWavePhase, computeSiriWaveUnitFrame, computeSiriWaveUnitTiming, createSiriWavePressCalibration, detectSiriWaveTheme, runSiriWaveTransform, siriWaveCrestGain, siriWaveFrontSpeed, siriWaveTimeAtFront, updateSiriWavePressCalibration, SIRI_WAVE_BANNED_SELECTORS, SIRI_WAVE_BREATH_CYCLE_MS, SIRI_WAVE_DURATION_MS, SIRI_WAVE_FRINGE, SIRI_WAVE_LAYER_CLASS, SIRI_WAVE_PARAMS, SIRI_WAVE_PHASE_WINDOWS, SIRI_WAVE_REDUCED_MOTION_MS, SIRI_WAVE_REVERSE_DURATION_MS, SIRI_WAVE_SPECTRUM_DARK, SIRI_WAVE_SPECTRUM_LIGHT, SIRI_WAVE_SPECTRUM_LIGHT_OKLCH, } from "./siri-wave-transition.js";
-export { createStyleLedger, extractContentUnits, flipAt, matchContentUnits, prefersReducedMotion, runReducedMotionCrossfade, CONTENT_SKIP_SELECTOR, REDUCED_MOTION_DURATION_MS, RICH_CONTENT_SELECTOR, } from "./content-transform.js";
-export { detectFormatOpportunities, detectSelectionFormatOpportunity, } from "./format-detector.js";
-export { computeSiriLineSchedule, computeSiriPhase, detectSiriTheme, runSiriTransform, SIRI_DURATION_MS, SIRI_PERIMETER_SPECTRUM, SIRI_PHASE_WINDOWS, SIRI_PONDER_CYCLE_MS, SIRI_REDUCED_MOTION_MS, SIRI_REVERSE_DURATION_MS, } from "./siri-transition.js";
-export { computeGeminiPhase, detectGeminiTheme, geminiSparklePath, planGeminiSkeletonBars, runGeminiTransform, GEMINI_DURATION_MS, GEMINI_ORBIT_PERIOD_MS, GEMINI_PHASE_WINDOWS, GEMINI_REDUCED_MOTION_MS, GEMINI_REVERSE_DURATION_MS, GEMINI_SHIMMER_PERIOD_MS, GEMINI_SPARKLE_PERIOD_MS, } from "./gemini-transition.js";
-export { combinePressSignal, computeWaveFront, computeWaveScale, createPressCalibration, detectWavesLightMode, evaluateWaveField, oklabToSrgb, runWavesTransform, scaleStyleByPressure, srgbToOklab, updatePressCalibration, WAVES_DURATION_MS, WAVES_HANDOVER_MS, WAVES_PALETTES, WAVES_REDUCED_MOTION_MS, WAVES_REVERSE_DURATION_MS, WAVES_SPECTRUM_WEIGHTS, } from "./waves-transition.js";
-export { applyFastJustify, applyFastJustifyToElement, breakLines, classifyParagraphScript, countLetterSpaceableGraphemes, createDomTextMeasurer, createFastJustifyPlugin, FAST_JUSTIFY_DEFAULTS, FAST_JUSTIFY_PLUGIN_KEY, hyphenateEnglishWord, prepareParagraph, refreshFastJustify, setFastJustifyMode, } from "./fast-justify.js";
+
+// src/index.ts
+import {
+  NoteEditor
+} from "./note-editor.js";
+import {
+  formatVoiceClock,
+  formatVoiceLanguages,
+  MicrophoneIcon,
+  NoteViewSwitch,
+  shortVoiceModel,
+  VoiceFormattedPreview,
+  VoiceMode,
+  VoiceTranscriptView,
+  VoiceUndoToast
+} from "./voice-mode.js";
+import {
+  useVoiceNote
+} from "./use-voice-note.js";
+import {
+  checkLocalVoiceServerHealth,
+  createLocalVoiceFormatter,
+  createLocalVoiceProvider,
+  DEFAULT_LOCAL_VOICE_SERVER_URL,
+  LocalVoiceServerError,
+  transcribeAudioBlob
+} from "./local-voice-provider.js";
+import {
+  detectVoiceLanguages,
+  formatVoiceTranscript,
+  formatVoiceTranscriptHeuristic,
+  resolveVoiceRecordLiveState,
+  summarizeVoiceCorrections,
+  voiceFormattedBlocksToMarkdown
+} from "./voice-format.js";
+import {
+  blueprintRawTag,
+  blueprintTagForBlock,
+  runBlueprintTransform
+} from "./blueprint-transition.js";
+import {
+  DEFAULT_FORMAT_TRANSITION_STYLE,
+  FORMAT_TRANSITION_DURATIONS,
+  FORMAT_TRANSITION_STYLES,
+  isSiriWaveStyle,
+  LEGACY_FORMAT_TRANSITION_STYLES,
+  normalizeFormatTransitionStyle,
+  PRIMARY_FORMAT_TRANSITION_STYLES,
+  rasterizeSurfaceToCanvas,
+  runFormatTransition,
+  startSiriPondering,
+  startSiriWaveAnticipation,
+  startWavesAnticipation
+} from "./format-transition.js";
+import {
+  combineSiriWavePressSignal,
+  computeSiriWaveFront,
+  computeSiriWavePhase,
+  computeSiriWaveUnitFrame,
+  computeSiriWaveUnitTiming,
+  disposeSiriWaveGlPool,
+  createSiriWavePressCalibration,
+  detectSiriWaveTheme,
+  runSiriWaveTransform,
+  siriWaveCrestGain,
+  siriWaveFrontSpeed,
+  siriWaveTimeAtFront,
+  updateSiriWavePressCalibration,
+  SIRI_WAVE_BANNED_SELECTORS,
+  SIRI_WAVE_BREATH_CYCLE_MS,
+  SIRI_WAVE_DURATION_MS,
+  SIRI_WAVE_FRINGE,
+  SIRI_WAVE_LAYER_CLASS,
+  SIRI_WAVE_PARAMS,
+  SIRI_WAVE_PHASE_WINDOWS,
+  SIRI_WAVE_REDUCED_MOTION_MS,
+  SIRI_WAVE_REVERSE_DURATION_MS,
+  SIRI_WAVE_SPECTRUM_DARK,
+  SIRI_WAVE_SPECTRUM_LIGHT,
+  SIRI_WAVE_SPECTRUM_LIGHT_OKLCH
+} from "./siri-wave-transition.js";
+import {
+  createStyleLedger,
+  extractContentUnits,
+  flipAt,
+  matchContentUnits,
+  prefersReducedMotion,
+  runReducedMotionCrossfade,
+  CONTENT_SKIP_SELECTOR,
+  REDUCED_MOTION_DURATION_MS,
+  RICH_CONTENT_SELECTOR
+} from "./content-transform.js";
+import {
+  detectFormatOpportunities,
+  detectSelectionFormatOpportunity
+} from "./format-detector.js";
+import {
+  computeSiriLineSchedule,
+  computeSiriPhase,
+  detectSiriTheme,
+  runSiriTransform,
+  SIRI_DURATION_MS,
+  SIRI_PERIMETER_SPECTRUM,
+  SIRI_PHASE_WINDOWS,
+  SIRI_PONDER_CYCLE_MS,
+  SIRI_REDUCED_MOTION_MS,
+  SIRI_REVERSE_DURATION_MS
+} from "./siri-transition.js";
+import {
+  computeGeminiPhase,
+  detectGeminiTheme,
+  geminiSparklePath,
+  planGeminiSkeletonBars,
+  runGeminiTransform,
+  GEMINI_DURATION_MS,
+  GEMINI_ORBIT_PERIOD_MS,
+  GEMINI_PHASE_WINDOWS,
+  GEMINI_REDUCED_MOTION_MS,
+  GEMINI_REVERSE_DURATION_MS,
+  GEMINI_SHIMMER_PERIOD_MS,
+  GEMINI_SPARKLE_PERIOD_MS
+} from "./gemini-transition.js";
+import {
+  combinePressSignal,
+  computeWaveFront,
+  computeWaveScale,
+  createPressCalibration,
+  detectWavesLightMode,
+  evaluateWaveField,
+  oklabToSrgb,
+  runWavesTransform,
+  scaleStyleByPressure,
+  srgbToOklab,
+  updatePressCalibration,
+  WAVES_DURATION_MS,
+  WAVES_HANDOVER_MS,
+  WAVES_PALETTES,
+  WAVES_REDUCED_MOTION_MS,
+  WAVES_REVERSE_DURATION_MS,
+  WAVES_SPECTRUM_WEIGHTS
+} from "./waves-transition.js";
+import {
+  applyFastJustify,
+  applyFastJustifyToElement,
+  breakLines,
+  classifyParagraphScript,
+  countLetterSpaceableGraphemes,
+  createDomTextMeasurer,
+  createFastJustifyPlugin,
+  FAST_JUSTIFY_DEFAULTS,
+  FAST_JUSTIFY_PLUGIN_KEY,
+  hyphenateEnglishWord,
+  prepareParagraph,
+  refreshFastJustify,
+  setFastJustifyMode
+} from "./fast-justify.js";
+export {
+  CONTENT_SKIP_SELECTOR,
+  DEFAULT_FORMAT_TRANSITION_STYLE,
+  DEFAULT_LOCAL_VOICE_SERVER_URL,
+  FAST_JUSTIFY_DEFAULTS,
+  FAST_JUSTIFY_PLUGIN_KEY,
+  FORMAT_TRANSITION_DURATIONS,
+  FORMAT_TRANSITION_STYLES,
+  GEMINI_DURATION_MS,
+  GEMINI_ORBIT_PERIOD_MS,
+  GEMINI_PHASE_WINDOWS,
+  GEMINI_REDUCED_MOTION_MS,
+  GEMINI_REVERSE_DURATION_MS,
+  GEMINI_SHIMMER_PERIOD_MS,
+  GEMINI_SPARKLE_PERIOD_MS,
+  LEGACY_FORMAT_TRANSITION_STYLES,
+  LocalVoiceServerError,
+  MicrophoneIcon,
+  NoteEditor,
+  NoteViewSwitch,
+  PRIMARY_FORMAT_TRANSITION_STYLES,
+  REDUCED_MOTION_DURATION_MS,
+  RICH_CONTENT_SELECTOR,
+  SIRI_DURATION_MS,
+  SIRI_PERIMETER_SPECTRUM,
+  SIRI_PHASE_WINDOWS,
+  SIRI_PONDER_CYCLE_MS,
+  SIRI_REDUCED_MOTION_MS,
+  SIRI_REVERSE_DURATION_MS,
+  SIRI_WAVE_BANNED_SELECTORS,
+  SIRI_WAVE_BREATH_CYCLE_MS,
+  SIRI_WAVE_DURATION_MS,
+  SIRI_WAVE_FRINGE,
+  SIRI_WAVE_LAYER_CLASS,
+  SIRI_WAVE_PARAMS,
+  SIRI_WAVE_PHASE_WINDOWS,
+  SIRI_WAVE_REDUCED_MOTION_MS,
+  SIRI_WAVE_REVERSE_DURATION_MS,
+  SIRI_WAVE_SPECTRUM_DARK,
+  SIRI_WAVE_SPECTRUM_LIGHT,
+  SIRI_WAVE_SPECTRUM_LIGHT_OKLCH,
+  VoiceFormattedPreview,
+  VoiceMode,
+  VoiceTranscriptView,
+  VoiceUndoToast,
+  WAVES_DURATION_MS,
+  WAVES_HANDOVER_MS,
+  WAVES_PALETTES,
+  WAVES_REDUCED_MOTION_MS,
+  WAVES_REVERSE_DURATION_MS,
+  WAVES_SPECTRUM_WEIGHTS,
+  applyFastJustify,
+  applyFastJustifyToElement,
+  blueprintRawTag,
+  blueprintTagForBlock,
+  breakLines,
+  checkLocalVoiceServerHealth,
+  classifyParagraphScript,
+  combinePressSignal,
+  combineSiriWavePressSignal,
+  computeGeminiPhase,
+  computeSiriLineSchedule,
+  computeSiriPhase,
+  computeSiriWaveFront,
+  computeSiriWavePhase,
+  computeSiriWaveUnitFrame,
+  computeSiriWaveUnitTiming,
+  computeWaveFront,
+  computeWaveScale,
+  countLetterSpaceableGraphemes,
+  createDomTextMeasurer,
+  createFastJustifyPlugin,
+  createLocalVoiceFormatter,
+  createLocalVoiceProvider,
+  createPressCalibration,
+  createSiriWavePressCalibration,
+  createStyleLedger,
+  detectFormatOpportunities,
+  detectGeminiTheme,
+  detectSelectionFormatOpportunity,
+  detectSiriTheme,
+  detectSiriWaveTheme,
+  detectVoiceLanguages,
+  detectWavesLightMode,
+  disposeSiriWaveGlPool,
+  evaluateWaveField,
+  extractContentUnits,
+  flipAt,
+  formatVoiceClock,
+  formatVoiceLanguages,
+  formatVoiceTranscript,
+  formatVoiceTranscriptHeuristic,
+  geminiSparklePath,
+  hyphenateEnglishWord,
+  isSiriWaveStyle,
+  matchContentUnits,
+  normalizeFormatTransitionStyle,
+  oklabToSrgb,
+  planGeminiSkeletonBars,
+  prefersReducedMotion,
+  prepareParagraph,
+  rasterizeSurfaceToCanvas,
+  refreshFastJustify,
+  resolveVoiceRecordLiveState,
+  runBlueprintTransform,
+  runFormatTransition,
+  runGeminiTransform,
+  runReducedMotionCrossfade,
+  runSiriTransform,
+  runSiriWaveTransform,
+  runWavesTransform,
+  scaleStyleByPressure,
+  setFastJustifyMode,
+  shortVoiceModel,
+  siriWaveCrestGain,
+  siriWaveFrontSpeed,
+  siriWaveTimeAtFront,
+  srgbToOklab,
+  startSiriPondering,
+  startSiriWaveAnticipation,
+  startWavesAnticipation,
+  summarizeVoiceCorrections,
+  transcribeAudioBlob,
+  updatePressCalibration,
+  updateSiriWavePressCalibration,
+  useVoiceNote,
+  voiceFormattedBlocksToMarkdown
+};

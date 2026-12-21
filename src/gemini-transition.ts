@@ -37,7 +37,9 @@
  */
 
 import {
+  createFeatherMask,
   createStyleLedger,
+  transitionViewport,
   extractContentUnits,
   runReducedMotionCrossfade,
   type ContentBlockMeta,
@@ -1157,16 +1159,13 @@ function collectTargetBlockElements(targetEl: HTMLElement | null): HTMLElement[]
 }
 
 function measureBlockInputs(
-  targetEl: HTMLElement | null,
+  blocks: { el: HTMLElement; idx: number; box: BoxLike | null }[],
   formattedBlocks: readonly GeminiTargetBlock[],
   stageRect: ContentRect,
 ): GeminiSkeletonBlockInput[] {
-  if (!targetEl) return []
   const metaById = new Map(formattedBlocks.map(b => [b.id, b]))
-  const els = collectTargetBlockElements(targetEl)
   const inputs: GeminiSkeletonBlockInput[] = []
-  els.forEach((el, idx) => {
-    const box = boxOf(el)
+  blocks.forEach(({ el, idx, box }) => {
     if (!box || box.width <= 0 || box.height <= 0) return
     const id = el.getAttribute?.("data-voice-block-id") || el.getAttribute?.("data-id") || `blk-${idx}`
     const meta = metaById.get(id)
@@ -1460,18 +1459,25 @@ export function runGeminiTransform(options: GeminiTransitionOptions): GeminiTran
     }))
 
     // 1. Measure live content BEFORE hiding host elements so bounding boxes & ink colors are exact.
-    const srcExtraction = extractContentUnits(sourceEl, stageRect, {
+    const viewport = transitionViewport(w)
+    const srcExtraction = isSplitView ? extractContentUnits(null) : extractContentUnits(sourceEl, stageRect, {
+      viewport,
       idPrefix: "src",
       fallbackText: forward ? options.rawTranscript : undefined,
       blocks: forward ? undefined : blockMeta,
     })
     const dstExtraction = extractContentUnits(targetEl, stageRect, {
+      viewport,
+      cloneRich: false,
       idPrefix: "dst",
       fallbackText: forward ? undefined : options.rawTranscript,
       blocks: forward ? blockMeta : undefined,
     })
 
-    const fallbackInputs = measureBlockInputs(targetEl, forward ? options.formattedBlocks : [], stageRect)
+    const targetBlockEls = collectTargetBlockElements(targetEl)
+    const visibleBlocks = targetBlockEls.map((el, idx) => ({ el, idx, box: boxOf(el) }))
+      .filter(({ box }) => !viewport || !box?.height || (box.top + box.height > viewport.top && box.top < viewport.bottom))
+    const fallbackInputs = measureBlockInputs(visibleBlocks, forward ? options.formattedBlocks : [], stageRect)
     const contentBars = buildContentFittedBars(
       dstExtraction.words,
       dstExtraction.markers,
@@ -1504,10 +1510,9 @@ export function runGeminiTransform(options: GeminiTransitionOptions): GeminiTran
       verticalSettlePx: number
       coolStart: number
       coolEnd: number
+      settled: boolean
     }
-    const targetBlockEls = collectTargetBlockElements(targetEl)
-    const targetBlockItems: TargetBlockItem[] = targetBlockEls.map((el, idx) => {
-      const box = boxOf(el)
+    const targetBlockItems: TargetBlockItem[] = visibleBlocks.map(({ el, idx, box }) => {
       const relY = box ? box.top - stageRect.y : idx * 32
       const relH = box && box.height > 0 ? box.height : 28
       const inlineColor = el.style?.getPropertyValue?.("color")?.trim()
@@ -1530,6 +1535,7 @@ export function runGeminiTransform(options: GeminiTransitionOptions): GeminiTran
         verticalSettlePx: richDy !== undefined ? richDy : defaultSettle,
         coolStart,
         coolEnd,
+        settled: false,
       }
     })
 
@@ -1555,7 +1561,6 @@ export function runGeminiTransform(options: GeminiTransitionOptions): GeminiTran
     layer.setAttribute("data-gem-direction", direction)
     layer.setAttribute("data-gem-theme", theme)
     cleanups.push(() => layer.remove())
-    stage.appendChild(layer)
 
     const hasContent =
       contentBars.length > 0 ||
@@ -1570,6 +1575,7 @@ export function runGeminiTransform(options: GeminiTransitionOptions): GeminiTran
     }
 
     if (!hasContent) {
+      stage.appendChild(layer)
       painters.push(t => {
         const k = EASE_GLIDE(t)
         if (targetEl) ledger.setStyle(targetEl, "opacity", String(Math.round(k * 1000) / 1000))
@@ -1742,6 +1748,8 @@ export function runGeminiTransform(options: GeminiTransitionOptions): GeminiTran
     const targetH = Math.max(40, targetBox?.height || contentH)
     const targetBottom = targetTop + targetH
     const featherPx = clamp(Math.round(contentH * 0.22), 48, 84)
+    const revealMask = createFeatherMask(ledger, targetEl, targetH, featherPx, forward)
+    stage.appendChild(layer)
 
     // ---- 7. Unified Deterministic 4-Phase Frame Painter -----------------------------------------
     painters.push(t => {
@@ -1750,11 +1758,11 @@ export function runGeminiTransform(options: GeminiTransitionOptions): GeminiTran
         const dimK = EASE_GLIDE(span(t, 0, 0.08))
         const srcFadeOut = 1 - EASE_GLIDE(span(t, 0.16, 0.28))
         const groupOp = lerp(1, 0.78, dimK) * srcFadeOut
-        paint.opacity(sourceGroup, groupOp)
+        paint.opacity(sourceGroup, groupOp <= 0.001 ? 0 : groupOp)
 
         const shimmerActive = t >= 0.04 && srcFadeOut > 0.005
         const shimmerSweep = span(t, 0.04, 0.26)
-        for (const item of sourceGlyphItems) {
+        if (groupOp > 0.001) for (const item of sourceGlyphItems) {
           paint.classFlag(item.el, "one-gem-source-glyph", "is-shimmer", shimmerActive)
           if (shimmerActive) {
             const localSweep = clamp01((shimmerSweep - item.phaseOffset * 0.45) / (1 - item.phaseOffset * 0.35))
@@ -1784,6 +1792,7 @@ export function runGeminiTransform(options: GeminiTransitionOptions): GeminiTran
           : 1
         const barOp = enterK * sweepFade * hardBarFade
         paint.opacity(item.el, barOp)
+        if (barOp <= 0.001) continue
 
         if (item.bar.kind === "bullet" || item.bar.kind === "checkbox") {
           const s = lerp(0.7, 1, enterK)
@@ -1807,32 +1816,30 @@ export function runGeminiTransform(options: GeminiTransitionOptions): GeminiTran
         paint.opacity(item.el, enterK * sweepFade * hardBarFade)
       }
 
+      // Once the last opacity=0 is flushed, the hidden bars need no further frame work.
+      if (t >= 0.80) {
+        shimmerBarItems.length = 0
+        richShimmerItems.length = 0
+      }
+
       // === Phase 3–4 (44–100%): Feathered Target Reveal + Cobalt/Ice-Blue Ink + Calm 3px Settle ===
       if (targetEl) {
         if (!revealActive) {
           ledger.setStyle(targetEl, "opacity", "0")
-          ledger.setStyle(targetEl, "mask-image", "")
-          ledger.setStyle(targetEl, "-webkit-mask-image", "")
+          revealMask(null)
         } else if (t < 0.80) {
           ledger.setStyle(targetEl, "opacity", "1")
           const localEdgePx = forward ? edgeY - targetTop : targetBottom - edgeY
-          const solidPx = localEdgePx - featherPx * 0.5
-          const clearPx = localEdgePx + featherPx * 0.5
-          const dirToken = forward ? "to bottom" : "to top"
-          const maskValue =
-            `linear-gradient(${dirToken}, #000 0px, #000 ${px(solidPx)}, transparent ${px(clearPx)}, transparent 100%)`
-          ledger.setStyle(targetEl, "mask-image", maskValue)
-          ledger.setStyle(targetEl, "-webkit-mask-image", maskValue)
+          revealMask(localEdgePx + featherPx * 0.5)
         } else {
           // Phase 4 (t >= 0.80): full opacity, explicitly clear both mask properties cleanly!
           ledger.setStyle(targetEl, "opacity", "1")
-          ledger.setStyle(targetEl, "mask-image", "")
-          ledger.setStyle(targetEl, "-webkit-mask-image", "")
+          revealMask(null)
         }
       }
 
       for (const block of targetBlockItems) {
-        if (!revealActive) continue
+        if (!revealActive || block.settled) continue
 
         // Calm vertical-only settle (translateY 3px -> 0, ZERO horizontal motion!).
         const blockCy = block.y + block.h * 0.5
@@ -1850,6 +1857,7 @@ export function runGeminiTransform(options: GeminiTransitionOptions): GeminiTran
         // Phase 3 Cobalt/Ice-Blue arrival -> Phase 4 crisp host ink cool-down.
         const coolK = EASE_GLIDE(span(t, block.coolStart, block.coolEnd))
         if (coolK >= 1) {
+          block.settled = Math.abs(dy) < 0.02
           ledger.removeAttr(block.el, "data-gem-block-tint")
           ledger.setStyle(block.el, "--one-gem-block-ink", "")
           ledger.setStyle(block.el, "color", block.dstCss)

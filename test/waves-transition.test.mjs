@@ -28,7 +28,7 @@ import {
   startWavesAnticipation,
   updatePressCalibration,
 } from "../dist/waves-transition.js"
-import { SIRI_WAVE_BANNED_SELECTORS } from "../dist/siri-wave-transition.js"
+import { disposeSiriWaveGlPool, SIRI_WAVE_BANNED_SELECTORS } from "../dist/siri-wave-transition.js"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 const cssText = await readFile(resolve(root, "src/waves-transition.css"), "utf8")
@@ -1022,6 +1022,9 @@ test("runWavesTransform with a GPU: one transparent content-masked WebGL2 canvas
   assert.equal(env.stageEl.querySelector(".one-waves-layer"), null)
   assert.equal(gpu.tracker.glCanvas.parentNode, null)
   assert.equal(gpu.tracker.deleted.texture, 2)
+  assert.equal(gpu.tracker.glCanvas.width, 1)
+  assert.equal(gpu.tracker.glCanvas.height, 1)
+  disposeSiriWaveGlPool()
   assert.equal(gpu.tracker.lostContext, true)
 })
 

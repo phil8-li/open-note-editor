@@ -27,6 +27,7 @@ import {
   computeSiriWaveUnitTiming,
   createSiriWavePressCalibration,
   detectSiriWaveTheme,
+  disposeSiriWaveGlPool,
   runSiriWaveTransform,
   siriWaveCrestGain,
   siriWaveFrontSpeed,
@@ -391,6 +392,7 @@ function createMock2D(canvas, log) {
     drawImage: (img, ...rest) => ops.push({ op: "drawImage", img, rest }),
     measureText: text => ({ width: String(text).length * 7, fontBoundingBoxAscent: 13, fontBoundingBoxDescent: 4 }),
     getImageData: () => {
+      log.probes++
       if (log.taint) throw new Error("SecurityError")
       return { data: new Uint8ClampedArray(4), width: 1, height: 1 }
     },
@@ -423,6 +425,8 @@ function createMockGL(log) {
     TEXTURE_MIN_FILTER: 0x2801,
     CLAMP_TO_EDGE: 0x812f,
     LINEAR: 0x2601,
+    LINEAR_MIPMAP_NEAREST: 0x2701,
+    generateMipmap: () => { log.mipmaps++ },
     UNPACK_FLIP_Y_WEBGL: 0x9240,
     UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
     RGBA: 0x1908,
@@ -438,7 +442,7 @@ function createMockGL(log) {
     createProgram: () => obj("program"),
     attachShader: () => {},
     linkProgram: () => {},
-    getProgramParameter: () => true,
+    getProgramParameter: () => !log.failCompile,
     deleteProgram: p => del("program", p),
     useProgram: () => {},
     createTexture: () => obj("texture"),
@@ -470,6 +474,8 @@ function createGpu({ failCompile = false, webgl2 = true, taint = false } = {}) {
     failCompile,
     taint,
     requests: [],
+    probes: 0,
+    mipmaps: 0,
     canvases: [],
     sources: [],
     pixelStore: [],
@@ -1295,11 +1301,61 @@ test("WebGL2 tier: transparent content canvases, content-only shader, canvas ins
   assert.equal(layerOf(f), null)
   assert.equal(gpu.log.glCanvas.parentNode, null, "canvas removed")
   assert.equal(gpu.log.deleted.texture, 2)
+  assert.equal(gpu.log.glCanvas.width, 1)
+  assert.equal(gpu.log.glCanvas.height, 1)
+  assert.equal(gpu.log.lost, false)
+  assert.equal(gpu.log.deleted.program, undefined)
+  disposeSiriWaveGlPool()
   assert.equal(gpu.log.deleted.program, 1)
   assert.equal(gpu.log.deleted.shader, 2)
   assert.equal(gpu.log.lost, true, "GPU memory released")
   assert.deepEqual(snapshotHost(f), before, "zero residual inline styles or attributes")
   assert.equal(f.stage.listenerCount(), 0)
+})
+
+test("WebGL2 reuses only idle programs in the same document and renderer mode", () => {
+  const gpu = createGpu()
+  const f = createFixture({ contextProvider: gpu.provider })
+  const play = renderer => run(f, { scheduler: createScheduler(), renderer })
+  const first = play("auto")
+  const canvas = gpu.log.glCanvas
+  const scratch = gpu.log.canvases.filter(({ canvas }) => canvas.width === 0)
+  assert.equal(scratch.length, 2, "one released scratch per side")
+  assert.ok(scratch.every(({ ops }) => ops.some(o => o.op === "clearRect" && o.w < canvas.width)))
+  first.cancel()
+  const replay = play("auto")
+  assert.equal(gpu.log.glCanvas, canvas)
+  assert.equal(gpu.log.created.program, 1)
+  assert.equal(gpu.log.created.texture, 4)
+  assert.equal(gpu.log.probes, 2, "one probe per image, not per replay")
+  replay.settle()
+  f.raw.querySelector("img").setAttribute("src", "https://example.org/replaced.png")
+  play("webgl2").settle()
+  assert.equal(gpu.log.probes, 3, "a changed currentSrc invalidates only that image's probe")
+  assert.equal(gpu.log.created.program, 2, "forced mode uses its own program")
+  const other = createFixture({ contextProvider: gpu.provider })
+  run(other, { scheduler: createScheduler() }).settle()
+  assert.equal(gpu.log.created.program, 3, "separate owner document")
+  disposeSiriWaveGlPool()
+  disposeSiriWaveGlPool()
+  assert.equal(gpu.log.deleted.program, 3)
+  assert.equal(gpu.log.deleted.texture, 8)
+})
+
+test("WebGL2 culling covers the full kernel at mobile DPR, including non-power-of-two rasters", () => {
+  for (const [dpr, lod] of [[1, 4], [2, 4], [3, 5]]) {
+    const gpu = createGpu()
+    const f = createFixture({ contextProvider: gpu.provider })
+    f.doc.defaultView.devicePixelRatio = dpr
+    f.doc.defaultView.location = { href: "https://example.org/", origin: "https://example.org" }
+    const h = run(f, { scheduler: createScheduler() })
+    assert.equal(gpu.log.probes, 0, "known local images skip synchronous readback")
+    assert.equal(gpu.log.mipmaps, 2)
+    assert.equal(gpu.log.uniforms.get("uCullLod"), lod)
+    assert.ok(gpu.log.uploads.some(c => (c.width & (c.width - 1)) !== 0))
+    h.cancel()
+    disposeSiriWaveGlPool()
+  }
 })
 
 test("WebGL2 tier: compile failure falls back to the DOM tier; renderer: 'dom' skips WebGL2; split view samples no raw pixels", async () => {
@@ -1414,7 +1470,16 @@ test("cancel() and settle() are synchronous, idempotent, and leave zero residue 
       assert.equal(await h.finished, method === "cancel" ? "cancelled" : "completed")
       assert.equal(done, method === "cancel" ? 0 : 1)
       if (method === "settle") assert.equal(phases.at(-1), "done")
-      if (tier === "webgl2") assert.equal(gpu.log.lost, true)
+      if (tier === "webgl2") {
+        assert.equal(gpu.log.deleted.texture, 2)
+        assert.equal(gpu.log.glCanvas.width, 1)
+        assert.equal(gpu.log.glCanvas.height, 1)
+        assert.equal(gpu.log.lost, false)
+        disposeSiriWaveGlPool()
+        assert.equal(gpu.log.deleted.program, 1)
+        assert.equal(gpu.log.deleted.shader, 2)
+        assert.equal(gpu.log.lost, true)
+      }
     }
   }
 })
@@ -1446,7 +1511,12 @@ test("pointerdown and Escape settle; settleOnPointerDown: false keeps running; a
   const h4 = run(f4, { scheduler: createScheduler() })
   gpu.log.glCanvas.dispatch("webglcontextlost")
   assert.equal(await h4.finished, "completed")
+  assert.equal(gpu.log.deleted.program, 1, "a lost context is never recycled")
   assert.deepEqual(snapshotHost(f4), before)
+  const replay = run(f4, { scheduler: createScheduler() })
+  assert.equal(gpu.log.created.program, 2)
+  replay.cancel()
+  disposeSiriWaveGlPool()
 })
 
 test("replay cancels the prior run before snapshotting; resize, detach, motion change and SSR stay clean", async () => {
