@@ -533,6 +533,7 @@ function createLocalVoiceProvider(options = {}) {
         teardownRecorder(nextRecorder);
         teardownRecorder(prevWindow.recorder);
         prevWindow.recorder = void 0;
+        prevWindow.chunks = [];
         liveDisabled = true;
         clearTimer(interimTimer);
         interimTimer = void 0;
@@ -633,7 +634,7 @@ function createLocalVoiceProvider(options = {}) {
         recorder.ondataavailable = (event) => {
           if (!event.data?.size) return;
           chunks.push(event.data);
-          if (activeWindow.id === 0) activeWindow.chunks.push(event.data);
+          if (activeWindow.id === 0 && !liveDisabled) activeWindow.chunks.push(event.data);
         };
         recorder.onstop = () => {
           void transcribeFinal();

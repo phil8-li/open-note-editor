@@ -639,6 +639,7 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
         teardownRecorder(nextRecorder)
         teardownRecorder(prevWindow.recorder)
         prevWindow.recorder = undefined
+        prevWindow.chunks = []
         liveDisabled = true
         clearTimer(interimTimer)
         interimTimer = undefined
@@ -736,7 +737,7 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
         recorder.ondataavailable = event => {
           if (!event.data?.size) return
           chunks.push(event.data)
-          if (activeWindow.id === 0) activeWindow.chunks.push(event.data)
+          if (activeWindow.id === 0 && !liveDisabled) activeWindow.chunks.push(event.data)
         }
         recorder.onstop = () => { void transcribeFinal() }
         recorder.onerror = () => fail({ code: "transcription-failed", message: "Recording stopped unexpectedly. Try again." })
