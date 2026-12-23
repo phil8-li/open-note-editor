@@ -212,7 +212,11 @@ export function assignIdsAndCollect(
         const assigned = assignId()
         allIds.push(assigned)
         if (isTop) topLevelIds.push(assigned)
-        return raw as NoteBlock
+        return {
+          id: assigned,
+          type: UNKNOWN_BLOCK_TYPE,
+          props: { payload: JSON.stringify(raw === undefined ? null : raw) },
+        } as NoteBlock
       }
       const id = typeof raw.id === "string" && raw.id.length > 0 ? raw.id : isTop && idx === 0 && firstFallbackId ? firstFallbackId : assignId()
       allIds.push(id)

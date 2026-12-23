@@ -173,7 +173,11 @@ function assignIdsAndCollect(blocks, assignId, firstFallbackId) {
       const assigned = assignId();
       allIds.push(assigned);
       if (isTop) topLevelIds.push(assigned);
-      return raw;
+      return {
+        id: assigned,
+        type: UNKNOWN_BLOCK_TYPE,
+        props: { payload: JSON.stringify(raw === void 0 ? null : raw) }
+      };
     }
     const id = typeof raw.id === "string" && raw.id.length > 0 ? raw.id : isTop && idx === 0 && firstFallbackId ? firstFallbackId : assignId();
     allIds.push(id);
