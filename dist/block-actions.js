@@ -295,6 +295,9 @@ function locateBlocks(doc, ids, options) {
     const parentEntry = stack[stack.length - 1];
     if (isBlockNode(node)) {
       const id = typeof node.attrs.id === "string" ? node.attrs.id : "";
+      const isMatch = Boolean(id && wanted.has(id));
+      const hasChildren = node.type.name !== "blockContainer" || node.childCount > 1;
+      if (!isMatch && !hasChildren) return false;
       let parentBlock = null;
       for (let i = stack.length - 1; i >= 1; i--) {
         if (stack[i].located) {
@@ -312,7 +315,6 @@ function locateBlocks(doc, ids, options) {
         depth: parentEntry.depth,
         parentBlock
       };
-      const isMatch = Boolean(id && wanted.has(id));
       if (isMatch) {
         matches.push(entryInfo);
         foundIds.add(id);
@@ -323,9 +325,7 @@ function locateBlocks(doc, ids, options) {
           return false;
         }
       }
-      if (node.type.name === "blockContainer" && node.childCount <= 1) {
-        return false;
-      }
+      if (!hasChildren) return false;
       stack.push({ node, pos, depth: parentEntry.depth + 1, located: entryInfo });
       return true;
     }

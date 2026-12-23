@@ -454,7 +454,8 @@ export function acceptNoteProposal(
   for (const hunk of targets) {
     if (hunk.status !== "pending") continue
     const opId = `${valid.id}/${hunk.id}`
-    if (ledger?.has(opId) || hasOperationPrefixInDoc(tr.doc, opId)) {
+    const insertsBlocks = hunk.operation.type === "insert" || hunk.operation.type === "replace"
+    if (ledger?.has(opId) || (insertsBlocks && hasOperationPrefixInDoc(tr.doc, opId))) {
       alreadyDone.add(hunk.id)
       acceptedSet.add(hunk.id)
       continue

@@ -1,7 +1,7 @@
 // src/engine/markdown.ts
 import { isPlainObject } from "./errors.js";
 var escapeMd = (text) => text.replace(/([\\*_`[\]~<>])/g, "\\$1");
-var escapeCell = (text) => text.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>");
+var escapeCell = (text) => text.replace(/\|/g, "\\|").replace(/  \r?\n|\r?\n/g, "<br>");
 var cleanLabel = (label) => label.replace(/--+/g, "-").replace(/[<>]/g, "").trim() || "unknown";
 var formatUrl = (url) => url.replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/\s/g, "%20");
 function longestBacktickRun(text) {

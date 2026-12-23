@@ -2,7 +2,7 @@ import type { NoteBlock } from "./document.ts"
 import { isPlainObject } from "./errors.ts"
 
 const escapeMd = (text: string) => text.replace(/([\\*_`[\]~<>])/g, "\\$1")
-const escapeCell = (text: string) => text.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>")
+const escapeCell = (text: string) => text.replace(/\|/g, "\\|").replace(/  \r?\n|\r?\n/g, "<br>")
 const cleanLabel = (label: string) => label.replace(/--+/g, "-").replace(/[<>]/g, "").trim() || "unknown"
 const formatUrl = (url: string) => url.replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/\s/g, "%20")
 
