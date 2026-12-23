@@ -504,6 +504,21 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
           },
           onProgress: progress => {
             if (!live()) return
+            if (progress.state === "cancelled") {
+              clearConnectTimer()
+              activeRef.current = null
+              stopClock()
+              emitLevel(0)
+              update({
+                longAudioProgress: progress,
+                interimText: "",
+                error: null,
+                phase: active.base ? "review" : "idle",
+                isConnectionSlow: false,
+              })
+              announce("Voice recording cancelled.")
+              return
+            }
             confirmConnected()
             const combined = progress.finalText && progress.partialText
               ? `${progress.finalText} ${progress.partialText}`
@@ -531,7 +546,22 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
           },
           onEnd: () => {
             clearConnectTimer()
-            if (activeRef.current === active) { stopClock(); emitLevel(0) }
+            if (activeRef.current === active) {
+              const current = read()
+              const keepResumable = current.phase === "error" && Boolean(current.error?.recoverable)
+              stopClock()
+              emitLevel(0)
+              if (!keepResumable) {
+                activeRef.current = null
+                if (current.phase === "connecting" || current.phase === "recording" || current.phase === "finishing") {
+                  update({
+                    phase: active.base ? "review" : "idle",
+                    interimText: "",
+                    isConnectionSlow: false,
+                  })
+                }
+              }
+            }
           },
         }, { language: state.languageMode, hotwords: optionsRef.current.hotwords })
         if (activeRef.current === active && isEnabled()) {

@@ -397,25 +397,53 @@ export function updateFormatOpportunities(
   let minNewPos = Infinity
   let maxNewPos = -1
 
-  // Track the exact old/new ranges touched by the transaction's step maps.
+  // Track the exact old/new ranges touched by every step, including empty-map attribute/mark steps.
   let mapped = false
+  const recordStepRange = (
+    toOld: Transaction["mapping"],
+    toNew: Transaction["mapping"],
+    oFrom: number,
+    oTo: number,
+    nFrom: number,
+    nTo: number,
+  ) => {
+    mapped = true
+    const origFrom = toOld.invert().map(oFrom, -1)
+    const origTo = toOld.invert().map(oTo, 1)
+    const finalFrom = toNew.map(nFrom, -1)
+    const finalTo = toNew.map(nTo, 1)
+    if (origFrom < minOldPos) minOldPos = origFrom
+    if (origTo > maxOldPos) maxOldPos = origTo
+    if (finalFrom < minNewPos) minNewPos = finalFrom
+    if (finalTo > maxNewPos) maxNewPos = finalTo
+  }
+
   for (let i = 0; i < transaction.mapping.maps.length; i++) {
     const map = transaction.mapping.maps[i]
     const toOld = transaction.mapping.slice(0, i)
     const toNew = transaction.mapping.slice(i + 1)
+    let stepMapped = false
     map.forEach((oFrom, oTo, nFrom, nTo) => {
-      mapped = true
-      const origFrom = toOld.invert().map(oFrom, -1)
-      const origTo = toOld.invert().map(oTo, 1)
-      const finalFrom = toNew.map(nFrom, -1)
-      const finalTo = toNew.map(nTo, 1)
-      if (origFrom < minOldPos) minOldPos = origFrom
-      if (origTo > maxOldPos) maxOldPos = origTo
-      if (finalFrom < minNewPos) minNewPos = finalFrom
-      if (finalTo > maxNewPos) maxNewPos = finalTo
+      stepMapped = true
+      recordStepRange(toOld, toNew, oFrom, oTo, nFrom, nTo)
     })
+    if (!stepMapped) {
+      const step = transaction.steps[i] as { pos?: unknown; from?: unknown; to?: unknown } | undefined
+      if (typeof step?.pos === "number") {
+        if (step.pos <= 0) return detectFormatOpportunities(nextDoc)
+        const docBeforeStep = transaction.docs[i]
+        const node = docBeforeStep?.nodeAt(step.pos)
+        const end = node ? step.pos + Math.max(1, node.nodeSize - 1) : step.pos
+        recordStepRange(toOld, toNew, step.pos, end, step.pos, end)
+      } else if (typeof step?.from === "number" && typeof step?.to === "number") {
+        recordStepRange(toOld, toNew, step.from, step.to, step.from, step.to)
+      } else {
+        // DocAttrStep or custom empty-map step: cannot narrow safely, fall back to full detect.
+        return detectFormatOpportunities(nextDoc)
+      }
+    }
   }
-  if (!mapped) return [...prevOpportunities]
+  if (!mapped) return detectFormatOpportunities(nextDoc)
 
   const childIndexAt = (doc: ProseMirrorNode, pos: number, count: number): number => {
     const clamped = Math.max(1, Math.min(pos, doc.content.size - 1))
@@ -539,6 +567,106 @@ export function updateFormatOpportunities(
   out.push(...windowOpps)
   for (let i = insertAt; i < prevOpportunities.length; i++) out.push(prevOpportunities[i])
   return out
+}
+
+/** Replacing inline text inside a textblock cannot change a top-level block's id, type, or heading level. */
+function transactionStaysInTextblock(transaction: Transaction): boolean {
+  if (transaction.before.firstChild?.childCount !== transaction.doc.firstChild?.childCount) return false
+  return transaction.mapping.maps.every((map, index) => {
+    let inline = true
+    let hasRange = false
+    map.forEach((from, to, nextFrom, nextTo) => {
+      hasRange = true
+      const before = transaction.docs[index].resolve(from)
+      const after = (transaction.docs[index + 1] ?? transaction.doc).resolve(nextFrom)
+      if (!before.parent.isTextblock || to > before.end() || nextTo > after.end() || !before.parent.sameMarkup(after.parent)) {
+        inline = false
+      }
+    })
+    return inline && hasRange
+  })
+}
+
+/**
+ * Checks whether a transaction altered any top-level block's count, id, type, or heading level
+ * in O(changed blocks), including empty-StepMap attribute steps (`AttrStep`, `DocAttrStep`, etc.)
+ * in both standalone and mixed transactions.
+ */
+export function hasStructuralBlockChange(transaction: Transaction): boolean {
+  const oldGroup = transaction.before.firstChild
+  const newGroup = transaction.doc.firstChild
+  if (!oldGroup || !newGroup || oldGroup.childCount !== newGroup.childCount) return true
+  if (oldGroup.childCount === 0) return false
+  if (transactionStaysInTextblock(transaction)) return false
+
+  const clampOld = (p: number) => Math.max(1, Math.min(p, Math.max(1, transaction.before.content.size - 1)))
+  const clampNew = (p: number) => Math.max(1, Math.min(p, Math.max(1, transaction.doc.content.size - 1)))
+  const blockIndexAt = (doc: ProseMirrorNode, pos: number, count: number) => {
+    const $p = doc.resolve(pos)
+    if ($p.depth < 1) return -1
+    return Math.min(count - 1, Math.max(0, $p.index(1)))
+  }
+
+  let structural = false
+  const checkRange = (
+    toOld: Transaction["mapping"],
+    toNew: Transaction["mapping"],
+    oFrom: number,
+    oTo: number,
+    nFrom: number,
+    nTo: number,
+  ) => {
+    if (structural) return
+    const oStart = blockIndexAt(transaction.before, clampOld(toOld.invert().map(oFrom, -1)), oldGroup.childCount)
+    const oEnd = blockIndexAt(transaction.before, clampOld(toOld.invert().map(oTo, 1)), oldGroup.childCount)
+    const nStart = blockIndexAt(transaction.doc, clampNew(toNew.map(nFrom, -1)), newGroup.childCount)
+    const nEnd = blockIndexAt(transaction.doc, clampNew(toNew.map(nTo, 1)), newGroup.childCount)
+    if (oStart < 0 || oEnd < 0 || nStart < 0 || nEnd < 0 || oStart !== nStart || oEnd !== nEnd) {
+      structural = true
+      return
+    }
+    for (let idx = oStart; idx <= oEnd && idx < oldGroup.childCount; idx++) {
+      const a = oldGroup.child(idx)
+      const b = newGroup.child(idx)
+      if (a === b) continue
+      const ab = a.firstChild
+      const bb = b.firstChild
+      if (
+        a.attrs.id !== b.attrs.id
+        || ab?.type.name !== bb?.type.name
+        || ab?.attrs?.level !== bb?.attrs?.level
+      ) {
+        structural = true
+        return
+      }
+    }
+  }
+
+  for (let i = 0; i < transaction.mapping.maps.length && !structural; i++) {
+    const map = transaction.mapping.maps[i]
+    const toOld = transaction.mapping.slice(0, i)
+    const toNew = transaction.mapping.slice(i + 1)
+    let stepMapped = false
+    map.forEach((oFrom, oTo, nFrom, nTo) => {
+      stepMapped = true
+      checkRange(toOld, toNew, oFrom, oTo, nFrom, nTo)
+    })
+    if (!stepMapped) {
+      const step = transaction.steps[i] as { pos?: unknown; from?: unknown; to?: unknown } | undefined
+      if (typeof step?.pos === "number") {
+        if (step.pos <= 0) return true
+        const docBeforeStep = transaction.docs[i]
+        const node = docBeforeStep?.nodeAt(step.pos)
+        const end = node ? step.pos + Math.max(1, node.nodeSize - 1) : step.pos
+        checkRange(toOld, toNew, step.pos, end, step.pos, end)
+      } else if (typeof step?.from === "number" && typeof step?.to === "number") {
+        checkRange(toOld, toNew, step.from, step.to, step.from, step.to)
+      } else {
+        return true
+      }
+    }
+  }
+  return structural
 }
 
 /** Return the short screen-reader excerpt for one block ID without scanning the whole note. */

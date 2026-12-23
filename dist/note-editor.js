@@ -15,7 +15,7 @@ import { Button } from "@phil8-li/open-design-system/react/button";
 import { noteSnapshot } from "./note-snapshot.js";
 import { freshNoteState } from "./note-state.js";
 import { LoaderCircle, SparklesIcon, X } from "@phil8-li/open-icon-library/react";
-import { closeHistory, undo } from "@tiptap/pm/history";
+import { undo } from "@tiptap/pm/history";
 import {
   Fragment,
   memo,
@@ -49,6 +49,7 @@ import {
   detectExecutableSelectionFormat,
   detectFormatOpportunities,
   formatOpportunityExcerpt,
+  hasStructuralBlockChange,
   updateFormatOpportunities
 } from "./format-detector.js";
 import { isSiriWaveStyle, normalizeFormatTransitionStyle } from "./transition-style.js";
@@ -62,6 +63,9 @@ import {
   createSelectionNoteFormatTransaction,
   createVoiceInsertAtAnchorTransaction,
   createVoiceReplaceBlocksTransaction,
+  dispatchWithCollabIsolation,
+  finalizeCollabHistoryBoundary,
+  findAppliedBlockIds,
   mapVoiceInsertionAnchor
 } from "./transactions.js";
 import { detectVoiceLanguages } from "./voice-languages.js";
@@ -214,57 +218,6 @@ function captureBlocks(body, ids, theme) {
     });
   }
   return captured;
-}
-function hasStructuralBlockChange(transaction) {
-  const oldGroup = transaction.before.firstChild;
-  const newGroup = transaction.doc.firstChild;
-  if (!oldGroup || !newGroup || oldGroup.childCount !== newGroup.childCount) return true;
-  if (staysInTextblock(transaction)) return false;
-  let structural = false;
-  for (let i = 0; i < transaction.mapping.maps.length && !structural; i++) {
-    const map = transaction.mapping.maps[i];
-    const toOld = transaction.mapping.slice(0, i);
-    const toNew = transaction.mapping.slice(i + 1);
-    map.forEach((oFrom, oTo, nFrom, nTo) => {
-      if (structural) return;
-      const clampOld = (p) => Math.max(1, Math.min(p, Math.max(1, transaction.before.content.size - 1)));
-      const clampNew = (p) => Math.max(1, Math.min(p, Math.max(1, transaction.doc.content.size - 1)));
-      const oStart = transaction.before.resolve(clampOld(toOld.invert().map(oFrom, -1))).index(1);
-      const oEnd = transaction.before.resolve(clampOld(toOld.invert().map(oTo, 1))).index(1);
-      const nStart = transaction.doc.resolve(clampNew(toNew.map(nFrom, -1))).index(1);
-      const nEnd = transaction.doc.resolve(clampNew(toNew.map(nTo, 1))).index(1);
-      if (oStart !== nStart || oEnd !== nEnd) {
-        structural = true;
-        return;
-      }
-      for (let idx = oStart; idx <= oEnd && idx < oldGroup.childCount; idx++) {
-        const a = oldGroup.child(idx);
-        const b = newGroup.child(idx);
-        if (a === b) continue;
-        const ab = a.firstChild;
-        const bb = b.firstChild;
-        if (a.attrs.id !== b.attrs.id || ab?.type.name !== bb?.type.name || ab?.attrs?.level !== bb?.attrs?.level) {
-          structural = true;
-          return;
-        }
-      }
-    });
-  }
-  return structural;
-}
-function staysInTextblock(transaction) {
-  if (transaction.before.firstChild?.childCount !== transaction.doc.firstChild?.childCount) return false;
-  return transaction.mapping.maps.every((map, index) => {
-    let inline = true;
-    let hasRange = false;
-    map.forEach((from, to, nextFrom, nextTo) => {
-      hasRange = true;
-      const before = transaction.docs[index].resolve(from);
-      const after = (transaction.docs[index + 1] ?? transaction.doc).resolve(nextFrom);
-      inline &&= before.parent.isTextblock && to <= before.end() && nextTo <= after.end() && before.parent.sameMarkup(after.parent);
-    });
-    return hasRange && inline;
-  });
 }
 function selectionBlockIds(state) {
   const { selection, doc } = state;
@@ -795,12 +748,9 @@ function EditorSession(props) {
   const dispatchVoice = (result) => {
     if (!result) return null;
     const view = editor.prosemirrorView;
-    const collab = collabHistoryRef.current;
-    const tx = collab?.isolateBefore ? collab.isolateBefore(result.transaction) : result.transaction;
-    view.dispatch(tx);
-    if (collab?.isolateAfter) collab.isolateAfter(view);
-    else view.dispatch(closeHistory(view.state.tr));
-    return result.insertedBlockIds;
+    const { applied, docAfter } = dispatchWithCollabIsolation(view, result.transaction, collabHistoryRef.current);
+    if (!applied) return [];
+    return findAppliedBlockIds(docAfter, result.insertedBlockIds, view.state.selection.from);
   };
   const rawParagraphs = (raw) => raw.split(/\r?\n/u).map((text) => text.trim()).filter(Boolean).map((text) => ({ id: "", type: "paragraph", text }));
   const insertVoiceBlocks = (blocks) => {
@@ -894,17 +844,21 @@ function EditorSession(props) {
     onReanchor: reanchorVoiceInsertion,
     onInsertFormatted: (blocks, record) => {
       const ids = insertVoiceBlocks(blocks);
-      queueLanding({
-        ids,
-        blocks: voiceLanding ? blocks : [],
-        raw: record.editedRawTranscript ?? record.rawTranscript,
-        languages: record.detectedLanguages
-      });
+      if (ids.length > 0) {
+        queueLanding({
+          ids,
+          blocks: voiceLanding ? blocks : [],
+          raw: record.editedRawTranscript ?? record.rawTranscript,
+          languages: record.detectedLanguages
+        });
+      }
       return ids;
     },
     onInsertRaw: (raw) => {
       const ids = insertVoiceBlocks(rawParagraphs(raw));
-      queueLanding({ ids, blocks: [], raw: "", languages: [] });
+      if (ids.length > 0) {
+        queueLanding({ ids, blocks: [], raw: "", languages: [] });
+      }
       return ids;
     },
     hasBlock: (id) => {
@@ -916,7 +870,8 @@ function EditorSession(props) {
     },
     onReplaceBlocks: (ids, next) => {
       if (!editable || !editor.isEditable) return null;
-      return dispatchVoice(createVoiceReplaceBlocksTransaction(editor.prosemirrorView.state, ids, next));
+      const applied = dispatchVoice(createVoiceReplaceBlocksTransaction(editor.prosemirrorView.state, ids, next));
+      return applied && applied.length > 0 ? applied : null;
     },
     onRecordsChange: (next) => {
       const previous = recordsRef.current;
@@ -1315,8 +1270,15 @@ function EditorSession(props) {
     const rawContainerTemplate = cloneEditorContainer(body, theme);
     const premounted = body && rawContainerTemplate ? premountWholeFormatShield(body, rawContainerTemplate, style, theme) : void 0;
     try {
-      view.dispatch(transaction);
-      view.dispatch(closeHistory(view.state.tr));
+      const docBefore = view.state.doc;
+      const collab = collabHistoryRef.current;
+      if (collab?.isolateBefore) view.dispatch(collab.isolateBefore(transaction));
+      else view.dispatch(transaction);
+      if (view.state.doc === docBefore) {
+        premounted?.teardown();
+        return false;
+      }
+      finalizeCollabHistoryBoundary(view, collab);
       refreshJustify(view);
     } catch (error) {
       premounted?.teardown();
@@ -1339,6 +1301,7 @@ function EditorSession(props) {
       undoAnchor: { scope: "note", blockIds: [] }
     };
     setFormatRunTick((tick) => tick + 1);
+    return true;
   };
   const commitScopedFormat = (view, scope, result, sources, style, origin, handoff) => {
     const body = bodyRef.current;
@@ -1354,8 +1317,15 @@ function EditorSession(props) {
     const hideIds = Array.from(/* @__PURE__ */ new Set([...result.sourceBlockIds, ...result.resultBlockIds]));
     const premounted = body && raw.length ? premountScopedFormatShield(body, raw, hideIds, style) : void 0;
     try {
-      view.dispatch(result.transaction);
-      view.dispatch(closeHistory(view.state.tr));
+      const docBefore = view.state.doc;
+      const collab = collabHistoryRef.current;
+      if (collab?.isolateBefore) view.dispatch(collab.isolateBefore(result.transaction));
+      else view.dispatch(result.transaction);
+      if (view.state.doc === docBefore) {
+        premounted?.teardown();
+        return false;
+      }
+      finalizeCollabHistoryBoundary(view, collab);
       refreshJustify(view);
     } catch (error) {
       premounted?.teardown();
@@ -1385,6 +1355,7 @@ function EditorSession(props) {
       undoAnchor: { scope, blockIds: [...result.resultBlockIds] }
     };
     setFormatRunTick((tick) => tick + 1);
+    return true;
   };
   const request = async (options) => {
     if (!editable || !editor.isEditable || !requestFormat || pending.current || phase.kind !== "idle") return false;
@@ -1422,8 +1393,9 @@ function EditorSession(props) {
         announce("Format ready for review.");
         return true;
       }
-      commitFormatWithTransition(candidate, rawTranscript, effectiveStyle, origin, pressure, handoff);
+      const committed = commitFormatWithTransition(candidate, rawTranscript, effectiveStyle, origin, pressure, handoff);
       setPhase({ kind: "idle" });
+      if (!committed) return false;
       setNotice(null);
       return true;
     } catch {
@@ -1494,7 +1466,8 @@ function EditorSession(props) {
         announce(target.kind === "selection" ? "Selection is already formatted." : "This block is already formatted.");
         return false;
       }
-      commitScopedFormat(current, target.kind, scoped, checked, style, origin, handoff);
+      const committed = commitScopedFormat(current, target.kind, scoped, checked, style, origin, handoff);
+      if (!committed) return false;
       setNotice(null);
       focusNote();
       return true;
@@ -1685,8 +1658,7 @@ function EditorSession(props) {
     const view = editor.prosemirrorView;
     const transaction = createNoteTranscriptTransaction(view.state, text);
     if (!transaction) return;
-    view.dispatch(transaction);
-    view.dispatch(closeHistory(view.state.tr));
+    dispatchWithCollabIsolation(view, transaction, collabHistoryRef.current);
     editor.focus();
   };
   const voicePanelId = `${uid}-voice`;

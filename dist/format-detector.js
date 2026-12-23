@@ -315,23 +315,42 @@ function updateFormatOpportunities(prevDoc, prevOpportunities, transaction) {
   let minNewPos = Infinity;
   let maxNewPos = -1;
   let mapped = false;
+  const recordStepRange = (toOld, toNew, oFrom, oTo, nFrom, nTo) => {
+    mapped = true;
+    const origFrom = toOld.invert().map(oFrom, -1);
+    const origTo = toOld.invert().map(oTo, 1);
+    const finalFrom = toNew.map(nFrom, -1);
+    const finalTo = toNew.map(nTo, 1);
+    if (origFrom < minOldPos) minOldPos = origFrom;
+    if (origTo > maxOldPos) maxOldPos = origTo;
+    if (finalFrom < minNewPos) minNewPos = finalFrom;
+    if (finalTo > maxNewPos) maxNewPos = finalTo;
+  };
   for (let i = 0; i < transaction.mapping.maps.length; i++) {
     const map = transaction.mapping.maps[i];
     const toOld = transaction.mapping.slice(0, i);
     const toNew = transaction.mapping.slice(i + 1);
+    let stepMapped = false;
     map.forEach((oFrom, oTo, nFrom, nTo) => {
-      mapped = true;
-      const origFrom = toOld.invert().map(oFrom, -1);
-      const origTo = toOld.invert().map(oTo, 1);
-      const finalFrom = toNew.map(nFrom, -1);
-      const finalTo = toNew.map(nTo, 1);
-      if (origFrom < minOldPos) minOldPos = origFrom;
-      if (origTo > maxOldPos) maxOldPos = origTo;
-      if (finalFrom < minNewPos) minNewPos = finalFrom;
-      if (finalTo > maxNewPos) maxNewPos = finalTo;
+      stepMapped = true;
+      recordStepRange(toOld, toNew, oFrom, oTo, nFrom, nTo);
     });
+    if (!stepMapped) {
+      const step = transaction.steps[i];
+      if (typeof step?.pos === "number") {
+        if (step.pos <= 0) return detectFormatOpportunities(nextDoc);
+        const docBeforeStep = transaction.docs[i];
+        const node = docBeforeStep?.nodeAt(step.pos);
+        const end = node ? step.pos + Math.max(1, node.nodeSize - 1) : step.pos;
+        recordStepRange(toOld, toNew, step.pos, end, step.pos, end);
+      } else if (typeof step?.from === "number" && typeof step?.to === "number") {
+        recordStepRange(toOld, toNew, step.from, step.to, step.from, step.to);
+      } else {
+        return detectFormatOpportunities(nextDoc);
+      }
+    }
   }
-  if (!mapped) return [...prevOpportunities];
+  if (!mapped) return detectFormatOpportunities(nextDoc);
   const childIndexAt = (doc, pos, count) => {
     const clamped = Math.max(1, Math.min(pos, doc.content.size - 1));
     const $p = doc.resolve(clamped);
@@ -438,6 +457,84 @@ function updateFormatOpportunities(prevDoc, prevOpportunities, transaction) {
   for (let i = insertAt; i < prevOpportunities.length; i++) out.push(prevOpportunities[i]);
   return out;
 }
+function transactionStaysInTextblock(transaction) {
+  if (transaction.before.firstChild?.childCount !== transaction.doc.firstChild?.childCount) return false;
+  return transaction.mapping.maps.every((map, index) => {
+    let inline = true;
+    let hasRange = false;
+    map.forEach((from, to, nextFrom, nextTo) => {
+      hasRange = true;
+      const before = transaction.docs[index].resolve(from);
+      const after = (transaction.docs[index + 1] ?? transaction.doc).resolve(nextFrom);
+      if (!before.parent.isTextblock || to > before.end() || nextTo > after.end() || !before.parent.sameMarkup(after.parent)) {
+        inline = false;
+      }
+    });
+    return inline && hasRange;
+  });
+}
+function hasStructuralBlockChange(transaction) {
+  const oldGroup = transaction.before.firstChild;
+  const newGroup = transaction.doc.firstChild;
+  if (!oldGroup || !newGroup || oldGroup.childCount !== newGroup.childCount) return true;
+  if (oldGroup.childCount === 0) return false;
+  if (transactionStaysInTextblock(transaction)) return false;
+  const clampOld = (p) => Math.max(1, Math.min(p, Math.max(1, transaction.before.content.size - 1)));
+  const clampNew = (p) => Math.max(1, Math.min(p, Math.max(1, transaction.doc.content.size - 1)));
+  const blockIndexAt = (doc, pos, count) => {
+    const $p = doc.resolve(pos);
+    if ($p.depth < 1) return -1;
+    return Math.min(count - 1, Math.max(0, $p.index(1)));
+  };
+  let structural = false;
+  const checkRange = (toOld, toNew, oFrom, oTo, nFrom, nTo) => {
+    if (structural) return;
+    const oStart = blockIndexAt(transaction.before, clampOld(toOld.invert().map(oFrom, -1)), oldGroup.childCount);
+    const oEnd = blockIndexAt(transaction.before, clampOld(toOld.invert().map(oTo, 1)), oldGroup.childCount);
+    const nStart = blockIndexAt(transaction.doc, clampNew(toNew.map(nFrom, -1)), newGroup.childCount);
+    const nEnd = blockIndexAt(transaction.doc, clampNew(toNew.map(nTo, 1)), newGroup.childCount);
+    if (oStart < 0 || oEnd < 0 || nStart < 0 || nEnd < 0 || oStart !== nStart || oEnd !== nEnd) {
+      structural = true;
+      return;
+    }
+    for (let idx = oStart; idx <= oEnd && idx < oldGroup.childCount; idx++) {
+      const a = oldGroup.child(idx);
+      const b = newGroup.child(idx);
+      if (a === b) continue;
+      const ab = a.firstChild;
+      const bb = b.firstChild;
+      if (a.attrs.id !== b.attrs.id || ab?.type.name !== bb?.type.name || ab?.attrs?.level !== bb?.attrs?.level) {
+        structural = true;
+        return;
+      }
+    }
+  };
+  for (let i = 0; i < transaction.mapping.maps.length && !structural; i++) {
+    const map = transaction.mapping.maps[i];
+    const toOld = transaction.mapping.slice(0, i);
+    const toNew = transaction.mapping.slice(i + 1);
+    let stepMapped = false;
+    map.forEach((oFrom, oTo, nFrom, nTo) => {
+      stepMapped = true;
+      checkRange(toOld, toNew, oFrom, oTo, nFrom, nTo);
+    });
+    if (!stepMapped) {
+      const step = transaction.steps[i];
+      if (typeof step?.pos === "number") {
+        if (step.pos <= 0) return true;
+        const docBeforeStep = transaction.docs[i];
+        const node = docBeforeStep?.nodeAt(step.pos);
+        const end = node ? step.pos + Math.max(1, node.nodeSize - 1) : step.pos;
+        checkRange(toOld, toNew, step.pos, end, step.pos, end);
+      } else if (typeof step?.from === "number" && typeof step?.to === "number") {
+        checkRange(toOld, toNew, step.from, step.to, step.from, step.to);
+      } else {
+        return true;
+      }
+    }
+  }
+  return structural;
+}
 function formatOpportunityExcerpt(doc, blockId, hintPos) {
   if (!blockId) return void 0;
   if (hintPos !== void 0 && hintPos >= 0 && hintPos <= doc.content.size) {
@@ -530,5 +627,6 @@ export {
   detectFormatOpportunities,
   detectSelectionFormatOpportunity,
   formatOpportunityExcerpt,
+  hasStructuralBlockChange,
   updateFormatOpportunities
 };

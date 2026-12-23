@@ -33,6 +33,12 @@ export declare function detectFormatOpportunities(doc: ProseMirrorNode): FormatO
  * time while producing the exact same result as `detectFormatOpportunities(transaction.doc)`.
  */
 export declare function updateFormatOpportunities(prevDoc: ProseMirrorNode, prevOpportunities: readonly FormatOpportunity[], transaction: Transaction): FormatOpportunity[];
+/**
+ * Checks whether a transaction altered any top-level block's count, id, type, or heading level
+ * in O(changed blocks), including empty-StepMap attribute steps (`AttrStep`, `DocAttrStep`, etc.)
+ * in both standalone and mixed transactions.
+ */
+export declare function hasStructuralBlockChange(transaction: Transaction): boolean;
 /** Return the short screen-reader excerpt for one block ID without scanning the whole note. */
 export declare function formatOpportunityExcerpt(doc: ProseMirrorNode, blockId: string, hintPos?: number): string | undefined;
 /**

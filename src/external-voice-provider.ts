@@ -103,46 +103,70 @@ export function createExternalVoiceProvider(options: ExternalVoiceProviderOption
     callbacks: VoiceCaptureCallbacks,
     captureOptions: VoiceCaptureOptions = {},
   ): VoiceCaptureSession => {
-    let closed = false
-    let finalized = false
+    let aborted = false
+    let terminal = false
+    let ended = false
     let stopRequested = false
     let stopDispatched = false
     let connection: ExternalVoiceConnection | null = null
+    let expectedRecordingId: string | undefined = captureOptions.recordingId?.trim() || undefined
 
     const finishOnce = () => {
-      if (closed) return
-      closed = true
+      if (ended || aborted) return
+      ended = true
       callbacks.onEnd?.()
     }
 
+    const cleanupConnection = (conn: ExternalVoiceConnection | null) => {
+      if (!conn) return
+      try {
+        conn.session?.cancel?.()
+      } catch { /* Already cancelled. */ }
+      try {
+        if (typeof conn.abort === "function") conn.abort()
+        else if (typeof conn.cancel === "function") conn.cancel()
+      } catch { /* Already stopped. */ }
+    }
+
     const deliverFinalOnce = (result: VoiceTranscriptionResult) => {
-      if (closed || finalized) return
-      finalized = true
+      if (aborted || terminal || ended) return
+      terminal = true
       callbacks.onFinal(result)
-      finishOnce()
+      if (!aborted) finishOnce()
     }
 
     const driver: ExternalVoiceSessionDriver = {
       emitStarted: () => {
-        if (closed || finalized) return
+        if (aborted || terminal || ended) return
         callbacks.onStarted?.()
       },
       emitEngine: status => {
-        if (closed || finalized) return
+        if (aborted || terminal || ended) return
         callbacks.onEngine?.(status)
       },
       emitLevel: (rms, bands) => {
-        if (closed || finalized) return
+        if (aborted || terminal || ended) return
         callbacks.onLevel?.(rms, bands)
       },
       emitInterim: (text, meta) => {
-        if (closed || finalized) return
+        if (aborted || terminal || ended) return
         callbacks.onInterim?.(text, meta)
       },
       emitProgress: progress => {
-        if (closed || finalized) return
+        if (aborted || terminal || ended) return
+        const incomingId = typeof progress.recordingId === "string" ? progress.recordingId.trim() : ""
+        if (!incomingId) return
+        if (expectedRecordingId !== undefined && incomingId !== expectedRecordingId) return
+        if (expectedRecordingId === undefined) expectedRecordingId = incomingId
+
+        const isTerminal = progress.state === "failed" || progress.state === "cancelled" || progress.state === "completed"
+        if (isTerminal) terminal = true
+
         callbacks.onProgress?.(progress)
+        if (aborted || ended) return
+
         if (progress.state === "recording") {
+          if (terminal) return
           const combined = progress.finalText && progress.partialText
             ? `${progress.finalText} ${progress.partialText}`
             : (progress.finalText || progress.partialText)
@@ -150,6 +174,7 @@ export function createExternalVoiceProvider(options: ExternalVoiceProviderOption
           return
         }
         if (progress.state === "recoverable") {
+          if (terminal) return
           const err = progress.error
           callbacks.onError({
             code: "transcription-failed",
@@ -173,35 +198,37 @@ export function createExternalVoiceProvider(options: ExternalVoiceProviderOption
             ...(err?.retryHint ? { retryHint: err.retryHint } : {}),
             retryFromSample: progress.retryFromSample,
           })
-          finishOnce()
+          if (!aborted) finishOnce()
           return
         }
         if (progress.state === "cancelled") {
-          closed = true
+          if (!aborted) finishOnce()
           return
         }
         if (progress.state === "completed") {
-          deliverFinalOnce(buildFinalFromProgress(progress, modelName))
+          callbacks.onFinal(buildFinalFromProgress(progress, modelName))
+          if (!aborted) finishOnce()
         }
       },
       emitFinal: result => {
         deliverFinalOnce(result)
       },
       emitError: error => {
-        if (closed || finalized) return
+        if (aborted || terminal || ended) return
+        if (!error.recoverable) terminal = true
         callbacks.onError(error)
-        if (!error.recoverable) finishOnce()
+        if (!error.recoverable && !aborted) finishOnce()
       },
     }
 
     const stopSession = () => {
-      if (closed || finalized) return
+      if (aborted || terminal || ended) return
       stopRequested = true
       if (!connection || stopDispatched) return
       stopDispatched = true
       try {
         connection.stop()
-        if (!closed && !finalized) {
+        if (!aborted && !terminal && !ended) {
           const finished = connection.session?.finish?.()
           if (finished) driver.emitProgress(finished)
         }
@@ -215,18 +242,17 @@ export function createExternalVoiceProvider(options: ExternalVoiceProviderOption
     }
 
     const abortSession = () => {
-      if (closed) return
-      closed = true
+      if (aborted) return
+      aborted = true
+      terminal = true
+      ended = true
       const conn = connection
       connection = null
-      try {
-        conn?.session?.cancel?.()
-        ;(conn?.abort ?? conn?.cancel)?.()
-      } catch { /* Already stopped. */ }
+      cleanupConnection(conn)
     }
 
     const resumeSession = () => {
-      if (closed || finalized || !connection) return
+      if (aborted || terminal || ended || !connection) return
       stopRequested = false
       stopDispatched = false
       try {
@@ -250,29 +276,31 @@ export function createExternalVoiceProvider(options: ExternalVoiceProviderOption
 
     void (async () => {
       await Promise.resolve()
-      if (closed) return
+      if (aborted || terminal || ended) return
       callbacks.onEngine?.(emitStatus)
+      if (aborted || terminal || ended) return
       try {
         const maybeConnected = options.connect(driver, captureOptions)
         const connected = maybeConnected && typeof (maybeConnected as Promise<ExternalVoiceConnection>).then === "function"
           ? await maybeConnected
           : maybeConnected as ExternalVoiceConnection
-        if (closed) {
-          try { (connected.cancel ?? connected.abort)?.() } catch { /* Already stopped. */ }
+        if (aborted || ended) {
+          cleanupConnection(connected)
           return
         }
         connection = connected
-        if (stopRequested) {
+        if (stopRequested && !terminal) {
           stopSession()
         }
       } catch (error) {
-        if (closed) return
+        if (aborted || terminal || ended) return
+        terminal = true
         callbacks.onError({
           code: "server-unreachable",
           message: error instanceof Error && error.message ? error.message : `Could not connect to ${options.label}.`,
           recoverable: false,
         })
-        finishOnce()
+        if (!aborted) finishOnce()
       }
     })()
 

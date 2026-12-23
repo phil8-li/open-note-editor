@@ -2158,11 +2158,30 @@ function collectDirtyRangesFromTx(tr, prevRanges) {
   for (let i = 0; i < tr.mapping.maps.length; i++) {
     const map = tr.mapping.maps[i];
     const toFinal = tr.mapping.slice(i + 1);
+    let stepMapped = false;
     map.forEach((_oFrom, _oTo, nFrom, nTo) => {
+      stepMapped = true;
       const from = Math.max(0, Math.min(maxPos, toFinal.map(nFrom, -1)));
       const to = Math.max(from, Math.min(maxPos, toFinal.map(nTo, 1)));
       ranges.push({ from, to });
     });
+    if (!stepMapped) {
+      const step = tr.steps[i];
+      if (typeof step?.pos === "number") {
+        const docBeforeStep = tr.docs[i];
+        const node = docBeforeStep?.nodeAt(step.pos);
+        const end = node ? step.pos + node.nodeSize : Math.min(step.pos + 1, docBeforeStep?.content.size ?? step.pos);
+        const from = Math.max(0, Math.min(maxPos, toFinal.map(step.pos, -1)));
+        const to = Math.max(from, Math.min(maxPos, toFinal.map(end, 1)));
+        ranges.push({ from, to });
+      } else if (typeof step?.from === "number" && typeof step?.to === "number") {
+        const from = Math.max(0, Math.min(maxPos, toFinal.map(step.from, -1)));
+        const to = Math.max(from, Math.min(maxPos, toFinal.map(step.to, 1)));
+        ranges.push({ from, to });
+      } else {
+        ranges.push({ from: 0, to: maxPos });
+      }
+    }
   }
   return mergeDirtyRanges(ranges);
 }
@@ -2432,7 +2451,7 @@ function createFastJustifyPlugin(config) {
       let destroyed = false;
       let isDispatching = false;
       let rafId = null;
-      let scrollRafId = null;
+      let scrollTimer = null;
       let debounceTimer = null;
       let deferredBlockPos = null;
       let lastEditorWidth = -1;
@@ -2447,8 +2466,14 @@ function createFastJustifyPlugin(config) {
         const nextLarge = isLargeDoc(doc2);
         if (nextLarge === largeDocAttrActive) return;
         largeDocAttrActive = nextLarge;
-        if (nextLarge) editorView.dom?.setAttribute?.("data-one-large-doc", "true");
-        else editorView.dom?.removeAttribute?.("data-one-large-doc");
+        if (nextLarge) {
+          solvedWindow = null;
+          hasSolvedInitial = false;
+          editorView.dom?.setAttribute?.("data-one-large-doc", "true");
+        } else {
+          solvedWindow = null;
+          editorView.dom?.removeAttribute?.("data-one-large-doc");
+        }
       };
       const preparedCache = /* @__PURE__ */ new WeakMap();
       const measurer = makeTextMeasurer(editorView.dom);
@@ -2503,7 +2528,7 @@ function createFastJustifyPlugin(config) {
         }
         return { from, to };
       };
-      const computeLargeDocWindow = (view) => {
+      const computeLargeDocWindow = (view, allowCoordsProbe = true) => {
         const doc2 = view.state.doc;
         const selPos = Math.max(0, Math.min(view.state.selection.from, doc2.content.size));
         let selCenterIdx = 0;
@@ -2516,7 +2541,7 @@ function createFastJustifyPlugin(config) {
         const caretBand = blockRangeAroundIndex(doc2, selCenterIdx, 40, 60);
         const domEl = view.dom;
         const winView = domEl?.ownerDocument?.defaultView;
-        if (domEl?.isConnected && winView && typeof view.posAtCoords === "function") {
+        if (allowCoordsProbe && domEl?.isConnected && winView && typeof view.posAtCoords === "function") {
           try {
             const rect = domEl.getBoundingClientRect();
             const vh = winView.innerHeight || 900;
@@ -2713,8 +2738,13 @@ function createFastJustifyPlugin(config) {
         if (width !== lastEditorWidth || fontSig !== lastFontSig) return false;
         clearDebounce();
         const editorW = width || 560;
-        measurer.reset(baseFont);
         const expandedRanges = mergeDirtyRanges(dirtyRanges.map((r) => expandRangeToEnclosingBlocks(doc2, r)));
+        if (large) {
+          let dirtySpan = 0;
+          for (const r of expandedRanges) dirtySpan += r.to - r.from;
+          if (!solvedWindow || dirtySpan > 32768) return false;
+        }
+        measurer.reset(baseFont);
         let nextSet = pluginState.decorations;
         const newDecos = [];
         for (const r of expandedRanges) {
@@ -2764,7 +2794,7 @@ function createFastJustifyPlugin(config) {
         measurer.reset(baseFont);
         let blocks;
         if (isLargeDoc(doc2)) {
-          solvedWindow = computeLargeDocWindow(editorView);
+          solvedWindow = computeLargeDocWindow(editorView, hasSolvedInitial);
           blocks = collectEligibleBlocksInRange(doc2, solvedWindow.from, solvedWindow.to);
         } else {
           solvedWindow = null;
@@ -2797,22 +2827,15 @@ function createFastJustifyPlugin(config) {
         if (destroyed || editorView.composing || !hasSolvedInitial) return;
         const pluginState = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state);
         if (!pluginState || pluginState.mode === "left" || !isLargeDoc(editorView.state.doc)) return;
-        const win2 = editorView.dom?.ownerDocument?.defaultView;
-        const raf = win2?.requestAnimationFrame?.bind(win2) ?? (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null);
-        const run = () => {
-          scrollRafId = null;
-          if (destroyed || editorView.composing) return;
-          const nextWin = computeLargeDocWindow(editorView);
+        if (scrollTimer !== null) clearTimeout(scrollTimer);
+        scrollTimer = setTimeout(() => {
+          scrollTimer = null;
+          if (destroyed || editorView.composing || debounceTimer !== null) return;
+          const nextWin = computeLargeDocWindow(editorView, true);
           if (!solvedWindow || nextWin.from < solvedWindow.from || nextWin.to > solvedWindow.to) {
             recompute(true);
           }
-        };
-        if (raf) {
-          if (scrollRafId !== null) return;
-          scrollRafId = raf(run);
-        } else {
-          run();
-        }
+        }, 180);
       };
       const flushDirtyOrFull = (reuseWidths = true) => {
         const st = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state);
@@ -2874,10 +2897,15 @@ function createFastJustifyPlugin(config) {
           const { $from } = view.state.selection;
           const activePos = $from.depth ? $from.before() : null;
           const meta = internalJustifyMeta.get(curr);
+          const large = isLargeDoc(view.state.doc);
           if (deferredBlockPos !== null && activePos !== deferredBlockPos) {
-            flushDirtyOrFull(!docChanged);
+            if (large && activeDebounceMs > 0) {
+              defer(activePos);
+            } else {
+              flushDirtyOrFull(!docChanged);
+            }
           } else if (docChanged) {
-            if (activeDebounceMs > 0 && rafId === null && (meta?.singleActiveBlockEdit ?? false)) {
+            if (activeDebounceMs > 0 && rafId === null && (large || (meta?.singleActiveBlockEdit ?? false))) {
               defer(activePos);
             } else if (meta && meta.dirtyRanges.length > 0 && recomputeDirty(meta.dirtyRanges, true)) {
               return;
@@ -2894,9 +2922,9 @@ function createFastJustifyPlugin(config) {
             if (caf) caf(rafId);
             rafId = null;
           }
-          if (scrollRafId !== null) {
-            if (caf) caf(scrollRafId);
-            scrollRafId = null;
+          if (scrollTimer !== null) {
+            clearTimeout(scrollTimer);
+            scrollTimer = null;
           }
           if (resizeObserver) {
             resizeObserver.disconnect();

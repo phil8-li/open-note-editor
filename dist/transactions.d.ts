@@ -44,11 +44,39 @@ export declare function captureVoiceInsertionAnchor(state: EditorState): VoiceIn
 /**
  * Map a captured `VoiceInsertionAnchor` through any local or remote ProseMirror transaction.
  * Preserves the exact block identity across peer insertions/deletions before the anchor, and
- * marks `valid: false` if the anchored block itself was deleted.
+ * latches `valid: false` if the anchored block itself was deleted so a peer reusing the same ID
+ * can never silently revive a stale anchor without explicit re-anchoring.
  */
 export declare function mapVoiceInsertionAnchor(anchor: VoiceInsertionAnchor | null, tr: Transaction): VoiceInsertionAnchor | null;
 /** Resolve a stable `VoiceInsertionAnchor` against `doc`, distinguishing valid vs deleted/stale. */
 export declare function resolveVoiceInsertionAnchor(doc: ProseMirrorNode, anchor: VoiceInsertionAnchor | null | undefined): VoiceAnchorResolution;
+export type CollabHistoryViewLike = {
+    readonly state: EditorState;
+    dispatch: (tr: Transaction) => void;
+};
+export type CollabHistoryHooks<V extends CollabHistoryViewLike = CollabHistoryViewLike> = {
+    isolateBefore?: (tr: Transaction) => Transaction;
+    isolateAfter?: (view: V) => void;
+    undo?: (state: EditorState, dispatch: (tr: Transaction) => void) => boolean;
+};
+export type CollabDispatchResult = {
+    applied: boolean;
+    docAfter: ProseMirrorNode;
+};
+/** Best-effort post-dispatch undo boundary; never throws after a document mutation has already landed. */
+export declare function finalizeCollabHistoryBoundary<V extends CollabHistoryViewLike>(view: V, collab?: CollabHistoryHooks<V>): void;
+/**
+ * Dispatch a document-mutating transaction with collaborative undo boundary isolation.
+ * - Verifies `view.state.doc` actually changed so filtered transactions return `applied: false`.
+ * - Isolates post-dispatch boundary errors (`isolateAfter` / `closeHistory`) once the edit has
+ *   already landed so callers never treat a committed mutation as failed and retry-duplicate it.
+ */
+export declare function dispatchWithCollabIsolation<V extends CollabHistoryViewLike>(view: V, transaction: Transaction, collab?: CollabHistoryHooks<V>): CollabDispatchResult;
+/**
+ * Filter `blockIds` to the `blockContainer` IDs actually present in `doc`.
+ * Checks around `hintPos` first so normal voice insertions stay O(inserted blocks) on 10k-block docs.
+ */
+export declare function findAppliedBlockIds(doc: ProseMirrorNode, blockIds: readonly string[], hintPos?: number): string[];
 export declare function createNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, input: unknown, newId?: typeof defaultBlockId): Transaction | null;
 /**
  * Format ONLY the targeted top-level `blockIds` in one atomic `closeHistory`

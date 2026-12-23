@@ -3072,11 +3072,30 @@ function collectDirtyRangesFromTx(tr: Transaction, prevRanges: readonly DirtyRan
   for (let i = 0; i < tr.mapping.maps.length; i++) {
     const map = tr.mapping.maps[i]
     const toFinal = tr.mapping.slice(i + 1)
+    let stepMapped = false
     map.forEach((_oFrom, _oTo, nFrom, nTo) => {
+      stepMapped = true
       const from = Math.max(0, Math.min(maxPos, toFinal.map(nFrom, -1)))
       const to = Math.max(from, Math.min(maxPos, toFinal.map(nTo, 1)))
       ranges.push({ from, to })
     })
+    if (!stepMapped) {
+      const step = tr.steps[i] as { pos?: unknown; from?: unknown; to?: unknown } | undefined
+      if (typeof step?.pos === "number") {
+        const docBeforeStep = tr.docs[i]
+        const node = docBeforeStep?.nodeAt(step.pos)
+        const end = node ? step.pos + node.nodeSize : Math.min(step.pos + 1, docBeforeStep?.content.size ?? step.pos)
+        const from = Math.max(0, Math.min(maxPos, toFinal.map(step.pos, -1)))
+        const to = Math.max(from, Math.min(maxPos, toFinal.map(end, 1)))
+        ranges.push({ from, to })
+      } else if (typeof step?.from === "number" && typeof step?.to === "number") {
+        const from = Math.max(0, Math.min(maxPos, toFinal.map(step.from, -1)))
+        const to = Math.max(from, Math.min(maxPos, toFinal.map(step.to, 1)))
+        ranges.push({ from, to })
+      } else {
+        ranges.push({ from: 0, to: maxPos })
+      }
+    }
   }
   return mergeDirtyRanges(ranges)
 }
@@ -3429,7 +3448,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
       let destroyed = false
       let isDispatching = false
       let rafId: number | null = null
-      let scrollRafId: number | null = null
+      let scrollTimer: ReturnType<typeof setTimeout> | null = null
       let debounceTimer: ReturnType<typeof setTimeout> | null = null
       let deferredBlockPos: number | null = null
       let lastEditorWidth = -1
@@ -3445,8 +3464,14 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
         const nextLarge = isLargeDoc(doc)
         if (nextLarge === largeDocAttrActive) return
         largeDocAttrActive = nextLarge
-        if (nextLarge) editorView.dom?.setAttribute?.("data-one-large-doc", "true")
-        else editorView.dom?.removeAttribute?.("data-one-large-doc")
+        if (nextLarge) {
+          solvedWindow = null
+          hasSolvedInitial = false
+          editorView.dom?.setAttribute?.("data-one-large-doc", "true")
+        } else {
+          solvedWindow = null
+          editorView.dom?.removeAttribute?.("data-one-large-doc")
+        }
       }
 
       const preparedCache = new WeakMap<ProseMirrorNode, PreparedCacheEntry>()
@@ -3510,7 +3535,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
         return { from, to }
       }
 
-      const computeLargeDocWindow = (view: EditorView): DirtyRange => {
+      const computeLargeDocWindow = (view: EditorView, allowCoordsProbe = true): DirtyRange => {
         const doc = view.state.doc
         const selPos = Math.max(0, Math.min(view.state.selection.from, doc.content.size))
         let selCenterIdx = 0
@@ -3524,7 +3549,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
 
         const domEl = view.dom
         const winView = domEl?.ownerDocument?.defaultView
-        if (domEl?.isConnected && winView && typeof view.posAtCoords === "function") {
+        if (allowCoordsProbe && domEl?.isConnected && winView && typeof view.posAtCoords === "function") {
           try {
             const rect = domEl.getBoundingClientRect()
             const vh = winView.innerHeight || 900
@@ -3751,9 +3776,15 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
 
         clearDebounce()
         const editorW = width || 560
-        measurer.reset(baseFont)
-
         const expandedRanges = mergeDirtyRanges(dirtyRanges.map(r => expandRangeToEnclosingBlocks(doc, r)))
+        if (large) {
+          // Huge replacements (e.g. loading a 10k-block note into an existing editor) fall back
+          // to windowed recompute rather than solving thousands of offscreen blocks at once.
+          let dirtySpan = 0
+          for (const r of expandedRanges) dirtySpan += r.to - r.from
+          if (!solvedWindow || dirtySpan > 32_768) return false
+        }
+        measurer.reset(baseFont)
         let nextSet = pluginState.decorations
         const newDecos: Decoration[] = []
         for (const r of expandedRanges) {
@@ -3808,7 +3839,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
 
         let blocks: EligibleBlock[]
         if (isLargeDoc(doc)) {
-          solvedWindow = computeLargeDocWindow(editorView)
+          solvedWindow = computeLargeDocWindow(editorView, hasSolvedInitial)
           blocks = collectEligibleBlocksInRange(doc, solvedWindow.from, solvedWindow.to)
         } else {
           solvedWindow = null
@@ -3845,13 +3876,13 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
         if (destroyed || editorView.composing || !hasSolvedInitial) return
         const pluginState = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state)
         if (!pluginState || pluginState.mode === "left" || !isLargeDoc(editorView.state.doc)) return
-        const win = editorView.dom?.ownerDocument?.defaultView
-        const raf =
-          win?.requestAnimationFrame?.bind(win) ?? (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null)
-        const run = () => {
-          scrollRafId = null
-          if (destroyed || editorView.composing) return
-          const nextWin = computeLargeDocWindow(editorView)
+        // Debounce scroll window updates off the active input-to-paint frame so typing/Enter
+        // scroll adjustments never trigger a synchronous rAF recompute.
+        if (scrollTimer !== null) clearTimeout(scrollTimer)
+        scrollTimer = setTimeout(() => {
+          scrollTimer = null
+          if (destroyed || editorView.composing || debounceTimer !== null) return
+          const nextWin = computeLargeDocWindow(editorView, true)
           if (
             !solvedWindow
             || nextWin.from < solvedWindow.from
@@ -3859,13 +3890,7 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
           ) {
             recompute(true)
           }
-        }
-        if (raf) {
-          if (scrollRafId !== null) return
-          scrollRafId = raf(run)
-        } else {
-          run()
-        }
+        }, 180)
       }
 
       const flushDirtyOrFull = (reuseWidths = true) => {
@@ -3937,12 +3962,19 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
           const { $from } = view.state.selection
           const activePos = $from.depth ? $from.before() : null
           const meta = internalJustifyMeta.get(curr)
+          const large = isLargeDoc(view.state.doc)
           if (deferredBlockPos !== null && activePos !== deferredBlockPos) {
-            // The caret left a dirty paragraph. Flush ONLY dirty blocks immediately.
-            flushDirtyOrFull(!docChanged)
+            // The caret left a dirty paragraph. On large docs (> threshold), defer the dirty
+            // decoration patch off the input-to-paint frame so Enter/block-split never triggers
+            // a nested synchronous ProseMirror dispatch inside keydown.
+            if (large && activeDebounceMs > 0) {
+              defer(activePos)
+            } else {
+              flushDirtyOrFull(!docChanged)
+            }
           } else if (docChanged) {
             // apply() already mapped decorations and captured exact dirtyRanges in O(1).
-            if (activeDebounceMs > 0 && rafId === null && (meta?.singleActiveBlockEdit ?? false)) {
+            if (activeDebounceMs > 0 && rafId === null && (large || (meta?.singleActiveBlockEdit ?? false))) {
               defer(activePos)
             } else if (meta && meta.dirtyRanges.length > 0 && recomputeDirty(meta.dirtyRanges, true)) {
               return
@@ -3960,9 +3992,9 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
             if (caf) caf(rafId)
             rafId = null
           }
-          if (scrollRafId !== null) {
-            if (caf) caf(scrollRafId)
-            scrollRafId = null
+          if (scrollTimer !== null) {
+            clearTimeout(scrollTimer)
+            scrollTimer = null
           }
           if (resizeObserver) {
             resizeObserver.disconnect()

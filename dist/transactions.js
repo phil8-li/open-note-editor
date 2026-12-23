@@ -72,6 +72,7 @@ function captureVoiceInsertionAnchor(state) {
 }
 function mapVoiceInsertionAnchor(anchor, tr) {
   if (!anchor) return null;
+  if (!anchor.valid) return anchor;
   if (!tr.docChanged) return anchor;
   const mappedPos = Math.min(Math.max(0, tr.mapping.map(anchor.pos, 1)), tr.doc.content.size);
   const located = findBlockContainerById(tr.doc, anchor.blockId, mappedPos);
@@ -91,12 +92,68 @@ function mapVoiceInsertionAnchor(anchor, tr) {
 }
 function resolveVoiceInsertionAnchor(doc, anchor) {
   if (!anchor) return { status: "none" };
+  if (!anchor.valid) return { status: "stale", blockId: anchor.blockId };
   const located = findBlockContainerById(doc, anchor.blockId, anchor.pos);
   if (!located) return { status: "stale", blockId: anchor.blockId };
   const body = located.node.firstChild;
   const maxRel = body ? body.content.size : 0;
   const pos = Math.min(located.blockPos + 2 + Math.min(anchor.relativeOffset, maxRel), located.blockPos + located.node.nodeSize - 1);
   return { status: "resolved", blockId: anchor.blockId, blockPos: located.blockPos, node: located.node, pos };
+}
+function finalizeCollabHistoryBoundary(view, collab) {
+  try {
+    if (collab?.isolateAfter) collab.isolateAfter(view);
+    else view.dispatch(closeHistory(view.state.tr));
+  } catch {
+  }
+}
+function dispatchWithCollabIsolation(view, transaction, collab) {
+  const docBefore = view.state.doc;
+  const tx = collab?.isolateBefore ? collab.isolateBefore(transaction) : transaction;
+  view.dispatch(tx);
+  const docAfter = view.state.doc;
+  if (docAfter === docBefore) {
+    return { applied: false, docAfter };
+  }
+  finalizeCollabHistoryBoundary(view, collab);
+  return { applied: true, docAfter };
+}
+function findAppliedBlockIds(doc, blockIds, hintPos) {
+  if (!blockIds.length) return [];
+  const wanted = new Set(blockIds.filter(Boolean));
+  if (!wanted.size) return [];
+  const found = /* @__PURE__ */ new Set();
+  if (hintPos !== void 0 && hintPos >= 0 && hintPos <= doc.content.size) {
+    const $pos = doc.resolve(hintPos);
+    for (let d = $pos.depth; d >= 1; d--) {
+      const parent = $pos.node(d);
+      if (parent.type.name === "blockGroup") {
+        const idx = Math.min($pos.index(d), Math.max(0, parent.childCount - 1));
+        const span = Math.max(wanted.size + 4, 8);
+        const start = Math.max(0, idx - span);
+        const end = Math.min(parent.childCount - 1, idx + span);
+        for (let i = start; i <= end; i++) {
+          const child = parent.child(i);
+          if (child.type.name === "blockContainer") {
+            const id = String(child.attrs?.id ?? "");
+            if (wanted.has(id)) found.add(id);
+          }
+        }
+        break;
+      }
+    }
+  }
+  if (found.size < wanted.size) {
+    doc.descendants((node) => {
+      if (found.size >= wanted.size) return false;
+      if (node.type.name === "blockContainer") {
+        const id = String(node.attrs?.id ?? "");
+        if (wanted.has(id)) found.add(id);
+      }
+      return true;
+    });
+  }
+  return blockIds.filter((id) => found.has(id));
 }
 function applyMinimalBlockGroupDiff(transaction, snapshot, result) {
   const oldGroup = snapshot.firstChild;
@@ -553,6 +610,9 @@ export {
   createVoiceBlocksTransaction,
   createVoiceInsertAtAnchorTransaction,
   createVoiceReplaceBlocksTransaction,
+  dispatchWithCollabIsolation,
+  finalizeCollabHistoryBoundary,
+  findAppliedBlockIds,
   mapVoiceInsertionAnchor,
   resolveVoiceInsertionAnchor
 };

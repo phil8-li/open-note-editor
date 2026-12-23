@@ -14,7 +14,7 @@ import { Button } from "@phil8-li/open-design-system/react/button"
 import { noteSnapshot } from "./note-snapshot.ts"
 import { freshNoteState } from "./note-state.ts"
 import { LoaderCircle, SparklesIcon, X } from "@phil8-li/open-icon-library/react"
-import { closeHistory, undo } from "@tiptap/pm/history"
+import { undo } from "@tiptap/pm/history"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
 import type { EditorState, SelectionBookmark, Transaction } from "@tiptap/pm/state"
 import type { EditorView } from "@tiptap/pm/view"
@@ -32,8 +32,8 @@ import {
   createFastJustifyPlugin, FAST_JUSTIFY_PLUGIN_KEY, isFastJustifyCurrent, refreshFastJustify, setFastJustifyMode, type TextJustifyMode,
 } from "./fast-justify.ts"
 import {
-  detectExecutableSelectionFormat, detectFormatOpportunities, formatOpportunityExcerpt, updateFormatOpportunities,
-  type FormatOpportunity, type FormatOpportunityReason,
+  detectExecutableSelectionFormat, detectFormatOpportunities, formatOpportunityExcerpt, hasStructuralBlockChange,
+  updateFormatOpportunities, type FormatOpportunity, type FormatOpportunityReason,
 } from "./format-detector.ts"
 import { isSiriWaveStyle, normalizeFormatTransitionStyle } from "./transition-style.ts"
 import { buildInertEditorShell, loadTransition, runLoadedTransition, siriWave, transitionReady } from "./transition-loader.ts"
@@ -46,7 +46,8 @@ import { DEFAULT_LOCAL_VOICE_SERVER_URL } from "./voice-health.ts"
 import {
   captureVoiceInsertionAnchor as captureVoiceAnchor, createNoteFormatTransaction, createNoteTranscriptTransaction,
   createScopedNoteFormatTransaction, createSelectionNoteFormatTransaction, createVoiceInsertAtAnchorTransaction,
-  createVoiceReplaceBlocksTransaction, mapVoiceInsertionAnchor, type ScopedNoteFormatResult, type VoiceInsertionAnchor,
+  createVoiceReplaceBlocksTransaction, dispatchWithCollabIsolation, finalizeCollabHistoryBoundary, findAppliedBlockIds,
+  mapVoiceInsertionAnchor, type ScopedNoteFormatResult, type VoiceInsertionAnchor,
 } from "./transactions.ts"
 import type { UseVoiceNoteController, UseVoiceNoteOptions, VoiceSampleOptions } from "./use-voice-note.ts"
 import { detectVoiceLanguages } from "./voice-languages.ts"
@@ -400,65 +401,6 @@ function captureBlocks(body: HTMLElement, ids: readonly string[], theme?: "light
     })
   }
   return captured
-}
-
-/** Checks whether a transaction altered any top-level block's id, type, level, or count in O(changed blocks). */
-function hasStructuralBlockChange(transaction: Transaction): boolean {
-  const oldGroup = transaction.before.firstChild
-  const newGroup = transaction.doc.firstChild
-  if (!oldGroup || !newGroup || oldGroup.childCount !== newGroup.childCount) return true
-  if (staysInTextblock(transaction)) return false
-  let structural = false
-  for (let i = 0; i < transaction.mapping.maps.length && !structural; i++) {
-    const map = transaction.mapping.maps[i]
-    const toOld = transaction.mapping.slice(0, i)
-    const toNew = transaction.mapping.slice(i + 1)
-    map.forEach((oFrom, oTo, nFrom, nTo) => {
-      if (structural) return
-      const clampOld = (p: number) => Math.max(1, Math.min(p, Math.max(1, transaction.before.content.size - 1)))
-      const clampNew = (p: number) => Math.max(1, Math.min(p, Math.max(1, transaction.doc.content.size - 1)))
-      const oStart = transaction.before.resolve(clampOld(toOld.invert().map(oFrom, -1))).index(1)
-      const oEnd = transaction.before.resolve(clampOld(toOld.invert().map(oTo, 1))).index(1)
-      const nStart = transaction.doc.resolve(clampNew(toNew.map(nFrom, -1))).index(1)
-      const nEnd = transaction.doc.resolve(clampNew(toNew.map(nTo, 1))).index(1)
-      if (oStart !== nStart || oEnd !== nEnd) {
-        structural = true
-        return
-      }
-      for (let idx = oStart; idx <= oEnd && idx < oldGroup.childCount; idx++) {
-        const a = oldGroup.child(idx)
-        const b = newGroup.child(idx)
-        if (a === b) continue
-        const ab = a.firstChild
-        const bb = b.firstChild
-        if (
-          a.attrs.id !== b.attrs.id
-          || ab?.type.name !== bb?.type.name
-          || ab?.attrs?.level !== bb?.attrs?.level
-        ) {
-          structural = true
-          return
-        }
-      }
-    })
-  }
-  return structural
-}
-
-/** Replacing inline text cannot change a top-level block's id, type or level. */
-function staysInTextblock(transaction: Transaction): boolean {
-  if (transaction.before.firstChild?.childCount !== transaction.doc.firstChild?.childCount) return false
-  return transaction.mapping.maps.every((map, index) => {
-    let inline = true
-    let hasRange = false
-    map.forEach((from, to, nextFrom, nextTo) => {
-      hasRange = true
-      const before = transaction.docs[index].resolve(from)
-      const after = (transaction.docs[index + 1] ?? transaction.doc).resolve(nextFrom)
-      inline &&= before.parent.isTextblock && to <= before.end() && nextTo <= after.end() && before.parent.sameMarkup(after.parent)
-    })
-    return hasRange && inline
-  })
 }
 
 /** Top-level block ids that a non-empty selection touches. */
@@ -994,12 +936,9 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   const dispatchVoice = (result: { transaction: Transaction; insertedBlockIds: string[] } | null) => {
     if (!result) return null
     const view = editor.prosemirrorView
-    const collab = collabHistoryRef.current
-    const tx = collab?.isolateBefore ? collab.isolateBefore(result.transaction) : result.transaction
-    view.dispatch(tx)
-    if (collab?.isolateAfter) collab.isolateAfter(view)
-    else view.dispatch(closeHistory(view.state.tr))
-    return result.insertedBlockIds
+    const { applied, docAfter } = dispatchWithCollabIsolation(view, result.transaction, collabHistoryRef.current)
+    if (!applied) return []
+    return findAppliedBlockIds(docAfter, result.insertedBlockIds, view.state.selection.from)
   }
   const rawParagraphs = (raw: string): VoiceFormattedBlock[] => raw.split(/\r?\n/u).map(text => text.trim()).filter(Boolean)
     .map(text => ({ id: "", type: "paragraph", text }))
@@ -1099,14 +1038,18 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     onReanchor: reanchorVoiceInsertion,
     onInsertFormatted: (blocks, record) => {
       const ids = insertVoiceBlocks(blocks)
-      queueLanding({
-        ids, blocks: voiceLanding ? blocks : [], raw: record.editedRawTranscript ?? record.rawTranscript, languages: record.detectedLanguages,
-      })
+      if (ids.length > 0) {
+        queueLanding({
+          ids, blocks: voiceLanding ? blocks : [], raw: record.editedRawTranscript ?? record.rawTranscript, languages: record.detectedLanguages,
+        })
+      }
       return ids
     },
     onInsertRaw: raw => {
       const ids = insertVoiceBlocks(rawParagraphs(raw))
-      queueLanding({ ids, blocks: [], raw: "", languages: [] })
+      if (ids.length > 0) {
+        queueLanding({ ids, blocks: [], raw: "", languages: [] })
+      }
       return ids
     },
     hasBlock: id => {
@@ -1114,7 +1057,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     },
     onReplaceBlocks: (ids, next) => {
       if (!editable || !editor.isEditable) return null
-      return dispatchVoice(createVoiceReplaceBlocksTransaction(editor.prosemirrorView.state, ids, next))
+      const applied = dispatchVoice(createVoiceReplaceBlocksTransaction(editor.prosemirrorView.state, ids, next))
+      return applied && applied.length > 0 ? applied : null
     },
     onRecordsChange: next => {
       const previous = recordsRef.current
@@ -1555,8 +1499,15 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
 
     try {
       // Single-step atomic Undo boundary: ⌘Z / Ctrl+Z or 1-click Undo restores the entire pre-format note.
-      view.dispatch(transaction)
-      view.dispatch(closeHistory(view.state.tr))
+      const docBefore = view.state.doc
+      const collab = collabHistoryRef.current
+      if (collab?.isolateBefore) view.dispatch(collab.isolateBefore(transaction))
+      else view.dispatch(transaction)
+      if (view.state.doc === docBefore) {
+        premounted?.teardown()
+        return false
+      }
+      finalizeCollabHistoryBoundary(view, collab)
       // Justify the block holding the caret now too, so the destination pose is final.
       refreshJustify(view)
     } catch (error) {
@@ -1581,6 +1532,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       undoAnchor: { scope: "note", blockIds: [] },
     }
     setFormatRunTick(tick => tick + 1)
+    return true
   }
 
   /** Commits a pill or selection format in one Undo step and plays the transition over those blocks only. */
@@ -1612,8 +1564,15 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       : undefined
 
     try {
-      view.dispatch(result.transaction)
-      view.dispatch(closeHistory(view.state.tr))
+      const docBefore = view.state.doc
+      const collab = collabHistoryRef.current
+      if (collab?.isolateBefore) view.dispatch(collab.isolateBefore(result.transaction))
+      else view.dispatch(result.transaction)
+      if (view.state.doc === docBefore) {
+        premounted?.teardown()
+        return false
+      }
+      finalizeCollabHistoryBoundary(view, collab)
       refreshJustify(view)
     } catch (error) {
       premounted?.teardown()
@@ -1644,6 +1603,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       undoAnchor: { scope, blockIds: [...result.resultBlockIds] },
     }
     setFormatRunTick(tick => tick + 1)
+    return true
   }
 
   const request = async (options?: {
@@ -1689,8 +1649,9 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
         return true
       }
 
-      commitFormatWithTransition(candidate, rawTranscript, effectiveStyle, origin, pressure, handoff)
+      const committed = commitFormatWithTransition(candidate, rawTranscript, effectiveStyle, origin, pressure, handoff)
       setPhase({ kind: "idle" })
+      if (!committed) return false
       setNotice(null)
       return true
     } catch {
@@ -1777,7 +1738,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
         announce(target.kind === "selection" ? "Selection is already formatted." : "This block is already formatted.")
         return false
       }
-      commitScopedFormat(current, target.kind, scoped, checked, style, origin, handoff)
+      const committed = commitScopedFormat(current, target.kind, scoped, checked, style, origin, handoff)
+      if (!committed) return false
       setNotice(null)
       focusNote()
       return true
@@ -1979,8 +1941,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     const view = editor.prosemirrorView
     const transaction = createNoteTranscriptTransaction(view.state, text)
     if (!transaction) return
-    view.dispatch(transaction)
-    view.dispatch(closeHistory(view.state.tr))
+    dispatchWithCollabIsolation(view, transaction, collabHistoryRef.current)
     editor.focus()
   }
 

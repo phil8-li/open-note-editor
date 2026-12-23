@@ -116,13 +116,15 @@ export function captureVoiceInsertionAnchor(state: EditorState): VoiceInsertionA
 /**
  * Map a captured `VoiceInsertionAnchor` through any local or remote ProseMirror transaction.
  * Preserves the exact block identity across peer insertions/deletions before the anchor, and
- * marks `valid: false` if the anchored block itself was deleted.
+ * latches `valid: false` if the anchored block itself was deleted so a peer reusing the same ID
+ * can never silently revive a stale anchor without explicit re-anchoring.
  */
 export function mapVoiceInsertionAnchor(
   anchor: VoiceInsertionAnchor | null,
   tr: Transaction,
 ): VoiceInsertionAnchor | null {
   if (!anchor) return null
+  if (!anchor.valid) return anchor
   if (!tr.docChanged) return anchor
   const mappedPos = Math.min(Math.max(0, tr.mapping.map(anchor.pos, 1)), tr.doc.content.size)
   const located = findBlockContainerById(tr.doc, anchor.blockId, mappedPos)
@@ -147,12 +149,112 @@ export function resolveVoiceInsertionAnchor(
   anchor: VoiceInsertionAnchor | null | undefined,
 ): VoiceAnchorResolution {
   if (!anchor) return { status: "none" }
+  if (!anchor.valid) return { status: "stale", blockId: anchor.blockId }
   const located = findBlockContainerById(doc, anchor.blockId, anchor.pos)
   if (!located) return { status: "stale", blockId: anchor.blockId }
   const body = located.node.firstChild
   const maxRel = body ? body.content.size : 0
   const pos = Math.min(located.blockPos + 2 + Math.min(anchor.relativeOffset, maxRel), located.blockPos + located.node.nodeSize - 1)
   return { status: "resolved", blockId: anchor.blockId, blockPos: located.blockPos, node: located.node, pos }
+}
+
+export type CollabHistoryViewLike = {
+  readonly state: EditorState
+  dispatch: (tr: Transaction) => void
+}
+
+export type CollabHistoryHooks<V extends CollabHistoryViewLike = CollabHistoryViewLike> = {
+  isolateBefore?: (tr: Transaction) => Transaction
+  isolateAfter?: (view: V) => void
+  undo?: (state: EditorState, dispatch: (tr: Transaction) => void) => boolean
+}
+
+export type CollabDispatchResult = {
+  applied: boolean
+  docAfter: ProseMirrorNode
+}
+
+/** Best-effort post-dispatch undo boundary; never throws after a document mutation has already landed. */
+export function finalizeCollabHistoryBoundary<V extends CollabHistoryViewLike>(
+  view: V,
+  collab?: CollabHistoryHooks<V>,
+): void {
+  try {
+    if (collab?.isolateAfter) collab.isolateAfter(view)
+    else view.dispatch(closeHistory(view.state.tr))
+  } catch {
+    // Best-effort undo boundary once the document mutation has already been committed.
+  }
+}
+
+/**
+ * Dispatch a document-mutating transaction with collaborative undo boundary isolation.
+ * - Verifies `view.state.doc` actually changed so filtered transactions return `applied: false`.
+ * - Isolates post-dispatch boundary errors (`isolateAfter` / `closeHistory`) once the edit has
+ *   already landed so callers never treat a committed mutation as failed and retry-duplicate it.
+ */
+export function dispatchWithCollabIsolation<V extends CollabHistoryViewLike>(
+  view: V,
+  transaction: Transaction,
+  collab?: CollabHistoryHooks<V>,
+): CollabDispatchResult {
+  const docBefore = view.state.doc
+  const tx = collab?.isolateBefore ? collab.isolateBefore(transaction) : transaction
+  view.dispatch(tx)
+  const docAfter = view.state.doc
+  if (docAfter === docBefore) {
+    return { applied: false, docAfter }
+  }
+  finalizeCollabHistoryBoundary(view, collab)
+  return { applied: true, docAfter }
+}
+
+/**
+ * Filter `blockIds` to the `blockContainer` IDs actually present in `doc`.
+ * Checks around `hintPos` first so normal voice insertions stay O(inserted blocks) on 10k-block docs.
+ */
+export function findAppliedBlockIds(
+  doc: ProseMirrorNode,
+  blockIds: readonly string[],
+  hintPos?: number,
+): string[] {
+  if (!blockIds.length) return []
+  const wanted = new Set(blockIds.filter(Boolean))
+  if (!wanted.size) return []
+  const found = new Set<string>()
+
+  if (hintPos !== undefined && hintPos >= 0 && hintPos <= doc.content.size) {
+    const $pos = doc.resolve(hintPos)
+    for (let d = $pos.depth; d >= 1; d--) {
+      const parent = $pos.node(d)
+      if (parent.type.name === "blockGroup") {
+        const idx = Math.min($pos.index(d), Math.max(0, parent.childCount - 1))
+        const span = Math.max(wanted.size + 4, 8)
+        const start = Math.max(0, idx - span)
+        const end = Math.min(parent.childCount - 1, idx + span)
+        for (let i = start; i <= end; i++) {
+          const child = parent.child(i)
+          if (child.type.name === "blockContainer") {
+            const id = String(child.attrs?.id ?? "")
+            if (wanted.has(id)) found.add(id)
+          }
+        }
+        break
+      }
+    }
+  }
+
+  if (found.size < wanted.size) {
+    doc.descendants(node => {
+      if (found.size >= wanted.size) return false
+      if (node.type.name === "blockContainer") {
+        const id = String(node.attrs?.id ?? "")
+        if (wanted.has(id)) found.add(id)
+      }
+      return true
+    })
+  }
+  return blockIds.filter(id => found.has(id))
 }
 
 function applyMinimalBlockGroupDiff(
