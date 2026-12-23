@@ -3563,6 +3563,8 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
                 const rawFrom = Math.min(startHit.pos, endHit.pos)
                 const rawTo = Math.max(startHit.pos, endHit.pos)
                 const expanded = expandRangeToEnclosingBlocks(doc, { from: rawFrom, to: rawTo })
+                // A caret far from the view must not add every block between them.
+                if (expanded.from > caretBand.to || expanded.to < caretBand.from) return expanded
                 return {
                   from: Math.min(expanded.from, caretBand.from),
                   to: Math.max(expanded.to, caretBand.to),

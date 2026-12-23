@@ -2555,6 +2555,7 @@ function createFastJustifyPlugin(config) {
                 const rawFrom = Math.min(startHit.pos, endHit.pos);
                 const rawTo = Math.max(startHit.pos, endHit.pos);
                 const expanded = expandRangeToEnclosingBlocks(doc2, { from: rawFrom, to: rawTo });
+                if (expanded.from > caretBand.to || expanded.to < caretBand.from) return expanded;
                 return {
                   from: Math.min(expanded.from, caretBand.from),
                   to: Math.max(expanded.to, caretBand.to)
