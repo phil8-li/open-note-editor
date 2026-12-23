@@ -80,20 +80,15 @@ export declare function validateOperationsStatic(operations: readonly NoteOperat
     blocks: number;
     chars: number;
 }): void;
+export declare function assignIdsAndCollect(blocks: readonly NoteBlock[], assignId: () => string, firstFallbackId?: string): {
+    blocks: NoteBlock[];
+    allIds: string[];
+    topLevelIds: string[];
+};
 export declare function findOperationLedgerState(state: EditorState): NoteOperationLedgerState | null;
 export declare function hasOperationPrefixInDoc(doc: ProseMirrorNode, operationId: string): boolean;
-/**
- * Bounded operation-id ledger plugin. Stores applied operation IDs in insertion order, evicts
- * oldest entries past `limit` (default 10,000), and ignores history undo/redo so an undone
- * operation remains recognized as a duplicate on retry.
- */
 export declare function createNoteOperationLedger(options?: {
     limit?: number;
     applied?: readonly string[];
 }): Plugin;
-/**
- * Validates and compiles a sequence of typed `NoteOperation`s into one atomic, undoable
- * ProseMirror transaction on `state`. Any failure throws `NoteOperationError` and leaves
- * `state` untouched.
- */
 export declare function applyNoteOperations(state: EditorState, operations: readonly NoteOperation[], options?: NoteOperationOptions): NoteOperationResult;

@@ -54,3 +54,15 @@ export class NoteProposalError extends Error {
     this.code = code
   }
 }
+
+/** Internal shared guards (not exported from `./engine`). */
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+export function hasOnlyKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  for (const key in obj) {
+    if (!allowed.has(key)) return false
+  }
+  return true
+}

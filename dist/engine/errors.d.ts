@@ -23,3 +23,6 @@ export declare class NoteProposalError extends Error {
         cause?: unknown;
     });
 }
+/** Internal shared guards (not exported from `./engine`). */
+export declare function isPlainObject(value: unknown): value is Record<string, unknown>;
+export declare function hasOnlyKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean;

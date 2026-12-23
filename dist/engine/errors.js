@@ -27,8 +27,19 @@ var NoteProposalError = class extends Error {
     this.code = code;
   }
 };
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+function hasOnlyKeys(obj, allowed) {
+  for (const key in obj) {
+    if (!allowed.has(key)) return false;
+  }
+  return true;
+}
 export {
   NoteDocumentError,
   NoteOperationError,
-  NoteProposalError
+  NoteProposalError,
+  hasOnlyKeys,
+  isPlainObject
 };

@@ -7,25 +7,19 @@ import {
   defaultBlockId,
   getNoteBlockSchema,
   locateBlocks,
-  type LocatedBlockPosition,
 } from "../block-actions.ts"
 import { blockToNodeLossless, extractBlockBodyText, type NoteBlock } from "./document.ts"
-import { NoteOperationError } from "./errors.ts"
+import { hasOnlyKeys, isPlainObject, NoteOperationError, type NoteOperationErrorCode } from "./errors.ts"
 import { PRESERVED_PROPS_KEY, UNKNOWN_BLOCK_TYPE } from "./placeholders.ts"
 
 export const OPERATION_META_KEY = "openNoteEditorOperation" as const
-
 export const MAX_OPERATIONS = 1_000
 export const MAX_INSERTED_BLOCKS = 2_000
 export const MAX_OPERATION_CHARS = 1_000_000
 export const MAX_ID_LENGTH = 200
 export const DEFAULT_LEDGER_LIMIT = 10_000
 
-export type NotePlace =
-  | { before: string }
-  | { after: string }
-  | { inside: string }
-  | { at: "start" | "end" }
+export type NotePlace = { before: string } | { after: string } | { inside: string } | { at: "start" | "end" }
 
 export type NoteOperation =
   | { type: "insert"; place: NotePlace; blocks: NoteBlock[] }
@@ -35,52 +29,28 @@ export type NoteOperation =
   | { type: "remove"; ids: string[] }
   | { type: "move"; ids: string[]; place: NotePlace }
 
-export type NoteAuthor = {
-  kind: "person" | "agent"
-  id: string
-  name?: string
-}
-
-export type NoteOperationOptions = {
-  operationId?: string
-  author?: NoteAuthor
-  newId?: () => string
-}
-
+export type NoteAuthor = { kind: "person" | "agent"; id: string; name?: string }
+export type NoteOperationOptions = { operationId?: string; author?: NoteAuthor; newId?: () => string }
 export type NoteOperationResult =
   | { status: "applied"; transaction: Transaction; blockIds: string[] }
   | { status: "duplicate" | "unchanged" }
 
-export type NoteOperationMeta = {
-  operationId?: string
-  operationIds?: string[]
-  author?: NoteAuthor
-}
+export type NoteOperationMeta = { operationId?: string; operationIds?: string[]; author?: NoteAuthor }
+export type NoteOperationLedgerState = { has(id: string): boolean; ids(): string[]; readonly size: number }
 
-export type NoteOperationLedgerState = {
-  has(id: string): boolean
-  ids(): string[]
-  readonly size: number
+const OP_KEYS: Record<string, ReadonlySet<string>> = {
+  insert: new Set(["type", "place", "blocks"]),
+  replace: new Set(["type", "id", "blocks"]),
+  update: new Set(["type", "id", "blockType", "props"]),
+  replaceText: new Set(["type", "id", "from", "to", "expect", "text"]),
+  remove: new Set(["type", "ids"]),
+  move: new Set(["type", "ids", "place"]),
 }
-
-const INSERT_KEYS = new Set(["type", "place", "blocks"])
-const REPLACE_KEYS = new Set(["type", "id", "blocks"])
-const UPDATE_KEYS = new Set(["type", "id", "blockType", "props"])
-const REPLACE_TEXT_KEYS = new Set(["type", "id", "from", "to", "expect", "text"])
-const REMOVE_KEYS = new Set(["type", "ids"])
-const MOVE_KEYS = new Set(["type", "ids", "place"])
 
 const graphemes = /* @__PURE__ */ new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
-}
-
-function hasOnlyKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
-  for (const key in obj) {
-    if (!allowed.has(key)) return false
-  }
-  return true
+function fail(code: NoteOperationErrorCode, message: string, index?: number, blockId?: string | null, cause?: unknown): never {
+  throw new NoteOperationError(code, message, { index, blockId, cause })
 }
 
 export function isValidId(value: unknown): value is string {
@@ -92,7 +62,6 @@ export function isGraphemeBoundary(text: string, offset: number): boolean {
   if (offset === 0 || offset === text.length) return true
   const prev = text.charCodeAt(offset - 1)
   const next = text.charCodeAt(offset)
-  // Two printable ASCII characters are always separate grapheme clusters (UAX #29).
   if (prev >= 0x20 && prev <= 0x7e && next >= 0x20 && next <= 0x7e) return true
   for (const seg of graphemes.segment(text)) {
     if (seg.index === offset) return true
@@ -103,34 +72,24 @@ export function isGraphemeBoundary(text: string, offset: number): boolean {
 
 export function hasUnpairedSurrogate(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i)
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        i++
-      } else {
-        return true
-      }
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      return true
-    }
+    const c = text.charCodeAt(i)
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const n = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
+      if (n >= 0xdc00 && n <= 0xdfff) i++
+      else return true
+    } else if (c >= 0xdc00 && c <= 0xdfff) return true
   }
   return false
 }
 
 function countBlocksAndChars(blocks: readonly unknown[], counters: { blocks: number; chars: number }): void {
-  for (let i = 0; i < blocks.length; i++) {
-    const raw = blocks[i]
-    counters.blocks++
-    if (counters.blocks > MAX_INSERTED_BLOCKS) return
-    if (!isPlainObject(raw)) {
-      counters.chars += String(raw ?? "").length
-      continue
-    }
-    if (typeof raw.content === "string") {
-      counters.chars += raw.content.length
-    } else if (Array.isArray(raw.content)) {
-      for (const item of raw.content) {
+  for (const raw of blocks) {
+    if (++counters.blocks > MAX_INSERTED_BLOCKS) return
+    if (!isPlainObject(raw)) { counters.chars += String(raw ?? "").length; continue }
+    const c = raw.content
+    if (typeof c === "string") counters.chars += c.length
+    else if (Array.isArray(c)) {
+      for (const item of c) {
         if (typeof item === "string") counters.chars += item.length
         else if (isPlainObject(item)) {
           if (typeof item.text === "string") counters.chars += item.text.length
@@ -143,9 +102,7 @@ function countBlocksAndChars(blocks: readonly unknown[], counters: { blocks: num
           }
         }
       }
-    } else if (isPlainObject(raw.content)) {
-      counters.chars += JSON.stringify(raw.content).length
-    }
+    } else if (isPlainObject(c)) counters.chars += JSON.stringify(c).length
     if (counters.chars > MAX_OPERATION_CHARS) return
     if (Array.isArray(raw.children) && raw.children.length > 0) {
       countBlocksAndChars(raw.children, counters)
@@ -155,238 +112,134 @@ function countBlocksAndChars(blocks: readonly unknown[], counters: { blocks: num
 }
 
 export function validatePlace(place: unknown, index: number): NotePlace {
-  if (!isPlainObject(place)) {
-    throw new NoteOperationError("invalid-operation", "Operation place must be an object with one target key.", { index })
-  }
+  if (!isPlainObject(place)) fail("invalid-operation", "Invalid place: pass { before | after | inside | at }.", index)
   const keys = Object.keys(place)
-  if (keys.length !== 1) {
-    throw new NoteOperationError("invalid-operation", "Operation place must have exactly one of before, after, inside, or at.", { index })
-  }
-  const key = keys[0]
-  if (key === "at") {
-    if (place.at !== "start" && place.at !== "end") {
-      throw new NoteOperationError("invalid-operation", "Operation place.at must be 'start' or 'end'.", { index })
-    }
+  if (keys.length !== 1) fail("invalid-operation", "Invalid place: specify exactly one target key.", index)
+  const k = keys[0]
+  if (k === "at") {
+    if (place.at !== "start" && place.at !== "end") fail("invalid-operation", "Invalid place.at: use 'start' or 'end'.", index)
     return place as NotePlace
   }
-  if (key === "before" || key === "after" || key === "inside") {
-    if (!isValidId(place[key])) {
-      throw new NoteOperationError("invalid-operation", `Operation place.${key} must be a non-empty id up to ${MAX_ID_LENGTH} characters.`, { index })
-    }
-    return place as NotePlace
-  }
-  throw new NoteOperationError("invalid-operation", `Unknown operation place key '${key}'. Use before, after, inside, or at.`, { index })
+  if ((k === "before" || k === "after" || k === "inside") && isValidId(place[k])) return place as NotePlace
+  fail("invalid-operation", `Invalid place.${k}: pass a valid block id.`, index)
 }
 
 export function validateAuthor(author: unknown): NoteAuthor {
-  if (!isPlainObject(author)) {
-    throw new NoteOperationError("invalid-operation", "Author must be an object with kind ('person' | 'agent') and id.")
+  if (!isPlainObject(author)) fail("invalid-operation", "Invalid author: pass { kind, id, name? }.")
+  for (const k in author) {
+    if (k !== "kind" && k !== "id" && k !== "name") fail("invalid-operation", `Unknown author key '${k}'.`)
   }
-  for (const key in author) {
-    if (key !== "kind" && key !== "id" && key !== "name") {
-      throw new NoteOperationError("invalid-operation", `Unknown author key '${key}'. Only kind, id, and name are allowed.`)
-    }
-  }
-  if (author.kind !== "person" && author.kind !== "agent") {
-    throw new NoteOperationError("invalid-operation", "Author.kind must be 'person' or 'agent'.")
-  }
-  if (!isValidId(author.id)) {
-    throw new NoteOperationError("invalid-operation", `Author.id must be a non-empty string up to ${MAX_ID_LENGTH} characters.`)
-  }
-  if (author.name !== undefined && (typeof author.name !== "string" || author.name.length > MAX_ID_LENGTH)) {
-    throw new NoteOperationError("invalid-operation", `Author.name must be a string up to ${MAX_ID_LENGTH} characters.`)
+  if ((author.kind !== "person" && author.kind !== "agent") || !isValidId(author.id) || (author.name !== undefined && (typeof author.name !== "string" || author.name.length > MAX_ID_LENGTH))) {
+    fail("invalid-operation", "Invalid author: use kind 'person'|'agent' and non-empty id <= 200 chars.")
   }
   return author as NoteAuthor
+}
+
+function validateBlockIds(blocks: readonly unknown[], index: number): void {
+  for (const raw of blocks) {
+    if (!isPlainObject(raw)) continue
+    if (raw.id !== undefined && !isValidId(raw.id)) fail("invalid-operation", "Invalid block id: use 1..200 chars.", index)
+    if (Array.isArray(raw.children)) validateBlockIds(raw.children, index)
+  }
 }
 
 export function validateOperationsStatic(
   operations: readonly NoteOperation[],
   counters: { blocks: number; chars: number } = { blocks: 0, chars: 0 },
 ): void {
-  if (!Array.isArray(operations)) {
-    throw new NoteOperationError("invalid-operation", "Operations must be an array.")
-  }
-  if (operations.length > MAX_OPERATIONS) {
-    throw new NoteOperationError("too-large", `Too many operations (${operations.length}). Limit is ${MAX_OPERATIONS} per call.`)
-  }
+  if (!Array.isArray(operations)) fail("invalid-operation", "Operations must be an array.")
+  if (operations.length > MAX_OPERATIONS) fail("too-large", `Operation count exceeds limit (${MAX_OPERATIONS}). Split the batch.`)
 
   for (let i = 0; i < operations.length; i++) {
     const op = operations[i] as unknown
-    if (!isPlainObject(op) || typeof op.type !== "string") {
-      throw new NoteOperationError("invalid-operation", "Each operation must be an object with a string type.", { index: i })
+    if (!isPlainObject(op) || typeof op.type !== "string" || !(op.type in OP_KEYS)) {
+      fail("invalid-operation", "Unknown or malformed operation.", i)
+    }
+    if (!hasOnlyKeys(op, OP_KEYS[op.type])) {
+      fail("invalid-operation", `Operation '${op.type}' has an unknown key.`, i)
     }
     switch (op.type) {
-      case "insert": {
-        if (!hasOnlyKeys(op, INSERT_KEYS)) {
-          throw new NoteOperationError("invalid-operation", "Insert operation contains an unknown key. Allowed: type, place, blocks.", { index: i })
-        }
+      case "insert":
         validatePlace(op.place, i)
-        if (!Array.isArray(op.blocks) || op.blocks.length === 0) {
-          throw new NoteOperationError("invalid-operation", "Insert operation requires a non-empty blocks array.", { index: i })
-        }
-        validateInsertedBlockIds(op.blocks, i)
+        if (!Array.isArray(op.blocks) || !op.blocks.length) fail("invalid-operation", "Insert needs non-empty blocks.", i)
+        validateBlockIds(op.blocks, i)
         countBlocksAndChars(op.blocks, counters)
         break
-      }
-      case "replace": {
-        if (!hasOnlyKeys(op, REPLACE_KEYS)) {
-          throw new NoteOperationError("invalid-operation", "Replace operation contains an unknown key. Allowed: type, id, blocks.", { index: i })
-        }
-        if (!isValidId(op.id)) {
-          throw new NoteOperationError("invalid-operation", `Replace id must be a non-empty string up to ${MAX_ID_LENGTH} characters.`, { index: i })
-        }
-        if (!Array.isArray(op.blocks) || op.blocks.length === 0) {
-          throw new NoteOperationError("invalid-operation", "Replace operation requires a non-empty blocks array.", { index: i, blockId: op.id })
-        }
-        validateInsertedBlockIds(op.blocks, i)
+      case "replace":
+        if (!isValidId(op.id)) fail("invalid-operation", "Invalid replace id.", i)
+        if (!Array.isArray(op.blocks) || !op.blocks.length) fail("invalid-operation", "Replace needs non-empty blocks.", i, op.id)
+        validateBlockIds(op.blocks, i)
         countBlocksAndChars(op.blocks, counters)
         break
-      }
-      case "update": {
-        if (!hasOnlyKeys(op, UPDATE_KEYS)) {
-          throw new NoteOperationError("invalid-operation", "Update operation contains an unknown key. Allowed: type, id, blockType, props.", { index: i })
-        }
-        if (!isValidId(op.id)) {
-          throw new NoteOperationError("invalid-operation", `Update id must be a non-empty string up to ${MAX_ID_LENGTH} characters.`, { index: i })
-        }
-        if (op.blockType !== undefined && (typeof op.blockType !== "string" || !op.blockType)) {
-          throw new NoteOperationError("invalid-operation", "Update blockType must be a non-empty string when provided.", { index: i, blockId: op.id })
-        }
-        if (op.props !== undefined && !isPlainObject(op.props)) {
-          throw new NoteOperationError("invalid-operation", "Update props must be a plain object when provided.", { index: i, blockId: op.id })
-        }
-        if (op.blockType === undefined && op.props === undefined) {
-          throw new NoteOperationError("invalid-operation", "Update operation must provide blockType or props.", { index: i, blockId: op.id })
+      case "update":
+        if (!isValidId(op.id)) fail("invalid-operation", "Invalid update id.", i)
+        if ((op.blockType !== undefined && (typeof op.blockType !== "string" || !op.blockType))
+          || (op.props !== undefined && !isPlainObject(op.props))
+          || (op.blockType === undefined && op.props === undefined)) {
+          fail("invalid-operation", "Update requires blockType or props object.", i, op.id)
         }
         break
-      }
-      case "replaceText": {
-        if (!hasOnlyKeys(op, REPLACE_TEXT_KEYS)) {
-          throw new NoteOperationError("invalid-operation", "replaceText operation contains an unknown key. Allowed: type, id, from, to, expect, text.", { index: i })
-        }
-        if (!isValidId(op.id)) {
-          throw new NoteOperationError("invalid-operation", `replaceText id must be a non-empty string up to ${MAX_ID_LENGTH} characters.`, { index: i })
-        }
-        if (!Number.isInteger(op.from) || !Number.isInteger(op.to) || (op.from as number) < 0 || (op.to as number) < (op.from as number)) {
-          throw new NoteOperationError("invalid-operation", "replaceText requires non-negative integer offsets with from <= to.", { index: i, blockId: op.id })
-        }
-        if (typeof op.expect !== "string" || typeof op.text !== "string") {
-          throw new NoteOperationError("invalid-operation", "replaceText requires string expect and text fields.", { index: i, blockId: op.id })
+      case "replaceText":
+        if (!isValidId(op.id)) fail("invalid-operation", "Invalid replaceText id.", i)
+        if (!Number.isInteger(op.from) || !Number.isInteger(op.to) || (op.from as number) < 0 || (op.to as number) < (op.from as number) || typeof op.expect !== "string" || typeof op.text !== "string") {
+          fail("invalid-operation", "Invalid replaceText fields: pass integer 0 <= from <= to and string expect/text.", i, op.id)
         }
         counters.chars += op.text.length
         break
-      }
-      case "remove": {
-        if (!hasOnlyKeys(op, REMOVE_KEYS)) {
-          throw new NoteOperationError("invalid-operation", "Remove operation contains an unknown key. Allowed: type, ids.", { index: i })
-        }
-        if (!Array.isArray(op.ids) || op.ids.length === 0 || !op.ids.every(isValidId)) {
-          throw new NoteOperationError("invalid-operation", `Remove ids must be a non-empty array of ids up to ${MAX_ID_LENGTH} characters.`, { index: i })
-        }
+      case "remove":
+        if (!Array.isArray(op.ids) || !op.ids.length || !op.ids.every(isValidId)) fail("invalid-operation", "Remove needs non-empty valid ids.", i)
         break
-      }
-      case "move": {
-        if (!hasOnlyKeys(op, MOVE_KEYS)) {
-          throw new NoteOperationError("invalid-operation", "Move operation contains an unknown key. Allowed: type, ids, place.", { index: i })
-        }
-        if (!Array.isArray(op.ids) || op.ids.length === 0 || !op.ids.every(isValidId)) {
-          throw new NoteOperationError("invalid-operation", `Move ids must be a non-empty array of ids up to ${MAX_ID_LENGTH} characters.`, { index: i })
-        }
+      case "move":
+        if (!Array.isArray(op.ids) || !op.ids.length || !op.ids.every(isValidId)) fail("invalid-operation", "Move needs non-empty valid ids.", i)
         validatePlace(op.place, i)
         break
-      }
-      default:
-        throw new NoteOperationError("invalid-operation", `Unknown operation type '${String(op.type)}'.`, { index: i })
     }
-
-    if (counters.blocks > MAX_INSERTED_BLOCKS) {
-      throw new NoteOperationError("too-large", `Inserted block limit (${MAX_INSERTED_BLOCKS}) exceeded. Split into smaller batches.`, { index: i })
-    }
-    if (counters.chars > MAX_OPERATION_CHARS) {
-      throw new NoteOperationError("too-large", `Character limit (${MAX_OPERATION_CHARS}) exceeded. Split into smaller batches.`, { index: i })
-    }
+    if (counters.blocks > MAX_INSERTED_BLOCKS) fail("too-large", `Inserted block limit (${MAX_INSERTED_BLOCKS}) exceeded.`, i)
+    if (counters.chars > MAX_OPERATION_CHARS) fail("too-large", `Character limit (${MAX_OPERATION_CHARS}) exceeded.`, i)
   }
 }
 
-function validateInsertedBlockIds(blocks: readonly unknown[], index: number): void {
-  for (const raw of blocks) {
-    if (!isPlainObject(raw)) continue
-    if (raw.id !== undefined && !isValidId(raw.id)) {
-      throw new NoteOperationError("invalid-operation", `Block id must be a non-empty string up to ${MAX_ID_LENGTH} characters.`, { index })
-    }
-    if (Array.isArray(raw.children)) validateInsertedBlockIds(raw.children, index)
-  }
-}
-
-function assignIdsAndCollect(
+export function assignIdsAndCollect(
   blocks: readonly NoteBlock[],
   assignId: () => string,
-  firstExplicitFallbackId?: string,
+  firstFallbackId?: string,
 ): { blocks: NoteBlock[]; allIds: string[]; topLevelIds: string[] } {
   const allIds: string[] = []
   const topLevelIds: string[] = []
-  const walk = (list: readonly unknown[], isTopLevel: boolean): NoteBlock[] =>
+  const walk = (list: readonly unknown[], isTop: boolean): NoteBlock[] =>
     list.map((raw, idx) => {
       if (!isPlainObject(raw)) {
         const assigned = assignId()
         allIds.push(assigned)
-        if (isTopLevel) topLevelIds.push(assigned)
+        if (isTop) topLevelIds.push(assigned)
         return raw as NoteBlock
       }
-      let id: string
-      if (typeof raw.id === "string" && raw.id.length > 0) {
-        id = raw.id
-      } else if (isTopLevel && idx === 0 && firstExplicitFallbackId) {
-        id = firstExplicitFallbackId
-      } else {
-        id = assignId()
-      }
+      const id = typeof raw.id === "string" && raw.id.length > 0 ? raw.id : isTop && idx === 0 && firstFallbackId ? firstFallbackId : assignId()
       allIds.push(id)
-      if (isTopLevel) topLevelIds.push(id)
-      const nextChildren = Array.isArray(raw.children) && raw.children.length > 0
-        ? walk(raw.children, false)
-        : raw.children
-      if (id === raw.id && nextChildren === raw.children) {
-        return raw as NoteBlock
-      }
-      return {
-        ...(raw as NoteBlock),
-        id,
-        ...(nextChildren !== undefined ? { children: nextChildren as NoteBlock[] } : {}),
-      } as NoteBlock
+      if (isTop) topLevelIds.push(id)
+      const nextChildren = Array.isArray(raw.children) && raw.children.length > 0 ? walk(raw.children, false) : raw.children
+      if (id === raw.id && nextChildren === raw.children) return raw as NoteBlock
+      return { ...(raw as NoteBlock), id, ...(nextChildren !== undefined ? { children: nextChildren as NoteBlock[] } : {}) } as NoteBlock
     })
-  const prepared = walk(blocks, true)
-  return { blocks: prepared, allIds, topLevelIds }
+  return { blocks: walk(blocks, true), allIds, topLevelIds }
 }
 
-function assertUniqueNewIds(
-  doc: ProseMirrorNode,
-  newIds: readonly string[],
-  index: number,
-  excludedRange?: { from: number; to: number },
-): void {
+function assertUniqueNewIds(doc: ProseMirrorNode, newIds: readonly string[], index: number, excluded?: { from: number; to: number }): void {
   const seen = new Set<string>()
   for (const id of newIds) {
-    if (seen.has(id)) {
-      throw new NoteOperationError("invalid-operation", `Duplicate block id '${id}' in operation.`, { index, blockId: id })
-    }
+    if (seen.has(id)) fail("invalid-operation", `Duplicate block id '${id}'. Use unique ids.`, index, id)
     seen.add(id)
   }
-  const existing = locateBlocks(doc, newIds)
-  for (const match of existing) {
-    if (excludedRange && match.pos >= excludedRange.from && match.pos < excludedRange.to) continue
-    throw new NoteOperationError("invalid-operation", `Block id '${match.id}' already exists in the document. Use a unique id.`, {
-      index,
-      blockId: match.id,
-    })
+  for (const m of locateBlocks(doc, newIds)) {
+    if (excluded && m.pos >= excluded.from && m.pos < excluded.to) continue
+    fail("invalid-operation", `Block id '${m.id}' already exists. Use a unique id.`, index, m.id)
   }
 }
 
 export function findOperationLedgerState(state: EditorState): NoteOperationLedgerState | null {
   const plugin = state.plugins.find(p => Boolean((p.spec as { noteOperationLedger?: boolean }).noteOperationLedger))
-  if (!plugin) return null
-  const pluginState = plugin.getState(state) as NoteOperationLedgerState | undefined
-  return pluginState && typeof pluginState.has === "function" ? pluginState : null
+  const st = plugin?.getState(state) as NoteOperationLedgerState | undefined
+  return st && typeof st.has === "function" ? st : null
 }
 
 export function hasOperationPrefixInDoc(doc: ProseMirrorNode, operationId: string): boolean {
@@ -395,11 +248,7 @@ export function hasOperationPrefixInDoc(doc: ProseMirrorNode, operationId: strin
   doc.descendants(node => {
     if (found) return false
     if (node.type.name === "blockContainer" || node.type.isInGroup("bnBlock")) {
-      const id = node.attrs.id
-      if (typeof id === "string" && id.startsWith(prefix)) {
-        found = true
-        return false
-      }
+      if (typeof node.attrs.id === "string" && node.attrs.id.startsWith(prefix)) { found = true; return false }
       return node.childCount > 1
     }
     return node.type.name === "blockGroup" || node.type.name === "columnList" || node.type.name === "column"
@@ -407,582 +256,280 @@ export function hasOperationPrefixInDoc(doc: ProseMirrorNode, operationId: strin
   return found
 }
 
-function createLedgerState(entries: readonly string[], limit: number): NoteOperationLedgerState {
+function makeLedgerState(entries: readonly string[], limit: number): NoteOperationLedgerState {
   const set = new Set<string>()
-  const start = Math.max(0, entries.length - limit)
-  for (let i = start; i < entries.length; i++) {
+  for (let i = Math.max(0, entries.length - limit); i < entries.length; i++) {
     if (entries[i]) set.add(entries[i])
   }
-  return {
-    has: (id: string) => set.has(id),
-    ids: () => Array.from(set),
-    get size() {
-      return set.size
-    },
-  }
+  return { has: id => set.has(id), ids: () => Array.from(set), get size() { return set.size } }
 }
 
-function addToLedger(prev: NoteOperationLedgerState, ids: readonly string[], limit: number): NoteOperationLedgerState {
-  let needsUpdate = false
-  for (const id of ids) {
-    if (id && !prev.has(id)) {
-      needsUpdate = true
-      break
-    }
-  }
-  if (!needsUpdate) return prev
-  const merged = prev.ids()
-  for (const id of ids) {
-    if (id && !prev.has(id)) merged.push(id)
-  }
-  return createLedgerState(merged, limit)
-}
-
-/**
- * Bounded operation-id ledger plugin. Stores applied operation IDs in insertion order, evicts
- * oldest entries past `limit` (default 10,000), and ignores history undo/redo so an undone
- * operation remains recognized as a duplicate on retry.
- */
 export function createNoteOperationLedger(options?: { limit?: number; applied?: readonly string[] }): Plugin {
-  const limit = options?.limit !== undefined && Number.isInteger(options.limit) && options.limit > 0
-    ? options.limit
-    : DEFAULT_LEDGER_LIMIT
-  const initialApplied = options?.applied ?? []
-
+  const limit = options?.limit && Number.isInteger(options.limit) && options.limit > 0 ? options.limit : DEFAULT_LEDGER_LIMIT
   const spec: PluginSpec<NoteOperationLedgerState> & { noteOperationLedger: true } = {
     noteOperationLedger: true,
     state: {
-      init() {
-        return createLedgerState(initialApplied, limit)
-      },
+      init: () => makeLedgerState(options?.applied ?? [], limit),
       apply(tr, value) {
         const meta = tr.getMeta(OPERATION_META_KEY) as NoteOperationMeta | undefined
         if (!meta) return value
-        const incoming: string[] = []
-        if (typeof meta.operationId === "string" && meta.operationId) incoming.push(meta.operationId)
-        if (Array.isArray(meta.operationIds)) {
-          for (const id of meta.operationIds) {
-            if (typeof id === "string" && id) incoming.push(id)
-          }
-        }
-        return incoming.length ? addToLedger(value, incoming, limit) : value
+        const incoming = [...(meta.operationId ? [meta.operationId] : []), ...(meta.operationIds ?? [])].filter(id => id && !value.has(id))
+        return incoming.length ? makeLedgerState([...value.ids(), ...incoming], limit) : value
       },
     },
   }
   return new Plugin(spec)
 }
 
-function insertNodesAtPlace(
-  tr: Transaction,
-  schema: Schema,
-  nodes: ProseMirrorNode[],
-  place: NotePlace,
-  index: number,
-  hintedAnchor?: { id: string; posBefore: number },
-): void {
+function insertNodesAtPlace(tr: Transaction, schema: Schema, nodes: ProseMirrorNode[], place: NotePlace, index: number, hint?: { id: string; posBefore: number }): void {
   const rootGroup = tr.doc.firstChild
-  if (!rootGroup || rootGroup.type.name !== "blockGroup") {
-    throw new NoteOperationError("schema-rejected", "Document root does not contain a blockGroup.", { index })
-  }
+  if (!rootGroup || rootGroup.type.name !== "blockGroup") fail("schema-rejected", "Document root lacks blockGroup.", index)
   if ("at" in place) {
-    if (place.at === "start") {
-      tr.insert(1, nodes)
-    } else {
-      tr.insert(1 + rootGroup.content.size, nodes)
-    }
+    tr.insert(place.at === "start" ? 1 : 1 + rootGroup.content.size, nodes)
     return
   }
-
   const targetId = "before" in place ? place.before : "after" in place ? place.after : place.inside
   let targetPos = -1
   let targetNode: ProseMirrorNode | null = null
-
-  if (hintedAnchor && hintedAnchor.id === targetId) {
-    const mapped = tr.mapping.map(hintedAnchor.posBefore, 1)
-    const candidate = mapped >= 0 && mapped <= tr.doc.content.size ? tr.doc.nodeAt(mapped) : null
-    if (candidate && (candidate.type.name === "blockContainer" || candidate.type.isInGroup("bnBlock")) && candidate.attrs.id === targetId) {
+  if (hint && hint.id === targetId) {
+    const mapped = tr.mapping.map(hint.posBefore, 1)
+    const cand = mapped >= 0 && mapped <= tr.doc.content.size ? tr.doc.nodeAt(mapped) : null
+    if (cand && (cand.type.name === "blockContainer" || cand.type.isInGroup("bnBlock")) && cand.attrs.id === targetId) {
       targetPos = mapped
-      targetNode = candidate
+      targetNode = cand
     }
   }
-
   if (!targetNode) {
     const found = locateBlocks(tr.doc, [targetId])
-    if (!found.length) {
-      throw new NoteOperationError("block-missing", `Target block '${targetId}' does not exist.`, { index, blockId: targetId })
-    }
+    if (!found.length) fail("block-missing", `Target block '${targetId}' not found.`, index, targetId)
     targetPos = found[0].pos
     targetNode = found[0].node
   }
-
-  if ("before" in place) {
-    tr.insert(targetPos, nodes)
-  } else if ("after" in place) {
-    tr.insert(targetPos + targetNode.nodeSize, nodes)
-  } else {
-    // `inside` appends as the last child.
-    if (targetNode.childCount > 1 && targetNode.lastChild?.type.name === "blockGroup") {
-      tr.insert(targetPos + targetNode.nodeSize - 2, nodes)
-    } else {
-      const childGroup = schema.nodes.blockGroup.createChecked(null, nodes)
-      tr.insert(targetPos + targetNode.nodeSize - 1, childGroup)
-    }
-  }
+  if ("before" in place) tr.insert(targetPos, nodes)
+  else if ("after" in place) tr.insert(targetPos + targetNode.nodeSize, nodes)
+  else if (targetNode.childCount > 1 && targetNode.lastChild?.type.name === "blockGroup") tr.insert(targetPos + targetNode.nodeSize - 2, nodes)
+  else tr.insert(targetPos + targetNode.nodeSize - 1, schema.nodes.blockGroup.createChecked(null, nodes))
 }
 
 function buildInlineFragment(schema: Schema, body: ProseMirrorNode, text: string, marks: readonly Mark[]): Fragment {
   if (!text) return Fragment.empty
-  const allowedMarks = marks.filter(m => body.type.allowsMarkType(m.type))
+  const allowed = marks.filter(m => body.type.allowsMarkType(m.type))
   if (body.type.name === "codeBlock" || !text.includes("\n") || !schema.nodes.hardBreak || !body.type.contentMatch.matchType(schema.nodes.hardBreak)) {
-    return Fragment.from(schema.text(text, allowedMarks))
+    return Fragment.from(schema.text(text, allowed))
   }
   const parts = text.split("\n")
   const nodes: ProseMirrorNode[] = []
   for (let i = 0; i < parts.length; i++) {
-    if (parts[i].length > 0) nodes.push(schema.text(parts[i], allowedMarks))
+    if (parts[i]) nodes.push(schema.text(parts[i], allowed))
     if (i < parts.length - 1) nodes.push(schema.nodes.hardBreak.create())
   }
   return Fragment.from(nodes)
 }
 
-function applyUpdateOperation(
-  tr: Transaction,
-  schema: Schema,
-  op: Extract<NoteOperation, { type: "update" }>,
-  index: number,
-): boolean {
-  const found = locateBlocks(tr.doc, [op.id])
-  if (!found.length) {
-    throw new NoteOperationError("block-missing", `Block '${op.id}' does not exist.`, { index, blockId: op.id })
-  }
-  const target = found[0]
+function applyUpdate(tr: Transaction, schema: Schema, op: Extract<NoteOperation, { type: "update" }>, index: number): boolean {
+  const target = locateBlocks(tr.doc, [op.id])[0]
+  if (!target) fail("block-missing", `Block '${op.id}' not found.`, index, op.id)
   const body = target.node.firstChild
-  if (!body) {
-    throw new NoteOperationError("schema-rejected", `Block '${op.id}' has no body node.`, { index, blockId: op.id })
-  }
+  if (!body) fail("schema-rejected", `Block '${op.id}' has no body.`, index, op.id)
 
   let targetType = body.type
   if (op.blockType !== undefined && op.blockType !== body.type.name) {
-    const candidateType = schema.nodes[op.blockType]
-    if (!candidateType || !candidateType.isInGroup("blockContent") || op.blockType === UNKNOWN_BLOCK_TYPE) {
-      throw new NoteOperationError("schema-rejected", `Block type '${op.blockType}' is not a valid block type in this schema.`, {
-        index,
-        blockId: op.id,
-      })
+    const cand = schema.nodes[op.blockType]
+    if (!cand || !cand.isInGroup("blockContent") || op.blockType === UNKNOWN_BLOCK_TYPE || body.type.name === UNKNOWN_BLOCK_TYPE || body.type.name === "table" || op.blockType === "table" || (body.content.size > 0 && cand.spec.content === "") || !cand.validContent(body.content)) {
+      fail("schema-rejected", `Cannot change block '${op.id}' to '${op.blockType}' without dropping content.`, index, op.id)
     }
-    if (body.type.name === UNKNOWN_BLOCK_TYPE) {
-      throw new NoteOperationError("schema-rejected", "Cannot change the blockType of an unsupported placeholder block without replacing it.", {
-        index,
-        blockId: op.id,
-      })
-    }
-    if (body.type.name === "table" || op.blockType === "table") {
-      throw new NoteOperationError("schema-rejected", "Cannot convert to or from a table with update; use replace instead.", {
-        index,
-        blockId: op.id,
-      })
-    }
-    if (body.content.size > 0 && candidateType.spec.content === "") {
-      throw new NoteOperationError("schema-rejected", `Changing block '${op.id}' to '${op.blockType}' would drop its content. Clear or replace it instead.`, {
-        index,
-        blockId: op.id,
-      })
-    }
-    if (!candidateType.validContent(body.content)) {
-      throw new NoteOperationError("schema-rejected", `Content of block '${op.id}' is not compatible with block type '${op.blockType}'.`, {
-        index,
-        blockId: op.id,
-      })
-    }
-    targetType = candidateType
+    targetType = cand
   }
 
-  // Handle prop updates on an unknownBlock by updating its serialized payload.
   if (body.type.name === UNKNOWN_BLOCK_TYPE && op.props) {
-    const rawPayload = String(body.attrs.payload ?? "")
     let parsed: Record<string, unknown> = {}
-    try {
-      const obj = JSON.parse(rawPayload) as unknown
-      if (isPlainObject(obj)) parsed = obj
-    } catch {
-      // Keep empty object fallback.
-    }
-    const existingProps = isPlainObject(parsed.props) ? parsed.props : {}
-    const nextPayload = JSON.stringify({ ...parsed, props: { ...existingProps, ...op.props } })
-    if (nextPayload === rawPayload) return false
+    try { const obj = JSON.parse(String(body.attrs.payload ?? "")); if (isPlainObject(obj)) parsed = obj } catch { /* fallback */ }
+    const nextPayload = JSON.stringify({ ...parsed, props: { ...(isPlainObject(parsed.props) ? parsed.props : {}), ...op.props } })
+    if (nextPayload === body.attrs.payload) return false
     tr.setNodeMarkup(target.pos + 1, undefined, { ...body.attrs, payload: nextPayload })
     return true
   }
 
   const attrSpec = (targetType.spec.attrs ?? {}) as Record<string, { default?: unknown }>
   const nextAttrs: Record<string, unknown> = {}
-  for (const [k, def] of Object.entries(attrSpec)) {
-    nextAttrs[k] = k in body.attrs ? body.attrs[k] : def.default
-  }
+  for (const [k, def] of Object.entries(attrSpec)) nextAttrs[k] = k in body.attrs ? body.attrs[k] : def.default
 
-  let preservedPropsObj: Record<string, unknown> = {}
-  let preservedKeysObj: Record<string, unknown> | undefined
+  let preservedProps: Record<string, unknown> = {}
+  let preservedKeys: Record<string, unknown> | undefined
   if (typeof body.attrs[PRESERVED_PROPS_KEY] === "string" && body.attrs[PRESERVED_PROPS_KEY]) {
     try {
-      const parsed = JSON.parse(body.attrs[PRESERVED_PROPS_KEY] as string) as unknown
-      if (isPlainObject(parsed)) {
-        if (isPlainObject(parsed.props)) preservedPropsObj = { ...parsed.props }
-        if (isPlainObject(parsed.keys)) preservedKeysObj = { ...parsed.keys }
+      const p = JSON.parse(body.attrs[PRESERVED_PROPS_KEY] as string)
+      if (isPlainObject(p)) {
+        if (isPlainObject(p.props)) preservedProps = { ...p.props }
+        if (isPlainObject(p.keys)) preservedKeys = p.keys
       }
-    } catch {
-      // Ignore malformed preservedProps.
-    }
+    } catch { /* ignore */ }
   }
 
   let preservedTouched = false
   if (op.props) {
     for (const [k, v] of Object.entries(op.props)) {
-      if (v === undefined) continue
-      if (k !== PRESERVED_PROPS_KEY && k in attrSpec) {
-        const defVal = attrSpec[k]?.default
-        const typeMatches =
-          v !== null
-          && typeof v !== "object"
-          && (defVal === undefined
-            || (typeof defVal === "boolean" ? typeof v === "boolean" : typeof defVal === "number" ? typeof v === "number" && Number.isFinite(v) : typeof v === "string"))
-        if (typeMatches) {
-          nextAttrs[k] = v
-          if (k in preservedPropsObj) {
-            delete preservedPropsObj[k]
-            preservedTouched = true
-          }
-          continue
-        }
-      }
-      if (k !== PRESERVED_PROPS_KEY) {
-        preservedPropsObj[k] = v
+      if (v === undefined || k === PRESERVED_PROPS_KEY) continue
+      const defVal = attrSpec[k]?.default
+      const matches = k in attrSpec && v !== null && typeof v !== "object"
+        && (defVal === undefined || (typeof defVal === "boolean" ? typeof v === "boolean" : typeof defVal === "number" ? typeof v === "number" && Number.isFinite(v) : typeof v === "string"))
+      if (matches) {
+        nextAttrs[k] = v
+        if (k in preservedProps) { delete preservedProps[k]; preservedTouched = true }
+      } else {
+        preservedProps[k] = v
         preservedTouched = true
       }
     }
   }
 
   if (preservedTouched && PRESERVED_PROPS_KEY in attrSpec) {
-    const hasProps = Object.keys(preservedPropsObj).length > 0
-    const hasKeys = Boolean(preservedKeysObj && Object.keys(preservedKeysObj).length > 0)
-    nextAttrs[PRESERVED_PROPS_KEY] = hasProps || hasKeys
-      ? JSON.stringify({
-          ...(hasProps ? { props: preservedPropsObj } : {}),
-          ...(hasKeys ? { keys: preservedKeysObj } : {}),
-        })
-      : ""
+    const hasP = Object.keys(preservedProps).length > 0
+    const hasK = Boolean(preservedKeys && Object.keys(preservedKeys).length > 0)
+    nextAttrs[PRESERVED_PROPS_KEY] = hasP || hasK ? JSON.stringify({ ...(hasP ? { props: preservedProps } : {}), ...(hasK ? { keys: preservedKeys } : {}) }) : ""
   }
 
   const sameType = targetType === body.type
-  let attrsChanged = !sameType
-  if (sameType) {
-    for (const key of Object.keys(nextAttrs)) {
-      if (body.attrs[key] !== nextAttrs[key]) {
-        attrsChanged = true
-        break
-      }
-    }
-  }
-  if (!attrsChanged) return false
-
+  if (sameType && Object.keys(nextAttrs).every(k => body.attrs[k] === nextAttrs[k])) return false
   try {
     tr.setNodeMarkup(target.pos + 1, sameType ? undefined : targetType, nextAttrs)
   } catch (cause) {
-    throw new NoteOperationError("schema-rejected", `Schema rejected update on block '${op.id}'.`, {
-      index,
-      blockId: op.id,
-      cause,
-    })
+    fail("schema-rejected", `Schema rejected update on block '${op.id}'.`, index, op.id, cause)
   }
   return true
 }
 
-function applyReplaceTextOperation(
-  tr: Transaction,
-  schema: Schema,
-  op: Extract<NoteOperation, { type: "replaceText" }>,
-  index: number,
-): boolean {
-  const found = locateBlocks(tr.doc, [op.id])
-  if (!found.length) {
-    throw new NoteOperationError("block-missing", `Block '${op.id}' does not exist.`, { index, blockId: op.id })
-  }
-  const target = found[0]
+function applyReplaceText(tr: Transaction, schema: Schema, op: Extract<NoteOperation, { type: "replaceText" }>, index: number): boolean {
+  const target = locateBlocks(tr.doc, [op.id])[0]
+  if (!target) fail("block-missing", `Block '${op.id}' not found.`, index, op.id)
   const body = target.node.firstChild
-  if (!body || !body.isTextblock) {
-    throw new NoteOperationError("schema-rejected", `Block '${op.id}' does not have editable text content.`, {
-      index,
-      blockId: op.id,
-    })
-  }
+  if (!body || !body.isTextblock) fail("schema-rejected", `Block '${op.id}' is not editable text.`, index, op.id)
 
-  const currentText = extractBlockBodyText(body)
-  if (op.to > currentText.length) {
-    throw new NoteOperationError("text-changed", `Text range [${op.from}, ${op.to}] exceeds current block length (${currentText.length}).`, {
-      index,
-      blockId: op.id,
-    })
+  const current = extractBlockBodyText(body)
+  if (op.to > current.length) fail("text-changed", `Range exceeds length of block '${op.id}'. Re-read and retry.`, index, op.id)
+  if (!isGraphemeBoundary(current, op.from) || !isGraphemeBoundary(current, op.to)) {
+    fail("grapheme-split", `Offsets split a grapheme cluster in block '${op.id}'.`, index, op.id)
   }
-  if (!isGraphemeBoundary(currentText, op.from) || !isGraphemeBoundary(currentText, op.to)) {
-    throw new NoteOperationError("grapheme-split", `Offsets [${op.from}, ${op.to}] split a grapheme cluster in block '${op.id}'. Align offsets to grapheme boundaries.`, {
-      index,
-      blockId: op.id,
-    })
-  }
-  if (currentText.slice(op.from, op.to) !== op.expect) {
-    throw new NoteOperationError("text-changed", `Block '${op.id}' text no longer matches expected text. Re-read the block and retry.`, {
-      index,
-      blockId: op.id,
-    })
+  if (current.slice(op.from, op.to) !== op.expect) {
+    fail("text-changed", `Text of block '${op.id}' changed. Re-read and retry.`, index, op.id)
   }
   if (op.expect === op.text) return false
 
   const docFrom = target.pos + 2 + op.from
   const docTo = target.pos + 2 + op.to
   const $start = tr.doc.resolve(docFrom)
-  let marks: readonly Mark[] = []
-  if (op.from < op.to) {
-    if ($start.nodeAfter?.isText) marks = $start.nodeAfter.marks
-    else if ($start.nodeBefore?.isText) marks = $start.nodeBefore.marks
-  } else {
-    if ($start.nodeBefore?.isText) marks = $start.nodeBefore.marks
-    else if ($start.nodeAfter?.isText) marks = $start.nodeAfter.marks
-  }
+  const primary = op.from < op.to ? $start.nodeAfter : $start.nodeBefore
+  const fallback = op.from < op.to ? $start.nodeBefore : $start.nodeAfter
+  const marks: readonly Mark[] = primary?.isText ? primary.marks : fallback?.isText ? fallback.marks : []
 
-  if (op.text.length === 0) {
-    tr.delete(docFrom, docTo)
-  } else {
-    const fragment = buildInlineFragment(schema, body, op.text, marks)
-    tr.replaceWith(docFrom, docTo, fragment)
-  }
+  if (!op.text) tr.delete(docFrom, docTo)
+  else tr.replaceWith(docFrom, docTo, buildInlineFragment(schema, body, op.text, marks))
   return true
 }
 
-function applyRemoveOperation(
-  tr: Transaction,
-  schema: Schema,
-  op: Extract<NoteOperation, { type: "remove" }>,
-  index: number,
-  assignId: () => string,
-): void {
-  const uniqueIds = Array.from(new Set(op.ids))
+function locateAllOrFail(doc: ProseMirrorNode, ids: readonly string[], index: number) {
+  const uniqueIds = Array.from(new Set(ids))
   const foundIds = new Set<string>()
-  const matches = locateBlocks(tr.doc, uniqueIds, { topMost: true, foundIds })
+  const matches = locateBlocks(doc, uniqueIds, { topMost: true, foundIds })
   if (foundIds.size !== uniqueIds.length) {
     const missing = uniqueIds.find(id => !foundIds.has(id)) ?? uniqueIds[0]
-    throw new NoteOperationError("block-missing", `Block '${missing}' does not exist.`, { index, blockId: missing })
+    fail("block-missing", `Block '${missing}' not found.`, index, missing)
   }
-
-  const rootGroup = tr.doc.firstChild
-  if (!rootGroup || rootGroup.type.name !== "blockGroup") {
-    throw new NoteOperationError("schema-rejected", "Document root does not contain a blockGroup.", { index })
-  }
-  let topLevelMatches = 0
-  for (const m of matches) {
-    if (m.parent === rootGroup) topLevelMatches++
-  }
-
-  if (rootGroup.childCount > 0 && topLevelMatches === rootGroup.childCount) {
-    const fresh = schema.nodes.blockContainer.createChecked(
-      { id: assignId() },
-      schema.nodes.paragraph.createChecked(),
-    )
-    tr.replaceWith(1, 1 + rootGroup.content.size, fresh)
-    return
-  }
-
-  applyBlockDeletions(tr, matches)
+  return matches
 }
 
-function applyMoveOperation(
-  tr: Transaction,
-  schema: Schema,
-  op: Extract<NoteOperation, { type: "move" }>,
-  index: number,
-): string[] {
-  const uniqueIds = Array.from(new Set(op.ids))
-  const foundIds = new Set<string>()
-  const matches = locateBlocks(tr.doc, uniqueIds, { topMost: true, foundIds })
-  if (foundIds.size !== uniqueIds.length) {
-    const missing = uniqueIds.find(id => !foundIds.has(id)) ?? uniqueIds[0]
-    throw new NoteOperationError("block-missing", `Block '${missing}' does not exist.`, { index, blockId: missing })
-  }
-
-  let anchorHint: { id: string; posBefore: number } | undefined
-  if (!("at" in op.place)) {
-    const anchorId = "before" in op.place ? op.place.before : "after" in op.place ? op.place.after : op.place.inside
-    const anchorMatches = locateBlocks(tr.doc, [anchorId])
-    if (!anchorMatches.length) {
-      throw new NoteOperationError("block-missing", `Move target block '${anchorId}' does not exist.`, {
-        index,
-        blockId: anchorId,
-      })
-    }
-    const anchor = anchorMatches[0]
-    for (const m of matches) {
-      if (anchor.pos >= m.pos && anchor.pos < m.pos + m.node.nodeSize) {
-        throw new NoteOperationError(
-          "invalid-operation",
-          `Cannot move block '${m.id}' relative to itself or inside its own subtree.`,
-          { index, blockId: m.id },
-        )
-      }
-    }
-    anchorHint = { id: anchor.id, posBefore: anchor.pos }
-  } else {
-    const rootGroup = tr.doc.firstChild
-    if (rootGroup && rootGroup.type.name === "blockGroup") {
-      let topLevelCount = 0
-      for (const m of matches) {
-        if (m.parent === rootGroup) topLevelCount++
-      }
-      // Moving every top-level block to start or end keeps the exact same document.
-      if (topLevelCount === rootGroup.childCount && matches.length === topLevelCount) {
-        return []
-      }
-    }
-  }
-
-  const movedNodes = matches.map(m => m.node)
-  applyBlockDeletions(tr, matches)
-  insertNodesAtPlace(tr, schema, movedNodes, op.place, index, anchorHint)
-  return matches.map(m => m.id)
-}
-
-/**
- * Validates and compiles a sequence of typed `NoteOperation`s into one atomic, undoable
- * ProseMirror transaction on `state`. Any failure throws `NoteOperationError` and leaves
- * `state` untouched.
- */
 export function applyNoteOperations(
   state: EditorState,
   operations: readonly NoteOperation[],
   options?: NoteOperationOptions,
 ): NoteOperationResult {
-  if (options?.operationId !== undefined && !isValidId(options.operationId)) {
-    throw new NoteOperationError("invalid-operation", `operationId must be a non-empty string up to ${MAX_ID_LENGTH} characters.`)
-  }
-  if (options?.author !== undefined) {
-    validateAuthor(options.author)
-  }
-
+  if (options?.operationId !== undefined && !isValidId(options.operationId)) fail("invalid-operation", "Invalid operationId.")
+  if (options?.author !== undefined) validateAuthor(options.author)
   validateOperationsStatic(operations)
-  if (operations.length === 0) {
-    return { status: "unchanged" }
-  }
+  if (!operations.length) return { status: "unchanged" }
 
   const operationId = options?.operationId
-  if (operationId) {
-    const ledger = findOperationLedgerState(state)
-    if (ledger?.has(operationId) || hasOperationPrefixInDoc(state.doc, operationId)) {
-      return { status: "duplicate" }
-    }
+  if (operationId && (findOperationLedgerState(state)?.has(operationId) || hasOperationPrefixInDoc(state.doc, operationId))) {
+    return { status: "duplicate" }
   }
 
   const fallbackNewId = options?.newId ?? defaultBlockId
   let opSeq = 0
-  const assignId = (): string => (operationId ? `${operationId}/${opSeq++}` : fallbackNewId())
-
+  const assignId = () => (operationId ? `${operationId}/${opSeq++}` : fallbackNewId())
   const { schema } = state
   const blockSchema = getNoteBlockSchema()
   const tr = closeHistory(state.tr)
-  const touchedBlockIds: string[] = []
+  const touched: string[] = []
   const touchedSet = new Set<string>()
-  const addTouched = (id: string) => {
-    if (!touchedSet.has(id)) {
-      touchedSet.add(id)
-      touchedBlockIds.push(id)
-    }
-  }
+  const addTouched = (id: string) => { if (!touchedSet.has(id)) { touchedSet.add(id); touched.push(id) } }
+
+  const toNodes = (blocks: NoteBlock[], index: number) =>
+    blocks.map(block => {
+      try { return blockToNodeLossless(block, schema, undefined, assignId, blockSchema) }
+      catch (cause) { fail("schema-rejected", "Schema rejected block.", index, typeof block.id === "string" ? block.id : null, cause) }
+    })
 
   for (let i = 0; i < operations.length; i++) {
     const op = operations[i]
-    switch (op.type) {
-      case "insert": {
-        const prepared = assignIdsAndCollect(op.blocks, assignId)
-        assertUniqueNewIds(tr.doc, prepared.allIds, i)
-        const nodes = prepared.blocks.map(block => {
-          try {
-            return blockToNodeLossless(block, schema, undefined, assignId, blockSchema)
-          } catch (cause) {
-            throw new NoteOperationError("schema-rejected", "Schema rejected an inserted block.", {
-              index: i,
-              blockId: typeof block.id === "string" ? block.id : null,
-              cause,
-            })
+    if (op.type === "insert") {
+      const prep = assignIdsAndCollect(op.blocks, assignId)
+      assertUniqueNewIds(tr.doc, prep.allIds, i)
+      insertNodesAtPlace(tr, schema, toNodes(prep.blocks, i), op.place, i)
+      prep.topLevelIds.forEach(addTouched)
+    } else if (op.type === "replace") {
+      const target = locateBlocks(tr.doc, [op.id])[0]
+      if (!target) fail("block-missing", `Block '${op.id}' not found.`, i, op.id)
+      const prep = assignIdsAndCollect(op.blocks, assignId, op.id)
+      assertUniqueNewIds(tr.doc, prep.allIds, i, { from: target.pos, to: target.pos + target.node.nodeSize })
+      tr.replaceWith(target.pos, target.pos + target.node.nodeSize, toNodes(prep.blocks, i))
+      prep.topLevelIds.forEach(addTouched)
+    } else if (op.type === "update") {
+      if (applyUpdate(tr, schema, op, i)) addTouched(op.id)
+    } else if (op.type === "replaceText") {
+      if (applyReplaceText(tr, schema, op, i)) addTouched(op.id)
+    } else if (op.type === "remove") {
+      const matches = locateAllOrFail(tr.doc, op.ids, i)
+      const rootGroup = tr.doc.firstChild
+      if (!rootGroup || rootGroup.type.name !== "blockGroup") fail("schema-rejected", "Document root lacks blockGroup.", i)
+      const topCount = matches.filter(m => m.parent === rootGroup).length
+      if (rootGroup.childCount > 0 && topCount === rootGroup.childCount) {
+        tr.replaceWith(1, 1 + rootGroup.content.size, schema.nodes.blockContainer.createChecked({ id: assignId() }, schema.nodes.paragraph.createChecked()))
+      } else {
+        applyBlockDeletions(tr, matches)
+      }
+    } else {
+      const matches = locateAllOrFail(tr.doc, op.ids, i)
+      let hint: { id: string; posBefore: number } | undefined
+      if (!("at" in op.place)) {
+        const anchorId = "before" in op.place ? op.place.before : "after" in op.place ? op.place.after : op.place.inside
+        const anchor = locateBlocks(tr.doc, [anchorId])[0]
+        if (!anchor) fail("block-missing", `Move target '${anchorId}' not found.`, i, anchorId)
+        for (const m of matches) {
+          if (anchor.pos >= m.pos && anchor.pos < m.pos + m.node.nodeSize) {
+            fail("invalid-operation", `Cannot move block '${m.id}' into itself.`, i, m.id)
           }
-        })
-        insertNodesAtPlace(tr, schema, nodes, op.place, i)
-        for (const id of prepared.topLevelIds) addTouched(id)
-        break
-      }
-      case "replace": {
-        const found = locateBlocks(tr.doc, [op.id])
-        if (!found.length) {
-          throw new NoteOperationError("block-missing", `Block '${op.id}' does not exist.`, { index: i, blockId: op.id })
         }
-        const target: LocatedBlockPosition = found[0]
-        const prepared = assignIdsAndCollect(op.blocks, assignId, op.id)
-        assertUniqueNewIds(tr.doc, prepared.allIds, i, { from: target.pos, to: target.pos + target.node.nodeSize })
-        const nodes = prepared.blocks.map(block => {
-          try {
-            return blockToNodeLossless(block, schema, undefined, assignId, blockSchema)
-          } catch (cause) {
-            throw new NoteOperationError("schema-rejected", "Schema rejected a replacement block.", {
-              index: i,
-              blockId: typeof block.id === "string" ? block.id : op.id,
-              cause,
-            })
-          }
-        })
-        tr.replaceWith(target.pos, target.pos + target.node.nodeSize, nodes)
-        for (const id of prepared.topLevelIds) addTouched(id)
-        break
+        hint = { id: anchor.id, posBefore: anchor.pos }
+      } else {
+        const rootGroup = tr.doc.firstChild
+        if (rootGroup && matches.length === rootGroup.childCount && matches.every(m => m.parent === rootGroup)) continue
       }
-      case "update": {
-        if (applyUpdateOperation(tr, schema, op, i)) {
-          addTouched(op.id)
-        }
-        break
-      }
-      case "replaceText": {
-        if (applyReplaceTextOperation(tr, schema, op, i)) {
-          addTouched(op.id)
-        }
-        break
-      }
-      case "remove": {
-        applyRemoveOperation(tr, schema, op, i, assignId)
-        break
-      }
-      case "move": {
-        const movedIds = applyMoveOperation(tr, schema, op, i)
-        for (const id of movedIds) addTouched(id)
-        break
-      }
+      const movedNodes = matches.map(m => m.node)
+      applyBlockDeletions(tr, matches)
+      insertNodesAtPlace(tr, schema, movedNodes, op.place, i, hint)
+      matches.forEach(m => addTouched(m.id))
     }
   }
 
-  if (!tr.docChanged) {
-    return { status: "unchanged" }
-  }
-
-  try {
-    checkChangedRanges(tr)
-  } catch (cause) {
-    throw new NoteOperationError("schema-rejected", "Resulting document failed schema validation.", { cause })
-  }
+  if (!tr.docChanged) return { status: "unchanged" }
+  try { checkChangedRanges(tr) }
+  catch (cause) { fail("schema-rejected", "Resulting document failed schema validation.", -1, null, cause) }
 
   if (operationId || options?.author) {
-    const meta: NoteOperationMeta = {
+    tr.setMeta(OPERATION_META_KEY, {
       ...(operationId ? { operationId } : {}),
       ...(options?.author ? { author: options.author } : {}),
-    }
-    tr.setMeta(OPERATION_META_KEY, meta)
+    } satisfies NoteOperationMeta)
   }
-
-  return {
-    status: "applied",
-    transaction: tr,
-    blockIds: touchedBlockIds,
-  }
+  return { status: "applied", transaction: tr, blockIds: touched }
 }
