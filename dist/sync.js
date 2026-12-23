@@ -44,6 +44,11 @@ function entryOf(step, inverted, addToHistory, seq = null) {
   return { step, run: inserts ? { from: step.from, size: step.slice.size } : null, parts: { step, inverted, previous: null }, count: 1, bytes: json.length, addToHistory, seq, json };
 }
 var jsonSize = (doc, from, to) => JSON.stringify(doc.slice(Math.max(0, from - 1), Math.min(doc.content.size, to + 1)).toJSON()).length;
+function plainText(step, before) {
+  if (!(step instanceof ReplaceStep) || step.from !== step.to) return null;
+  const { firstChild, childCount } = step.slice.content;
+  return childCount === 1 && firstChild.isText && !firstChild.marks.length && !before.resolve(step.from).marks().length ? firstChild.text : null;
+}
 function appendLocal(own, tr) {
   const pending = own.pending.slice(), addToHistory = tr.getMeta("addToHistory") !== false;
   let { bytes, session, seq } = own;
@@ -56,7 +61,8 @@ function appendLocal(own, tr) {
     }
     if (!loaded && range && last?.run && last.seq === null && range[0] >= last.run.from && range[1] <= last.run.from + last.run.size) {
       const { from } = last.run, grown = after.content.size - before.content.size, size = last.run.size + grown;
-      const cost = PART_BYTES + Math.max(0, jsonSize(after, range[0], range[1] + grown) - jsonSize(before, ...range));
+      const plain = plainText(step, before);
+      const cost = PART_BYTES + (plain === null ? Math.max(0, jsonSize(after, range[0], range[1] + grown) - jsonSize(before, ...range)) : JSON.stringify(plain).length);
       pending[pending.length - 1] = {
         step: new ReplaceStep(from, from, after.slice(from, from + size)),
         run: { from, size },
@@ -160,13 +166,13 @@ function blockAt(doc, pos) {
   for (let depth = $pos.depth; depth > 0; depth--) if (isBlock($pos.node(depth))) return idOf($pos.node(depth));
   return null;
 }
-function bodiesOf(doc) {
-  const bodies = /* @__PURE__ */ new Map();
-  doc.descendants((node) => {
-    if (isBlock(node)) bodies.set(idOf(node), node.firstChild);
+function blocksIn(root) {
+  const blocks = new Map(isBlock(root) ? [[idOf(root), root]] : []);
+  root.descendants((node) => {
+    if (isBlock(node)) blocks.set(idOf(node), node);
     return !node.isTextblock;
   });
-  return bodies;
+  return blocks;
 }
 function blocksBetween(doc, from, to, isPresent) {
   const blocks = [], { blockContainer, paragraph } = doc.type.schema.nodes;
@@ -275,6 +281,8 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
   const kept = [], dropped = [];
   const swallowed = [], moved = /* @__PURE__ */ new Map(), notRemoved = /* @__PURE__ */ new Set();
   const holdsOther = /* @__PURE__ */ new Set();
+  const created = pending.map((entry) => sliceIds(entry.step));
+  const knownIds = new Set(created.some((ids) => ids.length) ? [...blocksIn(own.base).keys(), ...foreignIds] : []);
   for (let i = 0; i < pending.length; i++) {
     const entry = pending[i], original = originals[i], now = tr.doc, map = places.slice(pending.length - i);
     const drop = (reason) => {
@@ -292,7 +300,8 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
       continue;
     }
     if (entry.run && step instanceof ReplaceStep && step.to > step.from) step = new ReplaceStep(step.from, step.from, step.slice);
-    const copies = foreignIds.size || dropped.length ? sliceIds(entry.step).some((id) => notRemoved.has(id) || holdsOther.has(id) && !moved.has(id) || (dropped.length || foreignIds.has(id)) && findBlock(now, id) && !findBlock(original, id)) : false;
+    const copies = created[i].some((id) => notRemoved.has(id) || holdsOther.has(id) && !moved.has(id) || knownIds.has(id) && findBlock(now, id) && !findBlock(original, id));
+    for (const id of created[i]) knownIds.add(id);
     if (copies) {
       drop("step-failed");
       continue;
@@ -386,9 +395,9 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     places.appendMap(step.getMap(), pending.length - 1 - i);
     kept.push(next);
   }
-  const trial = new Transform(tr.doc), repairs = [], served = moved.size ? bodiesOf(base) : void 0;
-  const removed = served ? [...bodiesOf(own.base).keys()].filter((id) => !served.has(id)) : [];
-  const applied = /* @__PURE__ */ new Set();
+  const trial = new Transform(tr.doc), repairs = [], served = moved.size ? blocksIn(base) : void 0;
+  const removed = served ? [...blocksIn(own.base)].filter(([id]) => !served.has(id)) : [];
+  const applied = /* @__PURE__ */ new Map();
   const plan = ({ id, was, now }) => {
     const inside = blocksIn(now), old = blocksIn(was);
     let target = findBlock(trial.doc, id);
@@ -396,7 +405,12 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     const own2 = blocksIn(target.node);
     for (const [child, block] of inside) if (child !== id && old.has(child) && !own2.has(child) && !old.get(child).firstChild.eq(block.firstChild)) plan({ id: child, was: old.get(child), now: block });
     target = findBlock(trial.doc, id);
-    const { pos, node: mine } = target, skip = new Set(removed), movedOut = [];
+    const { pos, node: mine } = target, held = blocksIn(mine), movedOut = [];
+    const skip = new Set(removed.filter(([child, seen]) => {
+      const block = held.get(child);
+      if (inside.has(child)) return false;
+      return !block || block.eq(seen) || block.textContent && now.textContent.includes(block.textContent);
+    }).map(([child]) => child));
     trial.doc.descendants((node, at) => {
       if (at !== pos && isBlock(node)) {
         skip.add(idOf(node));
@@ -409,10 +423,28 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     if (!repair.now.eq(mine) && repairMovedBlock(trial, repair)) repairs.push(repair);
   };
   for (const repair of [...moved.values()].sort((a, b) => b.was.nodeSize - a.was.nodeSize)) plan(repair);
-  const bodies = dropped.length || swallowed.length ? bodiesOf(trial.doc) : void 0;
-  const isPresent = (block) => applied.has(block.firstChild) || Boolean(bodies.get(idOf(block))?.eq(block.firstChild));
+  const present = dropped.length || swallowed.length ? blocksIn(trial.doc) : void 0;
+  const isPresent = (block) => Boolean(applied.get(idOf(block))?.includes(block.firstChild)) || Boolean(present.get(idOf(block))?.firstChild.eq(block.firstChild));
   const conflicts = conflictList(`${own.clientId}:${version}`);
-  const lost = [], carried = new Set(dropped.length ? pending.flatMap((entry) => sliceIds(entry.step)) : []);
+  const lost = [];
+  const follow = (index, from, to) => {
+    for (let i = index; i < pending.length && to > from; i++) {
+      const map = pending[i].step.getMap(), start = map.map(from, 1), end = map.map(to, -1);
+      if (end > start) {
+        from = start;
+        to = end;
+        continue;
+      }
+      const before = originals[i], id = blockAt(before, from), text = before.textBetween(from, to, "\n", "\uFFFC");
+      while (i < pending.length && !(id !== null && created[i].includes(id))) i++;
+      const place = i < pending.length ? findBlock(originals[i + 1] ?? local, id) : null;
+      if (!place) return null;
+      const body = place.node.firstChild, at = body.isTextblock ? body.textBetween(0, body.content.size, "\n", "\uFFFC").indexOf(text) : -1;
+      from = at < 0 ? place.pos + 1 : place.pos + 2 + at;
+      to = at < 0 ? place.pos + 1 + body.nodeSize : from + text.length;
+    }
+    return to > from ? { from, to } : null;
+  };
   for (const { index, reason } of dropped) {
     const rest = later.slice(index + 1), { step, run } = pending[index];
     if (run && !run.size) continue;
@@ -422,17 +454,16 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
       if (end <= start) return;
       inserts = true;
       const range = { from: rest.map(start, 1), to: rest.map(end, -1), reason };
-      if (range.to > range.from) {
-        lost.push(range);
-        return;
-      }
-      const after = originals[index + 1] ?? local, text = after.textBetween(start, end, "\n");
-      for (const id of /* @__PURE__ */ new Set([blockAt(after, start), ...wholeBlocks(after, start, end).keys()])) {
-        const place = id !== null && carried.has(id) ? findBlock(local, id) : null;
-        if (!place) continue;
-        const at = place.node.firstChild.isTextblock && text ? place.node.firstChild.textBetween(0, place.node.firstChild.content.size, "\n", "\uFFFC").indexOf(text) : -1;
-        lost.push(at < 0 ? { from: place.pos, to: place.pos + place.node.nodeSize, reason } : { from: place.pos + 2 + at, to: place.pos + 2 + at + text.length, reason });
-      }
+      if (range.to > range.from) lost.push(range);
+      const after = originals[index + 1] ?? local;
+      after.nodesBetween(start, end, (node, pos) => {
+        const text = node.isTextblock;
+        if (!text && !(node.isLeaf && node.isBlock)) return true;
+        const from2 = text ? Math.max(start, pos + 1) : pos, to2 = text ? Math.min(end, pos + 1 + node.content.size) : pos + node.nodeSize;
+        const place = rest.map(to2, -1) > rest.map(from2, 1) ? null : follow(index + 1, from2, to2);
+        if (place) lost.push({ ...place, reason });
+        return false;
+      });
     });
     if (!inserts || removes) conflicts.add(reason, local, rest.map(touched(step)?.[0] ?? 0), []);
   }
@@ -541,17 +572,12 @@ function mergeBody(mine, was, now) {
   const kind = was.sameMarkup(mine) ? now : mine;
   return kind.type.validContent(content) ? kind.copy(content) : mine;
 }
-function blocksIn(block) {
-  const blocks = /* @__PURE__ */ new Map([[idOf(block), block]]);
-  block.descendants((node) => {
-    if (isBlock(node)) blocks.set(idOf(node), node);
-    return !node.isTextblock;
-  });
-  return blocks;
-}
 function mergeMoved(mine, was, now, skip, around, movedOut, applied) {
   const own = blocksIn(mine), old = blocksIn(was), theirs = blocksIn(now), placed = /* @__PURE__ */ new Set();
-  const stays = (block) => !placed.has(idOf(block)) && !(skip.has(idOf(block)) && (!own.has(idOf(block)) || old.get(idOf(block))?.eq(block)));
+  const stays = (block) => {
+    const id = idOf(block), before = old.get(id);
+    return !placed.has(id) && (own.has(id) ? !(skip.has(id) && before?.eq(block)) : !before && !skip.has(id));
+  };
   const bodyOf = (id) => mergeBody(own.get(id).firstChild, old.get(id).firstChild, theirs.get(id).firstChild);
   const kept = (id) => own.has(id) && old.has(id) && theirs.has(id) && !old.get(id).firstChild.eq(theirs.get(id).firstChild) && bodyOf(id).eq(own.get(id).firstChild);
   const merge = (block) => {
@@ -585,7 +611,8 @@ function mergeMoved(mine, was, now, skip, around, movedOut, applied) {
     return !gone || !now.textContent.includes(gone) || merged.textContent.includes(gone) || around().includes(gone);
   });
   if (!complete) return mine;
-  for (const [id, block] of theirs) if (all.has(id) && (!own.has(id) || old.has(id) && !kept(id))) applied.add(block.firstChild);
+  for (const [id, block] of all) if (own.has(id) && !own.get(id).firstChild.eq(block.firstChild)) applied.delete(id);
+  for (const [id, block] of theirs) if (all.has(id) && (!own.has(id) || old.has(id) && !kept(id))) applied.set(id, [...applied.get(id) ?? [], block.firstChild]);
   return merged;
 }
 function repairMovedBlock(tr, { id, was, now }) {

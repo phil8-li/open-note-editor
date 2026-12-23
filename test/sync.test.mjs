@@ -67,6 +67,15 @@ test("edits in tables, code and images, and moves of them, leave no unexplained 
   await rounds(seed => partsRound(seed, [...MIXED_EDITS, "undo", "undo", "redo"], mixedNote()))
 })
 
+test("rounds that lost or repeated a block before stay correct", async () => {
+  // Found in runs of 80,000 rounds of each kind, so a normal run does not reach most of them.
+  const undo = ["undo", "undo", "redo"], moves = ["type", "type", "move", "nest", "split", "join"]
+  for (const [kinds, seeds, base] of [
+    [EDITS, [259, 526, 1020, 1281]], [[...EDITS, ...undo], [88604]], [moves, [305, 437, 617, 887, 922, 3254, 45283, 48123, 74596, 74841]],
+    [MIXED_EDITS, [397, 1690, 2698, 2798, 4055, 58377], mixedNote()], [[...MIXED_EDITS, ...undo], [59158], mixedNote()],
+  ]) for (const seed of seeds) assert.deepEqual((await partsRound(seed, kinds, base)).issues, [], `${kinds.length} kinds, seed ${seed}`)
+})
+
 test("the random edits really move, remove and format blocks", () => {
   // A generator that skips an edit in silence would make every round above pass.
   for (const kind of new Set([...EDITS, ...MIXED_EDITS])) {
@@ -377,6 +386,22 @@ test("text typed in a block that someone removed is reported when the user moved
   sync.setOnline(true)
   await sync.flush()
   assert.ok(`${textOf(view.state.doc)}|${sync.conflicts().map(({ text }) => text)}`.includes("typed"))
+  await sync.close()
+})
+
+test("each part of a pasted text is reported when its place is gone, also a part that the user moved", async () => {
+  const { view, sync, other, push } = pair({ doc: noteOf([block("a", "Alpha", "paragraph", [block("x", "One")]), block("b", "Beta")]) })
+  sync.setOnline(false)
+  view.dispatch(view.state.tr.insert(placeOf(view.state.doc, "x").pos, [block("p", "First"), block("q", "Second")]))
+  // The batch is closed, so the move is an edit of its own.
+  nextNoteBatch(view.state)
+  moveBlock(view, "q", "x")
+  removeBlock(other, "a")
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  const text = `${textOf(view.state.doc)}|${sync.conflicts().map(conflict => conflict.text).join("|")}`
+  for (const word of ["First", "Second"]) assert.ok(text.includes(word), `${word} in ${text}`)
   await sync.close()
 })
 
