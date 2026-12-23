@@ -261,16 +261,11 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
       continue;
     }
     const copies = foreignIds.size || dropped.length ? sliceIds(entry.step).some((id) => notRemoved.has(id) || (dropped.length || foreignIds.has(id)) && findBlock(now, id) && !findBlock(original, id)) : false;
-    let result;
-    try {
-      result = copies ? null : step.apply(now);
-    } catch {
-      result = null;
-    }
-    if (!result?.doc) {
+    if (copies) {
       drop("step-failed");
       continue;
     }
+    const taken = [], changed = [], elsewhere = [];
     if (!entry.run) {
       const before = [], after = [];
       entry.step.getMap().forEach((from, to) => {
@@ -286,7 +281,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
           drop("step-failed");
           continue;
         }
-        for (const id of missing) if (textIsElsewhere(id, known.get(id).node)) notRemoved.add(id);
+        for (const id of missing) if (textIsElsewhere(id, known.get(id).node)) elsewhere.push(id);
       }
       if (after.length) {
         for (; foreignAt < tr.steps.length; foreignAt++) foreign = mapRanges(foreign, tr.mapping.maps[foreignAt]);
@@ -305,17 +300,30 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
         for (const [from, to] of after) {
           for (const [id, { node, pos }] of wholeBlocks(now, from, to)) {
             const was = known.get(id);
-            if (was && !was.node.eq(node) && !changedByDropped(was.pos, was.pos + was.node.nodeSize, i)) moved.set(id, { id, was: was.node, now: node });
+            if (was && !was.node.eq(node) && !changedByDropped(was.pos, was.pos + was.node.nodeSize, i)) changed.push({ id, was: was.node, now: node });
             if (!was && foreignIds.has(id)) unseen = joinRange(unseen, pos, pos + node.nodeSize);
           }
         }
-        for (const [from, to] of unseen) swallowed.push({ doc: now, from, to });
+        for (const [from, to] of unseen) taken.push({ doc: now, from, to });
       }
     }
     const first = undoIndex[i], shift = entry.run ? StepMap.offset(step.from - entry.run.from) : null;
     let next;
-    if (entry.count === 1 || joined.has(entry)) {
-      tr.step(step);
+    const single = entry.count === 1 || joined.has(entry);
+    let refused;
+    try {
+      refused = (single ? tr.maybeStep(step) : step.apply(now)).failed;
+    } catch {
+      refused = true;
+    }
+    if (refused) {
+      drop("step-failed");
+      continue;
+    }
+    swallowed.push(...taken);
+    for (const repair of changed) moved.set(repair.id, repair);
+    for (const id of elsewhere) notRemoved.add(id);
+    if (single) {
       mirror(tr, first);
       next = entryOf(step, step.invert(now), entry.seq);
     } else {

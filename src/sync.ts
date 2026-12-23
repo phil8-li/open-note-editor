@@ -400,10 +400,9 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     // delete and an insert, so when the delete could not run, the insert would also make a copy.
     const copies = foreignIds.size || dropped.length
       ? sliceIds(entry.step).some(id => notRemoved.has(id) || (dropped.length || foreignIds.has(id)) && findBlock(now, id) && !findBlock(original, id)) : false
-    let result
-    try { result = copies ? null : step.apply(now) } catch { result = null }
-    if (!result?.doc) { drop("step-failed"); continue }
-
+    if (copies) { drop("step-failed"); continue }
+    // What this step takes with it. It counts only when the step runs.
+    const taken: typeof swallowed = [], changed: Repair[] = [], elsewhere: string[] = []
     if (!entry.run) {
       const before: [number, number][] = [], after: [number, number][] = []
       entry.step.getMap().forEach((from, to) => { if (to > from) before.push([from, to]) })
@@ -413,7 +412,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
       // A block that the delete no longer reaches stays in the note, so the delete did not work.
       if (missing.length) {
         if (blockPlaces(now, new Set(missing)).some(pos => !after.some(([from, to]) => pos >= from && pos < to))) { drop("step-failed"); continue }
-        for (const id of missing) if (textIsElsewhere(id, known.get(id)!.node)) notRemoved.add(id)
+        for (const id of missing) if (textIsElsewhere(id, known.get(id)!.node)) elsewhere.push(id)
       }
       if (after.length) {
         for (; foreignAt < tr.steps.length; foreignAt++) foreign = mapRanges(foreign, tr.mapping.maps[foreignAt])
@@ -432,19 +431,25 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
         for (const [from, to] of after) {
           for (const [id, { node, pos }] of wholeBlocks(now, from, to)) {
             const was = known.get(id)
-            if (was && !was.node.eq(node) && !changedByDropped(was.pos, was.pos + was.node.nodeSize, i)) moved.set(id, { id, was: was.node, now: node })
+            if (was && !was.node.eq(node) && !changedByDropped(was.pos, was.pos + was.node.nodeSize, i)) changed.push({ id, was: was.node, now: node })
             // A block that someone split off holds text that is not new. Report the block, not only the new part.
             if (!was && foreignIds.has(id)) unseen = joinRange(unseen, pos, pos + node.nodeSize)
           }
         }
-        for (const [from, to] of unseen) swallowed.push({ doc: now, from, to })
+        for (const [from, to] of unseen) taken.push({ doc: now, from, to })
       }
     }
 
     const first = undoIndex[i], shift = entry.run ? StepMap.offset((step as ReplaceStep).from - entry.run.from) : null
     let next: Entry
-    if (entry.count === 1 || joined.has(entry)) {
-      tr.step(step)
+    const single = entry.count === 1 || joined.has(entry)
+    let refused: unknown
+    try { refused = (single ? tr.maybeStep(step) : step.apply(now)).failed } catch { refused = true }
+    if (refused) { drop("step-failed"); continue }
+    swallowed.push(...taken)
+    for (const repair of changed) moved.set(repair.id, repair)
+    for (const id of elsewhere) notRemoved.add(id)
+    if (single) {
       mirror(tr, first)
       next = entryOf(step, step.invert(now), entry.seq)
     } else {
