@@ -2954,6 +2954,9 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
   }, [editor, textJustify])
 
   const finishClose = (action: "apply" | "dismiss") => {
+    // The dialog and its backdrop each end an animation. A second run would apply the plan again and report a failure.
+    if (!closingRef.current) return
+    closingRef.current = null
     clearTimeout(exitTimer.current)
     exitTimer.current = undefined
     if (dialog.current?.open) dialog.current.close()

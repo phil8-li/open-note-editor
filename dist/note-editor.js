@@ -2620,6 +2620,8 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
     return () => resize?.disconnect();
   }, [editor, textJustify]);
   const finishClose = (action) => {
+    if (!closingRef.current) return;
+    closingRef.current = null;
     clearTimeout(exitTimer.current);
     exitTimer.current = void 0;
     if (dialog.current?.open) dialog.current.close();
