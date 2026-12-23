@@ -6,7 +6,7 @@ import { NoteEditorSurface, useCreateNoteEditor } from "./surface.js";
 import { NOTE_DROP_CURSOR, NoteSideMenuController, NoteTableHandlesController } from "./block-controls.js";
 import { NoteBlockMenuHost, NoteSlashMenuController, NoteLinkToolbarController, NoteFormattingToolbarController } from "./menu-controllers.js";
 import { getNoteBlockSchema } from "./block-actions.js";
-import { BLOCK_WINDOW_KEY, createBlockWindowPlugin } from "./block-window.js";
+import { BLOCK_WINDOW_KEY, compositionSettled, createBlockWindowPlugin } from "./block-window.js";
 import { windowedNoteSchema } from "./window-schema.js";
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.js";
 import { measureFirstLine } from "./first-line.js";
@@ -262,25 +262,6 @@ function isWindowed(state) {
 }
 function canReplay(snapshot, state) {
   return isSnapshotReplayable(snapshot, state.doc) && Boolean(snapshot?.scope || !isWindowed(state));
-}
-var COMPOSITION_LIMIT_MS = 3e4;
-async function compositionSettled(view, signal) {
-  const deadline = Date.now() + COMPOSITION_LIMIT_MS;
-  while (view.composing) {
-    signal.throwIfAborted();
-    const listening = new AbortController();
-    try {
-      await new Promise((resolve, reject) => {
-        const options = { once: true, signal: listening.signal };
-        const timer = setTimeout(() => reject(new Error("The current word was not finished in time.")), Math.max(0, deadline - Date.now()));
-        listening.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
-        signal.addEventListener("abort", () => reject(signal.reason), options);
-        view.dom.addEventListener("compositionend", () => requestAnimationFrame(() => resolve()), options);
-      });
-    } finally {
-      listening.abort();
-    }
-  }
 }
 function noteFormatCandidate(state, original, plan) {
   if (state.doc.eq(original)) {
@@ -1342,7 +1323,8 @@ function EditorSession(props) {
     }
     lastDocument.current = view.state.doc;
     postFormatDocRef.current = view.state.doc;
-    if (windowed2) {
+    if (windowed2 || isWindowed(view.state)) {
+      premounted?.teardown();
       lastFormatSnapshotRef.current = null;
       reportCanReplay(false);
       revealFormatChip({ scope: "note", blockIds: [] });
@@ -1648,18 +1630,16 @@ function EditorSession(props) {
     clearReleasedHandoff();
     dialogContextRef.current = null;
     setPhase({ kind: "idle" });
-    formatButton.current?.focus();
-    requestAnimationFrame(() => formatButton.current?.focus());
+    const focusButton = () => {
+      if (!getEditorView(editor)?.composing) formatButton.current?.focus();
+    };
+    focusButton();
+    requestAnimationFrame(focusButton);
   };
   const apply = () => {
     if (phase.kind !== "review" || !editable || !editor.isEditable) return;
     const view = editor.prosemirrorView;
     const ctx = dialogContextRef.current;
-    if (view.composing) {
-      announce(FINISH_WORD);
-      dismiss();
-      return;
-    }
     dialogContextRef.current = null;
     let changedBlocks = 0;
     try {
@@ -2090,7 +2070,17 @@ function EditorSession(props) {
         onDelete: deleteRecord
       }
     ),
-    phase.kind === "review" && editable && requestFormat && /* @__PURE__ */ jsx(FormatReview, { blocks: phase.preview, theme, textJustify, onApply: apply, onDismiss: dismiss }),
+    phase.kind === "review" && editable && requestFormat && /* @__PURE__ */ jsx(
+      FormatReview,
+      {
+        blocks: phase.preview,
+        theme,
+        textJustify,
+        isComposing: () => Boolean(getEditorView(editor)?.composing),
+        onApply: apply,
+        onDismiss: dismiss
+      }
+    ),
     /* @__PURE__ */ jsxs(
       "div",
       {
@@ -2584,7 +2574,7 @@ function FormatUndoChip({ closing, anchor, style, onUndo, onRequestClose, onUnmo
     }
   );
 }
-function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, onDismiss }) {
+function FormatReview({ blocks, theme, textJustify = "fast-justify", isComposing, onApply, onDismiss }) {
   const fastJustifyExtension = useMemo(
     () => createExtension({
       key: "one-fast-justify",
@@ -2598,6 +2588,7 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
   const dialog = useRef(null);
   const [closing, setClosing] = useState(null);
   const closingRef = useRef(null);
+  const [message, setMessage] = useState("");
   const exitTimer = useRef(void 0);
   useEffect(() => {
     dialog.current?.showModal();
@@ -2619,17 +2610,26 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
     resize?.observe(view.dom);
     return () => resize?.disconnect();
   }, [editor, textJustify]);
+  const waitsForWord = (action) => {
+    const waits = action === "apply" && isComposing();
+    setMessage(waits ? FINISH_WORD : "");
+    return waits;
+  };
   const finishClose = (action) => {
     if (!closingRef.current) return;
     closingRef.current = null;
     clearTimeout(exitTimer.current);
     exitTimer.current = void 0;
+    if (waitsForWord(action)) {
+      setClosing(null);
+      return;
+    }
     if (dialog.current?.open) dialog.current.close();
     if (action === "apply") onApply();
     else onDismiss();
   };
   const beginClose = (action) => {
-    if (closingRef.current) return;
+    if (closingRef.current || waitsForWord(action)) return;
     closingRef.current = action;
     setClosing(action);
     const wait = prefersReducedMotion() ? MOTION.out + 20 : MOTION.exit + 30;
@@ -2670,6 +2670,7 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
           }
         ) }),
         /* @__PURE__ */ jsxs("footer", { className: "one-actions", children: [
+          message && /* @__PURE__ */ jsx("span", { role: "alert", children: message }),
           /* @__PURE__ */ jsx(Button, { type: "button", variant: "ghost", disabled: Boolean(closing), onClick: () => beginClose("dismiss"), autoFocus: true, children: "Cancel" }),
           /* @__PURE__ */ jsx(Button, { type: "button", disabled: Boolean(closing), onClick: () => beginClose("apply"), children: "Apply format" })
         ] })

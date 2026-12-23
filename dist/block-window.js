@@ -6,6 +6,21 @@ var BLOCK_WINDOW_KEY = /* @__PURE__ */ new PluginKey("one-block-window");
 var INITIAL_BLOCKS = 40;
 var MIN_OVERSCAN_PX = 1250;
 var MOUNTED = { mounted: true };
+var COMPOSITION_READ_MS = 40;
+var COMPOSITION_LIMIT_MS = 3e4;
+async function compositionSettled(view, signal, limit = COMPOSITION_LIMIT_MS) {
+  const deadline = Date.now() + limit;
+  const pause = () => new Promise((resolve) => setTimeout(resolve, COMPOSITION_READ_MS));
+  signal.throwIfAborted();
+  while (view.composing) {
+    if (Date.now() >= deadline) throw new Error("The current word was not finished in time.");
+    await pause();
+    signal.throwIfAborted();
+    if (view.composing) continue;
+    await pause();
+    signal.throwIfAborted();
+  }
+}
 var blockCount = (doc) => doc.firstChild?.childCount ?? 0;
 function indexAt(group, pos) {
   let end = 1;
@@ -226,6 +241,7 @@ function trackViewport(view, shared, { overscan, printLimit }) {
   const win = doc.defaultView;
   let destroyed = false;
   let frame = 0;
+  let composed = false;
   let compositionTimer;
   let heights = /* @__PURE__ */ new WeakMap();
   let estimates = /* @__PURE__ */ new WeakMap();
@@ -453,7 +469,14 @@ function trackViewport(view, shared, { overscan, printLimit }) {
   };
   const check = () => {
     frame = 0;
-    if (!current()?.on || current().all || view.composing || !attach()) return;
+    if (!current()?.on || current().all) return;
+    if (view.composing || composed) {
+      composed = view.composing;
+      clearTimeout(compositionTimer);
+      compositionTimer = setTimeout(schedule, COMPOSITION_READ_MS);
+      return;
+    }
+    if (!attach()) return;
     if (groupEl.clientWidth !== width) {
       width = groupEl.clientWidth;
       heights = /* @__PURE__ */ new WeakMap();
@@ -498,10 +521,6 @@ function trackViewport(view, shared, { overscan, printLimit }) {
     scroller = null;
     schedule();
   };
-  const onCompositionEnd = () => {
-    clearTimeout(compositionTimer);
-    compositionTimer = setTimeout(schedule, 40);
-  };
   const onBeforePrint = () => {
     const state = current();
     if (state?.on && !state.all && !view.composing && blockCount(view.state.doc) <= printLimit) view.dispatch(metaTransaction({ all: true }));
@@ -514,7 +533,6 @@ function trackViewport(view, shared, { overscan, printLimit }) {
   win?.addEventListener("resize", onResize);
   win?.addEventListener("beforeprint", onBeforePrint);
   win?.addEventListener("afterprint", onAfterPrint);
-  view.dom.addEventListener("compositionend", onCompositionEnd);
   view.dom.addEventListener("focusin", syncFocus);
   view.dom.addEventListener("focusout", schedule);
   sync();
@@ -535,7 +553,6 @@ function trackViewport(view, shared, { overscan, printLimit }) {
       win?.removeEventListener("resize", onResize);
       win?.removeEventListener("beforeprint", onBeforePrint);
       win?.removeEventListener("afterprint", onAfterPrint);
-      view.dom.removeEventListener("compositionend", onCompositionEnd);
       view.dom.removeEventListener("focusin", syncFocus);
       view.dom.removeEventListener("focusout", schedule);
     }
@@ -543,6 +560,7 @@ function trackViewport(view, shared, { overscan, printLimit }) {
 }
 export {
   BLOCK_WINDOW_KEY,
+  compositionSettled,
   createBlockWindowPlugin,
   mountedRanges
 };

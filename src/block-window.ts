@@ -56,6 +56,31 @@ const INITIAL_BLOCKS = 40
 const MIN_OVERSCAN_PX = 1250
 const MOUNTED = { mounted: true }
 
+/** ProseMirror reads the composed text back up to 20 ms after a composition ends. */
+const COMPOSITION_READ_MS = 40
+const COMPOSITION_LIMIT_MS = 30_000
+
+/**
+ * Resolves once no input method composes a word in `view` and the word is in the document. A new word can
+ * start at once, so it checks again. Rejects on abort, or after `limit` ms.
+ *
+ * It asks again and again, because ProseMirror also ends a composition without a `compositionend` event: on a
+ * key or an input event that is not part of the composition, on a drag, and after a timeout on Android.
+ */
+export async function compositionSettled(view: Pick<EditorView, "composing">, signal: AbortSignal, limit = COMPOSITION_LIMIT_MS): Promise<void> {
+  const deadline = Date.now() + limit
+  const pause = () => new Promise(resolve => setTimeout(resolve, COMPOSITION_READ_MS))
+  signal.throwIfAborted()
+  while (view.composing) {
+    if (Date.now() >= deadline) throw new Error("The current word was not finished in time.")
+    await pause()
+    signal.throwIfAborted()
+    if (view.composing) continue
+    await pause()
+    signal.throwIfAborted()
+  }
+}
+
 const blockCount = (doc: ProseMirrorNode) => doc.firstChild?.childCount ?? 0
 
 /** Index of the top-level block at `pos`. A position between two blocks belongs to the second one. */
@@ -318,6 +343,7 @@ function trackViewport(view: EditorView, shared: Shared, { overscan, printLimit 
   const win = doc.defaultView
   let destroyed = false
   let frame = 0
+  let composed = false
   let compositionTimer: ReturnType<typeof setTimeout> | undefined
   let heights = new WeakMap<ProseMirrorNode, number>()
   let estimates = new WeakMap<ProseMirrorNode, number>()
@@ -580,7 +606,15 @@ function trackViewport(view: EditorView, shared: Shared, { overscan, printLimit 
 
   const check = () => {
     frame = 0
-    if (!current()?.on || current()!.all || view.composing || !attach()) return
+    if (!current()?.on || current()!.all) return
+    if (view.composing || composed) {
+      // Not every composition ends with an event, so look again. One more wait lets ProseMirror read the word.
+      composed = view.composing
+      clearTimeout(compositionTimer)
+      compositionTimer = setTimeout(schedule, COMPOSITION_READ_MS)
+      return
+    }
+    if (!attach()) return
     if (groupEl!.clientWidth !== width) {
       width = groupEl!.clientWidth
       heights = new WeakMap()
@@ -630,11 +664,6 @@ function trackViewport(view: EditorView, shared: Shared, { overscan, printLimit 
     scroller = null
     schedule()
   }
-  const onCompositionEnd = () => {
-    clearTimeout(compositionTimer)
-    // ProseMirror reads the composed text back within 20 ms.
-    compositionTimer = setTimeout(schedule, 40)
-  }
   const onBeforePrint = () => {
     const state = current()
     if (state?.on && !state.all && !view.composing && blockCount(view.state.doc) <= printLimit) view.dispatch(metaTransaction({ all: true }))
@@ -648,7 +677,6 @@ function trackViewport(view: EditorView, shared: Shared, { overscan, printLimit 
   win?.addEventListener("resize", onResize)
   win?.addEventListener("beforeprint", onBeforePrint)
   win?.addEventListener("afterprint", onAfterPrint)
-  view.dom.addEventListener("compositionend", onCompositionEnd)
   view.dom.addEventListener("focusin", syncFocus)
   view.dom.addEventListener("focusout", schedule)
   sync()
@@ -670,7 +698,6 @@ function trackViewport(view: EditorView, shared: Shared, { overscan, printLimit 
       win?.removeEventListener("resize", onResize)
       win?.removeEventListener("beforeprint", onBeforePrint)
       win?.removeEventListener("afterprint", onAfterPrint)
-      view.dom.removeEventListener("compositionend", onCompositionEnd)
       view.dom.removeEventListener("focusin", syncFocus)
       view.dom.removeEventListener("focusout", schedule)
     },

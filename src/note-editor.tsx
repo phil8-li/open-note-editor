@@ -5,7 +5,7 @@ import { NoteEditorSurface, useCreateNoteEditor } from "./surface.ts"
 import { NOTE_DROP_CURSOR, NoteSideMenuController, NoteTableHandlesController } from "./block-controls.tsx"
 import { NoteBlockMenuHost, NoteSlashMenuController, NoteLinkToolbarController, NoteFormattingToolbarController } from "./menu-controllers.tsx"
 import { getNoteBlockSchema } from "./block-actions.ts"
-import { BLOCK_WINDOW_KEY, createBlockWindowPlugin } from "./block-window.ts"
+import { BLOCK_WINDOW_KEY, compositionSettled, createBlockWindowPlugin } from "./block-window.ts"
 import { windowedNoteSchema } from "./window-schema.ts"
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.ts"
 import { measureFirstLine } from "./first-line.ts"
@@ -466,31 +466,6 @@ function isWindowed(state: EditorState): boolean {
 /** A whole-note replay needs every block in the page. A scoped one needs only its own blocks. */
 function canReplay(snapshot: FormatTransitionSnapshot | null, state: EditorState): boolean {
   return isSnapshotReplayable(snapshot, state.doc) && Boolean(snapshot?.scope || !isWindowed(state))
-}
-
-const COMPOSITION_LIMIT_MS = 30_000
-
-/**
- * Resolves once no input method composes a word in `view`, one frame after the word is committed. A new word
- * can start at once, so it checks again. Rejects on abort, or after 30 s.
- */
-async function compositionSettled(view: EditorView, signal: AbortSignal): Promise<void> {
-  const deadline = Date.now() + COMPOSITION_LIMIT_MS
-  while (view.composing) {
-    signal.throwIfAborted()
-    const listening = new AbortController()
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const options = { once: true, signal: listening.signal }
-        const timer = setTimeout(() => reject(new Error("The current word was not finished in time.")), Math.max(0, deadline - Date.now()))
-        listening.signal.addEventListener("abort", () => clearTimeout(timer), { once: true })
-        signal.addEventListener("abort", () => reject(signal.reason), options)
-        view.dom.addEventListener("compositionend", () => requestAnimationFrame(() => resolve()), options)
-      })
-    } finally {
-      listening.abort()
-    }
-  }
 }
 
 type NoteFormatCandidate = { transaction: Transaction; changedBlocks: number }
@@ -1607,7 +1582,9 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
 
     lastDocument.current = view.state.doc
     postFormatDocRef.current = view.state.doc
-    if (windowed) {
+    // The format itself can add enough blocks to start the window.
+    if (windowed || isWindowed(view.state)) {
+      premounted?.teardown()
       lastFormatSnapshotRef.current = null
       reportCanReplay(false)
       revealFormatChip({ scope: "note", blockIds: [] })
@@ -1942,19 +1919,16 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     clearReleasedHandoff()
     dialogContextRef.current = null
     setPhase({ kind: "idle" })
-    formatButton.current?.focus()
-    requestAnimationFrame(() => formatButton.current?.focus())
+    // Moving the focus would end a word that an input method composes in the note.
+    const focusButton = () => { if (!getEditorView(editor)?.composing) formatButton.current?.focus() }
+    focusButton()
+    requestAnimationFrame(focusButton)
   }
 
   const apply = () => {
     if (phase.kind !== "review" || !editable || !editor.isEditable) return
     const view = editor.prosemirrorView
     const ctx = dialogContextRef.current
-    if (view.composing) {
-      announce(FINISH_WORD)
-      dismiss()
-      return
-    }
     dialogContextRef.current = null
     let changedBlocks = 0
     try {
@@ -2347,7 +2321,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     {showRaw && <VoiceTranscriptView id={viewId} records={records} editable={editable && voiceOn} hasBlocks={hasBlocks}
       onCopy={record => { void copyRecord(record) }} onToggleMode={toggleRecord} onReopen={reopenRecord} onDelete={deleteRecord} />}
     {phase.kind === "review" && editable && requestFormat &&
-      <FormatReview blocks={phase.preview} theme={theme} textJustify={textJustify} onApply={apply} onDismiss={dismiss} />}
+      <FormatReview blocks={phase.preview} theme={theme} textJustify={textJustify}
+        isComposing={() => Boolean(getEditorView(editor)?.composing)} onApply={apply} onDismiss={dismiss} />}
     <div
       className="one-toast-stack"
       data-toast-edge={toastDock.edge}
@@ -2912,8 +2887,10 @@ function FormatUndoChip({ closing, anchor, style, onUndo, onRequestClose, onUnmo
   </div>
 }
 
-function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, onDismiss }: {
-  blocks: Block[]; theme: "light" | "dark"; textJustify?: TextJustifyMode; onApply: () => void; onDismiss: () => void
+function FormatReview({ blocks, theme, textJustify = "fast-justify", isComposing, onApply, onDismiss }: {
+  blocks: Block[]; theme: "light" | "dark"; textJustify?: TextJustifyMode
+  /** True while an input method composes a word in the note. The review then stays open. */
+  isComposing: () => boolean; onApply: () => void; onDismiss: () => void
 }) {
   const fastJustifyExtension = useMemo(
     () => createExtension({
@@ -2927,6 +2904,7 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
   const dialog = useRef<HTMLDialogElement>(null)
   const [closing, setClosing] = useState<"apply" | "dismiss" | null>(null)
   const closingRef = useRef<"apply" | "dismiss" | null>(null)
+  const [message, setMessage] = useState("")
   const exitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   useEffect(() => {
@@ -2953,19 +2931,27 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
     return () => resize?.disconnect()
   }, [editor, textJustify])
 
+  /** Closing the dialog moves the focus, and that would end the word. So the plan waits here for a second press. */
+  const waitsForWord = (action: "apply" | "dismiss") => {
+    const waits = action === "apply" && isComposing()
+    setMessage(waits ? FINISH_WORD : "")
+    return waits
+  }
+
   const finishClose = (action: "apply" | "dismiss") => {
     // The dialog and its backdrop each end an animation. A second run would apply the plan again and report a failure.
     if (!closingRef.current) return
     closingRef.current = null
     clearTimeout(exitTimer.current)
     exitTimer.current = undefined
+    if (waitsForWord(action)) { setClosing(null); return }
     if (dialog.current?.open) dialog.current.close()
     if (action === "apply") onApply()
     else onDismiss()
   }
 
   const beginClose = (action: "apply" | "dismiss") => {
-    if (closingRef.current) return
+    if (closingRef.current || waitsForWord(action)) return
     closingRef.current = action
     setClosing(action)
     const wait = prefersReducedMotion() ? MOTION.out + 20 : MOTION.exit + 30
@@ -2988,6 +2974,7 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
         formattingToolbar={false} slashMenu={false} sideMenu={false} />
     </div>
     <footer className="one-actions">
+      {message && <span role="alert">{message}</span>}
       <Button type="button" variant="ghost" disabled={Boolean(closing)} onClick={() => beginClose("dismiss")} autoFocus>Cancel</Button>
       <Button type="button" disabled={Boolean(closing)} onClick={() => beginClose("apply")}>Apply format</Button>
     </footer>

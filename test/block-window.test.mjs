@@ -4,7 +4,7 @@ import { BlockNoteEditor } from "@blocknote/core"
 import { closeHistory, history, redo, undo } from "@tiptap/pm/history"
 import { EditorState, TextSelection } from "@tiptap/pm/state"
 import { getNoteBlockSchema } from "../dist/block-actions.js"
-import { BLOCK_WINDOW_KEY, createBlockWindowPlugin, mountedRanges } from "../dist/block-window.js"
+import { BLOCK_WINDOW_KEY, compositionSettled, createBlockWindowPlugin, mountedRanges } from "../dist/block-window.js"
 import { windowedNoteSchema } from "../dist/window-schema.js"
 
 const base = getNoteBlockSchema()
@@ -164,6 +164,32 @@ test("a deletion over the start of the viewport leaves the viewport at the seam"
   const short = state.apply(state.tr.replaceWith(1, 1 + group(state).content.size, many(300, "n")))
   assert.deepEqual(windowOf(short).viewport, [299, 299])
   checkRanges(short)
+})
+
+test("a wait for the current word ends without a compositionend event, on abort and at its limit", async () => {
+  const { signal } = new AbortController()
+  const time = async run => { const from = performance.now(); await run(); return performance.now() - from }
+  const first = await Promise.race([compositionSettled({ composing: false }, signal).then(() => "ready"), new Promise(done => setTimeout(done, 0, "late"))])
+  assert.equal(first, "ready", "no wait without a composition")
+
+  // ProseMirror clears `composing` on a key outside the composition. No event tells about it.
+  const word = { composing: true }
+  setTimeout(() => { word.composing = false }, 60)
+  assert.ok(await time(() => compositionSettled(word, signal)) >= 80, "the text needs 20 ms after the end")
+
+  // A second word that starts right after the first one also counts.
+  const words = { composing: true }
+  let second = false
+  setTimeout(() => { words.composing = false }, 60)
+  setTimeout(() => { words.composing = true }, 85)
+  setTimeout(() => { words.composing = false; second = true }, 200)
+  await compositionSettled(words, signal)
+  assert.ok(second)
+
+  const cancelled = new AbortController()
+  setTimeout(() => cancelled.abort(), 30)
+  await assert.rejects(compositionSettled({ composing: true }, cancelled.signal), { name: "AbortError" })
+  await assert.rejects(compositionSettled({ composing: true }, signal, 60), /not finished in time/)
 })
 
 test("2,000 random transactions give the same documents and undo results with and without the window", () => {
