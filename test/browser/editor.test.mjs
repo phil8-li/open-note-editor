@@ -160,6 +160,28 @@ test("a long note mounts only the blocks near the view and the caret, and the en
   assert.deepEqual(await page.run(look), { all: 2500, mounted: 2500, windowed: false })
 })
 
+test("a scroll in a long note justifies each paragraph in view and does not read the boxes of hidden blocks", async () => {
+  const prose = "Typography quietly determines whether a long note feels effortless or exhausting to read across ten thousand blocks. Balanced line breaking keeps the rhythm of neighbouring lines consistent for the reader."
+  const result = await page.run(async prose => {
+    await host.mount({ initialBlocks: Array.from({ length: 20000 }, (_, i) => ({ id: `p${i}`, type: "paragraph", content: `${prose} (#${i})` })) })
+    await host.pause(500)
+    const read = Element.prototype.getClientRects
+    let boxes = 0
+    Element.prototype.getClientRects = function () { boxes++; return read.call(this) }
+    try {
+      scrollTo(0, document.documentElement.scrollHeight * 0.6)
+      for (let i = 0; i < 8; i++) { await host.pause(300); scrollBy(0, 500) }
+      await host.pause(700)
+    } finally { Element.prototype.getClientRects = read }
+    const visible = [...document.querySelectorAll(".one-note-live .bn-block-outer:not([data-one-far])")].filter(block => { const box = block.getBoundingClientRect(); return box.bottom > 0 && box.top < innerHeight })
+    return { boxes, visible: visible.length, plain: visible.filter(block => !block.querySelector(".one-fj-block")).map(block => block.dataset.id), justified: document.querySelectorAll(".one-fj-block").length }
+  }, prose)
+  assert.ok(result.visible > 5, JSON.stringify(result))
+  assert.deepEqual(result.plain, [], "a visible paragraph is not justified")
+  assert.ok(result.justified < 400, `${result.justified} paragraphs are justified`)
+  assert.ok(result.boxes < 5000, `${result.boxes} boxes were read`)
+})
+
 test("a whole-note format that starts the window plays no transition and offers one undo", async () => {
   const result = await page.run(async dividers => {
     const replay = []

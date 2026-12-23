@@ -3176,6 +3176,19 @@ function collectEligibleBlocksInRange(doc: ProseMirrorNode, rangeFrom: number, r
   return blocks
 }
 
+/**
+ * The first and the last block between two heights of the page, when the editor mounts only some blocks.
+ * `posAtCoords` reads the box of each hidden block for a point outside the page: 50 ms with 100,000 blocks.
+ */
+function mountedRangeBetween(view: EditorView, top: number, bottom: number): DirtyRange | null {
+  if (view.dom.dataset?.oneWindowed !== "true") return null
+  const shown = Array.from(view.dom.querySelectorAll(":scope > .bn-block-group > .bn-block-outer:not([data-one-far])")).filter(el => {
+    const box = el.getBoundingClientRect()
+    return box.height > 0 && box.bottom > top && box.top < bottom
+  })
+  return shown.length ? { from: view.posAtDOM(shown[0], 0), to: view.posAtDOM(shown[shown.length - 1], 0) } : null
+}
+
 function expandRangeToEnclosingBlocks(doc: ProseMirrorNode, range: DirtyRange): DirtyRange {
   const maxPos = doc.content.size
   if (maxPos === 0) return { from: 0, to: 0 }
@@ -3557,8 +3570,9 @@ export function createFastJustifyPlugin(config?: FastJustifyPluginOptions): Plug
               const probeX = rect.left + Math.min(rect.width * 0.5, 180)
               const topY = Math.max(rect.top + 4, -viewportOverscanPx)
               const bottomY = Math.min(rect.bottom - 4, vh + viewportOverscanPx)
-              const startHit = view.posAtCoords({ left: probeX, top: topY })
-              const endHit = view.posAtCoords({ left: probeX, top: bottomY })
+              const shown = mountedRangeBetween(view, topY, bottomY)
+              const startHit = shown ? { pos: shown.from } : view.posAtCoords({ left: probeX, top: topY })
+              const endHit = shown ? { pos: shown.to } : view.posAtCoords({ left: probeX, top: bottomY })
               if (startHit && endHit) {
                 const rawFrom = Math.min(startHit.pos, endHit.pos)
                 const rawTo = Math.max(startHit.pos, endHit.pos)

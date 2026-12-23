@@ -2254,6 +2254,14 @@ function collectEligibleBlocksInRange(doc, rangeFrom, rangeTo) {
   });
   return blocks;
 }
+function mountedRangeBetween(view, top, bottom) {
+  if (view.dom.dataset?.oneWindowed !== "true") return null;
+  const shown = Array.from(view.dom.querySelectorAll(":scope > .bn-block-group > .bn-block-outer:not([data-one-far])")).filter((el) => {
+    const box = el.getBoundingClientRect();
+    return box.height > 0 && box.bottom > top && box.top < bottom;
+  });
+  return shown.length ? { from: view.posAtDOM(shown[0], 0), to: view.posAtDOM(shown[shown.length - 1], 0) } : null;
+}
 function expandRangeToEnclosingBlocks(doc, range) {
   const maxPos = doc.content.size;
   if (maxPos === 0) return { from: 0, to: 0 };
@@ -2549,8 +2557,9 @@ function createFastJustifyPlugin(config) {
               const probeX = rect.left + Math.min(rect.width * 0.5, 180);
               const topY = Math.max(rect.top + 4, -viewportOverscanPx);
               const bottomY = Math.min(rect.bottom - 4, vh + viewportOverscanPx);
-              const startHit = view.posAtCoords({ left: probeX, top: topY });
-              const endHit = view.posAtCoords({ left: probeX, top: bottomY });
+              const shown = mountedRangeBetween(view, topY, bottomY);
+              const startHit = shown ? { pos: shown.from } : view.posAtCoords({ left: probeX, top: topY });
+              const endHit = shown ? { pos: shown.to } : view.posAtCoords({ left: probeX, top: bottomY });
               if (startHit && endHit) {
                 const rawFrom = Math.min(startHit.pos, endHit.pos);
                 const rawTo = Math.max(startHit.pos, endHit.pos);
