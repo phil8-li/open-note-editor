@@ -5,11 +5,10 @@
  */
 import {
   BlockNoteSchema,
-  defaultBlockSpecs,
   type BlockNoteEditor,
 } from "@blocknote/core"
 import { closeHistory } from "@tiptap/pm/history"
-import { Fragment, type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model"
+import { Fragment, Mark, type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model"
 import { EditorState, NodeSelection, Selection, TextSelection, type Transaction } from "@tiptap/pm/state"
 import {
   TableMap,
@@ -24,6 +23,7 @@ import {
   splitCell,
 } from "@tiptap/pm/tables"
 import { formatShortcut, isApplePlatform, NOTE_BLOCK_TYPES, type NoteBlockType } from "./editor-ui.ts"
+import { createNoteBlockSchema } from "./engine/placeholders.ts"
 import type { TextJustifyMode } from "./fast-justify.ts"
 import type { FormatOpportunity } from "./format-detector.ts"
 
@@ -50,7 +50,7 @@ const TURN_INTO_COMPATIBLE_TYPES = new Set([
 ])
 
 /** The 10 catalog entries rendered in the 5×2 Turn-into icon grid, in canonical catalog order. */
-export const TURN_INTO_BLOCK_TYPES: readonly NoteBlockType[] = NOTE_BLOCK_TYPES.filter(entry => entry.turnInto)
+export const TURN_INTO_BLOCK_TYPES: readonly NoteBlockType[] = /* @__PURE__ */ NOTE_BLOCK_TYPES.filter(entry => entry.turnInto)
 
 export function defaultBlockId(): string {
   const random = globalThis.crypto
@@ -114,29 +114,12 @@ let cachedNoteBlockSchema: ReturnType<typeof BlockNoteSchema.create> | undefined
 /**
  * Shared BlockNote schema extending aligned block specs with `textAlignOverride` (`default: false`)
  * so explicit "Left" alignment persists distinctly from inheriting the note default (`textJustify`)
- * across document serialization, HTML export, and ProseMirror Undo/Redo history.
+ * across document serialization, HTML export, and ProseMirror Undo/Redo history, plus placeholder
+ * specs (`unknownBlock`, `unknownInline`, `preservedProps`, `preservedStyles`) for lossless opens.
  */
 export function getNoteBlockSchema() {
   if (cachedNoteBlockSchema) return cachedNoteBlockSchema
-  const blockSpecs: Record<string, any> = {} // eslint-disable-line @typescript-eslint/no-explicit-any
-  for (const [key, spec] of Object.entries(defaultBlockSpecs)) {
-    const raw = spec as any // eslint-disable-line @typescript-eslint/no-explicit-any
-    if ("textAlignment" in (raw.config?.propSchema ?? {})) {
-      blockSpecs[key] = {
-        ...raw,
-        config: {
-          ...raw.config,
-          propSchema: {
-            ...raw.config.propSchema,
-            textAlignOverride: { default: false as const },
-          },
-        },
-      }
-    } else {
-      blockSpecs[key] = raw
-    }
-  }
-  cachedNoteBlockSchema = BlockNoteSchema.create({ blockSpecs: blockSpecs as any }) // eslint-disable-line @typescript-eslint/no-explicit-any
+  cachedNoteBlockSchema = createNoteBlockSchema()
   return cachedNoteBlockSchema
 }
 
@@ -196,15 +179,14 @@ export function createBlockAlignmentTransaction(
 ): Transaction | null {
   const uniqueIds = Array.from(new Set(targetBlockIds.filter(Boolean)))
   if (!uniqueIds.length) return null
-  const located = uniqueIds.map(id => findBlockInDoc(state.doc, id))
-  if (located.some(item => !item)) return null
+  const located = locateBlocks(state.doc, uniqueIds)
+  if (located.length !== uniqueIds.length) return null
 
   const nextAlignment = choice === "justify" ? "left" : choice
   const nextOverride = choice === "left" && noteTextJustify !== "left"
-  const tr = closeHistory(state.tr)
-  let changed = false
 
-  for (const item of located as LocatedBlock[]) {
+  const updates: { item: LocatedBlockPosition; nextAttrs: Record<string, unknown> }[] = []
+  for (const item of located) {
     const body = item.node.firstChild
     if (!body || !("textAlignment" in body.attrs)) continue
     const nextAttrs: Record<string, unknown> = {
@@ -216,11 +198,75 @@ export function createBlockAlignmentTransaction(
       body.attrs.textAlignment !== nextAttrs.textAlignment
       || body.attrs.textAlignOverride !== nextAttrs.textAlignOverride
     ) {
-      tr.setNodeMarkup(item.pos + 1, undefined, nextAttrs)
-      changed = true
+      updates.push({ item, nextAttrs })
     }
   }
-  return changed ? tr : null
+  if (!updates.length) return null
+
+  const tr = closeHistory(state.tr)
+  if (updates.length <= 100) {
+    for (const { item, nextAttrs } of updates) {
+      tr.setNodeMarkup(item.pos + 1, undefined, nextAttrs)
+    }
+    return tr
+  }
+
+  // Group large multi-block alignments by parent group so updating thousands of siblings
+  // avoids O(N^2) fragment copies from thousands of individual ReplaceAroundSteps.
+  const byGroup = new Map<number, { parent: ProseMirrorNode; items: { item: LocatedBlockPosition; nextAttrs: Record<string, unknown> }[] }>()
+  for (const entry of updates) {
+    let bucket = byGroup.get(entry.item.parentPos)
+    if (!bucket) {
+      bucket = { parent: entry.item.parent, items: [] }
+      byGroup.set(entry.item.parentPos, bucket)
+    }
+    bucket.items.push(entry)
+  }
+
+  const bulkOps: { from: number; to: number; replacement: Fragment }[] = []
+  const singleOps: { pos: number; nextAttrs: Record<string, unknown> }[] = []
+  for (const { parent, items } of byGroup.values()) {
+    // Only bulk-replace groups whose targets have no nested updates inside the same batch.
+    const hasNestedInBatch = items.some(({ item }) =>
+      item.node.childCount > 1 && updates.some(other => other.item.pos > item.pos && other.item.pos < item.pos + item.node.nodeSize),
+    )
+    if (items.length <= 100 || hasNestedInBatch) {
+      for (const { item, nextAttrs } of items) singleOps.push({ pos: item.pos + 1, nextAttrs })
+      continue
+    }
+    const first = items[0].item
+    const last = items[items.length - 1].item
+    const byIndex = new Map<number, Record<string, unknown>>()
+    for (const { item, nextAttrs } of items) byIndex.set(item.index, nextAttrs)
+    const rebuilt: ProseMirrorNode[] = []
+    for (let i = first.index; i <= last.index; i++) {
+      const child = parent.child(i)
+      const attrs = byIndex.get(i)
+      if (!attrs || !child.firstChild) {
+        rebuilt.push(child)
+      } else {
+        const body = child.firstChild
+        const nextBody = body.type.create(attrs, body.content, body.marks)
+        const rest = child.content.cut(body.nodeSize)
+        rebuilt.push(child.copy(Fragment.from(nextBody).append(rest)))
+      }
+    }
+    bulkOps.push({
+      from: first.pos,
+      to: last.pos + last.node.nodeSize,
+      replacement: Fragment.from(rebuilt),
+    })
+  }
+
+  bulkOps.sort((a, b) => b.from - a.from)
+  for (const op of bulkOps) {
+    tr.replaceWith(op.from, op.to, op.replacement)
+  }
+  singleOps.sort((a, b) => b.pos - a.pos)
+  for (const op of singleOps) {
+    tr.setNodeMarkup(op.pos, undefined, op.nextAttrs)
+  }
+  return tr
 }
 
 /**
@@ -305,8 +351,24 @@ export type LocatedBlock = {
   $pos: ResolvedPos
 }
 
+export type LocatedBlockPosition = {
+  id: string
+  node: ProseMirrorNode
+  pos: number
+  parent: ProseMirrorNode
+  parentPos: number
+  index: number
+  depth: number
+  parentBlock: LocatedBlockPosition | null
+}
+
 function isBlockNode(node: ProseMirrorNode): boolean {
   return node.type.name === "blockContainer" || node.type.isInGroup("bnBlock")
+}
+
+function isBlockParentContainer(node: ProseMirrorNode): boolean {
+  const name = node.type.name
+  return name === "blockGroup" || name === "columnList" || name === "column"
 }
 
 export function findBlockInDoc(doc: ProseMirrorNode, blockId: string): LocatedBlock | null {
@@ -314,28 +376,219 @@ export function findBlockInDoc(doc: ProseMirrorNode, blockId: string): LocatedBl
   let found: LocatedBlock | null = null
   doc.descendants((node, pos) => {
     if (found) return false
-    if (isBlockNode(node) && node.attrs.id === blockId) {
-      found = { id: blockId, node, pos, $pos: doc.resolve(pos) }
-      return false
+    if (isBlockNode(node)) {
+      if (node.attrs.id === blockId) {
+        found = { id: blockId, node, pos, $pos: doc.resolve(pos) }
+        return false
+      }
+      if (node.type.name === "blockContainer" && node.childCount <= 1) return false
+      return true
     }
-    return true
+    return isBlockParentContainer(node)
   })
   return found
 }
 
-function locateTargetsTopMost(doc: ProseMirrorNode, targetBlockIds: readonly string[]): LocatedBlock[] {
-  const wanted = new Set(targetBlockIds)
+type WalkStackEntry = {
+  node: ProseMirrorNode
+  pos: number
+  depth: number
+  located: LocatedBlockPosition | null
+}
+
+/**
+ * Locates requested block IDs in a single linear document walk without calling `doc.resolve`.
+ * Returns matches in document order with parent node, parent position, child index and depth.
+ * When `topMost` is true, descendants of an already-matched block are omitted from the returned list,
+ * while `foundIds` (if provided) still records every matched ID inside matched subtrees.
+ */
+export function locateBlocks(
+  doc: ProseMirrorNode,
+  ids: readonly string[],
+  options?: { topMost?: boolean; foundIds?: Set<string> },
+): LocatedBlockPosition[] {
+  const wanted = new Set<string>()
+  for (const id of ids) {
+    if (id) wanted.add(id)
+  }
   if (!wanted.size) return []
-  const matches: LocatedBlock[] = []
-  doc.descendants((node, pos) => {
-    if (isBlockNode(node) && typeof node.attrs.id === "string" && wanted.has(node.attrs.id)) {
-      matches.push({ id: node.attrs.id, node, pos, $pos: doc.resolve(pos) })
-      // Stop descending so nested children of a selected parent are not duplicated/counted separately.
-      return false
+
+  const topMost = options?.topMost ?? false
+  const foundIds = options?.foundIds ?? new Set<string>()
+  const matches: LocatedBlockPosition[] = []
+  const stack: WalkStackEntry[] = [{ node: doc, pos: -1, depth: 0, located: null }]
+
+  const collectDescendantIds = (subtree: ProseMirrorNode) => {
+    if (foundIds.size === wanted.size) return
+    subtree.descendants(child => {
+      if (foundIds.size === wanted.size) return false
+      if (isBlockNode(child)) {
+        const cid = typeof child.attrs.id === "string" ? child.attrs.id : ""
+        if (cid && wanted.has(cid)) foundIds.add(cid)
+        if (child.type.name === "blockContainer" && child.childCount <= 1) return false
+        return true
+      }
+      return isBlockParentContainer(child)
+    })
+  }
+
+  doc.descendants((node, pos, parent, index) => {
+    if (foundIds.size === wanted.size) return false
+    while (stack.length > 1 && stack[stack.length - 1].node !== parent) {
+      stack.pop()
     }
-    return true
+    const parentEntry = stack[stack.length - 1]
+    if (isBlockNode(node)) {
+      const id = typeof node.attrs.id === "string" ? node.attrs.id : ""
+      let parentBlock: LocatedBlockPosition | null = null
+      for (let i = stack.length - 1; i >= 1; i--) {
+        if (stack[i].located) {
+          parentBlock = stack[i].located
+          break
+        }
+      }
+      const entryInfo: LocatedBlockPosition = {
+        id,
+        node,
+        pos,
+        parent: parentEntry.node,
+        parentPos: parentEntry.pos,
+        index,
+        depth: parentEntry.depth,
+        parentBlock,
+      }
+      const isMatch = Boolean(id && wanted.has(id))
+      if (isMatch) {
+        matches.push(entryInfo)
+        foundIds.add(id)
+        if (topMost) {
+          if (node.childCount > 1 && foundIds.size < wanted.size) {
+            collectDescendantIds(node)
+          }
+          return false
+        }
+      }
+      if (node.type.name === "blockContainer" && node.childCount <= 1) {
+        return false
+      }
+      stack.push({ node, pos, depth: parentEntry.depth + 1, located: entryInfo })
+      return true
+    }
+    if (isBlockParentContainer(node)) {
+      stack.push({ node, pos, depth: parentEntry.depth + 1, located: null })
+      return true
+    }
+    return false
   })
+
   return matches
+}
+
+function checkNodeMarks(node: ProseMirrorNode): void {
+  if (!node.marks.length) return
+  let copy = Mark.none
+  for (let i = 0; i < node.marks.length; i++) {
+    copy = node.marks[i].addToSet(copy)
+  }
+  if (!Mark.sameSet(copy, node.marks)) {
+    throw new RangeError(`Invalid collection of marks for node ${node.type.name}`)
+  }
+}
+
+/**
+ * Validates only the nodes touched by `tr` (plus their enclosing containers up to `doc`),
+ * avoiding an O(N) full-document `tr.doc.check()` on large documents while preserving every
+ * schema invariant.
+ */
+export function checkChangedRanges(tr: Transaction): void {
+  const { doc, steps, mapping } = tr
+  if (!steps.length) return
+  const docSize = doc.content.size
+  const ranges: [number, number][] = []
+
+  for (let i = 0; i < steps.length; i++) {
+    const map = mapping.maps[i]
+    const tail = mapping.slice(i + 1)
+    let sawRange = false
+    map.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      sawRange = true
+      const from = Math.max(0, Math.min(docSize, tail.map(newStart, -1)))
+      const to = Math.max(from, Math.min(docSize, tail.map(newEnd, 1)))
+      ranges.push([from, to])
+    })
+    if (!sawRange) {
+      const rawStep = steps[i] as unknown as { pos?: number; from?: number; to?: number }
+      if (typeof rawStep.pos === "number") {
+        const from = Math.max(0, Math.min(docSize, tail.map(rawStep.pos, -1)))
+        const to = Math.max(from, Math.min(docSize, tail.map(rawStep.pos + 1, 1)))
+        ranges.push([from, to])
+      } else if (typeof rawStep.from === "number" && typeof rawStep.to === "number") {
+        const from = Math.max(0, Math.min(docSize, tail.map(rawStep.from, -1)))
+        const to = Math.max(from, Math.min(docSize, tail.map(rawStep.to, 1)))
+        ranges.push([from, to])
+      }
+    }
+  }
+
+  if (!ranges.length) return
+
+  const checkedNodes = new Set<ProseMirrorNode>()
+  const checkSubtree = (node: ProseMirrorNode) => {
+    if (checkedNodes.has(node)) return
+    checkedNodes.add(node)
+    node.check()
+  }
+
+  for (const [from, to] of ranges) {
+    const $from = doc.resolve(from)
+    const $to = doc.resolve(to)
+    const sharedDepth = $from.sharedDepth(to)
+
+    for (let d = sharedDepth; d >= 0; d--) {
+      const ancestor = $from.node(d)
+      if (checkedNodes.has(ancestor)) continue
+
+      if (ancestor.type.name === "doc") {
+        if (!ancestor.type.validContent(ancestor.content)) {
+          throw new RangeError(`Invalid content for node ${ancestor.type.name}`)
+        }
+        checkNodeMarks(ancestor)
+        checkedNodes.add(ancestor)
+        continue
+      }
+
+      if (ancestor.type.name === "blockGroup" && ancestor.childCount > 32) {
+        checkNodeMarks(ancestor)
+        const startIdx = Math.max(0, $from.index(d) - 1)
+        const endIdx = Math.min(ancestor.childCount - 1, $to.indexAfter(d))
+        for (let idx = startIdx; idx <= endIdx; idx++) {
+          const child = ancestor.child(idx)
+          if (!ancestor.type.contentMatch.matchType(child.type)) {
+            throw new RangeError(`Invalid content for node ${ancestor.type.name}: ${child.type.name}`)
+          }
+          if (!ancestor.type.allowsMarks(child.marks)) {
+            throw new RangeError(`Invalid mark for node ${ancestor.type.name}`)
+          }
+          checkSubtree(child)
+        }
+        continue
+      }
+
+      if (d === sharedDepth && ancestor.childCount <= 32) {
+        checkSubtree(ancestor)
+      } else {
+        if (!ancestor.type.validContent(ancestor.content)) {
+          throw new RangeError(`Invalid content for node ${ancestor.type.name}`)
+        }
+        checkNodeMarks(ancestor)
+        const startIdx = Math.max(0, $from.index(d) - 1)
+        const endIdx = Math.min(ancestor.childCount - 1, $to.indexAfter(d))
+        for (let idx = startIdx; idx <= endIdx; idx++) {
+          checkSubtree(ancestor.child(idx))
+        }
+      }
+    }
+  }
 }
 
 /** Deep-clones a ProseMirror `blockContainer` (or `bnBlock`) node, assigning fresh IDs at every level. */
@@ -396,7 +649,7 @@ export function createDuplicateBlocksTransaction(
   targetBlockIds: readonly string[],
   newId: () => string = defaultBlockId,
 ): { transaction: Transaction; duplicatedIds: string[] } | null {
-  const matches = locateTargetsTopMost(state.doc, targetBlockIds)
+  const matches = locateBlocks(state.doc, targetBlockIds, { topMost: true })
   if (!matches.length) return null
 
   const clones = matches.map(match => clonePmBlockWithFreshIds(match.node, newId))
@@ -404,7 +657,7 @@ export function createDuplicateBlocksTransaction(
   const insertPos = lastMatch.pos + lastMatch.node.nodeSize
 
   const tr = closeHistory(state.tr).insert(insertPos, clones)
-  tr.doc.check()
+  checkChangedRanges(tr)
 
   let lastClonePos = insertPos
   for (let i = 0; i < clones.length - 1; i++) {
@@ -420,10 +673,13 @@ export function createDuplicateBlocksTransaction(
 }
 
 export function canNestBlocksInDoc(doc: ProseMirrorNode, targetBlockIds: readonly string[]): boolean {
-  const matches = locateTargetsTopMost(doc, targetBlockIds)
+  const matches = locateBlocks(doc, targetBlockIds, { topMost: true })
   if (!matches.length) return false
   const first = matches[0]
   const last = matches[matches.length - 1]
+  if (first.parent === last.parent && (first.parent.type.name === "blockGroup" || first.parent.type.name === "column")) {
+    return first.index > 0 && first.parent.child(first.index - 1).type.name === "blockContainer"
+  }
   const $from = doc.resolve(first.pos + 1)
   const $to = doc.resolve(last.pos + last.node.nodeSize - 1)
   const range = $from.blockRange(
@@ -436,10 +692,13 @@ export function canNestBlocksInDoc(doc: ProseMirrorNode, targetBlockIds: readonl
 }
 
 export function canUnnestBlocksInDoc(doc: ProseMirrorNode, targetBlockIds: readonly string[]): boolean {
-  const matches = locateTargetsTopMost(doc, targetBlockIds)
+  const matches = locateBlocks(doc, targetBlockIds, { topMost: true })
   if (!matches.length) return false
   const first = matches[0]
   const last = matches[matches.length - 1]
+  if (first.parent === last.parent && (first.parent.type.name === "blockGroup" || first.parent.type.name === "column")) {
+    return Boolean(first.parentBlock && first.parentBlock.node.type.name === "blockContainer")
+  }
   const $from = doc.resolve(first.pos + 1)
   const $to = doc.resolve(last.pos + last.node.nodeSize - 1)
   const range = $from.blockRange(
@@ -450,95 +709,142 @@ export function canUnnestBlocksInDoc(doc: ProseMirrorNode, targetBlockIds: reado
   return range.$from.node(range.depth - 1).type.name === "blockContainer"
 }
 
-function parentBlockOf(located: LocatedBlock): LocatedBlock | null {
-  const { $pos } = located
-  if ($pos.depth <= 1) return null
-  for (let d = $pos.depth - 1; d >= 1; d--) {
-    const ancestor = $pos.node(d)
-    if (isBlockNode(ancestor) && typeof ancestor.attrs.id === "string") {
-      return {
-        id: ancestor.attrs.id,
-        node: ancestor,
-        pos: $pos.before(d),
-        $pos: $pos.doc.resolve($pos.before(d)),
-      }
-    }
-  }
-  return null
-}
-
-function canPlaceAbove(doc: ProseMirrorNode, block: LocatedBlock): boolean {
-  const prev = block.$pos.nodeBefore
-  const parent = parentBlockOf(block)
-  if (!prev) {
+function canPlaceAboveLocated(block: LocatedBlockPosition): boolean {
+  const hasPrev = block.index > 0
+  const parent = block.parentBlock
+  if (!hasPrev) {
     if (!parent) return false
-    const grandParent = parentBlockOf(parent)
+    const grandParent = parent.parentBlock
     if (!grandParent || grandParent.node.type.name !== "columnList") return true
-    return canPlaceAbove(doc, parent)
+    return canPlaceAboveLocated(parent)
   }
   if (parent && parent.node.type.name === "columnList") {
-    return canPlaceAbove(doc, isBlockNode(prev)
-      ? { id: String(prev.attrs.id ?? ""), node: prev, pos: block.pos - prev.nodeSize, $pos: doc.resolve(block.pos - prev.nodeSize) }
-      : parent)
+    const prev = block.parent.child(block.index - 1)
+    if (isBlockNode(prev)) {
+      return canPlaceAboveLocated({
+        id: String(prev.attrs.id ?? ""),
+        node: prev,
+        pos: block.pos - prev.nodeSize,
+        parent: block.parent,
+        parentPos: block.parentPos,
+        index: block.index - 1,
+        depth: block.depth,
+        parentBlock: block.parentBlock,
+      })
+    }
+    return canPlaceAboveLocated(parent)
   }
   return true
 }
 
-function canPlaceBelow(doc: ProseMirrorNode, block: LocatedBlock): boolean {
-  const afterPos = block.pos + block.node.nodeSize
-  const next = doc.resolve(afterPos).nodeAfter
-  const parent = parentBlockOf(block)
-  if (!next) {
+function canPlaceBelowLocated(block: LocatedBlockPosition): boolean {
+  const hasNext = block.index + 1 < block.parent.childCount
+  const parent = block.parentBlock
+  if (!hasNext) {
     if (!parent) return false
-    const grandParent = parentBlockOf(parent)
+    const grandParent = parent.parentBlock
     if (!grandParent || grandParent.node.type.name !== "columnList") return true
-    return canPlaceBelow(doc, parent)
+    return canPlaceBelowLocated(parent)
   }
   if (parent && parent.node.type.name === "columnList") {
-    return canPlaceBelow(doc, isBlockNode(next)
-      ? { id: String(next.attrs.id ?? ""), node: next, pos: afterPos, $pos: doc.resolve(afterPos) }
-      : parent)
+    const next = block.parent.child(block.index + 1)
+    if (isBlockNode(next)) {
+      return canPlaceBelowLocated({
+        id: String(next.attrs.id ?? ""),
+        node: next,
+        pos: block.pos + block.node.nodeSize,
+        parent: block.parent,
+        parentPos: block.parentPos,
+        index: block.index + 1,
+        depth: block.depth,
+        parentBlock: block.parentBlock,
+      })
+    }
+    return canPlaceBelowLocated(parent)
   }
   return true
 }
 
 export function canMoveBlocksUpInDoc(doc: ProseMirrorNode, targetBlockIds: readonly string[]): boolean {
-  const matches = locateTargetsTopMost(doc, targetBlockIds)
+  const matches = locateBlocks(doc, targetBlockIds, { topMost: true })
   if (!matches.length) return false
-  return canPlaceAbove(doc, matches[0])
+  return canPlaceAboveLocated(matches[0])
 }
 
 export function canMoveBlocksDownInDoc(doc: ProseMirrorNode, targetBlockIds: readonly string[]): boolean {
-  const matches = locateTargetsTopMost(doc, targetBlockIds)
+  const matches = locateBlocks(doc, targetBlockIds, { topMost: true })
   if (!matches.length) return false
-  return canPlaceBelow(doc, matches[matches.length - 1])
+  return canPlaceBelowLocated(matches[matches.length - 1])
 }
 
 /**
  * Toggles `checked` on every `checkListItem` in `targetBlockIds` within a single transaction,
- * preserving the current selection. Returns null if none of the targets is a `checkListItem`.
+ * preserving the current selection. Also toggles nested `checkListItem`s when their parent is
+ * selected. Returns null if none of the targets is a `checkListItem`.
  */
 export function toggleCheckItemsTransaction(
   state: EditorState,
   targetBlockIds: readonly string[],
 ): Transaction | null {
-  const targets = new Set(targetBlockIds)
-  if (!targets.size) return null
+  const located = locateBlocks(state.doc, targetBlockIds)
+  if (!located.length) return null
 
   const tr = state.tr
   let changed = false
-  state.doc.descendants((node, pos) => {
-    if (node.type.name !== "blockContainer") return true
-    const id = typeof node.attrs.id === "string" ? node.attrs.id : ""
-    if (!targets.has(id)) return true
-    const body = node.firstChild
+  for (const item of located) {
+    if (item.node.type.name !== "blockContainer") continue
+    const body = item.node.firstChild
     if (body?.type.name === "checkListItem") {
-      tr.setNodeAttribute(pos + 1, "checked", !body.attrs.checked)
+      tr.setNodeAttribute(item.pos + 1, "checked", !body.attrs.checked)
       changed = true
     }
-    return false
-  })
+  }
   return changed ? tr : null
+}
+
+function findDeletionFallbackFromLocated(
+  doc: ProseMirrorNode,
+  matches: readonly LocatedBlockPosition[],
+  deleted: ReadonlySet<string>,
+): { id: string; pos: number; node: ProseMirrorNode } | null {
+  if (!matches.length) return null
+
+  const last = matches[matches.length - 1]
+  if (last.index + 1 < last.parent.childCount) {
+    const nextSibling = last.parent.child(last.index + 1)
+    if (isBlockNode(nextSibling) && typeof nextSibling.attrs.id === "string" && !deleted.has(nextSibling.attrs.id)) {
+      return { id: nextSibling.attrs.id, pos: last.pos + last.node.nodeSize, node: nextSibling }
+    }
+  }
+
+  const first = matches[0]
+  if (first.index > 0) {
+    const prevSibling = first.parent.child(first.index - 1)
+    if (isBlockNode(prevSibling) && typeof prevSibling.attrs.id === "string" && !deleted.has(prevSibling.attrs.id)) {
+      return { id: prevSibling.attrs.id, pos: first.pos - prevSibling.nodeSize, node: prevSibling }
+    }
+  }
+
+  const parent = first.parentBlock
+  if (parent && !deleted.has(parent.id)) {
+    return { id: parent.id, pos: parent.pos, node: parent.node }
+  }
+
+  let fallback: { id: string; pos: number; node: ProseMirrorNode } | null = null
+  doc.descendants((node, pos) => {
+    if (fallback) return false
+    if (isBlockNode(node)) {
+      const id = typeof node.attrs.id === "string" ? node.attrs.id : ""
+      if (deleted.has(id)) return false
+      if (id) {
+        fallback = { id, pos, node }
+        return false
+      }
+      return node.childCount > 1
+    }
+    return isBlockParentContainer(node)
+  })
+  return fallback
 }
 
 /**
@@ -548,39 +854,84 @@ export function findDeletionFallbackBlockId(
   doc: ProseMirrorNode,
   targetBlockIds: readonly string[],
 ): string | null {
-  const matches = locateTargetsTopMost(doc, targetBlockIds)
+  const matches = locateBlocks(doc, targetBlockIds, { topMost: true })
   if (!matches.length) return null
   const deleted = new Set(targetBlockIds)
+  return findDeletionFallbackFromLocated(doc, matches, deleted)?.id ?? null
+}
 
-  const last = matches[matches.length - 1]
-  const nextSibling = doc.resolve(last.pos + last.node.nodeSize).nodeAfter
-  if (nextSibling && isBlockNode(nextSibling) && typeof nextSibling.attrs.id === "string" && !deleted.has(nextSibling.attrs.id)) {
-    return nextSibling.attrs.id
+type DeleteOp =
+  | { from: number; to: number; replacement?: undefined }
+  | { from: number; to: number; replacement: Fragment }
+
+const BULK_DELETE_RANGE_THRESHOLD = 200
+
+/**
+ * Applies top-most block deletions to `tr`:
+ * - removes an emptied nested `blockGroup` completely
+ * - merges adjacent ranges into a single deletion step
+ * - replaces a group's span once when a group has more than 200 separate deletion ranges.
+ */
+export function applyBlockDeletions(tr: Transaction, matches: readonly LocatedBlockPosition[]): void {
+  const byGroupPos = new Map<number, { groupDepth: number; groupNode: ProseMirrorNode; items: LocatedBlockPosition[] }>()
+  for (const match of matches) {
+    let bucket = byGroupPos.get(match.parentPos)
+    if (!bucket) {
+      bucket = { groupDepth: match.depth, groupNode: match.parent, items: [] }
+      byGroupPos.set(match.parentPos, bucket)
+    }
+    bucket.items.push(match)
   }
 
-  const first = matches[0]
-  const prevSibling = first.$pos.nodeBefore
-  if (prevSibling && isBlockNode(prevSibling) && typeof prevSibling.attrs.id === "string" && !deleted.has(prevSibling.attrs.id)) {
-    return prevSibling.attrs.id
-  }
+  const ops: DeleteOp[] = []
+  for (const [groupPos, { groupDepth, groupNode, items }] of byGroupPos) {
+    if (groupDepth > 1 && groupNode.type.name === "blockGroup" && items.length === groupNode.childCount) {
+      ops.push({ from: groupPos, to: groupPos + groupNode.nodeSize })
+      continue
+    }
 
-  const parent = parentBlockOf(first)
-  if (parent && !deleted.has(parent.id)) return parent.id
-
-  let fallback: string | null = null
-  doc.descendants(node => {
-    if (fallback) return false
-    if (isBlockNode(node)) {
-      const id = typeof node.attrs.id === "string" ? node.attrs.id : ""
-      if (deleted.has(id)) return false
-      if (id) {
-        fallback = id
-        return false
+    const merged: { from: number; to: number; startIndex: number; endIndex: number }[] = []
+    for (const item of items) {
+      const from = item.pos
+      const to = item.pos + item.node.nodeSize
+      const prev = merged[merged.length - 1]
+      if (prev && prev.to === from) {
+        prev.to = to
+        prev.endIndex = item.index
+      } else {
+        merged.push({ from, to, startIndex: item.index, endIndex: item.index })
       }
     }
-    return true
-  })
-  return fallback
+
+    if (merged.length > BULK_DELETE_RANGE_THRESHOLD) {
+      const firstSpan = merged[0]
+      const lastSpan = merged[merged.length - 1]
+      const deletedIndices = new Set<number>()
+      for (const item of items) deletedIndices.add(item.index)
+      const surviving: ProseMirrorNode[] = []
+      for (let i = firstSpan.startIndex; i <= lastSpan.endIndex; i++) {
+        if (!deletedIndices.has(i)) surviving.push(groupNode.child(i))
+      }
+      ops.push({
+        from: firstSpan.from,
+        to: lastSpan.to,
+        replacement: Fragment.from(surviving),
+      })
+    } else {
+      for (const span of merged) {
+        ops.push({ from: span.from, to: span.to })
+      }
+    }
+  }
+
+  ops.sort((a, b) => b.from - a.from)
+  for (const op of ops) {
+    if (op.replacement !== undefined) {
+      tr.replaceWith(op.from, op.to, op.replacement)
+    } else {
+      tr.delete(op.from, op.to)
+    }
+  }
 }
 
 export type SafeDeleteBlocksResult = {
@@ -605,33 +956,27 @@ export function createDeleteBlocksTransaction(
   if (!uniqueIds.length) return null
 
   const { doc, schema } = state
+  const foundIds = new Set<string>()
+  const matches = locateBlocks(doc, uniqueIds, { topMost: true, foundIds })
   // Abort safely if any requested target disappeared or changed identity before execution.
-  for (const id of uniqueIds) {
-    if (!findBlockInDoc(doc, id)) return null
-  }
-
-  const matches = locateTargetsTopMost(doc, uniqueIds)
-  if (!matches.length) return null
+  if (foundIds.size !== uniqueIds.length || !matches.length) return null
 
   const rootGroup = doc.firstChild
   if (!rootGroup || rootGroup.type.name !== "blockGroup") return null
 
-  const matchSet = new Set(matches.map(m => m.id))
-  const topLevelIds: string[] = []
-  rootGroup.forEach(child => {
-    if (isBlockNode(child) && typeof child.attrs.id === "string") {
-      topLevelIds.push(child.attrs.id)
-    }
-  })
+  let topLevelMatches = 0
+  for (const match of matches) {
+    if (match.parent === rootGroup) topLevelMatches++
+  }
 
-  if (topLevelIds.length > 0 && topLevelIds.every(id => matchSet.has(id))) {
+  if (rootGroup.childCount > 0 && topLevelMatches === rootGroup.childCount) {
     const freshId = newId()
     const freshContainer = schema.nodes.blockContainer.createChecked(
       { id: freshId },
       schema.nodes.paragraph.createChecked(),
     )
     const tr = closeHistory(state.tr).replaceWith(1, 1 + rootGroup.content.size, freshContainer)
-    tr.doc.check()
+    checkChangedRanges(tr)
     tr.setSelection(TextSelection.create(tr.doc, 3))
     return {
       transaction: tr,
@@ -641,46 +986,28 @@ export function createDeleteBlocksTransaction(
     }
   }
 
-  const fallbackBlockId = findDeletionFallbackBlockId(doc, matches.map(m => m.id))
-
-  // Group matched children by their enclosing blockGroup so emptying a nested blockGroup deletes
-  // the nested group itself (maintaining schema constraint `blockGroup -> blockContainer+`).
-  const byGroupPos = new Map<number, { groupDepth: number; groupNode: ProseMirrorNode; items: LocatedBlock[] }>()
-  for (const match of matches) {
-    const groupDepth = match.$pos.depth
-    const groupPos = groupDepth === 0 ? 0 : match.$pos.before(groupDepth)
-    const groupNode = match.$pos.node(groupDepth)
-    let bucket = byGroupPos.get(groupPos)
-    if (!bucket) {
-      bucket = { groupDepth, groupNode, items: [] }
-      byGroupPos.set(groupPos, bucket)
-    }
-    bucket.items.push(match)
-  }
-
-  const ranges: { from: number; to: number }[] = []
-  for (const [groupPos, { groupDepth, groupNode, items }] of byGroupPos) {
-    if (groupDepth > 1 && groupNode.type.name === "blockGroup" && items.length === groupNode.childCount) {
-      ranges.push({ from: groupPos, to: groupPos + groupNode.nodeSize })
-    } else {
-      for (const item of items) {
-        ranges.push({ from: item.pos, to: item.pos + item.node.nodeSize })
-      }
-    }
-  }
-  ranges.sort((a, b) => b.from - a.from)
+  const deletedSet = new Set(matches.map(m => m.id))
+  const fallbackBefore = findDeletionFallbackFromLocated(doc, matches, deletedSet)
 
   const tr = closeHistory(state.tr)
-  for (const range of ranges) {
-    tr.delete(range.from, range.to)
-  }
-  tr.doc.check()
+  applyBlockDeletions(tr, matches)
+  checkChangedRanges(tr)
 
-  let resolvedFallback = fallbackBlockId ? findBlockInDoc(tr.doc, fallbackBlockId) : null
+  let resolvedFallback: { id: string; pos: number; node: ProseMirrorNode } | null = null
+  if (fallbackBefore) {
+    const mappedPos = tr.mapping.map(fallbackBefore.pos, 1)
+    const candidate = mappedPos >= 0 && mappedPos <= tr.doc.content.size ? tr.doc.nodeAt(mappedPos) : null
+    if (candidate && isBlockNode(candidate) && candidate.attrs.id === fallbackBefore.id) {
+      resolvedFallback = { id: fallbackBefore.id, pos: mappedPos, node: candidate }
+    } else {
+      const found = findBlockInDoc(tr.doc, fallbackBefore.id)
+      if (found) resolvedFallback = { id: found.id, pos: found.pos, node: found.node }
+    }
+  }
   if (!resolvedFallback) {
     const firstSurviving = tr.doc.firstChild?.firstChild
     if (firstSurviving && isBlockNode(firstSurviving) && typeof firstSurviving.attrs.id === "string") {
-      resolvedFallback = findBlockInDoc(tr.doc, firstSurviving.attrs.id)
+      resolvedFallback = { id: firstSurviving.attrs.id, pos: 1, node: firstSurviving }
     }
   }
   if (resolvedFallback) {
@@ -709,7 +1036,7 @@ export function computeBlockMenuCapabilities(
   doc: ProseMirrorNode,
   targetBlockIds: readonly string[],
 ): BlockMenuCapabilities {
-  const matches = locateTargetsTopMost(doc, targetBlockIds)
+  const matches = locateBlocks(doc, targetBlockIds, { topMost: true })
   if (!matches.length) {
     return {
       exists: false,
@@ -723,22 +1050,29 @@ export function computeBlockMenuCapabilities(
   const canTurnInto = matches.every(m => Boolean(m.node.firstChild && TURN_INTO_COMPATIBLE_TYPES.has(m.node.firstChild.type.name)))
   const first = matches[0]
   const last = matches[matches.length - 1]
-  const $from = doc.resolve(first.pos + 1)
-  const $to = doc.resolve(last.pos + last.node.nodeSize - 1)
-  const range = $from.blockRange(
-    $to,
-    node => node.childCount > 0 && (node.type.name === "blockGroup" || node.type.name === "column"),
-  )
-  const canNest = Boolean(range && range.startIndex > 0 && range.parent.child(range.startIndex - 1).type.name === "blockContainer")
-  const canUnnest = Boolean(range && range.depth >= 1 && range.$from.node(range.depth - 1).type.name === "blockContainer")
+  let canNest: boolean
+  let canUnnest: boolean
+  if (first.parent === last.parent && (first.parent.type.name === "blockGroup" || first.parent.type.name === "column")) {
+    canNest = first.index > 0 && first.parent.child(first.index - 1).type.name === "blockContainer"
+    canUnnest = Boolean(first.parentBlock && first.parentBlock.node.type.name === "blockContainer")
+  } else {
+    const $from = doc.resolve(first.pos + 1)
+    const $to = doc.resolve(last.pos + last.node.nodeSize - 1)
+    const range = $from.blockRange(
+      $to,
+      node => node.childCount > 0 && (node.type.name === "blockGroup" || node.type.name === "column"),
+    )
+    canNest = Boolean(range && range.startIndex > 0 && range.parent.child(range.startIndex - 1).type.name === "blockContainer")
+    canUnnest = Boolean(range && range.depth >= 1 && range.$from.node(range.depth - 1).type.name === "blockContainer")
+  }
 
   return {
     exists: true,
     canTurnInto,
     canNest,
     canUnnest,
-    canMoveUp: canPlaceAbove(doc, first),
-    canMoveDown: canPlaceBelow(doc, last),
+    canMoveUp: canPlaceAboveLocated(first),
+    canMoveDown: canPlaceBelowLocated(last),
   }
 }
 

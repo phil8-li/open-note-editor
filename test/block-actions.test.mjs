@@ -452,3 +452,116 @@ test("ASTRA-F24: computeBlockMenuCapabilities computes full menu flags in one pa
   assert.equal(capNested.canNest, false)
   assert.equal(capNested.canUnnest, true)
 })
+
+test("toggleCheckItemsTransaction toggles nested check items even when their parent is also selected", () => {
+  const doc = makeDoc(
+    check("parent-check", "Parent task", false, [
+      check("child-check", "Nested task", false),
+      para("child-para", "Nested note", [check("grandchild-check", "Deep task", true)]),
+    ]),
+    para("parent-para", "Parent note", [check("under-para", "Task under paragraph", false)]),
+  )
+  const state = EditorState.create({ schema, doc })
+  const tr = toggleCheckItemsTransaction(state, [
+    "parent-check",
+    "child-check",
+    "child-para",
+    "grandchild-check",
+    "parent-para",
+    "under-para",
+  ])
+  assert.ok(tr)
+  const next = state.apply(tr)
+  const pCheck = next.doc.firstChild.child(0)
+  assert.equal(pCheck.firstChild.attrs.checked, true)
+  const nestedGroup = pCheck.child(1)
+  assert.equal(nestedGroup.child(0).firstChild.attrs.checked, true)
+  assert.equal(nestedGroup.child(1).child(1).child(0).firstChild.attrs.checked, false)
+  const pPara = next.doc.firstChild.child(1)
+  assert.equal(pPara.child(1).child(0).firstChild.attrs.checked, true)
+})
+
+test("bulk non-adjacent deletion (>200 ranges) and bulk alignment (>100 blocks) preserve exact surviving blocks in 1 Undo", () => {
+  const count = 520
+  const blocks = Array.from({ length: count }, (_, i) => para(`b${i}`, `Line ${i}`))
+  const initialDoc = makeDoc(...blocks)
+  let state = EditorState.create({ schema, doc: initialDoc, plugins: [history()] })
+
+  const evenIds = Array.from({ length: count / 2 }, (_, i) => `b${i * 2}`)
+  const delRes = createDeleteBlocksTransaction(state, evenIds)
+  assert.ok(delRes)
+  assert.equal(delRes.deletedCount, count / 2)
+  assert.equal(delRes.transaction.steps.length, 1, "more than 200 separate ranges collapse into one group span replacement")
+  state = state.apply(delRes.transaction)
+  state.doc.check()
+  assert.equal(state.doc.firstChild.childCount, count / 2)
+  assert.equal(state.doc.firstChild.child(0).attrs.id, "b1")
+  assert.equal(state.doc.firstChild.child(count / 2 - 1).attrs.id, `b${count - 1}`)
+  assert.equal(undo(state, tr => { state = state.apply(tr) }), true)
+  assert.ok(state.doc.eq(initialDoc))
+
+  const alignIds = Array.from({ length: 180 }, (_, i) => `b${i * 2}`)
+  const alignTr = createBlockAlignmentTransaction(state, alignIds, "center", "left")
+  assert.ok(alignTr)
+  state = state.apply(alignTr)
+  state.doc.check()
+  assert.equal(state.doc.firstChild.child(0).firstChild.attrs.textAlignment, "center")
+  assert.equal(state.doc.firstChild.child(1).firstChild.attrs.textAlignment, "left")
+  assert.equal(state.doc.firstChild.child(358).firstChild.attrs.textAlignment, "center")
+  assert.equal(undo(state, tr => { state = state.apply(tr) }), true)
+  assert.ok(state.doc.eq(initialDoc))
+})
+
+test("checkChangedRanges matches full doc.check() across 10,000 random block commands", () => {
+  const rounds = Number(process.env.NOTE_TEST_ROUNDS ?? 10000)
+  let seed = 0x51a7c0de
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 0x100000000
+  }
+  let seq = 0
+  const nextId = () => `r${++seq}`
+  const makeInitial = () => makeDoc(
+    para(nextId(), "One", [check(nextId(), "C1", false), para(nextId(), "N1")]),
+    check(nextId(), "Two", true),
+    para(nextId(), "Three"),
+    para(nextId(), "Four", [para(nextId(), "N2")]),
+    check(nextId(), "Five", false),
+  )
+
+  let state = EditorState.create({ schema, doc: makeInitial(), plugins: [history()] })
+  const allIds = doc => {
+    const out = []
+    doc.descendants(n => {
+      if (n.type.name === "blockContainer" && typeof n.attrs.id === "string") out.push(n.attrs.id)
+    })
+    return out
+  }
+
+  for (let i = 0; i < rounds; i++) {
+    const ids = allIds(state.doc)
+    if (ids.length > 40 || ids.length < 3) {
+      state = EditorState.create({ schema, doc: makeInitial(), plugins: [history()] })
+      continue
+    }
+    const pickCount = 1 + Math.floor(rand() * Math.min(4, ids.length))
+    const picked = []
+    for (let k = 0; k < pickCount; k++) picked.push(ids[Math.floor(rand() * ids.length)])
+    const action = Math.floor(rand() * 4)
+    let tr = null
+    if (action === 0) {
+      tr = createDeleteBlocksTransaction(state, picked, nextId)?.transaction ?? null
+    } else if (action === 1) {
+      tr = createDuplicateBlocksTransaction(state, picked, nextId)?.transaction ?? null
+    } else if (action === 2) {
+      const choices = ["left", "center", "right", "justify"]
+      tr = createBlockAlignmentTransaction(state, picked, choices[Math.floor(rand() * 4)], "left")
+    } else {
+      tr = toggleCheckItemsTransaction(state, picked)
+    }
+    if (tr) {
+      state = state.apply(tr)
+      state.doc.check()
+    }
+  }
+})

@@ -37,7 +37,8 @@ export declare function anyBlockHasAlignment(blocks: readonly BlockLike[]): bool
 /**
  * Shared BlockNote schema extending aligned block specs with `textAlignOverride` (`default: false`)
  * so explicit "Left" alignment persists distinctly from inheriting the note default (`textJustify`)
- * across document serialization, HTML export, and ProseMirror Undo/Redo history.
+ * across document serialization, HTML export, and ProseMirror Undo/Redo history, plus placeholder
+ * specs (`unknownBlock`, `unknownInline`, `preservedProps`, `preservedStyles`) for lossless opens.
  */
 export declare function getNoteBlockSchema(): BlockNoteSchema<import("@blocknote/core").BlockSchemaFromSpecs<{
     readonly audio: import("@blocknote/core").BlockSpec<"audio", {
@@ -330,7 +331,33 @@ export type LocatedBlock = {
     pos: number;
     $pos: ResolvedPos;
 };
+export type LocatedBlockPosition = {
+    id: string;
+    node: ProseMirrorNode;
+    pos: number;
+    parent: ProseMirrorNode;
+    parentPos: number;
+    index: number;
+    depth: number;
+    parentBlock: LocatedBlockPosition | null;
+};
 export declare function findBlockInDoc(doc: ProseMirrorNode, blockId: string): LocatedBlock | null;
+/**
+ * Locates requested block IDs in a single linear document walk without calling `doc.resolve`.
+ * Returns matches in document order with parent node, parent position, child index and depth.
+ * When `topMost` is true, descendants of an already-matched block are omitted from the returned list,
+ * while `foundIds` (if provided) still records every matched ID inside matched subtrees.
+ */
+export declare function locateBlocks(doc: ProseMirrorNode, ids: readonly string[], options?: {
+    topMost?: boolean;
+    foundIds?: Set<string>;
+}): LocatedBlockPosition[];
+/**
+ * Validates only the nodes touched by `tr` (plus their enclosing containers up to `doc`),
+ * avoiding an O(N) full-document `tr.doc.check()` on large documents while preserving every
+ * schema invariant.
+ */
+export declare function checkChangedRanges(tr: Transaction): void;
 /** Deep-clones a ProseMirror `blockContainer` (or `bnBlock`) node, assigning fresh IDs at every level. */
 export declare function clonePmBlockWithFreshIds(node: ProseMirrorNode, newId?: () => string): ProseMirrorNode;
 /** Recursively clones a BlockNote `Block`/`PartialBlock` tree, replacing every block `id` with a fresh ID. */
@@ -352,13 +379,21 @@ export declare function canMoveBlocksUpInDoc(doc: ProseMirrorNode, targetBlockId
 export declare function canMoveBlocksDownInDoc(doc: ProseMirrorNode, targetBlockIds: readonly string[]): boolean;
 /**
  * Toggles `checked` on every `checkListItem` in `targetBlockIds` within a single transaction,
- * preserving the current selection. Returns null if none of the targets is a `checkListItem`.
+ * preserving the current selection. Also toggles nested `checkListItem`s when their parent is
+ * selected. Returns null if none of the targets is a `checkListItem`.
  */
 export declare function toggleCheckItemsTransaction(state: EditorState, targetBlockIds: readonly string[]): Transaction | null;
 /**
  * Picks a surviving block ID to receive the caret after deleting `targetBlockIds`.
  */
 export declare function findDeletionFallbackBlockId(doc: ProseMirrorNode, targetBlockIds: readonly string[]): string | null;
+/**
+ * Applies top-most block deletions to `tr`:
+ * - removes an emptied nested `blockGroup` completely
+ * - merges adjacent ranges into a single deletion step
+ * - replaces a group's span once when a group has more than 200 separate deletion ranges.
+ */
+export declare function applyBlockDeletions(tr: Transaction, matches: readonly LocatedBlockPosition[]): void;
 export type SafeDeleteBlocksResult = {
     transaction: Transaction;
     deletedCount: number;
