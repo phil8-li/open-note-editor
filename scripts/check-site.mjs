@@ -218,33 +218,23 @@ if (pgHex.length > 0) fail("pg-css-hex", `site/playground.css has raw hex: ${pgH
       }
     }
     if (mismatches === 0) pass("design-md-parity", `${cssTokens.size} tokens matched 1:1`)
+    for (const key of ["hero_archetype", "footer_archetype", "closing_device"]) {
+      if (!new RegExp(`^${key}:\\s*.+$`, "m").test(fm)) {
+        fail("design-md-archetype", `DESIGN.md frontmatter missing ${key}`)
+      }
+    }
+    pass("design-md-archetype", "hero_archetype, footer_archetype, closing_device declared")
   }
 }
 
-// 5. GLSL reserved-word check
+// 5. No orphaned ambient landing shaders (and reserved-word check if any shader file is present)
 {
-  const RESERVED = new Set([
-    "active", "asm", "cast", "class", "common", "enum", "extern", "external",
-    "filter", "fixed", "flat", "fvec2", "fvec3", "fvec4", "goto", "half",
-    "hvec2", "hvec3", "hvec4", "inline", "input", "interface", "long",
-    "namespace", "noinline", "noperspective", "output", "packed", "partition",
-    "patch", "public", "resource", "sample", "short", "sizeof", "static",
-    "subroutine", "superp", "template", "this", "typedef", "union", "unsigned",
-    "using", "volatile",
-  ])
-  let shaderCount = 0
-  for (const rel of ["site/shader.js", "site/family-shader.js"]) {
-    const src = read(rel)
-    for (const m of src.matchAll(/`([\s\S]*?)`/g)) {
-      if (!/\bvoid\s+main\s*\(/.test(m[1])) continue
-      shaderCount++
-      const clean = m[1].replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "")
-      for (const tok of clean.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\b/g)) {
-        if (RESERVED.has(tok[1])) fail("glsl-reserved", `${rel} uses reserved word "${tok[1]}"`)
-      }
-    }
+  const orphaned = ["site/shader.js", "site/family-shader.js"].filter(rel => fs.existsSync(path.join(ROOT, rel)))
+  if (orphaned.length > 0) {
+    fail("no-orphan-shaders", `unused shader file(s) present: ${orphaned.join(", ")}`)
+  } else {
+    pass("no-orphan-shaders", "zero ambient WebGL shader files")
   }
-  pass("glsl-reserved", `${shaderCount} shader block(s) clean`)
 }
 
 // 6. Forbidden strings / privacy hygiene across site, DESIGN.md, CONTRIBUTING.md, workflow

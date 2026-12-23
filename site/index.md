@@ -10,7 +10,7 @@ Open Note Editor (`@phil8-li/open-note-editor`, v0.2.0) by Haoyang (Phil) Li (`p
 - **Coding-agent setup guide:** [https://phil8-li.github.io/open-note-editor/setup.md](https://phil8-li.github.io/open-note-editor/setup.md)
 - **LLM index:** [https://phil8-li.github.io/open-note-editor/llms.txt](https://phil8-li.github.io/open-note-editor/llms.txt)
 - **Source repository (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-21
+- **Last updated:** 2026-12-23
 
 ## Live browser playground and demo
 

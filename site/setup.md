@@ -9,7 +9,7 @@ For AI coding agents and developers. Execute the steps in order and show each co
 - Repository (MIT): https://github.com/phil8-li/open-note-editor
 - Version: 0.2.0
 - Pinned `open-note-editor` commit: `72d1df54da87a996191817d0a7f1639ec162c35b`
-- Last updated: 2026-12-21
+- Last updated: 2026-12-23
 
 ## 1. Check prerequisites
 

@@ -1,13 +1,9 @@
 // Open Note Editor — Landing Page Runtime (zero dependencies, MIT).
-// Keeps the initial hero critical path lean; dynamically loads ./playground.css
-// and ./playground.js only when #playground nears the viewport or is invoked.
-
-import { mountShader } from "./family-shader.js";
-import { FOOTER_STRATA_SPOTLIGHT_FRAG, HERO_INK_STRATA_FRAG } from "./shader.js";
+// Keeps the initial bundle completely free of React / BlockNote / ProseMirror;
+// lazily imports ./playground.css and ./playground.js to hydrate the unified
+// peeking editor sheet without layout jump.
 
 const reducedMq = window.matchMedia("(prefers-reduced-motion: reduce)");
-const narrowMq = window.matchMedia("(max-width: 640px)");
-const stackedFooterMq = window.matchMedia("(max-width: 1120px)");
 const liveStatus = document.getElementById("live-status");
 
 function announce(message) {
@@ -18,17 +14,7 @@ function announce(message) {
   });
 }
 
-function readToken(name) {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-}
-
-function activePalette() {
-  return {
-    colorA: readToken("--accent-fill"),
-    colorB: readToken("--accent"),
-    bg: readToken("--bg"),
-  };
-}
+const fontsReady = document.fonts ? document.fonts.ready.catch(() => {}) : Promise.resolve();
 
 // ---------- Keyboard Tab instant scroll ----------
 window.addEventListener("keydown", (event) => {
@@ -45,312 +31,43 @@ const restoreSmooth = () => {
 window.addEventListener("pointerdown", restoreSmooth, { passive: true });
 window.addEventListener("wheel", restoreSmooth, { passive: true });
 
-// ---------- WebGL Shaders (Hero immediate, Footer deferred) ----------
-const pal = activePalette();
-const heroShader = mountShader({
-  host: document.getElementById("hero-shader"),
-  fragment: HERO_INK_STRATA_FRAG,
-  ...pal,
-  intensity: 0.42,
-  isDark: true,
-  angle: 0.28,
-  defer: false,
-  stillTime: 4.8,
-  pointerTarget: document.getElementById("top"),
-});
-
-const footerShader = mountShader({
-  host: document.getElementById("footer-shader"),
-  fragment: FOOTER_STRATA_SPOTLIGHT_FRAG,
-  ...pal,
-  intensity: 0.54,
-  isDark: true,
-  mode: 0,
-  angle: 0.30,
-  defer: true,
-  stillTime: 7.2,
-  pointerTarget: document.getElementById("footer"),
-});
-
-// Synchronized hero reveal barrier (fonts + shader ready, capped so slow GPUs never stall).
-const fontsReady = document.fonts ? document.fonts.ready.catch(() => {}) : Promise.resolve();
-const capReady = new Promise((resolve) => setTimeout(resolve, 420));
-Promise.race([Promise.all([fontsReady, heroShader.ready]), capReady]).then(() => {
-  document.documentElement.classList.add("hero-ready");
-});
-
-// ---------- Post-Hero Sticky Nav ----------
+// ---------- Always-Visible Top Bar Hairline on Scroll ----------
 const nav = document.getElementById("site-nav");
-const heroEl = document.getElementById("top");
-const footerEl = document.getElementById("footer");
 const heroTitle = document.getElementById("hero-title");
 const navHome = document.getElementById("nav-home");
+const footerTopLink = document.getElementById("footer-top-link");
 
-let navShown = false;
+let navScrolled = false;
+let scrollRaf = 0;
+
 function updateNav() {
-  if (!nav || !heroEl || !footerEl) return;
-  const heroBottom = heroEl.getBoundingClientRect().bottom;
-  const footerTop = footerEl.getBoundingClientRect().top;
-  const pastHero = navShown ? heroBottom <= 140 : heroBottom <= 108;
-  const beforeFooter = footerTop > 64;
-  const next = pastHero && beforeFooter;
-  if (next !== navShown) {
-    navShown = next;
-    nav.dataset.visible = next ? "true" : "false";
-    nav.inert = !next;
+  scrollRaf = 0;
+  if (!nav) return;
+  const next = window.scrollY > 8;
+  if (next !== navScrolled) {
+    navScrolled = next;
+    nav.dataset.scrolled = next ? "true" : "false";
   }
 }
 
-if (navHome && heroTitle) {
-  navHome.addEventListener("click", (event) => {
-    event.preventDefault();
-    window.scrollTo({ top: 0, behavior: reducedMq.matches ? "auto" : "smooth" });
+function requestNavUpdate() {
+  if (!scrollRaf) scrollRaf = requestAnimationFrame(updateNav);
+}
+
+window.addEventListener("scroll", requestNavUpdate, { passive: true });
+updateNav();
+
+function scrollToTop(event) {
+  event.preventDefault();
+  window.scrollTo({ top: 0, behavior: reducedMq.matches ? "auto" : "smooth" });
+  if (heroTitle) {
     heroTitle.setAttribute("tabindex", "-1");
     heroTitle.focus({ preventScroll: true });
-  });
-}
-
-// ---------- Hero Cycling Typographic Pill ----------
-const PHRASES = ["block notes", "AI formatting", "voice drafts", "agent pipelines"];
-const tokenBtn = document.getElementById("hero-token");
-const tokenLabel = document.getElementById("hero-token-label");
-const tokenPause = document.getElementById("token-pause");
-
-if (tokenBtn && tokenLabel) {
-  let phraseIndex = 0;
-  let userPaused = false;
-  let hoverPaused = false;
-  let heroVisible = true;
-  let cycleTimer = 0;
-  let swapTimer = 0;
-
-  function measurePhraseWidth(text) {
-    const probe = document.createElement("span");
-    const cs = getComputedStyle(tokenBtn);
-    probe.style.position = "fixed";
-    probe.style.top = "-9999px";
-    probe.style.left = "-9999px";
-    probe.style.visibility = "hidden";
-    probe.style.pointerEvents = "none";
-    probe.style.display = "inline-flex";
-    probe.style.alignItems = "center";
-    probe.style.boxSizing = "border-box";
-    probe.style.whiteSpace = "nowrap";
-    probe.style.fontFamily = cs.fontFamily;
-    probe.style.fontSize = cs.fontSize;
-    probe.style.fontWeight = cs.fontWeight;
-    probe.style.fontStyle = cs.fontStyle;
-    probe.style.fontStretch = cs.fontStretch;
-    probe.style.fontFeatureSettings = cs.fontFeatureSettings;
-    probe.style.fontVariationSettings = cs.fontVariationSettings;
-    probe.style.letterSpacing = cs.letterSpacing;
-    probe.style.lineHeight = cs.lineHeight;
-    probe.style.paddingTop = cs.paddingTop;
-    probe.style.paddingRight = cs.paddingRight;
-    probe.style.paddingBottom = cs.paddingBottom;
-    probe.style.paddingLeft = cs.paddingLeft;
-    probe.style.borderLeftWidth = cs.borderLeftWidth;
-    probe.style.borderRightWidth = cs.borderRightWidth;
-    probe.style.borderTopWidth = cs.borderTopWidth;
-    probe.style.borderBottomWidth = cs.borderBottomWidth;
-    probe.style.borderStyle = "solid";
-    probe.textContent = text;
-    document.body.appendChild(probe);
-    const rectW = Math.ceil(probe.getBoundingClientRect().width);
-    const scrollW = Math.ceil(probe.scrollWidth);
-    probe.remove();
-    const measured = Math.max(rectW, scrollW);
-    const floor = Math.ceil(parseFloat(cs.fontSize || "34") * 2.5);
-    return measured > floor ? measured + 2 : 0;
-  }
-
-  function syncTokenWidth(text, immediate) {
-    const w = measurePhraseWidth(text);
-    if (!w) {
-      tokenBtn.style.width = "";
-      return;
-    }
-    if (immediate) {
-      const prev = tokenBtn.style.transition;
-      tokenBtn.style.transition = "none";
-      tokenBtn.style.width = `${w}px`;
-      void tokenBtn.offsetWidth;
-      tokenBtn.style.transition = prev;
-    } else {
-      tokenBtn.style.width = `${w}px`;
-    }
-  }
-
-  function setPhrase(nextIndex) {
-    phraseIndex = (nextIndex + PHRASES.length) % PHRASES.length;
-    const nextText = PHRASES[phraseIndex];
-    clearTimeout(swapTimer);
-    if (reducedMq.matches) {
-      tokenLabel.textContent = nextText;
-      tokenBtn.style.width = "";
-      return;
-    }
-    syncTokenWidth(nextText, false);
-    tokenBtn.classList.add("is-swapping");
-    swapTimer = setTimeout(() => {
-      tokenLabel.textContent = nextText;
-      tokenBtn.classList.remove("is-swapping");
-    }, 150);
-  }
-
-  function scheduleCycle() {
-    clearTimeout(cycleTimer);
-    if (reducedMq.matches || userPaused || hoverPaused || !heroVisible || document.hidden) return;
-    cycleTimer = setTimeout(() => {
-      setPhrase(phraseIndex + 1);
-      scheduleCycle();
-    }, 3900);
-  }
-
-  fontsReady.then(() => {
-    if (!reducedMq.matches) syncTokenWidth(PHRASES[phraseIndex], true);
-    scheduleCycle();
-  });
-
-  window.addEventListener("resize", () => {
-    if (!reducedMq.matches) syncTokenWidth(PHRASES[phraseIndex], true);
-    else tokenBtn.style.width = "";
-  }, { passive: true });
-
-  tokenBtn.addEventListener("click", () => {
-    setPhrase(phraseIndex + 1);
-    scheduleCycle();
-  });
-  tokenBtn.addEventListener("pointerenter", () => { hoverPaused = true; clearTimeout(cycleTimer); });
-  tokenBtn.addEventListener("pointerleave", () => { hoverPaused = false; scheduleCycle(); });
-  tokenBtn.addEventListener("focus", () => { hoverPaused = true; clearTimeout(cycleTimer); });
-  tokenBtn.addEventListener("blur", () => { hoverPaused = false; scheduleCycle(); });
-
-  if (tokenPause) {
-    tokenPause.addEventListener("click", () => {
-      userPaused = !userPaused;
-      tokenPause.setAttribute("aria-pressed", userPaused ? "true" : "false");
-      tokenPause.setAttribute("aria-label", userPaused ? "Play cycling headline phrases" : "Pause cycling headline phrases");
-      announce(userPaused ? "Headline phrase cycling paused." : "Headline phrase cycling resumed.");
-      scheduleCycle();
-    });
-  }
-
-  document.addEventListener("visibilitychange", scheduleCycle);
-  reducedMq.addEventListener("change", () => {
-    if (reducedMq.matches) {
-      clearTimeout(cycleTimer);
-      tokenBtn.style.width = "";
-    } else {
-      syncTokenWidth(PHRASES[phraseIndex], true);
-      scheduleCycle();
-    }
-  });
-
-  if (heroEl && "IntersectionObserver" in window) {
-    new IntersectionObserver((entries) => {
-      heroVisible = Boolean(entries[0]?.isIntersecting);
-      scheduleCycle();
-    }, { threshold: 0.1 }).observe(heroEl);
   }
 }
 
-// ---------- Hero Preview Sheet (Raw / Formatted) ----------
-const heroSheet = document.getElementById("hero-sheet");
-const hsRaw = document.getElementById("hs-raw");
-const hsFormatted = document.getElementById("hs-formatted");
-const hsBadge = document.getElementById("hs-badge");
-const hsButtons = [...document.querySelectorAll("[data-hs-mode]")];
-const hsUndo = document.getElementById("hs-undo-btn");
-
-function setHeroSheetMode(mode) {
-  if (!heroSheet || !hsRaw || !hsFormatted) return;
-  const isFormatted = mode === "formatted";
-  heroSheet.dataset.state = mode;
-  hsRaw.hidden = isFormatted;
-  hsFormatted.hidden = !isFormatted;
-  if (hsBadge) hsBadge.textContent = isFormatted ? "0 words altered" : "Raw draft";
-  for (const btn of hsButtons) {
-    btn.setAttribute("aria-pressed", btn.dataset.hsMode === mode ? "true" : "false");
-  }
-}
-
-for (const btn of hsButtons) {
-  btn.addEventListener("click", () => setHeroSheetMode(btn.dataset.hsMode));
-}
-if (hsUndo) {
-  hsUndo.addEventListener("click", () => setHeroSheetMode("raw"));
-}
-
-// ---------- Scroll-Linked Hero Sheet Flatten + Footer 3-Layer Parallax ----------
-const heroPivot = document.getElementById("hero-sheet-pivot");
-const footerSheetWrap = document.getElementById("footer-sheet-wrap");
-const footerTweak = document.getElementById("footer-tweak");
-const footerBand = document.getElementById("footer-band");
-
-let scrollRaf = 0;
-function updateScrollLinked() {
-  scrollRaf = 0;
-  updateNav();
-
-  if (reducedMq.matches) {
-    if (heroPivot) heroPivot.style.transform = "";
-    if (footerSheetWrap) footerSheetWrap.style.transform = "";
-    if (footerTweak) footerTweak.style.transform = "";
-    if (footerBand) footerBand.style.transform = "";
-    return;
-  }
-
-  // Hero tilted-to-flat editorial sheet (0deg at rest >= 0.985 for razor-sharp text).
-  if (heroPivot) {
-    if (narrowMq.matches) {
-      heroPivot.style.transform = "";
-    } else {
-      const p = Math.max(0, Math.min(1, window.scrollY / 380));
-      if (p >= 0.985) {
-        heroPivot.style.transform = "none";
-      } else {
-        const ease = 1 - Math.pow(1 - p, 2.2);
-        const tilt = (1 - ease) * 10.5;
-        const scale = 0.972 + ease * 0.028;
-        heroPivot.style.transform = `rotateX(${tilt.toFixed(2)}deg) scale(${scale.toFixed(4)})`;
-      }
-    }
-  }
-
-  // Footer 3-layer scroll parallax (settling cleanly to 0px at page bottom).
-  if (footerEl && footerSheetWrap && footerTweak && footerBand) {
-    if (stackedFooterMq.matches) {
-      footerSheetWrap.style.transform = "";
-      footerTweak.style.transform = "";
-      footerBand.style.transform = "";
-    } else {
-      const rect = footerEl.getBoundingClientRect();
-      const vh = window.innerHeight || 900;
-      const denom = Math.max(1, rect.height);
-      const p = Math.max(0, Math.min(1, (vh - rect.top) / denom));
-      if (p >= 0.994 || rect.top >= vh) {
-        footerSheetWrap.style.transform = p >= 0.994 ? "none" : "translateY(42px)";
-        footerTweak.style.transform = p >= 0.994 ? "none" : "translateY(-22px)";
-        footerBand.style.transform = p >= 0.994 ? "none" : "translateY(28px)";
-      } else {
-        const lag = 1 - p;
-        footerSheetWrap.style.transform = `translateY(${(lag * 42).toFixed(1)}px)`;
-        footerTweak.style.transform = `translateY(${(-lag * 22).toFixed(1)}px)`;
-        footerBand.style.transform = `translateY(${(lag * 28).toFixed(1)}px)`;
-      }
-    }
-  }
-}
-
-function requestScrollUpdate() {
-  if (!scrollRaf) scrollRaf = requestAnimationFrame(updateScrollLinked);
-}
-
-window.addEventListener("scroll", requestScrollUpdate, { passive: true });
-window.addEventListener("resize", requestScrollUpdate, { passive: true });
-reducedMq.addEventListener("change", requestScrollUpdate);
-updateScrollLinked();
+if (navHome) navHome.addEventListener("click", scrollToTop);
+if (footerTopLink) footerTopLink.addEventListener("click", scrollToTop);
 
 // ---------- Fail-Open Scroll Reveals ----------
 const reveals = [...document.querySelectorAll(".reveal")];
@@ -378,9 +95,15 @@ if (reveals.length) {
   }
 }
 
-// ---------- Lazy Code-Split Playground Mount ----------
+// ---------- Code-Split Unified Peeking Playground Hydration ----------
 const pgMount = document.getElementById("playground-mount");
 let pgStarted = false;
+const pendingMountOpts = {
+  focusOnMount: false,
+  initialLang: "en",
+  triggerFormat: false,
+  triggerRejection: false,
+};
 
 function ensurePlaygroundCss() {
   if (document.getElementById("playground-styles")) return Promise.resolve();
@@ -406,11 +129,64 @@ async function loadPlayground() {
   try {
     const [, mod] = await Promise.all([ensurePlaygroundCss(), import("./playground.js")]);
     if (typeof mod.mountPlayground === "function") {
-      mod.mountPlayground(pgMount);
+      mod.mountPlayground(pgMount, { ...pendingMountOpts });
     }
   } catch {
     pgStarted = false;
-    pgMount.innerHTML = `<p class="pg-noscript">Could not load the embedded editor. <a class="inline-link" href="./demo/">Open the full-screen demo</a>.</p>`;
+    const note = document.createElement("p");
+    note.className = "pg-noscript";
+    note.innerHTML = 'Could not load the embedded editor. <a class="inline-link" href="./demo/">Open the full-screen demo</a>.';
+    pgMount.appendChild(note);
+  }
+}
+
+// Pre-hydration interactive hooks on the SSR-painted sheet so early clicks feel instant.
+const ssrRoot = document.getElementById("pg-ssr");
+if (ssrRoot) {
+  const ssrRejectBtn = document.getElementById("ssr-reject-btn");
+  const ssrRejectBanner = document.getElementById("ssr-reject-banner");
+  const ssrRejectDismiss = document.getElementById("ssr-reject-dismiss");
+
+  if (ssrRejectBtn && ssrRejectBanner) {
+    ssrRejectBtn.addEventListener("click", () => {
+      const next = ssrRejectBanner.hidden;
+      ssrRejectBanner.hidden = !next;
+      ssrRejectBtn.setAttribute("aria-expanded", next ? "true" : "false");
+      pendingMountOpts.triggerRejection = next;
+      if (next) announce("Rejected rewrite: cannot to can't failed exact-text check.");
+      void loadPlayground();
+    });
+  }
+  if (ssrRejectDismiss && ssrRejectBanner && ssrRejectBtn) {
+    ssrRejectDismiss.addEventListener("click", () => {
+      ssrRejectBanner.hidden = true;
+      ssrRejectBtn.setAttribute("aria-expanded", "false");
+      pendingMountOpts.triggerRejection = false;
+    });
+  }
+  const ssrFormat = ssrRoot.querySelector('[data-ssr-action="format"]');
+  if (ssrFormat) {
+    ssrFormat.addEventListener("click", () => {
+      pendingMountOpts.triggerFormat = true;
+      void loadPlayground();
+    });
+  }
+  for (const langBtn of ssrRoot.querySelectorAll("[data-ssr-lang]")) {
+    langBtn.addEventListener("click", () => {
+      const lang = langBtn.dataset.ssrLang === "zh" ? "zh" : "en";
+      pendingMountOpts.initialLang = lang;
+      for (const b of ssrRoot.querySelectorAll("[data-ssr-lang]")) {
+        b.setAttribute("aria-pressed", b === langBtn ? "true" : "false");
+      }
+      void loadPlayground();
+    });
+  }
+  const ssrFocus = ssrRoot.querySelector("[data-ssr-focus]");
+  if (ssrFocus) {
+    ssrFocus.addEventListener("pointerdown", () => {
+      pendingMountOpts.focusOnMount = true;
+      void loadPlayground();
+    }, { once: true });
   }
 }
 
@@ -418,18 +194,12 @@ for (const trigger of document.querySelectorAll("[data-load-playground]")) {
   trigger.addEventListener("click", () => { void loadPlayground(); });
 }
 
-if (location.hash === "#playground") {
-  void loadPlayground();
-} else if (pgMount && "IntersectionObserver" in window) {
-  const pgIo = new IntersectionObserver((entries) => {
-    if (entries.some((e) => e.isIntersecting)) {
-      pgIo.disconnect();
-      void loadPlayground();
-    }
-  }, { rootMargin: "360px 0px", threshold: 0.01 });
-  pgIo.observe(pgMount);
+// Start hydrating after first paint so the SSR hero renders unblocked while
+// the peeking live NoteEditor becomes interactive immediately.
+if ("requestIdleCallback" in window) {
+  window.requestIdleCallback(() => { void loadPlayground(); }, { timeout: 220 });
 } else {
-  void loadPlayground();
+  setTimeout(() => { void loadPlayground(); }, 60);
 }
 
 // ---------- Capability Tabs (Roving Focus + Sliding Pill) ----------
@@ -635,81 +405,20 @@ for (const btn of document.querySelectorAll("[data-copy]")) {
   });
 }
 
-// ---------- Footer Interactive Inspector ("Try it on this page") ----------
-const footerSheet = document.getElementById("footer-sheet");
-const fsDocMode = document.getElementById("fs-doc-mode");
-const outTransition = document.getElementById("out-transition");
-const outAccent = document.getElementById("out-accent");
-const outJustify = document.getElementById("out-justify");
-const outSheet = document.getElementById("out-sheet");
-const ftReplay = document.getElementById("ft-replay");
-
-const TRANSITION_LABELS = { "siri-wave": "Siri Wave", gemini: "Gemini", blueprint: "Blueprint" };
-const TRANSITION_MODES = { "siri-wave": 0, gemini: 1, blueprint: 2 };
-const ACCENT_LABELS = { blue: "Signal Blue", cobalt: "Slate Cobalt", emerald: "Emerald Ink", amber: "Warm Amber" };
-
-let ftTransition = "siri-wave";
-let ftJustify = "fast-justify";
-
-function syncFooterDocLabel() {
-  if (!fsDocMode) return;
-  const jLabel = ftJustify === "fast-justify" ? "Fast-justify" : "Left";
-  fsDocMode.textContent = `${TRANSITION_LABELS[ftTransition]} · ${jLabel}`;
-}
-
-for (const input of document.querySelectorAll('input[name="ft-transition"]')) {
-  input.addEventListener("change", () => {
-    if (!input.checked) return;
-    ftTransition = input.value;
-    if (footerSheet) {
-      footerSheet.dataset.preset = ftTransition;
-      triggerSweep(footerSheet);
-    }
-    if (outTransition) outTransition.textContent = TRANSITION_LABELS[ftTransition] || ftTransition;
-    footerShader.setParams({ mode: TRANSITION_MODES[ftTransition] ?? 0 });
-    syncFooterDocLabel();
-    window.dispatchEvent(new CustomEvent("one:transition", { detail: ftTransition }));
-  });
-}
-
-for (const input of document.querySelectorAll('input[name="ft-accent"]')) {
-  input.addEventListener("change", () => {
-    if (!input.checked) return;
-    const key = input.value;
-    const root = document.documentElement;
-    if (key === "blue") root.removeAttribute("data-accent");
-    else root.setAttribute("data-accent", key);
-    if (outAccent) outAccent.textContent = ACCENT_LABELS[key] || key;
-    const nextPal = activePalette();
-    heroShader.setPalette(nextPal);
-    footerShader.setPalette(nextPal);
-  });
-}
-
-for (const input of document.querySelectorAll('input[name="ft-justify"]')) {
-  input.addEventListener("change", () => {
-    if (!input.checked) return;
-    ftJustify = input.value;
-    if (footerSheet) footerSheet.dataset.justify = ftJustify;
-    if (outJustify) outJustify.textContent = ftJustify === "fast-justify" ? "Fast-justify" : "Left";
-    syncFooterDocLabel();
-    window.dispatchEvent(new CustomEvent("one:alignment", { detail: ftJustify }));
-  });
-}
-
-for (const input of document.querySelectorAll('input[name="ft-sheet"]')) {
-  input.addEventListener("change", () => {
-    if (!input.checked) return;
-    const tone = input.value;
-    if (footerSheet) footerSheet.dataset.tone = tone;
-    if (outSheet) outSheet.textContent = tone === "paper" ? "Paper" : "Dark";
-    window.dispatchEvent(new CustomEvent("one:sheet-tone", { detail: tone }));
-  });
-}
-
-if (ftReplay) {
-  ftReplay.addEventListener("click", () => {
-    triggerSweep(footerSheet);
-    announce(`Replayed ${TRANSITION_LABELS[ftTransition]} sweep on footer sheet.`);
+// Hero "Copy install tarball" CTA button
+const heroCopyBtn = document.getElementById("hero-copy-install");
+if (heroCopyBtn) {
+  let resetTimer = 0;
+  heroCopyBtn.addEventListener("click", async () => {
+    const text = heroCopyBtn.dataset.copyText || "";
+    if (!text) return;
+    const ok = await copyText(text);
+    if (!ok) return;
+    clearTimeout(resetTimer);
+    heroCopyBtn.classList.add("is-copied");
+    announce("Copied npm install tarball command to clipboard.");
+    resetTimer = setTimeout(() => {
+      heroCopyBtn.classList.remove("is-copied");
+    }, 1800);
   });
 }

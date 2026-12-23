@@ -11,6 +11,7 @@ import {
   type SiriWaveHandoff,
   type TextJustifyMode,
 } from "../src/index.ts"
+import { proposeNoteFormat } from "../src/core.ts"
 import {
   ALIGNMENT_OPTIONS,
   TRANSITION_OPTIONS,
@@ -27,6 +28,18 @@ import "@phil8-li/open-design-system/compiled-tailwind.css"
 import "../src/editor.css"
 import "./playground.css"
 
+export type MountOptions = {
+  focusOnMount?: boolean
+  initialLang?: "en" | "zh"
+  triggerFormat?: boolean
+  triggerRejection?: boolean
+}
+
+type RejectionState = {
+  open: boolean
+  message: string
+}
+
 function voiceSummaryText(): string {
   const kind = detectBrowserSpeechKind()
   if (kind === "browser-on-device") return "Bilingual rules · On-device browser speech available"
@@ -34,16 +47,81 @@ function voiceSummaryText(): string {
   return "Bilingual rules · Load a sample transcript (Web Speech unavailable in this browser)"
 }
 
-function EmbeddedPlayground() {
-  const [sheetTone, setSheetTone] = useState<"dark" | "paper">("dark")
+function extractInlineText(content: unknown): string {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  let out = ""
+  for (const part of content) {
+    if (typeof part === "string") out += part
+    else if (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string") {
+      out += (part as { text: string }).text
+    }
+  }
+  return out
+}
+
+function collectBlockTexts(blocks: unknown, out: string[] = []): string[] {
+  if (!Array.isArray(blocks)) return out
+  for (const block of blocks) {
+    if (!block || typeof block !== "object") continue
+    const rec = block as { content?: unknown; children?: unknown }
+    const text = extractInlineText(rec.content)
+    if (text) out.push(text)
+    if (Array.isArray(rec.children) && rec.children.length) {
+      collectBlockTexts(rec.children, out)
+    }
+  }
+  return out
+}
+
+function countNoteStats(blocks: unknown, locale: "en" | "zh"): { words: number; graphemes: number } {
+  const texts = collectBlockTexts(blocks)
+  let words = 0
+  let graphemes = 0
+  const hasSegmenter = typeof Intl !== "undefined" && "Segmenter" in Intl
+  const graphemeSeg = hasSegmenter ? new Intl.Segmenter(locale, { granularity: "grapheme" }) : null
+  const wordSeg = hasSegmenter ? new Intl.Segmenter(locale, { granularity: "word" }) : null
+  for (const text of texts) {
+    graphemes += graphemeSeg ? [...graphemeSeg.segment(text)].length : [...text].length
+    if (wordSeg) {
+      for (const part of wordSeg.segment(text)) {
+        if (part.isWordLike) words += 1
+      }
+    } else {
+      words += text.trim().split(/\s+/u).filter(Boolean).length
+    }
+  }
+  return { words, graphemes }
+}
+
+const ALIGN_SHORT_LABELS: Record<TextJustifyMode, string> = {
+  left: "Left",
+  "fast-justify": "Fast-justify",
+  "native-justify": "Native",
+}
+
+const NOTE_SHORT_LABELS: Record<string, string> = {
+  "editorial-essay": "Editorial",
+  "product-review": "Product",
+  "bilingual-sync": "EN + 中文",
+  "voice-sync": "Voice",
+}
+
+function EmbeddedPlayground({ initialOpts }: { initialOpts: MountOptions }) {
+  const [sheetTone, setSheetTone] = useState<"paper" | "dark">("paper")
   const [transition, setTransition] = useState<FormatTransitionStyle>("siri-wave")
   const [alignment, setAlignment] = useState<TextJustifyMode>("fast-justify")
   const [sampleMode, setSampleMode] = useState<"stream" | "instant">("stream")
   const [notes, setNotes] = useState<DemoNote[]>(() => makeRawNotes())
-  const [activeId, setActiveId] = useState<string>("editorial-essay")
+  const [activeId, setActiveId] = useState<string>(
+    initialOpts.initialLang === "zh" ? "bilingual-sync" : "editorial-essay",
+  )
   const [resetVersion, setResetVersion] = useState(0)
   const [canReplay, setCanReplay] = useState(false)
   const [formatting, setFormatting] = useState(false)
+  const [lastEnglishId, setLastEnglishId] = useState<string>("editorial-essay")
+  const [rejection, setRejection] = useState<RejectionState>({ open: false, message: "" })
+  const [testingReject, setTestingReject] = useState(false)
 
   const voiceProvider = useMemo(() => createStaticVoiceProvider(), [])
   const voiceHandle = useRef<NoteEditorVoiceHandle | null>(null)
@@ -54,13 +132,20 @@ function EmbeddedPlayground() {
   const anticipationRef = useRef<SiriWaveAnticipationHandle | null>(null)
   const anticipationCleanupRef = useRef<(() => void) | null>(null)
   const handoffRef = useRef<{ handoff: SiriWaveHandoff; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const handledInitialRef = useRef(false)
 
   const note = notes.find(entry => entry.id === activeId) ?? notes[0]
   const isVoiceTab = note.id === "voice-sync"
+  const isZh = note.id === "bilingual-sync"
   const editorTheme = sheetTone === "dark" ? "dark" : "light"
 
+  const stats = useMemo(
+    () => countNoteStats(note.blocks, isZh ? "zh" : "en"),
+    [note.blocks, isZh],
+  )
+
   // Keep ODS/Radix portals (mounted on document.body) matched to the active sheet tone
-  // without altering the landing page's own dark --bg/--text tokens.
+  // without altering the landing page's own warm alabaster --bg/--text tokens.
   useEffect(() => {
     const root = document.documentElement
     root.classList.add("theme-switching")
@@ -70,30 +155,6 @@ function EmbeddedPlayground() {
     })
     return () => cancelAnimationFrame(id)
   }, [sheetTone])
-
-  // Listen to optional sync events from the footer inspector or capability section.
-  useEffect(() => {
-    const onTone = (event: Event) => {
-      const next = (event as CustomEvent<"dark" | "paper">).detail
-      if (next === "dark" || next === "paper") setSheetTone(next)
-    }
-    const onTransition = (event: Event) => {
-      const next = (event as CustomEvent<FormatTransitionStyle>).detail
-      if (next === "siri-wave" || next === "gemini" || next === "blueprint") setTransition(next)
-    }
-    const onAlign = (event: Event) => {
-      const next = (event as CustomEvent<TextJustifyMode>).detail
-      if (next === "left" || next === "fast-justify" || next === "native-justify") setAlignment(next)
-    }
-    window.addEventListener("one:sheet-tone", onTone)
-    window.addEventListener("one:transition", onTransition)
-    window.addEventListener("one:alignment", onAlign)
-    return () => {
-      window.removeEventListener("one:sheet-tone", onTone)
-      window.removeEventListener("one:transition", onTransition)
-      window.removeEventListener("one:alignment", onAlign)
-    }
-  }, [])
 
   const clearAnticipation = () => {
     anticipationCleanupRef.current?.()
@@ -118,6 +179,19 @@ function EmbeddedPlayground() {
     clearHandoff()
   }, [transition, activeId, resetVersion])
 
+  const selectNote = (id: string) => {
+    setActiveId(id)
+    if (id !== "bilingual-sync") setLastEnglishId(id)
+  }
+
+  const switchLang = (lang: "en" | "zh") => {
+    if (lang === "zh") {
+      setActiveId("bilingual-sync")
+    } else if (activeId === "bilingual-sync") {
+      setActiveId(lastEnglishId === "bilingual-sync" ? "editorial-essay" : lastEnglishId)
+    }
+  }
+
   const saveSnapshot = (id: string, snapshot: NoteEditorSnapshot) => {
     setNotes(current => current.map(entry => (
       entry.id === id
@@ -136,8 +210,35 @@ function EmbeddedPlayground() {
     setCanReplay(false)
   }
 
+  const runRejectionTest = async () => {
+    if (testingReject) return
+    if (rejection.open) {
+      setRejection({ open: false, message: "" })
+      return
+    }
+    setTestingReject(true)
+    try {
+      const probe = [{ id: "probe-1", kind: "paragraph" as const, text: "Existing list items cannot be split." }]
+      await proposeNoteFormat(probe, async () => JSON.stringify({
+        blocks: [
+          {
+            id: "probe-1",
+            segments: [{ kind: "paragraph", text: "Existing list items can't be split." }],
+          },
+        ],
+      }))
+      setRejection({ open: true, message: "Unexpectedly accepted." })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Exact-text check rejected the rewrite."
+      setRejection({ open: true, message })
+    } finally {
+      setTestingReject(false)
+    }
+  }
+
   const runFormat = async () => {
     if (formatting || !formatHandle.current) return
+    if (rejection.open) setRejection({ open: false, message: "" })
     setFormatting(true)
     try {
       await formatHandle.current.format({
@@ -148,6 +249,22 @@ function EmbeddedPlayground() {
       setFormatting(false)
     }
   }
+
+  // Carry over any early click recorded on the SSR-painted sheet before hydration finished.
+  useEffect(() => {
+    if (handledInitialRef.current) return
+    handledInitialRef.current = true
+    if (initialOpts.triggerRejection) {
+      void runRejectionTest()
+    }
+    if (initialOpts.triggerFormat && !isVoiceTab) {
+      setTimeout(() => { void runFormat() }, 120)
+    } else if (initialOpts.focusOnMount) {
+      requestAnimationFrame(() => {
+        editorHostRef.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus({ preventScroll: true })
+      })
+    }
+  })
 
   const onReplayPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (transition !== "siri-wave" || !canReplay || event.button !== 0) return
@@ -254,128 +371,169 @@ function EmbeddedPlayground() {
   )
 
   return (
-    <div className="pg-workbench" data-sheet-tone={sheetTone}>
-      <div className="pg-toolbar-top">
-        <div className="pg-notes-seg" role="group" aria-label="Sample notes">
-          {notes.map(entry => (
-            <button
-              key={entry.id}
-              type="button"
-              aria-pressed={entry.id === activeId}
-              onClick={() => setActiveId(entry.id)}
-            >
-              {entry.title}
-              {entry.records.length > 0 ? (
-                <>
-                  <span className="pg-count" aria-hidden="true">{entry.records.length}</span>
-                  <span className="visually-hidden">, {entry.records.length} saved voice transcripts</span>
-                </>
-              ) : null}
-            </button>
-          ))}
-        </div>
-
-        <label className="pg-note-select-wrap">
-          <span className="visually-hidden">Select sample note</span>
-          <select
-            className="pg-note-select"
-            value={activeId}
-            onChange={event => setActiveId(event.target.value)}
-          >
-            {notes.map(entry => (
-              <option key={entry.id} value={entry.id}>
-                {entry.title}{entry.records.length > 0 ? ` (${entry.records.length})` : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <div className="pg-top-actions">
-          <div className="pg-seg" role="group" aria-label="Sheet tone">
-            <button type="button" aria-pressed={sheetTone === "dark"} onClick={() => setSheetTone("dark")}>
-              Dark
-            </button>
-            <button type="button" aria-pressed={sheetTone === "paper"} onClick={() => setSheetTone("paper")}>
-              Paper
-            </button>
-          </div>
-          {!isVoiceTab ? (
-            <button
-              ref={formatBtnRef}
-              type="button"
-              className="pg-format-btn"
-              aria-disabled={formatting || undefined}
-              onClick={() => { void runFormat() }}
-            >
-              <span className="pg-btn-stack">
-                <span className={formatting ? "is-hidden" : undefined}>Format note</span>
-                <span className={formatting ? undefined : "is-hidden"} aria-hidden={!formatting}>Formatting…</span>
-              </span>
-            </button>
-          ) : null}
-          <a className="pg-fullscreen-link" href="./demo/">
-            Open full screen
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M6 3h7v7M13 3 6.5 9.5M10 13H3V6" />
-            </svg>
-          </a>
-        </div>
-      </div>
-
-      <div className="pg-toolbar-sub">
-        <div className="pg-control-group">
-          <span className="pg-meta-label" id="pg-transition-label">Transition</span>
-          <div className="pg-seg pg-seg-sm" role="group" aria-labelledby="pg-transition-label">
-            {TRANSITION_OPTIONS.map(option => (
+    <div className="pg-workbench" data-sheet-tone={sheetTone} data-voice-tab={isVoiceTab ? "true" : undefined}>
+      <div className="pg-toolbar-dock">
+        <div className="pg-bar">
+          <div className="pg-bar-left">
+            {!isVoiceTab ? (
               <button
-                key={option.value}
+                ref={formatBtnRef}
                 type="button"
-                aria-pressed={transition === option.value}
-                onClick={() => setTransition(option.value)}
+                className="pg-format-btn"
+                aria-disabled={formatting || undefined}
+                onClick={() => { void runFormat() }}
               >
-                {option.label}
+                <span className="pg-btn-stack">
+                  <span className={formatting ? "is-hidden" : undefined}>Format note</span>
+                  <span className={formatting ? undefined : "is-hidden"} aria-hidden={!formatting}>Formatting…</span>
+                </span>
               </button>
-            ))}
-          </div>
-        </div>
+            ) : (
+              <span className="pg-voice-pill">Voice mode</span>
+            )}
 
-        <div className="pg-control-group">
-          <span className="pg-meta-label" id="pg-align-label">Justify</span>
-          <div className="pg-seg pg-seg-sm" role="group" aria-labelledby="pg-align-label">
-            {ALIGNMENT_OPTIONS.map(option => (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={alignment === option.value}
-                onClick={() => setAlignment(option.value)}
-              >
-                {option.label}
+            <div className="pg-seg pg-lang-seg" role="group" aria-label="Sample language">
+              <button type="button" aria-pressed={!isZh} onClick={() => switchLang("en")}>
+                EN
               </button>
-            ))}
-          </div>
-        </div>
+              <button type="button" aria-pressed={isZh} onClick={() => switchLang("zh")}>
+                中文
+              </button>
+            </div>
 
-        <div className="pg-sub-actions">
+            <span className="pg-measure-meta">
+              62ch &middot; {stats.words.toLocaleString("en-US")} {stats.words === 1 ? "word" : "words"} &middot; {stats.graphemes.toLocaleString("en-US")} {stats.graphemes === 1 ? "grapheme" : "graphemes"}
+            </span>
+          </div>
+
           <button
-            ref={replayBtnRef}
             type="button"
-            className="pg-text-btn"
-            disabled={!canReplay}
-            onPointerDown={onReplayPointerDown}
-            onClick={onReplayClick}
+            className="pg-verify-chip"
+            data-rejected={rejection.open ? "true" : "false"}
+            aria-expanded={rejection.open}
+            aria-controls="pg-reject-banner"
+            onClick={() => { void runRejectionTest() }}
           >
-            Replay
+            <span className="pg-verify-dot" aria-hidden="true" />
+            <span>
+              {rejection.open ? "Rewrite rejected · Hide" : "0 words altered · Test rejection"}
+            </span>
           </button>
-          {!isVoiceTab ? (
-            <button type="button" className="pg-text-btn" onClick={resetCurrentNote}>
-              Reset
+        </div>
+
+        {rejection.open ? (
+          <div className="pg-reject-banner" id="pg-reject-banner" role="status" aria-live="polite">
+            <p className="pg-reject-copy">
+              <strong>Rejected by <code>proposeNoteFormat</code>:</strong>{" "}
+              changing <del>cannot</del> to <ins>can't</ins> failed exact-text matching.{" "}
+              <span className="pg-reject-err">{rejection.message}</span>
+            </p>
+            <button
+              type="button"
+              className="pg-reject-dismiss"
+              onClick={() => setRejection({ open: false, message: "" })}
+            >
+              Dismiss
             </button>
-          ) : null}
+          </div>
+        ) : null}
+
+        <div className="pg-rail">
+          <div className="pg-notes-seg" role="group" aria-label="Sample notes">
+            {notes.map(entry => (
+              <button
+                key={entry.id}
+                type="button"
+                title={entry.title}
+                aria-pressed={entry.id === activeId}
+                onClick={() => selectNote(entry.id)}
+              >
+                {NOTE_SHORT_LABELS[entry.id] ?? entry.title}
+                {entry.records.length > 0 ? (
+                  <>
+                    <span className="pg-count" aria-hidden="true">{entry.records.length}</span>
+                    <span className="visually-hidden">, {entry.records.length} saved voice transcripts</span>
+                  </>
+                ) : null}
+              </button>
+            ))}
+          </div>
+
+          <label className="pg-note-select-wrap">
+            <span className="visually-hidden">Select sample note</span>
+            <select
+              className="pg-note-select"
+              value={activeId}
+              onChange={event => selectNote(event.target.value)}
+            >
+              {notes.map(entry => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.title}{entry.records.length > 0 ? ` (${entry.records.length})` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="pg-rail-controls">
+            <div className="pg-seg pg-seg-sm" role="group" aria-label="Transition style">
+              {TRANSITION_OPTIONS.map(option => (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={transition === option.value}
+                  onClick={() => setTransition(option.value)}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="pg-seg pg-seg-sm" role="group" aria-label="Text justification">
+              {ALIGNMENT_OPTIONS.map(option => (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={alignment === option.value}
+                  onClick={() => setAlignment(option.value)}
+                >
+                  {ALIGN_SHORT_LABELS[option.value]}
+                </button>
+              ))}
+            </div>
+
+            <div className="pg-seg pg-seg-sm" role="group" aria-label="Sheet tone">
+              <button type="button" aria-pressed={sheetTone === "paper"} onClick={() => setSheetTone("paper")}>
+                Paper
+              </button>
+              <button type="button" aria-pressed={sheetTone === "dark"} onClick={() => setSheetTone("dark")}>
+                Dark
+              </button>
+            </div>
+
+            <div className="pg-sub-actions">
+              <button
+                ref={replayBtnRef}
+                type="button"
+                className="pg-text-btn"
+                disabled={!canReplay}
+                onPointerDown={onReplayPointerDown}
+                onClick={onReplayClick}
+              >
+                Replay
+              </button>
+              {!isVoiceTab ? (
+                <button type="button" className="pg-text-btn" onClick={resetCurrentNote}>
+                  Reset
+                </button>
+              ) : null}
+            </div>
+          </div>
         </div>
       </div>
 
       <div className="pg-sheet" data-sheet-tone={sheetTone}>
         <div className="pg-host" ref={editorHostRef}>
+          <span className="pg-measure-tick" aria-hidden="true">62ch</span>
           {isVoiceTab ? voiceBar : null}
           <NoteEditor
             key={`${note.id}-${resetVersion}`}
@@ -404,9 +562,9 @@ function EmbeddedPlayground() {
 
 let mountedRoot: Root | null = null
 
-export function mountPlayground(container: HTMLElement) {
+export function mountPlayground(container: HTMLElement, options: MountOptions = {}) {
   if (mountedRoot) return
   container.innerHTML = ""
   mountedRoot = createRoot(container)
-  mountedRoot.render(<EmbeddedPlayground />)
+  mountedRoot.render(<EmbeddedPlayground initialOpts={options} />)
 }
