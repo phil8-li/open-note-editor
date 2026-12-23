@@ -10,7 +10,10 @@ import {
   readNoteFormatPlan,
   readNoteFormatSources,
 } from "./auto-format.ts"
+import { isOperationBlockId, OPERATION_META_KEY } from "./operation-id.ts"
 import type { VoiceFormattedBlock } from "./voice.ts"
+
+export { OPERATION_META_KEY }
 
 export type ScopedNoteFormatResult = {
   transaction: Transaction
@@ -710,7 +713,6 @@ export function createSelectionNoteFormatTransaction(
   }
 }
 
-export const OPERATION_META_KEY = "openNoteEditorOperation"
 
 export type NoteCommitOptions = { operationId?: string }
 
@@ -730,25 +732,10 @@ function ledgerHasOperation(state: EditorState, operationId: string): boolean {
   return typeof pluginState?.has === "function" && Boolean(pluginState.has(operationId))
 }
 
-function isOperationBlockId(id: string, prefix: string): boolean {
-  if (!id.startsWith(prefix)) return false
-  const suffix = id.slice(prefix.length)
-  if (!suffix.length) return false
-  for (let i = 0; i < suffix.length; i++) {
-    const code = suffix.charCodeAt(i)
-    if (code < 48 || code > 57) return false
-  }
-  return true
-}
-
 function findOperationBlockIds(doc: ProseMirrorNode, operationId: string): string[] {
-  const prefix = `${operationId}/`
   const ids: string[] = []
   doc.descendants(node => {
-    if (node.type.name === "blockContainer") {
-      const id = typeof node.attrs.id === "string" ? node.attrs.id : ""
-      if (isOperationBlockId(id, prefix)) ids.push(id)
-    }
+    if (node.type.name === "blockContainer" && isOperationBlockId(node.attrs.id, operationId)) ids.push(node.attrs.id)
     return true
   })
   return ids

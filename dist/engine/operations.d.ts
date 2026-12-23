@@ -1,7 +1,8 @@
 import { type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { type NoteBlock } from "./document.ts";
-export declare const OPERATION_META_KEY: "openNoteEditorOperation";
+import { OPERATION_META_KEY } from "../operation-id.ts";
+export { OPERATION_META_KEY };
 export declare const MAX_OPERATIONS = 1000;
 export declare const MAX_INSERTED_BLOCKS = 2000;
 export declare const MAX_OPERATION_CHARS = 1000000;
@@ -91,7 +92,7 @@ export declare function assignIdsAndCollect(blocks: readonly NoteBlock[], assign
     topLevelIds: string[];
 };
 export declare function findOperationLedgerState(state: EditorState): NoteOperationLedgerState | null;
-export declare function hasOperationPrefixInDoc(doc: ProseMirrorNode, operationId: string): boolean;
+export declare function hasOperationBlocks(doc: ProseMirrorNode, operationId: string): boolean;
 export declare function createNoteOperationLedger(options?: {
     limit?: number;
     applied?: readonly string[];

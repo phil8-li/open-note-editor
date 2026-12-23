@@ -8,6 +8,7 @@ import { NoteOperationError } from "../dist/engine/errors.js"
 import { noteToMarkdown } from "../dist/engine/markdown.js"
 import { applyNoteOperations, createNoteOperationLedger } from "../dist/engine/operations.js"
 import { createNoteSession } from "../dist/engine/session.js"
+import { createVoiceBlocksTransaction } from "../dist/transactions.js"
 
 function rng(seed) {
   let s = seed >>> 0
@@ -236,6 +237,27 @@ test("1,000 deliveries of one operationId insert once, also after undo and after
   const afterRestart = restarted.apply(op, { operationId: "op-delivery-1" })
   assert.equal(afterRestart.status, "duplicate")
   assert.equal(noteBlocks(restarted.state.doc).length, 1)
+})
+
+test("an operation id that is the start of another id is not a duplicate, and voice and engine use one rule", () => {
+  const { doc } = openNote([{ id: "p0", type: "paragraph", content: "Start" }])
+  const insert = (state, operationId) => {
+    const result = applyNoteOperations(state, [{ type: "insert", place: { at: "end" }, blocks: [{ type: "paragraph", content: "Take", children: [{ type: "paragraph", content: "Below" }] }] }], { operationId })
+    return result.status === "applied" ? state.apply(result.transaction) : result.status
+  }
+  // No ledger: only the block ids can tell.
+  const first = insert(EditorState.create({ doc }), "note-7/take-1")
+  assert.equal(insert(first, "note-7/take-1"), "duplicate")
+  const second = insert(first, "note-7")
+  assert.equal(noteBlocks(second.doc).filter(block => block.id === "note-7/0").length, 1)
+
+  // The block below its deleted parent still shows that the operation landed.
+  const lifted = first.apply(applyNoteOperations(first, [{ type: "move", ids: ["note-7/take-1/n0"], place: { at: "end" } }, { type: "remove", ids: ["note-7/take-1/0"] }]).transaction)
+  assert.equal(insert(lifted, "note-7/take-1"), "duplicate")
+  const voice = (state, operationId) => createVoiceBlocksTransaction(state, [{ id: "", type: "paragraph", text: "Take" }], undefined, { operationId })
+  assert.equal(voice(lifted, "note-7/take-1").duplicate, true)
+  assert.equal(voice(first, "note-7").duplicate, undefined)
+  assert.equal(insert(first.apply(voice(first, "voice-1").transaction), "voice-1"), "duplicate")
 })
 
 test("validation rejects bad operations without touching state, leaks no note text, and supports chained ops and marks", () => {

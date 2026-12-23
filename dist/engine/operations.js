@@ -11,8 +11,8 @@ import {
 } from "../block-actions.js";
 import { blockToNodeLossless, extractBlockBodyText, getSchemaMeta, isValidKnownPropValue } from "./document.js";
 import { hasOnlyKeys, isPlainObject, NoteOperationError } from "./errors.js";
+import { isOperationBlockId, OPERATION_META_KEY } from "../operation-id.js";
 import { PRESERVED_PROPS_KEY, UNKNOWN_BLOCK_TYPE } from "./placeholders.js";
-var OPERATION_META_KEY = "openNoteEditorOperation";
 var MAX_OPERATIONS = 1e3;
 var MAX_INSERTED_BLOCKS = 2e3;
 var MAX_OPERATION_CHARS = 1e6;
@@ -217,13 +217,12 @@ function findOperationLedgerState(state) {
   const st = plugin?.getState(state);
   return st && typeof st.has === "function" ? st : null;
 }
-function hasOperationPrefixInDoc(doc, operationId) {
-  const prefix = `${operationId}/`;
+function hasOperationBlocks(doc, operationId) {
   let found = false;
   doc.descendants((node) => {
     if (found) return false;
     if (node.type.name === "blockContainer" || node.type.isInGroup("bnBlock")) {
-      if (typeof node.attrs.id === "string" && node.attrs.id.startsWith(prefix)) {
+      if (isOperationBlockId(node.attrs.id, operationId)) {
         found = true;
         return false;
       }
@@ -420,7 +419,7 @@ function applyNoteOperations(state, operations, options) {
   validateOperationsStatic(operations);
   if (!operations.length) return { status: "unchanged" };
   const operationId = options?.operationId;
-  if (operationId && (findOperationLedgerState(state)?.has(operationId) || hasOperationPrefixInDoc(state.doc, operationId))) {
+  if (operationId && (findOperationLedgerState(state)?.has(operationId) || hasOperationBlocks(state.doc, operationId))) {
     return { status: "duplicate" };
   }
   const fallbackNewId = options?.newId ?? defaultBlockId;
@@ -527,7 +526,7 @@ export {
   assignIdsAndCollect,
   createNoteOperationLedger,
   findOperationLedgerState,
-  hasOperationPrefixInDoc,
+  hasOperationBlocks,
   hasUnpairedSurrogate,
   isGraphemeBoundary,
   isValidId,

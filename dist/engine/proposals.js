@@ -15,7 +15,7 @@ import {
   applyNoteOperations,
   assignIdsAndCollect,
   findOperationLedgerState,
-  hasOperationPrefixInDoc,
+  hasOperationBlocks,
   hasUnpairedSurrogate,
   isGraphemeBoundary,
   isValidId,
@@ -502,7 +502,7 @@ function acceptNoteProposal(state, proposal, hunkIds) {
     if (hunk.status !== "pending") continue;
     const opId = `${valid.id}/${hunk.id}`;
     const insertsBlocks = hunk.operation.type === "insert" || hunk.operation.type === "replace";
-    if (ledger?.has(opId) || insertsBlocks && hasOperationPrefixInDoc(tr.doc, opId)) {
+    if (ledger?.has(opId) || insertsBlocks && hasOperationBlocks(tr.doc, opId)) {
       alreadyDone.add(hunk.id);
       acceptedSet.add(hunk.id);
       continue;

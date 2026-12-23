@@ -10,9 +10,10 @@ import {
 } from "../block-actions.ts"
 import { blockToNodeLossless, extractBlockBodyText, getSchemaMeta, isValidKnownPropValue, type NoteBlock } from "./document.ts"
 import { hasOnlyKeys, isPlainObject, NoteOperationError, type NoteOperationErrorCode } from "./errors.ts"
+import { isOperationBlockId, OPERATION_META_KEY } from "../operation-id.ts"
 import { PRESERVED_PROPS_KEY, UNKNOWN_BLOCK_TYPE } from "./placeholders.ts"
 
-export const OPERATION_META_KEY = "openNoteEditorOperation" as const
+export { OPERATION_META_KEY }
 export const MAX_OPERATIONS = 1_000
 export const MAX_INSERTED_BLOCKS = 2_000
 export const MAX_OPERATION_CHARS = 1_000_000
@@ -268,13 +269,12 @@ export function findOperationLedgerState(state: EditorState): NoteOperationLedge
   return st && typeof st.has === "function" ? st : null
 }
 
-export function hasOperationPrefixInDoc(doc: ProseMirrorNode, operationId: string): boolean {
-  const prefix = `${operationId}/`
+export function hasOperationBlocks(doc: ProseMirrorNode, operationId: string): boolean {
   let found = false
   doc.descendants(node => {
     if (found) return false
     if (node.type.name === "blockContainer" || node.type.isInGroup("bnBlock")) {
-      if (typeof node.attrs.id === "string" && node.attrs.id.startsWith(prefix)) { found = true; return false }
+      if (isOperationBlockId(node.attrs.id, operationId)) { found = true; return false }
       return node.childCount > 1
     }
     return node.type.name === "blockGroup" || node.type.name === "columnList" || node.type.name === "column"
@@ -484,7 +484,7 @@ export function applyNoteOperations(
   if (!operations.length) return { status: "unchanged" }
 
   const operationId = options?.operationId
-  if (operationId && (findOperationLedgerState(state)?.has(operationId) || hasOperationPrefixInDoc(state.doc, operationId))) {
+  if (operationId && (findOperationLedgerState(state)?.has(operationId) || hasOperationBlocks(state.doc, operationId))) {
     return { status: "duplicate" }
   }
 

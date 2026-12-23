@@ -1,6 +1,8 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { type EditorState, type Transaction } from "@tiptap/pm/state";
+import { OPERATION_META_KEY } from "./operation-id.ts";
 import type { VoiceFormattedBlock } from "./voice.ts";
+export { OPERATION_META_KEY };
 export type ScopedNoteFormatResult = {
     transaction: Transaction;
     sourceBlockIds: string[];
@@ -99,7 +101,6 @@ export declare function createScopedNoteFormatTransaction(state: EditorState, sn
  */
 export declare function createSelectionNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, from: number, to: number, input: unknown, newId?: () => string): ScopedNoteFormatResult | null;
 export declare function createSelectionNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, range: SelectionRange, input: unknown, newId?: () => string): ScopedNoteFormatResult | null;
-export declare const OPERATION_META_KEY = "openNoteEditorOperation";
 export type NoteCommitOptions = {
     operationId?: string;
 };
@@ -180,4 +181,3 @@ export declare function createVoiceInsertAtAnchorTransaction(state: EditorState,
 export declare function createVoiceReplaceBlocksTransaction(state: EditorState, blockIds: readonly string[], replacement: readonly VoiceFormattedBlock[] | string, newId?: () => string, options?: NoteCommitOptions & {
     expected?: readonly VoiceFormattedBlock[] | string;
 }): VoiceBlocksTransaction | null;
-export {};

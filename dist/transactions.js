@@ -10,6 +10,7 @@ import {
   readNoteFormatPlan,
   readNoteFormatSources
 } from "./auto-format.js";
+import { isOperationBlockId, OPERATION_META_KEY } from "./operation-id.js";
 var VOICE_HISTORY_META_KEY = "openNoteEditorVoice";
 var VoiceAnchorStaleError = class extends Error {
   code = "anchor-stale";
@@ -477,7 +478,6 @@ function createSelectionNoteFormatTransaction(state, snapshot, fromOrRange, toOr
     resultBlockIds: nodes.map((node) => String(node.attrs.id))
   };
 }
-var OPERATION_META_KEY = "openNoteEditorOperation";
 function normalizeOperationId(options) {
   return typeof options?.operationId === "string" && options.operationId.length > 0 ? options.operationId : void 0;
 }
@@ -487,24 +487,10 @@ function ledgerHasOperation(state, operationId) {
   const pluginState = plugin.getState(state);
   return typeof pluginState?.has === "function" && Boolean(pluginState.has(operationId));
 }
-function isOperationBlockId(id, prefix) {
-  if (!id.startsWith(prefix)) return false;
-  const suffix = id.slice(prefix.length);
-  if (!suffix.length) return false;
-  for (let i = 0; i < suffix.length; i++) {
-    const code = suffix.charCodeAt(i);
-    if (code < 48 || code > 57) return false;
-  }
-  return true;
-}
 function findOperationBlockIds(doc, operationId) {
-  const prefix = `${operationId}/`;
   const ids = [];
   doc.descendants((node) => {
-    if (node.type.name === "blockContainer") {
-      const id = typeof node.attrs.id === "string" ? node.attrs.id : "";
-      if (isOperationBlockId(id, prefix)) ids.push(id);
-    }
+    if (node.type.name === "blockContainer" && isOperationBlockId(node.attrs.id, operationId)) ids.push(node.attrs.id);
     return true;
   });
   return ids;
