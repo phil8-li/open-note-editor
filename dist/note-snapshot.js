@@ -1,6 +1,8 @@
 // src/note-snapshot.ts
+import { nodeToBlock } from "@blocknote/core";
 import { noteBlocks } from "./engine/document.js";
 import { noteToMarkdown } from "./engine/markdown.js";
+import { UNKNOWN_BLOCK_TYPE } from "./engine/placeholders.js";
 var blocksByRevision = /* @__PURE__ */ new WeakMap();
 var markdownByRevision = /* @__PURE__ */ new WeakMap();
 function isProseMirrorDoc(doc) {
@@ -56,6 +58,19 @@ function noteSnapshot(editor, voiceRecords) {
     ...voiceRecords ? { voiceRecords: [...voiceRecords] } : {}
   };
 }
+function lastNoteBlocks(doc, characters) {
+  const group = doc.firstChild;
+  const blocks = [];
+  let length = 0;
+  for (let index = (group?.childCount ?? 0) - 1; index >= 0 && length < characters; index--) {
+    const node = group.child(index);
+    if (node.firstChild?.type.name === UNKNOWN_BLOCK_TYPE) continue;
+    length += node.textContent.length + 1;
+    blocks.unshift(nodeToBlock(node, doc));
+  }
+  return blocks;
+}
 export {
+  lastNoteBlocks,
   noteSnapshot
 };

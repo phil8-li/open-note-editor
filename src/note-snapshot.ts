@@ -1,7 +1,8 @@
-import type { Block, BlockNoteEditor } from "@blocknote/core"
+import { nodeToBlock, type Block, type BlockNoteEditor } from "@blocknote/core"
 import type { Node } from "@tiptap/pm/model"
 import { noteBlocks, type NoteBlock } from "./engine/document.ts"
 import { noteToMarkdown } from "./engine/markdown.ts"
+import { UNKNOWN_BLOCK_TYPE } from "./engine/placeholders.ts"
 import type { NoteEditorSnapshot } from "./note-editor.tsx"
 import type { VoiceNoteRecord } from "./voice.ts"
 
@@ -68,4 +69,21 @@ export function noteSnapshot(
     },
     ...(voiceRecords ? { voiceRecords: [...voiceRecords] } : {}),
   }
+}
+
+/**
+ * The last top-level blocks with about `characters` of text, for a reader that needs only the end of the note.
+ * It never reads the rest, so a note with 100,000 blocks costs the same as a short one. Unknown blocks are left out.
+ */
+export function lastNoteBlocks(doc: Node, characters: number): any[] { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const group = doc.firstChild
+  const blocks: any[] = [] // eslint-disable-line @typescript-eslint/no-explicit-any
+  let length = 0
+  for (let index = (group?.childCount ?? 0) - 1; index >= 0 && length < characters; index--) {
+    const node = group!.child(index)
+    if (node.firstChild?.type.name === UNKNOWN_BLOCK_TYPE) continue
+    length += node.textContent.length + 1
+    blocks.unshift(nodeToBlock(node, doc))
+  }
+  return blocks
 }

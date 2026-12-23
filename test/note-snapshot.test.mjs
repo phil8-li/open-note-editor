@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { openNote } from "../dist/engine/document.js"
-import { noteSnapshot } from "../dist/note-snapshot.js"
+import { lastNoteBlocks, noteSnapshot } from "../dist/note-snapshot.js"
 
 test("Markdown is enumerable, lazy, pinned to the captured blocks and cached by revision", () => {
   let calls = 0
@@ -82,4 +82,17 @@ test("snapshot.markdown falls back to noteToMarkdown when blocksToMarkdownLossy 
   }
   const snap = noteSnapshot(editor)
   assert.equal(snap.markdown, "Keep <!-- unsupported inline: mention -->\n\n<!-- unsupported block: chart -->")
+})
+
+test("the end of a long note is read without the rest, and without unknown blocks", () => {
+  const { doc } = openNote([
+    ...Array.from({ length: 5000 }, (_, i) => ({ id: `p${i}`, type: "paragraph", content: `Line ${i} alpha beta.` })),
+    { id: "chart", type: "chart", content: "Sales" }, { id: "last", type: "heading", props: { level: 2 }, content: "Last" },
+  ])
+  const group = doc.firstChild, read = []
+  const watched = Object.create(group, { child: { value: index => { read.push(index); return group.child(index) } } })
+  const blocks = lastNoteBlocks(Object.create(doc, { firstChild: { value: watched } }), 100)
+  assert.deepEqual(blocks.map(block => block.id), ["p4995", "p4996", "p4997", "p4998", "p4999", "last"])
+  assert.ok(read.length < 10, `read ${read.length} blocks`)
+  assert.deepEqual(lastNoteBlocks(openNote([{ id: "u", type: "chart" }]).doc, 100), [])
 })

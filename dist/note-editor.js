@@ -14,7 +14,7 @@ import { getEditorSurfaceStore, getCachedFormatOpportunities, isSurfaceBlockingA
 import { noteKeyboardExtension } from "./keyboard.js";
 import { NoteActionsContext } from "./note-actions.js";
 import { Button } from "@phil8-li/open-design-system/react/button";
-import { noteSnapshot } from "./note-snapshot.js";
+import { lastNoteBlocks, noteSnapshot } from "./note-snapshot.js";
 import { freshNoteState } from "./note-state.js";
 import { LoaderCircle, SparklesIcon, X } from "@phil8-li/open-icon-library/react";
 import { undo } from "@tiptap/pm/history";
@@ -875,7 +875,7 @@ function EditorSession(props) {
     defaultLanguage: voiceOptions.defaultLanguage,
     defaultAutoFormat: voiceOptions.defaultAutoFormat,
     hotwords: voiceOptions.hotwords,
-    existingNoteContext: () => editor.blocksToMarkdownLossy().slice(-1500),
+    existingNoteContext: () => editor.blocksToMarkdownLossy(lastNoteBlocks(editor.prosemirrorState.doc, 1500)).slice(-1500),
     onBeforeCaptureStart: captureVoiceInsertionAnchor,
     onReanchor: reanchorVoiceInsertion,
     onInsertFormatted: (blocks, record) => {
