@@ -49,3 +49,9 @@ CORS allows `http://localhost:*` and `http://127.0.0.1:*` only.
 ```bash
 cd server && uv run pytest test_server.py -q    # no model download or GPU needed
 ```
+
+## Lock file
+
+`uv.lock` names the public Python index only, so every machine can install from it. If your machine uses a package
+mirror, uv rewrites the file with the mirror's address: do not commit that. To change a dependency, run
+`uv lock --default-index https://pypi.org/simple`. `npm test` checks the file.
