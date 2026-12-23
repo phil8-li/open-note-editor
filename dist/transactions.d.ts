@@ -79,14 +79,21 @@ export declare function dispatchWithCollabIsolation<V extends CollabHistoryViewL
 export declare function findAppliedBlockIds(doc: ProseMirrorNode, blockIds: readonly string[], hintPos?: number): string[];
 export declare function createNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, input: unknown, newId?: typeof defaultBlockId): Transaction | null;
 /**
- * Format ONLY the targeted top-level `blockIds` in one atomic `closeHistory`
- * transaction, leaving every untouched sibling block (including images, tables,
- * codeBlocks, comments, and unrelated paragraphs) untouched in ProseMirror.
+ * Format ONLY the targeted `blockIds` in one atomic `closeHistory` transaction,
+ * leaving every untouched sibling block (including images, tables, codeBlocks,
+ * comments, and unrelated paragraphs) untouched in ProseMirror.
+ *
+ * Accepts a `state.doc` that differs from `snapshot` when every target block is
+ * still present and unchanged (`current.eq(original)`), preserving concurrent
+ * edits in other blocks.
  */
 export declare function createScopedNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, blockIds: readonly string[], input: unknown, newId?: () => string): ScopedNoteFormatResult | null;
 /**
  * Format an active ProseMirror selection — supporting multi-block, whole-block,
  * and partial intra-block selections — in one atomic `closeHistory` Undo step.
+ *
+ * Accepts a `state.doc` that differs from `snapshot` when every target block is
+ * still present and unchanged (`current.eq(original)`).
  */
 export declare function createSelectionNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, from: number, to: number, input: unknown, newId?: () => string): ScopedNoteFormatResult | null;
 export declare function createSelectionNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, range: SelectionRange, input: unknown, newId?: () => string): ScopedNoteFormatResult | null;

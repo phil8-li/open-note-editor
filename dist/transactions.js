@@ -217,8 +217,42 @@ function applyMinimalBlockGroupDiff(transaction, snapshot, result) {
     transaction.replaceWith(run.from, run.to, run.nodes);
   }
 }
+var STALE_FORMAT_MESSAGE = "The note changed. Request a new format.";
+function findBlockContainersByIds(doc, ids) {
+  const found = /* @__PURE__ */ new Map();
+  if (!ids.size) return found;
+  const group = doc.firstChild;
+  if (group?.type.name === "blockGroup") {
+    let offset = 1;
+    for (let i = 0; i < group.childCount; i++) {
+      const child = group.child(i);
+      if (child.type.name === "blockContainer") {
+        const id = typeof child.attrs.id === "string" ? child.attrs.id : "";
+        if (id && ids.has(id) && !found.has(id)) {
+          found.set(id, { pos: offset, node: child });
+          if (found.size === ids.size) return found;
+        }
+      }
+      offset += child.nodeSize;
+    }
+  }
+  if (found.size < ids.size) {
+    doc.descendants((node, pos) => {
+      if (found.size >= ids.size) return false;
+      if (node.type.name === "blockContainer") {
+        const id = typeof node.attrs.id === "string" ? node.attrs.id : "";
+        if (id && ids.has(id) && !found.has(id)) {
+          found.set(id, { pos, node });
+          if (found.size === ids.size) return false;
+        }
+      }
+      return true;
+    });
+  }
+  return found;
+}
 function createNoteFormatTransaction(state, snapshot, input, newId = defaultBlockId) {
-  if (!state.doc.eq(snapshot)) throw new Error("The note changed. Request a new format.");
+  if (!state.doc.eq(snapshot)) throw new Error(STALE_FORMAT_MESSAGE);
   const plan = readNoteFormatPlan(input, readNoteFormatSources(noteFormatSources(snapshot)));
   const result = formatNoteDocument(snapshot, plan, newId);
   result.check();
@@ -228,70 +262,79 @@ function createNoteFormatTransaction(state, snapshot, input, newId = defaultBloc
   const anchor = Math.min(state.selection.from, transaction.doc.content.size);
   return transaction.setSelection(TextSelection.near(transaction.doc.resolve(anchor)));
 }
-function findTopLevelBlockEnd(doc, blockId) {
-  const group = doc.firstChild;
-  if (!group) return null;
-  let foundEnd = null;
-  group.forEach((child, offset) => {
-    if (child.type.name === "blockContainer" && String(child.attrs.id) === blockId) {
-      foundEnd = 1 + offset + child.nodeSize - 1;
-    }
-  });
-  return foundEnd;
-}
 function createScopedNoteFormatTransaction(state, snapshot, blockIds, input, newId = defaultBlockId) {
-  if (!state.doc.eq(snapshot)) throw new Error("The note changed. Request a new format.");
-  const group = snapshot.firstChild;
-  if (group?.type !== snapshot.type.schema.nodes.blockGroup) {
+  const snapshotGroup = snapshot.firstChild;
+  const currentGroup = state.doc.firstChild;
+  if (snapshotGroup?.type !== snapshot.type.schema.nodes.blockGroup || currentGroup?.type !== state.doc.type.schema.nodes.blockGroup) {
     throw new Error("Expected a block note document.");
   }
   const sources = readNoteFormatSources(noteFormatSources(snapshot, { blockIds }));
   const plan = readNoteFormatPlan(input, sources);
-  const changes = new Map(plan.blocks.map((block) => [block.id, block.segments]));
-  const runs = [];
+  const targetIds = new Set(plan.blocks.map((block) => block.id));
+  const sameDoc = state.doc === snapshot;
+  const snapshotTargets = findBlockContainersByIds(snapshot, targetIds);
+  const currentTargets = sameDoc ? snapshotTargets : findBlockContainersByIds(state.doc, targetIds);
+  const targets = [];
   const sourceBlockIds = [];
   const resultBlockIds = [];
-  let activeRun = null;
-  group.forEach((child, offset) => {
-    const pos = 1 + offset;
-    const end = pos + child.nodeSize;
-    const id = child.type.name === "blockContainer" && typeof child.attrs.id === "string" ? child.attrs.id : "";
-    const segments = id ? changes.get(id) : void 0;
-    if (!segments) {
-      activeRun = null;
-      return;
+  for (const block of plan.blocks) {
+    const originalEntry = snapshotTargets.get(block.id);
+    if (!originalEntry) continue;
+    const currentEntry = currentTargets.get(block.id);
+    if (!currentEntry || !currentEntry.node.eq(originalEntry.node)) {
+      throw new Error(STALE_FORMAT_MESSAGE);
     }
-    const formatted = formatNoteBlockSegments(snapshot.type.schema, child, segments, newId);
-    sourceBlockIds.push(id);
+    const formatted = formatNoteBlockSegments(state.schema, originalEntry.node, block.segments, newId);
+    const changed = formatted.length !== 1 || !formatted[0].eq(originalEntry.node);
+    sourceBlockIds.push(block.id);
     for (const node of formatted) resultBlockIds.push(String(node.attrs.id));
-    if (activeRun && activeRun.to === pos) {
-      activeRun.to = end;
-      activeRun.originalNodes.push(child);
-      activeRun.replacementNodes.push(...formatted);
+    targets.push({
+      from: currentEntry.pos,
+      to: currentEntry.pos + currentEntry.node.nodeSize,
+      replacementNodes: formatted,
+      changed
+    });
+  }
+  if (!targets.length) return null;
+  const ordered = [...targets].sort((a, b) => a.from - b.from);
+  const runs = [];
+  let activeRun = null;
+  for (const target of ordered) {
+    if (activeRun && activeRun.to === target.from) {
+      activeRun.to = target.to;
+      activeRun.replacementNodes.push(...target.replacementNodes);
+      activeRun.changed = activeRun.changed || target.changed;
     } else {
       activeRun = {
-        from: pos,
-        to: end,
-        originalNodes: [child],
-        replacementNodes: formatted
+        from: target.from,
+        to: target.to,
+        replacementNodes: [...target.replacementNodes],
+        changed: target.changed
       };
       runs.push(activeRun);
     }
-  });
-  if (!runs.length) return null;
-  const changedRuns = runs.filter(
-    (run) => run.originalNodes.length !== run.replacementNodes.length || run.replacementNodes.some((node, index) => !node.eq(run.originalNodes[index]))
-  );
+  }
+  const changedRuns = runs.filter((run) => run.changed);
   if (!changedRuns.length) return null;
+  for (const run of changedRuns) {
+    for (const node of run.replacementNodes) node.check();
+  }
   const transaction = closeHistory(state.tr);
-  for (const run of [...changedRuns].reverse()) {
+  for (let i = changedRuns.length - 1; i >= 0; i--) {
+    const run = changedRuns[i];
     transaction.replaceWith(run.from, run.to, run.replacementNodes);
   }
-  transaction.doc.check();
-  if (transaction.doc.eq(snapshot)) return null;
-  const lastId = resultBlockIds[resultBlockIds.length - 1];
-  const lastEnd = lastId ? findTopLevelBlockEnd(transaction.doc, lastId) : null;
-  const anchor = Math.min(lastEnd ?? state.selection.from, transaction.doc.content.size);
+  const lastTarget = targets[targets.length - 1];
+  let shift = 0;
+  for (const target of ordered) {
+    if (target.to <= lastTarget.from) {
+      if (target.changed) shift += totalSize(target.replacementNodes) - (target.to - target.from);
+    } else {
+      break;
+    }
+  }
+  const lastEnd = lastTarget.from + shift + totalSize(lastTarget.replacementNodes) - 1;
+  const anchor = Math.min(lastEnd, transaction.doc.content.size);
   transaction.setSelection(TextSelection.near(transaction.doc.resolve(anchor), -1));
   return { transaction, sourceBlockIds, resultBlockIds };
 }
@@ -300,7 +343,6 @@ function createSelectionNoteFormatTransaction(state, snapshot, fromOrRange, toOr
   const to = typeof fromOrRange === "number" ? toOrInput : fromOrRange.to;
   const input = typeof fromOrRange === "number" ? inputOrNewId : toOrInput;
   const newId = typeof fromOrRange === "number" ? maybeNewId ?? defaultBlockId : inputOrNewId ?? defaultBlockId;
-  if (!state.doc.eq(snapshot)) throw new Error("The note changed. Request a new format.");
   const selection = noteSelectionFormatSources(snapshot, from, to);
   if (!selection.sources.length) return null;
   if (!selection.isPartialBlock && !selection.partialBlocks) {
@@ -314,61 +356,78 @@ function createSelectionNoteFormatTransaction(state, snapshot, fromOrRange, toOr
   }
   if (!selection.isPartialBlock && selection.partialBlocks) {
     const plan2 = readNoteFormatPlan(input, readNoteFormatSources(selection.sources));
-    const segmentsById = new Map(plan2.blocks.map((block) => [block.id, block.segments]));
+    const targetIds2 = new Set(plan2.blocks.map((block) => block.id));
+    const sameDoc2 = state.doc === snapshot;
+    const snapshotTargets = findBlockContainersByIds(snapshot, targetIds2);
+    const currentTargets = sameDoc2 ? snapshotTargets : findBlockContainersByIds(state.doc, targetIds2);
     const edits = [];
-    snapshot.descendants((node, pos) => {
-      if (node.type.name !== "blockContainer") return true;
-      const id = typeof node.attrs.id === "string" ? node.attrs.id : "";
-      const segments2 = id ? segmentsById.get(id) : void 0;
-      if (!segments2) return true;
-      const pBounds = selection.partialBlocks[id];
+    for (const block of plan2.blocks) {
+      const originalEntry2 = snapshotTargets.get(block.id);
+      if (!originalEntry2) continue;
+      const currentEntry2 = currentTargets.get(block.id);
+      if (!currentEntry2 || !currentEntry2.node.eq(originalEntry2.node)) {
+        throw new Error(STALE_FORMAT_MESSAGE);
+      }
+      const node = originalEntry2.node;
+      const pBounds = selection.partialBlocks[block.id];
       if (pBounds) {
         const body2 = node.firstChild;
-        if (segments2.length === 1 && !segments2[0].headingBefore && segments2[0].kind === body2.type.name && (segments2[0].kind !== "heading" || segments2[0].level === body2.attrs.level)) {
-          return false;
+        if (block.segments.length === 1 && !block.segments[0].headingBefore && block.segments[0].kind === body2.type.name && (block.segments[0].kind !== "heading" || block.segments[0].level === body2.attrs.level)) {
+          continue;
         }
         const { nodes: nodes2, lastFormattedIndex: lastFormattedIndex2 } = formatNoteBlockPartialSelection(
-          snapshot.type.schema,
+          state.schema,
           node,
           pBounds.relStart,
           pBounds.relEnd,
-          segments2,
+          block.segments,
           newId
         );
-        const lastFormattedNode = nodes2[lastFormattedIndex2] ?? nodes2[nodes2.length - 1];
+        const changed2 = nodes2.length !== 1 || !nodes2[0].eq(node);
         edits.push({
-          from: pos,
-          to: pos + node.nodeSize,
-          original: node,
+          from: currentEntry2.pos,
+          to: currentEntry2.pos + currentEntry2.node.nodeSize,
+          original: currentEntry2.node,
           replacement: nodes2,
-          lastFormattedId: String(lastFormattedNode?.attrs.id ?? id)
+          lastFormattedIndex: lastFormattedIndex2,
+          changed: changed2
         });
       } else {
-        const nodes2 = formatNoteBlockSegments(snapshot.type.schema, node, segments2, newId);
+        const nodes2 = formatNoteBlockSegments(state.schema, node, block.segments, newId);
+        const changed2 = nodes2.length !== 1 || !nodes2[0].eq(node);
         edits.push({
-          from: pos,
-          to: pos + node.nodeSize,
-          original: node,
+          from: currentEntry2.pos,
+          to: currentEntry2.pos + currentEntry2.node.nodeSize,
+          original: currentEntry2.node,
           replacement: nodes2,
-          lastFormattedId: String(nodes2[nodes2.length - 1]?.attrs.id ?? id)
+          lastFormattedIndex: nodes2.length - 1,
+          changed: changed2
         });
       }
-      return false;
-    });
-    const changed = edits.filter(
-      (e) => e.replacement.length !== 1 || !e.replacement[0].eq(e.original)
-    );
+    }
+    const changed = edits.filter((e) => e.changed);
     if (!changed.length) return null;
+    for (const edit of changed) {
+      for (const node of edit.replacement) node.check();
+    }
+    const orderedChanged = [...changed].sort((a, b) => a.from - b.from);
     const transaction2 = closeHistory(state.tr);
-    for (const edit of [...changed].sort((a, b) => b.from - a.from)) {
+    for (let i = orderedChanged.length - 1; i >= 0; i--) {
+      const edit = orderedChanged[i];
       transaction2.replaceWith(edit.from, edit.to, edit.replacement);
     }
-    transaction2.doc.check();
-    if (transaction2.doc.eq(snapshot)) return null;
     const resultBlockIds = edits.flatMap((e) => e.replacement.map((n) => String(n.attrs.id)));
-    const lastId = edits[edits.length - 1]?.lastFormattedId;
-    const lastEnd = lastId ? findTopLevelBlockEnd(transaction2.doc, lastId) : null;
-    const anchor2 = Math.min(lastEnd ?? state.selection.from, transaction2.doc.content.size);
+    const lastEdit = edits[edits.length - 1];
+    let shift = 0;
+    for (const edit of orderedChanged) {
+      if (edit.to <= lastEdit.from) {
+        shift += totalSize(edit.replacement) - (edit.to - edit.from);
+      } else {
+        break;
+      }
+    }
+    const lastEnd = lastEdit.from + shift + totalSize(lastEdit.replacement.slice(0, lastEdit.lastFormattedIndex + 1)) - 1;
+    const anchor2 = Math.min(lastEnd, transaction2.doc.content.size);
     transaction2.setSelection(TextSelection.near(transaction2.doc.resolve(anchor2), -1));
     return {
       transaction: transaction2,
@@ -377,27 +436,28 @@ function createSelectionNoteFormatTransaction(state, snapshot, fromOrRange, toOr
     };
   }
   const plan = readNoteFormatPlan(input, readNoteFormatSources(selection.sources));
-  const group = snapshot.firstChild;
-  if (group?.type !== snapshot.type.schema.nodes.blockGroup) {
+  const snapshotGroup = snapshot.firstChild;
+  const currentGroup = state.doc.firstChild;
+  if (snapshotGroup?.type !== snapshot.type.schema.nodes.blockGroup || currentGroup?.type !== state.doc.type.schema.nodes.blockGroup) {
     throw new Error("Expected a block note document.");
   }
-  let blockPos = -1;
-  let blockNode = null;
-  group.forEach((child, offset) => {
-    if (child.type.name === "blockContainer" && String(child.attrs.id) === selection.blockId) {
-      blockPos = 1 + offset;
-      blockNode = child;
-    }
-  });
-  if (!blockNode || blockPos < 0) return null;
-  const targetBlock = blockNode;
+  const blockId = selection.blockId;
+  const targetIds = /* @__PURE__ */ new Set([blockId]);
+  const sameDoc = state.doc === snapshot;
+  const originalEntry = findBlockContainersByIds(snapshot, targetIds).get(blockId);
+  if (!originalEntry) return null;
+  const currentEntry = sameDoc ? originalEntry : findBlockContainersByIds(state.doc, targetIds).get(blockId);
+  if (!currentEntry || !currentEntry.node.eq(originalEntry.node)) {
+    throw new Error(STALE_FORMAT_MESSAGE);
+  }
+  const targetBlock = originalEntry.node;
   const body = targetBlock.firstChild;
   const segments = plan.blocks[0].segments;
   if (segments.length === 1 && !segments[0].headingBefore && segments[0].kind === body.type.name && (segments[0].kind !== "heading" || segments[0].level === body.attrs.level)) {
     return null;
   }
   const { nodes, lastFormattedIndex } = formatNoteBlockPartialSelection(
-    snapshot.type.schema,
+    state.schema,
     targetBlock,
     selection.relStart,
     selection.relEnd,
@@ -405,15 +465,15 @@ function createSelectionNoteFormatTransaction(state, snapshot, fromOrRange, toOr
     newId
   );
   if (nodes.length === 1 && nodes[0].eq(targetBlock)) return null;
-  const transaction = closeHistory(state.tr).replaceWith(blockPos, blockPos + targetBlock.nodeSize, nodes);
-  transaction.doc.check();
-  if (transaction.doc.eq(snapshot)) return null;
+  for (const node of nodes) node.check();
+  const blockPos = currentEntry.pos;
+  const transaction = closeHistory(state.tr).replaceWith(blockPos, blockPos + currentEntry.node.nodeSize, nodes);
   const endOfLastFormatted = blockPos + totalSize(nodes.slice(0, lastFormattedIndex + 1)) - 1;
   const anchor = Math.min(endOfLastFormatted, transaction.doc.content.size);
   transaction.setSelection(TextSelection.near(transaction.doc.resolve(anchor), -1));
   return {
     transaction,
-    sourceBlockIds: [selection.blockId],
+    sourceBlockIds: [blockId],
     resultBlockIds: nodes.map((node) => String(node.attrs.id))
   };
 }

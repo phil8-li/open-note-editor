@@ -330,8 +330,47 @@ function applyMinimalBlockGroupDiff(
   }
 }
 
+const STALE_FORMAT_MESSAGE = "The note changed. Request a new format."
+
+function findBlockContainersByIds(
+  doc: ProseMirrorNode,
+  ids: ReadonlySet<string>,
+): Map<string, { pos: number; node: ProseMirrorNode }> {
+  const found = new Map<string, { pos: number; node: ProseMirrorNode }>()
+  if (!ids.size) return found
+  const group = doc.firstChild
+  if (group?.type.name === "blockGroup") {
+    let offset = 1
+    for (let i = 0; i < group.childCount; i++) {
+      const child = group.child(i)
+      if (child.type.name === "blockContainer") {
+        const id = typeof child.attrs.id === "string" ? child.attrs.id : ""
+        if (id && ids.has(id) && !found.has(id)) {
+          found.set(id, { pos: offset, node: child })
+          if (found.size === ids.size) return found
+        }
+      }
+      offset += child.nodeSize
+    }
+  }
+  if (found.size < ids.size) {
+    doc.descendants((node, pos) => {
+      if (found.size >= ids.size) return false
+      if (node.type.name === "blockContainer") {
+        const id = typeof node.attrs.id === "string" ? node.attrs.id : ""
+        if (id && ids.has(id) && !found.has(id)) {
+          found.set(id, { pos, node })
+          if (found.size === ids.size) return false
+        }
+      }
+      return true
+    })
+  }
+  return found
+}
+
 export function createNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, input: unknown, newId = defaultBlockId) {
-  if (!state.doc.eq(snapshot)) throw new Error("The note changed. Request a new format.")
+  if (!state.doc.eq(snapshot)) throw new Error(STALE_FORMAT_MESSAGE)
   const plan = readNoteFormatPlan(input, readNoteFormatSources(noteFormatSources(snapshot)))
   const result = formatNoteDocument(snapshot, plan, newId)
   result.check()
@@ -342,22 +381,14 @@ export function createNoteFormatTransaction(state: EditorState, snapshot: ProseM
   return transaction.setSelection(TextSelection.near(transaction.doc.resolve(anchor)))
 }
 
-function findTopLevelBlockEnd(doc: ProseMirrorNode, blockId: string): number | null {
-  const group = doc.firstChild
-  if (!group) return null
-  let foundEnd: number | null = null
-  group.forEach((child, offset) => {
-    if (child.type.name === "blockContainer" && String(child.attrs.id) === blockId) {
-      foundEnd = 1 + offset + child.nodeSize - 1
-    }
-  })
-  return foundEnd
-}
-
 /**
- * Format ONLY the targeted top-level `blockIds` in one atomic `closeHistory`
- * transaction, leaving every untouched sibling block (including images, tables,
- * codeBlocks, comments, and unrelated paragraphs) untouched in ProseMirror.
+ * Format ONLY the targeted `blockIds` in one atomic `closeHistory` transaction,
+ * leaving every untouched sibling block (including images, tables, codeBlocks,
+ * comments, and unrelated paragraphs) untouched in ProseMirror.
+ *
+ * Accepts a `state.doc` that differs from `snapshot` when every target block is
+ * still present and unchanged (`current.eq(original)`), preserving concurrent
+ * edits in other blocks.
  */
 export function createScopedNoteFormatTransaction(
   state: EditorState,
@@ -366,72 +397,103 @@ export function createScopedNoteFormatTransaction(
   input: unknown,
   newId: () => string = defaultBlockId,
 ): ScopedNoteFormatResult | null {
-  if (!state.doc.eq(snapshot)) throw new Error("The note changed. Request a new format.")
-  const group = snapshot.firstChild
-  if (group?.type !== snapshot.type.schema.nodes.blockGroup) {
+  const snapshotGroup = snapshot.firstChild
+  const currentGroup = state.doc.firstChild
+  if (
+    snapshotGroup?.type !== snapshot.type.schema.nodes.blockGroup
+    || currentGroup?.type !== state.doc.type.schema.nodes.blockGroup
+  ) {
     throw new Error("Expected a block note document.")
   }
   const sources = readNoteFormatSources(noteFormatSources(snapshot, { blockIds }))
   const plan = readNoteFormatPlan(input, sources)
-  const changes = new Map(plan.blocks.map(block => [block.id, block.segments]))
+  const targetIds = new Set(plan.blocks.map(block => block.id))
 
+  const sameDoc = state.doc === snapshot
+  const snapshotTargets = findBlockContainersByIds(snapshot, targetIds)
+  const currentTargets = sameDoc ? snapshotTargets : findBlockContainersByIds(state.doc, targetIds)
+
+  type TargetReplacement = {
+    from: number
+    to: number
+    replacementNodes: ProseMirrorNode[]
+    changed: boolean
+  }
+
+  const targets: TargetReplacement[] = []
+  const sourceBlockIds: string[] = []
+  const resultBlockIds: string[] = []
+
+  for (const block of plan.blocks) {
+    const originalEntry = snapshotTargets.get(block.id)
+    if (!originalEntry) continue
+    const currentEntry = currentTargets.get(block.id)
+    if (!currentEntry || !currentEntry.node.eq(originalEntry.node)) {
+      throw new Error(STALE_FORMAT_MESSAGE)
+    }
+    const formatted = formatNoteBlockSegments(state.schema, originalEntry.node, block.segments, newId)
+    const changed = formatted.length !== 1 || !formatted[0].eq(originalEntry.node)
+    sourceBlockIds.push(block.id)
+    for (const node of formatted) resultBlockIds.push(String(node.attrs.id))
+    targets.push({
+      from: currentEntry.pos,
+      to: currentEntry.pos + currentEntry.node.nodeSize,
+      replacementNodes: formatted,
+      changed,
+    })
+  }
+
+  if (!targets.length) return null
+
+  const ordered = [...targets].sort((a, b) => a.from - b.from)
   type ReplacementRun = {
     from: number
     to: number
-    originalNodes: ProseMirrorNode[]
     replacementNodes: ProseMirrorNode[]
+    changed: boolean
   }
-
   const runs: ReplacementRun[] = []
-  const sourceBlockIds: string[] = []
-  const resultBlockIds: string[] = []
   let activeRun: ReplacementRun | null = null
-
-  group.forEach((child, offset) => {
-    const pos = 1 + offset
-    const end = pos + child.nodeSize
-    const id = child.type.name === "blockContainer" && typeof child.attrs.id === "string" ? child.attrs.id : ""
-    const segments = id ? changes.get(id) : undefined
-    if (!segments) {
-      activeRun = null
-      return
-    }
-    const formatted = formatNoteBlockSegments(snapshot.type.schema, child, segments, newId)
-    sourceBlockIds.push(id)
-    for (const node of formatted) resultBlockIds.push(String(node.attrs.id))
-    if (activeRun && activeRun.to === pos) {
-      activeRun.to = end
-      activeRun.originalNodes.push(child)
-      activeRun.replacementNodes.push(...formatted)
+  for (const target of ordered) {
+    if (activeRun && activeRun.to === target.from) {
+      activeRun.to = target.to
+      activeRun.replacementNodes.push(...target.replacementNodes)
+      activeRun.changed = activeRun.changed || target.changed
     } else {
       activeRun = {
-        from: pos,
-        to: end,
-        originalNodes: [child],
-        replacementNodes: formatted,
+        from: target.from,
+        to: target.to,
+        replacementNodes: [...target.replacementNodes],
+        changed: target.changed,
       }
       runs.push(activeRun)
     }
-  })
+  }
 
-  if (!runs.length) return null
-
-  const changedRuns = runs.filter(run =>
-    run.originalNodes.length !== run.replacementNodes.length ||
-    run.replacementNodes.some((node, index) => !node.eq(run.originalNodes[index])),
-  )
+  const changedRuns = runs.filter(run => run.changed)
   if (!changedRuns.length) return null
 
+  for (const run of changedRuns) {
+    for (const node of run.replacementNodes) node.check()
+  }
+
   const transaction = closeHistory(state.tr)
-  for (const run of [...changedRuns].reverse()) {
+  for (let i = changedRuns.length - 1; i >= 0; i--) {
+    const run = changedRuns[i]
     transaction.replaceWith(run.from, run.to, run.replacementNodes)
   }
-  transaction.doc.check()
-  if (transaction.doc.eq(snapshot)) return null
 
-  const lastId = resultBlockIds[resultBlockIds.length - 1]
-  const lastEnd = lastId ? findTopLevelBlockEnd(transaction.doc, lastId) : null
-  const anchor = Math.min(lastEnd ?? state.selection.from, transaction.doc.content.size)
+  const lastTarget = targets[targets.length - 1]
+  let shift = 0
+  for (const target of ordered) {
+    if (target.to <= lastTarget.from) {
+      if (target.changed) shift += totalSize(target.replacementNodes) - (target.to - target.from)
+    } else {
+      break
+    }
+  }
+  const lastEnd = lastTarget.from + shift + totalSize(lastTarget.replacementNodes) - 1
+  const anchor = Math.min(lastEnd, transaction.doc.content.size)
   transaction.setSelection(TextSelection.near(transaction.doc.resolve(anchor), -1))
 
   return { transaction, sourceBlockIds, resultBlockIds }
@@ -440,6 +502,9 @@ export function createScopedNoteFormatTransaction(
 /**
  * Format an active ProseMirror selection — supporting multi-block, whole-block,
  * and partial intra-block selections — in one atomic `closeHistory` Undo step.
+ *
+ * Accepts a `state.doc` that differs from `snapshot` when every target block is
+ * still present and unchanged (`current.eq(original)`).
  */
 export function createSelectionNoteFormatTransaction(
   state: EditorState,
@@ -472,7 +537,6 @@ export function createSelectionNoteFormatTransaction(
       ? (maybeNewId ?? defaultBlockId)
       : ((inputOrNewId as (() => string) | undefined) ?? defaultBlockId)
 
-  if (!state.doc.eq(snapshot)) throw new Error("The note changed. Request a new format.")
   const selection = noteSelectionFormatSources(snapshot, from, to)
   if (!selection.sources.length) return null
 
@@ -488,74 +552,96 @@ export function createSelectionNoteFormatTransaction(
 
   if (!selection.isPartialBlock && selection.partialBlocks) {
     const plan = readNoteFormatPlan(input, readNoteFormatSources(selection.sources))
-    const segmentsById = new Map(plan.blocks.map(block => [block.id, block.segments]))
+    const targetIds = new Set(plan.blocks.map(block => block.id))
+    const sameDoc = state.doc === snapshot
+    const snapshotTargets = findBlockContainersByIds(snapshot, targetIds)
+    const currentTargets = sameDoc ? snapshotTargets : findBlockContainersByIds(state.doc, targetIds)
+
     const edits: {
       from: number
       to: number
       original: ProseMirrorNode
       replacement: ProseMirrorNode[]
-      lastFormattedId: string
+      lastFormattedIndex: number
+      changed: boolean
     }[] = []
-    snapshot.descendants((node, pos) => {
-      if (node.type.name !== "blockContainer") return true
-      const id = typeof node.attrs.id === "string" ? node.attrs.id : ""
-      const segments = id ? segmentsById.get(id) : undefined
-      if (!segments) return true
-      const pBounds = selection.partialBlocks![id]
+
+    for (const block of plan.blocks) {
+      const originalEntry = snapshotTargets.get(block.id)
+      if (!originalEntry) continue
+      const currentEntry = currentTargets.get(block.id)
+      if (!currentEntry || !currentEntry.node.eq(originalEntry.node)) {
+        throw new Error(STALE_FORMAT_MESSAGE)
+      }
+      const node = originalEntry.node
+      const pBounds = selection.partialBlocks[block.id]
       if (pBounds) {
         const body = node.firstChild!
         if (
-          segments.length === 1
-          && !segments[0].headingBefore
-          && segments[0].kind === body.type.name
-          && (segments[0].kind !== "heading" || segments[0].level === body.attrs.level)
+          block.segments.length === 1
+          && !block.segments[0].headingBefore
+          && block.segments[0].kind === body.type.name
+          && (block.segments[0].kind !== "heading" || block.segments[0].level === body.attrs.level)
         ) {
-          return false
+          continue
         }
         const { nodes, lastFormattedIndex } = formatNoteBlockPartialSelection(
-          snapshot.type.schema,
+          state.schema,
           node,
           pBounds.relStart,
           pBounds.relEnd,
-          segments,
+          block.segments,
           newId,
         )
-        const lastFormattedNode = nodes[lastFormattedIndex] ?? nodes[nodes.length - 1]
+        const changed = nodes.length !== 1 || !nodes[0].eq(node)
         edits.push({
-          from: pos,
-          to: pos + node.nodeSize,
-          original: node,
+          from: currentEntry.pos,
+          to: currentEntry.pos + currentEntry.node.nodeSize,
+          original: currentEntry.node,
           replacement: nodes,
-          lastFormattedId: String(lastFormattedNode?.attrs.id ?? id),
+          lastFormattedIndex,
+          changed,
         })
       } else {
-        const nodes = formatNoteBlockSegments(snapshot.type.schema, node, segments, newId)
+        const nodes = formatNoteBlockSegments(state.schema, node, block.segments, newId)
+        const changed = nodes.length !== 1 || !nodes[0].eq(node)
         edits.push({
-          from: pos,
-          to: pos + node.nodeSize,
-          original: node,
+          from: currentEntry.pos,
+          to: currentEntry.pos + currentEntry.node.nodeSize,
+          original: currentEntry.node,
           replacement: nodes,
-          lastFormattedId: String(nodes[nodes.length - 1]?.attrs.id ?? id),
+          lastFormattedIndex: nodes.length - 1,
+          changed,
         })
       }
-      return false
-    })
-    const changed = edits.filter(e =>
-      e.replacement.length !== 1 || !e.replacement[0].eq(e.original),
-    )
+    }
+
+    const changed = edits.filter(e => e.changed)
     if (!changed.length) return null
 
+    for (const edit of changed) {
+      for (const node of edit.replacement) node.check()
+    }
+
+    const orderedChanged = [...changed].sort((a, b) => a.from - b.from)
     const transaction = closeHistory(state.tr)
-    for (const edit of [...changed].sort((a, b) => b.from - a.from)) {
+    for (let i = orderedChanged.length - 1; i >= 0; i--) {
+      const edit = orderedChanged[i]
       transaction.replaceWith(edit.from, edit.to, edit.replacement)
     }
-    transaction.doc.check()
-    if (transaction.doc.eq(snapshot)) return null
 
     const resultBlockIds = edits.flatMap(e => e.replacement.map(n => String(n.attrs.id)))
-    const lastId = edits[edits.length - 1]?.lastFormattedId
-    const lastEnd = lastId ? findTopLevelBlockEnd(transaction.doc, lastId) : null
-    const anchor = Math.min(lastEnd ?? state.selection.from, transaction.doc.content.size)
+    const lastEdit = edits[edits.length - 1]
+    let shift = 0
+    for (const edit of orderedChanged) {
+      if (edit.to <= lastEdit.from) {
+        shift += totalSize(edit.replacement) - (edit.to - edit.from)
+      } else {
+        break
+      }
+    }
+    const lastEnd = lastEdit.from + shift + totalSize(lastEdit.replacement.slice(0, lastEdit.lastFormattedIndex + 1)) - 1
+    const anchor = Math.min(lastEnd, transaction.doc.content.size)
     transaction.setSelection(TextSelection.near(transaction.doc.resolve(anchor), -1))
     return {
       transaction,
@@ -565,22 +651,26 @@ export function createSelectionNoteFormatTransaction(
   }
 
   const plan = readNoteFormatPlan(input, readNoteFormatSources(selection.sources))
-  const group = snapshot.firstChild
-  if (group?.type !== snapshot.type.schema.nodes.blockGroup) {
+  const snapshotGroup = snapshot.firstChild
+  const currentGroup = state.doc.firstChild
+  if (
+    snapshotGroup?.type !== snapshot.type.schema.nodes.blockGroup
+    || currentGroup?.type !== state.doc.type.schema.nodes.blockGroup
+  ) {
     throw new Error("Expected a block note document.")
   }
 
-  let blockPos = -1
-  let blockNode: ProseMirrorNode | null = null
-  group.forEach((child, offset) => {
-    if (child.type.name === "blockContainer" && String(child.attrs.id) === selection.blockId) {
-      blockPos = 1 + offset
-      blockNode = child
-    }
-  })
-  if (!blockNode || blockPos < 0) return null
+  const blockId = selection.blockId!
+  const targetIds = new Set([blockId])
+  const sameDoc = state.doc === snapshot
+  const originalEntry = findBlockContainersByIds(snapshot, targetIds).get(blockId)
+  if (!originalEntry) return null
+  const currentEntry = sameDoc ? originalEntry : findBlockContainersByIds(state.doc, targetIds).get(blockId)
+  if (!currentEntry || !currentEntry.node.eq(originalEntry.node)) {
+    throw new Error(STALE_FORMAT_MESSAGE)
+  }
 
-  const targetBlock: ProseMirrorNode = blockNode
+  const targetBlock = originalEntry.node
   const body = targetBlock.firstChild!
   const segments = plan.blocks[0].segments
   if (
@@ -593,7 +683,7 @@ export function createSelectionNoteFormatTransaction(
   }
 
   const { nodes, lastFormattedIndex } = formatNoteBlockPartialSelection(
-    snapshot.type.schema,
+    state.schema,
     targetBlock,
     selection.relStart!,
     selection.relEnd!,
@@ -602,9 +692,10 @@ export function createSelectionNoteFormatTransaction(
   )
   if (nodes.length === 1 && nodes[0].eq(targetBlock)) return null
 
-  const transaction = closeHistory(state.tr).replaceWith(blockPos, blockPos + targetBlock.nodeSize, nodes)
-  transaction.doc.check()
-  if (transaction.doc.eq(snapshot)) return null
+  for (const node of nodes) node.check()
+
+  const blockPos = currentEntry.pos
+  const transaction = closeHistory(state.tr).replaceWith(blockPos, blockPos + currentEntry.node.nodeSize, nodes)
 
   const endOfLastFormatted = blockPos + totalSize(nodes.slice(0, lastFormattedIndex + 1)) - 1
   const anchor = Math.min(endOfLastFormatted, transaction.doc.content.size)
@@ -612,7 +703,7 @@ export function createSelectionNoteFormatTransaction(
 
   return {
     transaction,
-    sourceBlockIds: [selection.blockId!],
+    sourceBlockIds: [blockId],
     resultBlockIds: nodes.map(node => String(node.attrs.id)),
   }
 }
