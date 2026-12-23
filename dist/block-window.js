@@ -25,6 +25,10 @@ function indexOfId(group, id, hint) {
   for (let i = 0; i < group.childCount; i++) if (group.child(i).attrs.id === id) return i;
   return -1;
 }
+function clampRange([a, b], last) {
+  const clamp = (index) => Math.max(0, Math.min(last, Math.trunc(index)));
+  return [clamp(Math.min(a, b)), clamp(Math.max(a, b))];
+}
 function wholeNote(doc) {
   const count = blockCount(doc);
   return count ? [{ from: 1, to: 1 + doc.firstChild.content.size, firstIndex: 0, lastIndex: count - 1 }] : [];
@@ -32,7 +36,7 @@ function wholeNote(doc) {
 function placeRanges(group, wanted) {
   const last = group.childCount - 1;
   const merged = [];
-  for (const [first, end] of wanted.map(([a, b]) => [Math.max(0, Math.min(last, a)), Math.max(0, Math.min(last, b))]).sort((a, b) => a[0] - b[0])) {
+  for (const [first, end] of wanted.map((range) => clampRange(range, last)).sort((a, b) => a[0] - b[0])) {
     const previous = merged.at(-1);
     if (previous && first <= previous[1] + 1) previous[1] = Math.max(previous[1], end);
     else merged.push([first, end]);
@@ -50,8 +54,9 @@ function mapViewport(tr, [first, last]) {
   const before = tr.before.firstChild, after = tr.doc.firstChild;
   const same = (index) => index < before.childCount && index < after.childCount && before.child(index).attrs.id === after.child(index).attrs.id;
   if (before.childCount === after.childCount && same(first) && same(last)) return [first, last];
-  const moved = tr.mapping.mapResult(positionOf(before, Math.min(first, before.childCount)), 1);
-  const start = moved.deletedAfter ? Math.min(first, after.childCount - 1) : indexAt(after, moved.pos);
+  const pos = positionOf(before, Math.min(first, before.childCount));
+  const moved = tr.mapping.mapResult(pos, 1), end = indexAt(after, moved.pos);
+  const start = moved.deletedAfter ? Math.min(end, Math.max(first, indexAt(after, tr.mapping.map(pos, -1)))) : end;
   return [start, start + last - first];
 }
 var windowState = (state) => BLOCK_WINDOW_KEY.getState(state);
@@ -84,7 +89,9 @@ function estimateHeight(block, width) {
   return height;
 }
 function createBlockWindowPlugin(options = {}) {
-  const { threshold = 2e3, overscan = 1.5, caretMargin = 8, printLimit = 1e4 } = options;
+  const option = (value, fallback, least = 0) => value === void 0 || Number.isNaN(value) ? fallback : Math.max(least, value);
+  const threshold = option(options.threshold, 2e3, 1), overscan = option(options.overscan, 1.5);
+  const caretMargin = option(options.caretMargin, 8), printLimit = option(options.printLimit, 1e4);
   const shared = { elements: /* @__PURE__ */ new WeakMap(), enter: null };
   const build = (doc, selection, on, viewport, focus, all, prev) => {
     const mark = (ranges2) => DecorationSet.create(doc, ranges2.map(({ from, to }) => Decoration.inline(from, to, {}, MOUNTED)));
@@ -139,13 +146,12 @@ function createBlockWindowPlugin(options = {}) {
           focus = moved.deleted ? null : moved.pos;
         }
         if (meta?.focus !== void 0) focus = meta.focus;
-        const last = count - 1;
-        const [first, end] = meta?.viewport ?? viewport;
+        if (meta?.viewport && !meta.viewport.some(Number.isNaN)) viewport = meta.viewport;
         return build(
           tr.doc,
           tr.selection,
           on,
-          [Math.max(0, Math.min(last, first)), Math.max(0, Math.min(last, end))],
+          clampRange(viewport, count - 1),
           focus,
           meta?.all ?? prev.all,
           tr.docChanged ? void 0 : prev

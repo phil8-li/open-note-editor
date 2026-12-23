@@ -140,6 +140,32 @@ test("deleting the caret block keeps the new caret mounted, and undo brings both
   assert.ok(isMounted(state, "b700"))
 })
 
+test("options and viewport ranges that make no sense still mount the caret and name real blocks", () => {
+  for (const caretMargin of [-5, NaN, 2.5, Infinity]) checkRanges(view(start(200, { threshold: 100, caretMargin }), 100, 120))
+  for (const threshold of [-10, 0, NaN]) checkRanges(start(50, { threshold }))
+  assert.equal(windowOf(start(2001, { threshold: NaN })).on, true, "not a number gives the default")
+  assert.equal(windowOf(start(2000, { threshold: NaN })).on, false)
+  const state = view(start(200, { threshold: 100 }), 60, 90)
+  assert.deepEqual(windowOf(view(state, 150, 50)).viewport, [50, 150], "a reversed range")
+  assert.deepEqual(windowOf(view(state, NaN, NaN)).viewport, [60, 90], "an unusable range keeps the old one")
+  assert.deepEqual(windowOf(view(state, 10.7, Infinity)).viewport, [10, 199])
+  for (const range of [[150, 50], [NaN, 3], [-9, 999], [10.7, 20.2]]) checkRanges(view(state, ...range))
+})
+
+test("a deletion over the start of the viewport leaves the viewport at the seam", () => {
+  const state = view(select(start(1000, { threshold: 100 }), "b900"), 400, 440)
+  const deleted = state.apply(state.tr.delete(positionOf(state, "b390"), positionOf(state, "b415")))
+  assert.deepEqual(windowOf(deleted).viewport, [390, 430])
+  assert.equal(group(deleted).child(390).attrs.id, "b415")
+  checkRanges(deleted)
+  // A replacement of the whole note has no seam. The viewport stays at the same place in the new blocks.
+  const replaced = state.apply(state.tr.replaceWith(1, 1 + group(state).content.size, many(800, "n")))
+  assert.deepEqual(windowOf(replaced).viewport, [400, 440])
+  const short = state.apply(state.tr.replaceWith(1, 1 + group(state).content.size, many(300, "n")))
+  assert.deepEqual(windowOf(short).viewport, [299, 299])
+  checkRanges(short)
+})
+
 test("2,000 random transactions give the same documents and undo results with and without the window", () => {
   const next = random(11), int = count => Math.floor(next() * count)
   const doc = note(many(300))

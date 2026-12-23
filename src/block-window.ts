@@ -80,6 +80,12 @@ function indexOfId(group: ProseMirrorNode, id: unknown, hint: number): number {
   return -1
 }
 
+/** Whole indexes inside the note, in order. */
+function clampRange([a, b]: [number, number], last: number): [number, number] {
+  const clamp = (index: number) => Math.max(0, Math.min(last, Math.trunc(index)))
+  return [clamp(Math.min(a, b)), clamp(Math.max(a, b))]
+}
+
 function wholeNote(doc: ProseMirrorNode): MountedRange[] {
   const count = blockCount(doc)
   return count ? [{ from: 1, to: 1 + doc.firstChild!.content.size, firstIndex: 0, lastIndex: count - 1 }] : []
@@ -89,9 +95,7 @@ function wholeNote(doc: ProseMirrorNode): MountedRange[] {
 function placeRanges(group: ProseMirrorNode, wanted: [number, number][]): MountedRange[] {
   const last = group.childCount - 1
   const merged: [number, number][] = []
-  for (const [first, end] of wanted
-    .map(([a, b]): [number, number] => [Math.max(0, Math.min(last, a)), Math.max(0, Math.min(last, b))])
-    .sort((a, b) => a[0] - b[0])) {
+  for (const [first, end] of wanted.map(range => clampRange(range, last)).sort((a, b) => a[0] - b[0])) {
     const previous = merged.at(-1)
     if (previous && first <= previous[1] + 1) previous[1] = Math.max(previous[1], end)
     else merged.push([first, end])
@@ -106,14 +110,18 @@ function placeRanges(group: ProseMirrorNode, wanted: [number, number][]): Mounte
   })
 }
 
-/** Keeps the viewport on the same blocks when a transaction adds or removes blocks above it. */
+/**
+ * Keeps the viewport on the same blocks when a transaction adds or removes blocks above it. If the first block
+ * is gone, the range starts where it was: at the seam of a deletion, or inside the blocks that replaced it.
+ */
 function mapViewport(tr: Transaction, [first, last]: [number, number]): [number, number] {
   const before = tr.before.firstChild!, after = tr.doc.firstChild!
   const same = (index: number) => index < before.childCount && index < after.childCount
     && before.child(index).attrs.id === after.child(index).attrs.id
   if (before.childCount === after.childCount && same(first) && same(last)) return [first, last]
-  const moved = tr.mapping.mapResult(positionOf(before, Math.min(first, before.childCount)), 1)
-  const start = moved.deletedAfter ? Math.min(first, after.childCount - 1) : indexAt(after, moved.pos)
+  const pos = positionOf(before, Math.min(first, before.childCount))
+  const moved = tr.mapping.mapResult(pos, 1), end = indexAt(after, moved.pos)
+  const start = moved.deletedAfter ? Math.min(end, Math.max(first, indexAt(after, tr.mapping.map(pos, -1)))) : end
   return [start, start + last - first]
 }
 
@@ -161,7 +169,11 @@ type Shared = {
 }
 
 export function createBlockWindowPlugin(options: BlockWindowOptions = {}): Plugin<BlockWindowState> {
-  const { threshold = 2000, overscan = 1.5, caretMargin = 8, printLimit = 10_000 } = options
+  /** Not a number gives the default. The caret block itself is always mounted, so no margin is under 0. */
+  const option = (value: number | undefined, fallback: number, least = 0) =>
+    value === undefined || Number.isNaN(value) ? fallback : Math.max(least, value)
+  const threshold = option(options.threshold, 2000, 1), overscan = option(options.overscan, 1.5)
+  const caretMargin = option(options.caretMargin, 8), printLimit = option(options.printLimit, 10_000)
   const shared: Shared = { elements: new WeakMap(), enter: null }
 
   const build = (doc: ProseMirrorNode, selection: Selection, on: boolean, viewport: [number, number], focus: number | null, all: boolean, prev?: WindowState): WindowState => {
@@ -216,9 +228,8 @@ export function createBlockWindowPlugin(options: BlockWindowOptions = {}): Plugi
           focus = moved.deleted ? null : moved.pos
         }
         if (meta?.focus !== undefined) focus = meta.focus
-        const last = count - 1
-        const [first, end] = meta?.viewport ?? viewport
-        return build(tr.doc, tr.selection, on, [Math.max(0, Math.min(last, first)), Math.max(0, Math.min(last, end))], focus,
+        if (meta?.viewport && !meta.viewport.some(Number.isNaN)) viewport = meta.viewport
+        return build(tr.doc, tr.selection, on, clampRange(viewport, count - 1), focus,
           meta?.all ?? prev.all, tr.docChanged ? undefined : prev)
       },
     },
