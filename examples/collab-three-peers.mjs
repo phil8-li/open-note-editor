@@ -22,20 +22,23 @@ import {
   createVoiceInsertAtAnchorTransaction,
   mapVoiceInsertionAnchor,
 } from "../dist/transactions.js"
-import { nextNoteBatch, noteSyncPlugin, receiveNoteBatches } from "../dist/sync.js"
+import { nextNoteBatch, noteSyncPlugin, receiveNoteBatches, unsentNoteSteps } from "../dist/sync.js"
 
 /**
  * A server and its peers in one process, on the parts of `dist/sync.js`. A real host uses `createNoteSync` with
  * its own transport instead (see `offline-note.mjs`). A peer keeps each edit it could not place in `conflicts`.
+ * `version` counts steps, on the hub and on a peer. The sync entry counts batches, so the peer has both numbers.
  */
 export function createCollabAuthority(schema, initialDoc) {
   let doc = initialDoc
-  const log = [] // One batch for each version.
+  let version = 0
+  const log = [] // One batch for each version of the sync entry.
   const peers = new Map()
 
   const receive = peer => {
-    const { transaction, conflicts } = receiveNoteBatches(peer.state, log.slice(peer.version))
-    peer.version = log.length
+    const { transaction, conflicts } = receiveNoteBatches(peer.state, log.slice(peer.batches))
+    peer.batches = log.length
+    peer.version = version
     peer.conflicts.push(...conflicts)
     peer.apply(transaction)
   }
@@ -50,6 +53,7 @@ export function createCollabAuthority(schema, initialDoc) {
         next = result.doc
       }
       doc = next
+      version += batch.steps.length
       log.push(batch)
       for (const other of peers.values()) if (other === peer || other.online) receive(other)
     }
@@ -57,18 +61,23 @@ export function createCollabAuthority(schema, initialDoc) {
 
   return {
     get doc() { return doc },
-    get version() { return log.length },
+    get version() { return version },
     addPeer(clientId) {
+      let unconfirmed = null
       const peer = {
         clientId,
         online: true,
-        version: log.length,
+        version,
+        batches: log.length,
         conflicts: [],
         // Only for this peer. To show it to others, a host can send a `NoteAnchor` from `./engine` next to the batches.
         voiceAnchor: null,
         state: EditorState.create({ schema, doc, plugins: [history(), noteSyncPlugin({ clientId, version: log.length })] }),
-        get unconfirmed() { return nextNoteBatch(peer.state)?.steps ?? [] },
+        /** A list to read: the edits of this peer that the hub does not have. The plugin keeps the real queue, so a change of this list sends nothing. */
+        get unconfirmed() { return unconfirmed ??= unsentNoteSteps(peer.state).map(({ inverted, ...edit }) => ({ ...edit, invert: inverted })) },
+        set unconfirmed(list) { unconfirmed = list },
         apply(tr) {
+          unconfirmed = null
           if (peer.voiceAnchor && tr.docChanged) peer.voiceAnchor = mapVoiceInsertionAnchor(peer.voiceAnchor, tr)
           peer.state = peer.state.apply(tr)
         },

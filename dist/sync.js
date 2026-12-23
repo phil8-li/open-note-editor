@@ -1,8 +1,8 @@
 // src/sync.ts
 import { closeHistory } from "@tiptap/pm/history";
-import { Slice } from "@tiptap/pm/model";
+import { Fragment, Slice } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
-import { Mapping, ReplaceStep, Step, StepMap } from "@tiptap/pm/transform";
+import { Mapping, ReplaceStep, Step, StepMap, Transform } from "@tiptap/pm/transform";
 var NoteSyncError = class extends Error {
   code;
   constructor(code, message, options) {
@@ -23,25 +23,29 @@ var syncKey = new PluginKey("openNoteEditorSync");
 var loadedSteps = /* @__PURE__ */ new WeakMap();
 var randomId = () => Array.from(crypto.getRandomValues(new Uint32Array(3)), (part) => part.toString(36)).join("");
 var isBlock = (node) => node.type.name === "blockContainer";
+var idOf = (block) => String(block.attrs.id);
 var isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+var isName = (value) => typeof value === "string" && value !== "";
 var stepJson = (entry) => entry.json ??= JSON.stringify(entry.step.toJSON());
 function syncState(state) {
   const own = syncKey.getState(state);
   if (!own) throw new Error("This editor state has no noteSyncPlugin. Add it when you create the state.");
   return own;
 }
+var removeRun = ({ run }) => new ReplaceStep(run.from, run.from + run.size, Slice.empty);
 function touched(step) {
   const { from, to, pos } = step;
   if (typeof from === "number" && typeof to === "number") return [from, to];
   return typeof pos === "number" ? [pos, pos + 1] : null;
 }
-function entryOf(step, inverted, seq = null) {
+function entryOf(step, inverted, addToHistory, seq = null) {
   const inserts = step instanceof ReplaceStep && step.from === step.to && step.slice.size > 0;
   const json = JSON.stringify(step.toJSON());
-  return { step, run: inserts ? { from: step.from, size: step.slice.size } : null, parts: { step, inverted, previous: null }, count: 1, bytes: json.length, seq, json };
+  return { step, run: inserts ? { from: step.from, size: step.slice.size } : null, parts: { step, inverted, previous: null }, count: 1, bytes: json.length, addToHistory, seq, json };
 }
+var jsonSize = (doc, from, to) => JSON.stringify(doc.slice(Math.max(0, from - 1), Math.min(doc.content.size, to + 1)).toJSON()).length;
 function appendLocal(own, tr) {
-  const pending = own.pending.slice();
+  const pending = own.pending.slice(), addToHistory = tr.getMeta("addToHistory") !== false;
   let { bytes, session, seq } = own;
   tr.steps.forEach((step, i) => {
     const before = tr.docs[i], after = tr.docs[i + 1] ?? tr.doc, inverted = step.invert(before);
@@ -51,18 +55,20 @@ function appendLocal(own, tr) {
       seq = Math.max(seq, loaded.lastSeq);
     }
     if (!loaded && range && last?.run && last.seq === null && range[0] >= last.run.from && range[1] <= last.run.from + last.run.size) {
-      const { from } = last.run, grown = after.content.size - before.content.size, size = last.run.size + grown, cost = PART_BYTES + Math.max(0, grown);
+      const { from } = last.run, grown = after.content.size - before.content.size, size = last.run.size + grown;
+      const cost = PART_BYTES + Math.max(0, jsonSize(after, range[0], range[1] + grown) - jsonSize(before, ...range));
       pending[pending.length - 1] = {
         step: new ReplaceStep(from, from, after.slice(from, from + size)),
         run: { from, size },
         parts: { step, inverted, previous: last.parts },
         count: last.count + 1,
         bytes: last.bytes + cost,
+        addToHistory: last.addToHistory || addToHistory,
         seq: null
       };
       bytes += cost;
     } else {
-      const entry = entryOf(step, inverted, loaded?.seq);
+      const entry = entryOf(step, inverted, addToHistory, loaded?.seq);
       pending.push(entry);
       bytes += entry.bytes;
     }
@@ -77,7 +83,7 @@ function noteSyncPlugin(options) {
     queued = true;
     queueMicrotask(() => {
       queued = false;
-      for (const listener of listeners) listener();
+      for (const listener of listeners) listener(false);
     });
   };
   return new Plugin({
@@ -96,13 +102,16 @@ function noteSyncPlugin(options) {
       }
     },
     appendTransaction(transactions, _before, state) {
-      const repairs = transactions.flatMap((tr) => tr.getMeta(syncKey)?.repairs ?? []);
-      return repairs.length ? repairMovedBlocks(state, repairs) : null;
+      const repairs = transactions.flatMap((tr2) => tr2.getMeta(syncKey)?.repairs ?? []);
+      if (!repairs.length) return null;
+      const { tr } = state;
+      for (const repair of repairs) repairMovedBlock(tr, repair);
+      return tr.docChanged ? tr.setMeta("addToHistory", false) : null;
     },
     props: {
       handleDOMEvents: {
         compositionend() {
-          if (listeners.size) setTimeout(signal, 30);
+          for (const listener of listeners) listener(true);
           return false;
         }
       }
@@ -112,7 +121,7 @@ function noteSyncPlugin(options) {
 function createdIds(content, openStart, ids = []) {
   content.forEach((node, _offset, i) => {
     const continues = i === 0 && openStart > 0;
-    if (!continues && isBlock(node)) ids.push(String(node.attrs.id));
+    if (!continues && isBlock(node)) ids.push(idOf(node));
     createdIds(node.content, continues ? openStart - 1 : 0, ids);
   });
   return ids;
@@ -132,7 +141,7 @@ function findBlock(doc, id) {
 function blockPlaces(doc, ids) {
   const places = [];
   doc.descendants((node, pos) => {
-    if (isBlock(node) && ids.has(String(node.attrs.id))) places.push(pos);
+    if (isBlock(node) && ids.has(idOf(node))) places.push(pos);
     return !node.isTextblock;
   });
   return places;
@@ -141,17 +150,32 @@ function wholeBlocks(doc, from, to) {
   const blocks = /* @__PURE__ */ new Map();
   doc.nodesBetween(from, to, (node, pos) => {
     if (!isBlock(node) || pos < from || pos + node.nodeSize > to) return !node.isTextblock;
-    blocks.set(String(node.attrs.id), { node, pos });
+    blocks.set(idOf(node), { node, pos });
     return false;
   });
   return blocks;
 }
-function blocksBetween(doc, from, to, skip) {
+function blockAt(doc, pos) {
+  const $pos = doc.resolve(Math.min(pos, doc.content.size));
+  for (let depth = $pos.depth; depth > 0; depth--) if (isBlock($pos.node(depth))) return idOf($pos.node(depth));
+  return null;
+}
+function bodiesOf(doc) {
+  const bodies = /* @__PURE__ */ new Map();
+  doc.descendants((node) => {
+    if (isBlock(node)) bodies.set(idOf(node), node.firstChild);
+    return !node.isTextblock;
+  });
+  return bodies;
+}
+function blocksBetween(doc, from, to, isPresent) {
   const blocks = [], { blockContainer, paragraph } = doc.type.schema.nodes;
   doc.nodesBetween(from, to, (node, pos, parent) => {
     const whole = pos >= from && pos + node.nodeSize <= to, body = Boolean(parent && isBlock(parent) && parent.firstChild === node);
-    if (isBlock(node) && skip?.has(String(node.attrs.id))) return false;
-    if (isBlock(node) && whole) blocks.push(node);
+    if (isBlock(node)) {
+      if (!whole || [...blocksIn(node).values()].some(isPresent)) return true;
+      blocks.push(node);
+    } else if (body && isPresent(parent)) return false;
     else if (body && whole) blocks.push(blockContainer.create(null, node));
     else if (node.isTextblock) {
       const text = node.content.cut(Math.max(0, from - pos - 1), Math.min(node.content.size, to - pos - 1));
@@ -175,10 +199,7 @@ function conflictList(prefix) {
   return {
     list: () => [...found.values()],
     add(reason, doc, pos, blocks) {
-      const $pos = doc.resolve(Math.min(pos, doc.content.size));
-      let blockId = null;
-      for (let depth = $pos.depth; depth > 0 && blockId === null; depth--) if (isBlock($pos.node(depth))) blockId = String($pos.node(depth).attrs.id);
-      const text = textOf(blocks), content = blocks.map((block) => block.toJSON());
+      const blockId = blockAt(doc, pos), text = textOf(blocks), content = blocks.map((block) => block.toJSON());
       const known = blockId === null ? void 0 : found.get(`${reason}/${blockId}`);
       if (known) {
         known.text = [known.text, text].filter(Boolean).join("\n");
@@ -189,7 +210,7 @@ function conflictList(prefix) {
       if (!outline) {
         const all = [];
         doc.descendants((node, at) => {
-          if (isBlock(node)) all.push({ id: String(node.attrs.id), pos: at });
+          if (isBlock(node)) all.push({ id: idOf(node), pos: at });
           return !node.isTextblock;
         });
         outlines.set(doc, outline = all);
@@ -208,8 +229,8 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
   for (let i = pending.length - 1; i >= 0; i--) {
     const entry = pending[i];
     if (joined.has(entry)) {
-      tr.step(new ReplaceStep(entry.run.from, entry.run.from + entry.run.size, Slice.empty));
       for (let extra = 1; extra < entry.count; extra++) tr.step(new ReplaceStep(0, 0, Slice.empty));
+      tr.step(removeRun(entry));
     } else for (let part = entry.parts; part; part = part.previous) tr.step(part.inverted);
     undone += entry.count;
     undoIndex[i] = undone - 1;
@@ -241,7 +262,9 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
   const foreignIds = new Set(received.flatMap(sliceIds));
   let foreignAt = tr.steps.length;
   let foreignText;
-  const textIsElsewhere = (id, node) => {
+  const textIsElsewhere = (id, { node, pos }, map, now) => {
+    const { textContent, content: { size } } = node.firstChild, from = map.map(pos + 2, 1), to = map.map(pos + 2 + size, -1);
+    if (textContent && to > from && now.textBetween(from, to) === textContent) return true;
     foreignText ??= received.map((step) => {
       const { slice } = step;
       return slice ? slice.content.textBetween(0, slice.content.size, "\n") : "";
@@ -249,32 +272,27 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     return [node, originals.length ? findBlock(originals[0], id)?.node : void 0].some((block) => block?.textContent && foreignText.includes(block.textContent));
   };
   const later = new Mapping(pending.map((entry) => entry.step.getMap()));
-  const changedByDropped = (from, to, before) => dropped.some(({ index }) => {
-    const rest = later.slice(index + 1, before);
-    let inside = false;
-    pending[index].step.getMap().forEach((_from, _to, start, end) => {
-      inside ||= Math.max(rest.map(start, 1), from) <= Math.min(rest.map(end, -1), to);
-    });
-    return inside;
-  });
   const kept = [], dropped = [];
   const swallowed = [], moved = /* @__PURE__ */ new Map(), notRemoved = /* @__PURE__ */ new Set();
+  const holdsOther = /* @__PURE__ */ new Set();
   for (let i = 0; i < pending.length; i++) {
-    const entry = pending[i], original = originals[i], now = tr.doc;
+    const entry = pending[i], original = originals[i], now = tr.doc, map = places.slice(pending.length - i);
     const drop = (reason) => {
       dropped.push({ index: i, reason });
       entry.step.getMap().forEach((from, to) => {
-        if (to > from) {
-          for (const [id, { node }] of wholeBlocks(original, from, to)) if (reason === "step-failed" || textIsElsewhere(id, node)) notRemoved.add(id);
-        }
+        if (to <= from) return;
+        for (const [id, block] of wholeBlocks(original, from, to)) if (reason === "step-failed" || textIsElsewhere(id, block, map, now)) notRemoved.add(id);
+        const [start, end] = [from, to].map((pos) => blockAt(original, pos));
+        if (start && start !== end) holdsOther.add(start);
       });
     };
-    const step = entry.step.map(places.slice(pending.length - i)) ?? followMovedBlock(entry.step, original, now, foreignIds);
+    let step = entry.step.map(map) ?? followMovedBlock(entry.step, original, now, foreignIds);
     if (!step) {
       drop("target-removed");
       continue;
     }
-    const copies = foreignIds.size || dropped.length ? sliceIds(entry.step).some((id) => notRemoved.has(id) || (dropped.length || foreignIds.has(id)) && findBlock(now, id) && !findBlock(original, id)) : false;
+    if (entry.run && step instanceof ReplaceStep && step.to > step.from) step = new ReplaceStep(step.from, step.from, step.slice);
+    const copies = foreignIds.size || dropped.length ? sliceIds(entry.step).some((id) => notRemoved.has(id) || holdsOther.has(id) && !moved.has(id) || (dropped.length || foreignIds.has(id)) && findBlock(now, id) && !findBlock(original, id)) : false;
     if (copies) {
       drop("step-failed");
       continue;
@@ -295,11 +313,18 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
           drop("step-failed");
           continue;
         }
-        for (const id of missing) if (textIsElsewhere(id, known.get(id).node)) elsewhere.push(id);
+        for (const id of missing) if (textIsElsewhere(id, known.get(id), map, now)) elsewhere.push(id);
+      }
+      if (!after.length && before.some(([from, to]) => {
+        const end = blockAt(original, to);
+        return end !== null && end !== blockAt(original, from) && findBlock(now, end);
+      })) {
+        drop("step-failed");
+        continue;
       }
       if (after.length) {
         for (; foreignAt < tr.steps.length; foreignAt++) foreign = mapRanges(foreign, tr.mapping.maps[foreignAt]);
-        const back = places.slice(pending.length - i).invert();
+        const back = map.invert();
         const wasSelected = (from, to) => {
           const start = back.map(from, 1), end = back.map(to - 1, 1), middle = from + to >> 1;
           if (![start, end].every((old) => before.some((range) => old >= range[0] && old < range[1]))) return false;
@@ -314,8 +339,8 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
         for (const [from, to] of after) {
           for (const [id, { node, pos }] of wholeBlocks(now, from, to)) {
             const was = known.get(id);
-            if (was && !was.node.eq(node) && !changedByDropped(was.pos, was.pos + was.node.nodeSize, i)) changed.push({ id, was: was.node, now: node });
-            if (!was && foreignIds.has(id)) unseen = joinRange(unseen, pos, pos + node.nodeSize);
+            if (was && !was.node.eq(node)) changed.push({ id, was: was.node, now: node });
+            if (!was && (foreignIds.has(id) || ![...known.values()].some((block) => blocksIn(block.node).has(id)))) unseen = joinRange(unseen, pos, pos + node.nodeSize);
           }
         }
         for (const [from, to] of unseen) taken.push({ doc: now, from, to });
@@ -339,7 +364,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     for (const id of elsewhere) notRemoved.add(id);
     if (single) {
       mirror(tr, first);
-      next = entryOf(step, step.invert(now), entry.seq);
+      next = entryOf(step, step.invert(now), entry.addToHistory, entry.seq);
     } else {
       const parts = [];
       for (let part = entry.parts; part; part = part.previous) parts.push(part);
@@ -361,8 +386,33 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     places.appendMap(step.getMap(), pending.length - 1 - i);
     kept.push(next);
   }
+  const trial = new Transform(tr.doc), repairs = [], served = moved.size ? bodiesOf(base) : void 0;
+  const removed = served ? [...bodiesOf(own.base).keys()].filter((id) => !served.has(id)) : [];
+  const applied = /* @__PURE__ */ new Set();
+  const plan = ({ id, was, now }) => {
+    const inside = blocksIn(now), old = blocksIn(was);
+    let target = findBlock(trial.doc, id);
+    if (!target) return;
+    const own2 = blocksIn(target.node);
+    for (const [child, block] of inside) if (child !== id && old.has(child) && !own2.has(child) && !old.get(child).firstChild.eq(block.firstChild)) plan({ id: child, was: old.get(child), now: block });
+    target = findBlock(trial.doc, id);
+    const { pos, node: mine } = target, skip = new Set(removed), movedOut = [];
+    trial.doc.descendants((node, at) => {
+      if (at !== pos && isBlock(node)) {
+        skip.add(idOf(node));
+        if (old.has(idOf(node))) movedOut.push(node.firstChild);
+      }
+      return at !== pos && !node.isTextblock;
+    });
+    const around = () => trial.doc.textBetween(0, pos, "\n") + "\n" + trial.doc.textBetween(pos + mine.nodeSize, trial.doc.content.size, "\n");
+    const repair = { id, was: mine, now: mergeMoved(mine, was, now, skip, around, movedOut, applied) };
+    if (!repair.now.eq(mine) && repairMovedBlock(trial, repair)) repairs.push(repair);
+  };
+  for (const repair of [...moved.values()].sort((a, b) => b.was.nodeSize - a.was.nodeSize)) plan(repair);
+  const bodies = dropped.length || swallowed.length ? bodiesOf(trial.doc) : void 0;
+  const isPresent = (block) => applied.has(block.firstChild) || Boolean(bodies.get(idOf(block))?.eq(block.firstChild));
   const conflicts = conflictList(`${own.clientId}:${version}`);
-  const lost = [];
+  const lost = [], carried = new Set(dropped.length ? pending.flatMap((entry) => sliceIds(entry.step)) : []);
   for (const { index, reason } of dropped) {
     const rest = later.slice(index + 1), { step, run } = pending[index];
     if (run && !run.size) continue;
@@ -372,7 +422,17 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
       if (end <= start) return;
       inserts = true;
       const range = { from: rest.map(start, 1), to: rest.map(end, -1), reason };
-      if (range.to > range.from) lost.push(range);
+      if (range.to > range.from) {
+        lost.push(range);
+        return;
+      }
+      const after = originals[index + 1] ?? local, text = after.textBetween(start, end, "\n");
+      for (const id of /* @__PURE__ */ new Set([blockAt(after, start), ...wholeBlocks(after, start, end).keys()])) {
+        const place = id !== null && carried.has(id) ? findBlock(local, id) : null;
+        if (!place) continue;
+        const at = place.node.firstChild.isTextblock && text ? place.node.firstChild.textBetween(0, place.node.firstChild.content.size, "\n", "\uFFFC").indexOf(text) : -1;
+        lost.push(at < 0 ? { from: place.pos, to: place.pos + place.node.nodeSize, reason } : { from: place.pos + 2 + at, to: place.pos + 2 + at + text.length, reason });
+      }
     });
     if (!inserts || removes) conflicts.add(reason, local, rest.map(touched(step)?.[0] ?? 0), []);
   }
@@ -380,14 +440,11 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
   let reached = 0;
   for (const { from, to, reason } of lost) {
     if (to <= reached) continue;
-    const blocks = blocksBetween(local, Math.max(from, reached), to);
+    conflicts.add(reason, local, from, blocksBetween(local, Math.max(from, reached), to, isPresent));
     reached = to;
-    const missing = blocks.filter((block) => !(dropped.length && foreignIds.has(String(block.attrs.id)) && findBlock(tr.doc, String(block.attrs.id))?.node.eq(block)));
-    conflicts.add(reason, local, from, missing);
   }
-  const repairs = [...moved.values()].filter(({ id, was }) => findBlock(tr.doc, id)?.node.eq(was)).sort((a, b) => b.was.nodeSize - a.was.nodeSize), repaired = new Set(repairs.map((repair) => repair.id));
   for (const { doc, from, to } of swallowed) {
-    const blocks = blocksBetween(doc, from, to, repaired).filter(hasContent);
+    const blocks = blocksBetween(doc, from, to, isPresent).filter(hasContent);
     if (blocks.length) conflicts.add("unseen-removed", doc, from, blocks);
   }
   keepSelection(tr, state, places);
@@ -440,26 +497,102 @@ function followMovedBlock(step, original, now, foreignIds) {
   for (let depth = $from.sharedDepth(range[1]); depth > 0; depth--) {
     const node = $from.node(depth);
     if (!isBlock(node)) continue;
-    const target = foreignIds.has(String(node.attrs.id)) ? findBlock(now, String(node.attrs.id)) : null;
+    const target = foreignIds.has(idOf(node)) ? findBlock(now, idOf(node)) : null;
     return target?.node.eq(node) ? step.map(StepMap.offset(target.pos - $from.before(depth))) : null;
   }
   return null;
 }
-function repairMovedBlocks(state, repairs) {
-  const { tr } = state;
-  for (const { id, was, now } of repairs) {
-    const target = findBlock(tr.doc, id);
-    if (!target?.node.eq(was)) continue;
-    if (!was.sameMarkup(now)) {
-      tr.replaceWith(target.pos, target.pos + target.node.nodeSize, now);
-      continue;
-    }
-    const start = was.content.findDiffStart(now.content), end = was.content.findDiffEnd(now.content);
-    if (start === null || !end) continue;
-    const overlap = Math.max(0, start - Math.min(end.a, end.b)), at = target.pos + 1;
-    tr.replace(at + start, at + end.a + overlap, now.slice(start, end.b + overlap));
+function putBack(tr, pos, was, now) {
+  if (was.eq(now)) return;
+  if (!was.sameMarkup(now)) {
+    tr.replaceWith(pos, pos + was.nodeSize, now);
+    return;
   }
-  return tr.docChanged ? tr.setMeta("addToHistory", false) : null;
+  if (was.isTextblock) {
+    const { start, end: end2, newEnd } = diff(was, now);
+    tr.replace(pos + 1 + start, pos + 1 + end2, now.slice(start, newEnd));
+    return;
+  }
+  let first = 0, last = was.childCount, end = now.childCount;
+  while (first < last && first < end && was.child(first).eq(now.child(first))) first++;
+  while (last > first && end > first && was.child(last - 1).eq(now.child(end - 1))) {
+    last--;
+    end--;
+  }
+  const starts = [pos + 1];
+  was.forEach((child, offset) => starts.push(pos + 1 + offset + child.nodeSize));
+  if (last === end) while (last > first) putBack(tr, starts[--last], was.child(last), now.child(last));
+  else tr.replaceWith(starts[first], starts[last], now.children.slice(first, end));
+}
+var childrenOf = (block) => block.childCount > 1 ? block.child(1).children : [];
+var withChildren = (block, children) => block.copy(Fragment.from(children.length ? [block.firstChild, block.type.schema.nodes.blockGroup.create(null, children)] : [block.firstChild]));
+function diff(was, now) {
+  const start = was.content.findDiffStart(now.content), end = was.content.findDiffEnd(now.content);
+  if (start === null || !end) return { start: 0, end: 0, newEnd: 0 };
+  const overlap = Math.max(0, start - Math.min(end.a, end.b));
+  return { start, end: end.a + overlap, newEnd: end.b + overlap };
+}
+function mergeBody(mine, was, now) {
+  if (mine.eq(was)) return now;
+  if (now.eq(was) || ![mine, was, now].every((node) => node.isTextblock)) return mine;
+  const theirs = diff(was, now), own = diff(was, mine), shift = own.end <= theirs.start ? own.newEnd - own.end : theirs.end <= own.start ? 0 : null;
+  if (shift === null) return mine;
+  const content = mine.content.cut(0, theirs.start + shift).append(now.content.cut(theirs.start, theirs.newEnd)).append(mine.content.cut(theirs.end + shift));
+  const kind = was.sameMarkup(mine) ? now : mine;
+  return kind.type.validContent(content) ? kind.copy(content) : mine;
+}
+function blocksIn(block) {
+  const blocks = /* @__PURE__ */ new Map([[idOf(block), block]]);
+  block.descendants((node) => {
+    if (isBlock(node)) blocks.set(idOf(node), node);
+    return !node.isTextblock;
+  });
+  return blocks;
+}
+function mergeMoved(mine, was, now, skip, around, movedOut, applied) {
+  const own = blocksIn(mine), old = blocksIn(was), theirs = blocksIn(now), placed = /* @__PURE__ */ new Set();
+  const stays = (block) => !placed.has(idOf(block)) && !(skip.has(idOf(block)) && (!own.has(idOf(block)) || old.get(idOf(block))?.eq(block)));
+  const bodyOf = (id) => mergeBody(own.get(id).firstChild, old.get(id).firstChild, theirs.get(id).firstChild);
+  const kept = (id) => own.has(id) && old.has(id) && theirs.has(id) && !old.get(id).firstChild.eq(theirs.get(id).firstChild) && bodyOf(id).eq(own.get(id).firstChild);
+  const merge = (block) => {
+    const id = idOf(block), before = old.get(id), other = theirs.get(id), children = [];
+    placed.add(id);
+    const add = (child, at = children.length) => {
+      if (stays(child)) children.splice(at, 0, merge(own.get(idOf(child)) ?? child));
+    };
+    const ids = (parent) => childrenOf(parent).map(idOf).join("\n");
+    if (before && other && ids(before) === ids(block)) {
+      childrenOf(other).forEach((child) => add(child));
+      childrenOf(block).forEach((child, i) => {
+        if (!theirs.has(idOf(child))) add(child, i);
+      });
+    } else {
+      childrenOf(block).forEach((child) => add(child));
+      if (other) childrenOf(other).forEach((child, i, all2) => {
+        const previous = i ? idOf(all2[i - 1]) : id, at = children.findIndex((node) => idOf(node) === previous);
+        const { textContent } = child, isCopy = Boolean(textContent) && was.textContent.includes(textContent) && movedOut.some((body) => body.textContent.includes(textContent));
+        if (!own.has(idOf(child)) && !old.has(idOf(child)) && !kept(previous) && !isCopy) add(child, i && at < 0 ? children.length : at + 1);
+      });
+    }
+    return withChildren(before && other ? block.copy(Fragment.from(bodyOf(id))) : block, children);
+  };
+  const merged = merge(mine), all = blocksIn(merged);
+  const complete = [...own].every(([id, block]) => {
+    if (!all.has(id) && stays(block)) return false;
+    const before = block.firstChild, after = all.get(id)?.firstChild;
+    if (after?.eq(before) || !before.isTextblock) return true;
+    const { start, end } = after ? diff(before, after) : { start: 0, end: before.content.size }, gone = before.textBetween(start, end, "\n");
+    return !gone || !now.textContent.includes(gone) || merged.textContent.includes(gone) || around().includes(gone);
+  });
+  if (!complete) return mine;
+  for (const [id, block] of theirs) if (all.has(id) && (!own.has(id) || old.has(id) && !kept(id))) applied.add(block.firstChild);
+  return merged;
+}
+function repairMovedBlock(tr, { id, was, now }) {
+  const target = findBlock(tr.doc, id);
+  if (!target?.node.eq(was)) return false;
+  putBack(tr, target.pos, was, now);
+  return true;
 }
 function parseSteps(schema, steps) {
   try {
@@ -468,7 +601,12 @@ function parseSteps(schema, steps) {
     throw new NoteSyncError("invalid-batch", "An edit has a format that this editor cannot read. Update the editor, then load the note again.");
   }
 }
+var copyOf = ({ id, reason, text, content, blockId }) => ({ id, reason, text, content: structuredClone(content), blockId });
 function receiveNoteBatches(state, batches) {
+  const { transaction, conflicts } = receiveBatches(state, batches);
+  return { transaction, conflicts: conflicts.map(copyOf) };
+}
+function receiveBatches(state, batches) {
   let own = syncState(state);
   const received = [], { schema } = state;
   let { version } = own;
@@ -497,12 +635,22 @@ function receiveNoteBatches(state, batches) {
   const next = { ...own, version, base, pending, bytes: pending.reduce((sum, entry) => sum + entry.bytes, 0) };
   return { transaction: tr.setMeta("addToHistory", false).setMeta(syncKey, { state: next, repairs }), conflicts };
 }
-function nextNoteBatch(state, limit = MAX_BATCH_STEPS) {
+function nextNoteBatch(state, limit = MAX_BATCH_STEPS, maxBytes = Infinity) {
   const { clientId, version, seq, pending } = syncState(state);
   if (!pending.length) return null;
-  if (pending[0].seq === null) for (const entry of pending.slice(0, Math.max(1, Math.min(limit, MAX_BATCH_STEPS)))) entry.seq = seq + 1;
+  if (pending[0].seq === null) {
+    let bytes = 0;
+    for (const [i, entry] of pending.entries()) {
+      bytes += entry.bytes;
+      if (i && (i >= MAX_BATCH_STEPS || i >= limit || bytes > maxBytes)) break;
+      entry.seq = seq + 1;
+    }
+  }
   const sent = pending.filter((entry) => entry.seq === pending[0].seq);
   return { clientId, seq: pending[0].seq, version, steps: sent.map((entry) => entry.step.toJSON()) };
+}
+function unsentNoteSteps(state) {
+  return syncState(state).pending.map((entry) => ({ step: entry.step, inverted: entry.run ? removeRun(entry) : entry.parts.inverted, addToHistory: entry.addToHistory }));
 }
 function createNoteAuthority(options) {
   const start = options.version ?? 0, log = [], clients = /* @__PURE__ */ new Map();
@@ -516,23 +664,30 @@ function createNoteAuthority(options) {
     get version() {
       return version();
     },
-    async pull(since) {
-      return { version: version(), batches: log.slice(Math.max(0, since - start)) };
+    async pull(since, signal) {
+      signal?.throwIfAborted();
+      return { version: version(), batches: log.slice(Math.max(0, since - start)).map(({ json, ...batch }) => ({ ...batch, steps: JSON.parse(json) })) };
     },
-    async push(batch) {
+    async push(batch, signal) {
+      signal?.throwIfAborted();
       if (!batch || typeof batch !== "object" || typeof batch.clientId !== "string" || !batch.clientId || !isCount(batch.seq) || !isCount(batch.version) || !Array.isArray(batch.steps) || !batch.steps.length || batch.steps.length > MAX_BATCH_STEPS) {
         throw invalid(`A batch needs a client id, a sequence number, a version and 1 to ${MAX_BATCH_STEPS} steps.`);
       }
-      const { clientId, seq } = batch, json = JSON.stringify(batch.steps);
+      const { clientId, seq } = batch;
+      let json;
+      try {
+        json = JSON.stringify(batch.steps);
+      } catch {
+        throw invalid("A step is not a JSON value.");
+      }
       if (seq <= (clients.get(clientId) ?? -1)) {
         const stored = log.findLast((entry) => entry.clientId === clientId && entry.seq === seq);
-        if (!stored || JSON.stringify(stored.steps) !== json) throw invalid("Two editors use one client id. Give each editor its own id.");
+        if (!stored || stored.json !== json) throw invalid("Two editors use one client id. Give each editor its own id.");
         return { status: "accepted", version: version() };
       }
       if (batch.version !== version()) return { status: "behind", version: version() };
-      const copy = JSON.parse(json);
       let next = doc, changed = [];
-      for (const step of parseSteps(doc.type.schema, copy)) {
+      for (const step of parseSteps(doc.type.schema, JSON.parse(json))) {
         try {
           next = step.apply(next).doc;
         } catch {
@@ -554,7 +709,7 @@ function createNoteAuthority(options) {
         throw invalid("The batch makes a document that the schema does not allow.");
       }
       doc = next;
-      log.push({ clientId, seq, version: batch.version, steps: copy });
+      log.push({ clientId, seq, version: batch.version, json });
       clients.set(clientId, seq);
       return { status: "accepted", version: version() };
     }
@@ -568,7 +723,7 @@ function parseHead(text) {
   } catch {
     throw damaged();
   }
-  if (head?.v !== 1 || typeof head.clientId !== "string" || ![head.version, head.base, head.pending, head.unsent, head.lastSeq].every(isCount) || !Array.isArray(head.conflicts) || !Array.isArray(head.trash)) throw damaged();
+  if (head?.v !== 1 || ![head.clientId, head.session].every(isName) || ![head.version, head.base, head.pending, head.unsent, head.lastSeq, head.seq ?? 0].every(isCount) || !Array.isArray(head.trash) || !Array.isArray(head.conflicts) || !head.conflicts.every((entry) => isName(entry?.id) && typeof entry.text === "string" && Array.isArray(entry.content) && Array.isArray(entry.near))) throw damaged();
   return head;
 }
 async function loadNoteSync(storage, key, schema) {
@@ -587,6 +742,7 @@ async function loadNoteSync(storage, key, schema) {
     let doc = schema.nodeFromJSON(JSON.parse(base));
     for (const step of since.flat()) doc = Step.fromJSON(schema, step).apply(doc).doc;
     let end = doc;
+    if (pending.length !== head.unsent || !pending.every(([seq]) => isCount(seq ?? 0))) throw damaged();
     const steps = pending.map(([seq, json]) => {
       const step = Step.fromJSON(schema, json);
       end = step.apply(end).doc;
@@ -602,7 +758,7 @@ async function loadNoteSync(storage, key, schema) {
 function restoreConflict(state, conflict) {
   const ends = /* @__PURE__ */ new Map(), used = /* @__PURE__ */ new Set();
   state.doc.descendants((node, pos) => {
-    if (isBlock(node)) ends.set(String(node.attrs.id), pos + node.nodeSize);
+    if (isBlock(node)) ends.set(idOf(node), pos + node.nodeSize);
     return !node.isTextblock;
   });
   const fresh = (node) => {
@@ -624,13 +780,17 @@ function restoreConflict(state, conflict) {
   }
 }
 function createNoteSync(options) {
-  const { view, transport, storage, key = "open-note-editor" } = options, limits = { ...DEFAULT_LIMITS, ...options.limits };
+  const { view, transport, storage, key = "open-note-editor" } = options, limits = { ...DEFAULT_LIMITS };
+  for (const name of Object.keys(limits)) {
+    const value = options.limits?.[name];
+    if (typeof value === "number" && value >= 0) limits[name] = value;
+  }
   const { session } = syncState(view.state), listeners = syncKey.get(view.state).spec.noteSyncListeners;
   let online = true, closed = false, ended = null;
   let conflicts = [];
   let stop = null, failure = null, storageError = null;
   let news = 1, pulled = 0, serverVersion = 0, attempts = 0, hurry = false, cut = false;
-  let request = null, saveTimer;
+  let request = null, saveTimer, composeTimer;
   let waiting = [];
   let wake = () => {
   }, woken = new Promise((resolve) => {
@@ -687,7 +847,7 @@ function createNoteSync(options) {
     adopted = opened = true;
     stored = head;
     saved = null;
-    trash = head?.trash ?? [];
+    trash = head?.trash.filter((name) => typeof name === "string" && name.startsWith(`${key}/`) && /^(base|pending)\/\d+$/.test(name.slice(key.length + 1))) ?? [];
     baseVersion = null;
   }
   async function write() {
@@ -703,7 +863,7 @@ function createNoteSync(options) {
       const number = (stored?.pending ?? 0) + 1, old = trash.slice(-1e3);
       let steps = since.filter((batch) => batch.version >= (baseVersion ?? Infinity) && batch.version < own.version), base = stored?.base ?? 0;
       const large = steps.reduce((sum, batch) => sum + batch.count + batch.steps.length / 5e3, 0) >= BASE_STEPS && Date.now() - baseTime >= BASE_INTERVAL_MS;
-      const whole = baseVersion === null || steps.length !== own.version - baseVersion || large;
+      const whole = baseVersion === null || steps.length !== own.version - baseVersion || large || steps.reduce((sum, batch) => sum + batch.steps.length, 0) > limits.pendingBytes;
       if (whole) {
         if (stored) old.push(`${key}/base/${base}`);
         base = number;
@@ -732,7 +892,7 @@ function createNoteSync(options) {
       storageError = null;
       trash = old;
       try {
-        for (const name of old) await storage.delete(name);
+        for (const name of old) if (name !== `${key}/base/${base}` && name !== `${key}/pending/${number}`) await storage.delete(name);
         trash = [];
       } catch {
       }
@@ -766,29 +926,35 @@ function createNoteSync(options) {
     }
   }
   const composed = async () => {
-    while (view.composing && !closed) await woken;
+    while (view.composing && online && !closed) await woken;
+    return online && !closed;
   };
   function receive(batches) {
     checkNote();
-    const { version } = syncState(view.state), { transaction, conflicts: found } = receiveNoteBatches(view.state, batches);
-    const added = batches.filter((batch) => batch.version >= version);
+    const { version } = syncState(view.state), { transaction, conflicts: found } = receiveBatches(view.state, batches);
+    let next = version;
+    const added = batches.filter((batch) => batch.version === next && ++next);
     if (!added.length) return;
+    let thrown;
     try {
       view.dispatch(transaction);
-    } catch (error) {
-      tell(() => {
-        throw error;
-      }, null);
+    } catch (cause) {
+      thrown = { cause };
     }
-    if (syncState(view.state).version !== version + added.length) throw new NoteSyncError("invalid-batch", "The editor did not accept the received edits. Check the plugins that filter transactions.");
+    if (syncState(view.state).version !== next) throw new NoteSyncError("invalid-batch", "The editor did not accept the received edits. Check the plugins that filter transactions.", thrown);
+    if (thrown) tell(() => {
+      throw thrown.cause;
+    }, null);
     if (since.length > 10 * BASE_STEPS) since = [];
     if (storage) for (const batch of added) since.push({ version: batch.version, steps: JSON.stringify(batch.steps), count: batch.steps.length });
     if (found.length) conflicts = [...conflicts, ...found];
-    for (const conflict of found) tell(options.onConflict, conflict);
+    for (const conflict of found) tell(options.onConflict, copyOf(conflict));
     saveSoon();
     report();
   }
   async function pull() {
+    if (storage && !adopted) await save();
+    if (storage && !adopted) throw stop ?? storageError;
     const seen = news, { version } = syncState(view.state);
     const answer = await call((signal) => transport.pull(version, signal));
     if (!isCount(answer?.version) || !Array.isArray(answer.batches) || !answer.batches.every((batch) => isCount(batch?.version) && Array.isArray(batch.steps))) {
@@ -798,25 +964,24 @@ function createNoteSync(options) {
     serverVersion = answer.version;
     const batches = answer.batches.filter((batch) => batch.version >= version);
     if (!batches.length && answer.version > version) throw new NoteSyncError("version-gap", `The server no longer has the edits after version ${version}. Load the note again. Unsent edits stay in the storage.`);
-    for (let i = 0; i < batches.length && !closed && !crowded(); ) {
+    for (let i = 0; i < batches.length && !crowded(); ) {
       const start = i;
       for (let steps = 0; i < batches.length && (i === start || steps + batches[i].steps.length <= RECEIVE_STEPS); i++) steps += batches[i].steps.length;
-      await composed();
-      if (!closed) receive(batches.slice(start, i));
+      if (!await composed()) return;
+      receive(batches.slice(start, i));
       if (i < batches.length) await new Promise((resolve) => setTimeout(resolve));
     }
     if (syncState(view.state).version >= answer.version) pulled = seen;
   }
   async function push() {
-    const batch = nextNoteBatch(view.state, limits.batchSteps);
+    const batch = nextNoteBatch(view.state, Math.min(limits.batchSteps, limits.pendingSteps), limits.pendingBytes);
     if (storage) await save();
     if (!mayPush(batch)) throw stop ?? storageError;
     const answer = await call((signal) => transport.push(batch, signal));
     if (answer?.status !== "accepted" && answer?.status !== "behind" || !isCount(answer.version)) throw new NoteSyncError("transport-failed", "The server sent an answer that is not a push result. Check the transport.");
     serverVersion = Math.max(serverVersion, answer.version);
     if (answer.status === "accepted") {
-      await composed();
-      if (!closed) receive([batch]);
+      if (await composed()) receive([batch]);
     } else if (answer.version <= batch.version) throw new NoteSyncError("transport-failed", `The server is at version ${answer.version} and refused an edit for version ${batch.version}. It will be asked again.`);
     if (serverVersion > syncState(view.state).version) news++;
   }
@@ -864,22 +1029,30 @@ function createNoteSync(options) {
     }
     settle();
   }
-  const onEdit = () => {
+  const onEdit = (composed2) => {
+    if (composed2) {
+      if (!closed) {
+        clearTimeout(composeTimer);
+        composeTimer = setTimeout(poke, 30);
+      }
+      ;
+      return;
+    }
     if (syncState(view.state).pending !== saved?.pending) saveSoon();
     report();
     poke();
   };
-  const restart = () => {
+  const restart = (again = true) => {
     news++;
     hurry = true;
-    stop = null;
+    if (again) stop = null;
     poke();
   };
   listeners.add(onEdit);
   const loop = run();
   return {
     status,
-    conflicts: () => [...conflicts],
+    conflicts: () => conflicts.map(copyOf),
     resolve(id, action) {
       const conflict = conflicts.find((entry) => entry.id === id);
       if (!conflict || closed) return false;
@@ -918,11 +1091,12 @@ function createNoteSync(options) {
       return status();
     },
     notify() {
-      if (!closed) restart();
+      if (!closed) restart(false);
     },
     close() {
       return ended ??= (async () => {
         closed = true;
+        clearTimeout(composeTimer);
         request?.abort();
         poke();
         await loop;
@@ -940,5 +1114,6 @@ export {
   loadNoteSync,
   nextNoteBatch,
   noteSyncPlugin,
-  receiveNoteBatches
+  receiveNoteBatches,
+  unsentNoteSteps
 };

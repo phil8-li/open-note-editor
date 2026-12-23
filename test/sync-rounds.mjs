@@ -11,6 +11,13 @@ export const block = (id, text, type = "paragraph", children) => schema.nodes.bl
 ])
 export const noteOf = blocks => schema.nodes.doc.create(null, schema.nodes.blockGroup.create(null, blocks))
 export const baseNote = (count = 8) => noteOf(Array.from({ length: count }, (_, i) => block(`b${i}`, `base${i}_`, "paragraph", i === 3 ? [block("n0", "nest0_"), block("n1", "nest1_")] : undefined)))
+const row = texts => schema.nodes.tableRow.create(null, texts.map(text => schema.nodes.tableCell.create(null, schema.nodes.tableParagraph.create(null, schema.text(text)))))
+export const table = (id, rows) => schema.nodes.blockContainer.create({ id }, schema.nodes.table.create(null, rows.map(row)))
+export const image = (id, url) => schema.nodes.blockContainer.create({ id }, schema.nodes.image.create({ url }))
+/** A note with a table, code and an image, for edits that cross their borders. */
+export const mixedNote = () => noteOf([
+  block("b0", "base0_"), block("c0", "base1_", "codeBlock"), table("t0", [["base2_", "base3_"], ["base4_", "base5_"]]), image("i0", "base6_"), block("b1", "base7_"), block("b2", "base8_"),
+])
 
 export function random(seed) {
   return () => {
@@ -21,7 +28,8 @@ export function random(seed) {
   }
 }
 export const wordsOf = text => text.match(/(?:w[0-9]+[a-z]|base|nest)[0-9]+_/g) ?? []
-export const docWords = doc => wordsOf(doc.textBetween(0, doc.content.size, " "))
+/** The address of an image counts as a word, so a lost image is a lost word. */
+export const docWords = doc => wordsOf(doc.textBetween(0, doc.content.size, " ", node => ` ${node.attrs.url ?? ""} `))
 export const blocksOf = doc => {
   const blocks = []
   doc.descendants((node, pos) => { if (node.type.name === "blockContainer") blocks.push({ id: node.attrs.id, node, pos }); return !node.isTextblock })
@@ -42,38 +50,54 @@ export function headlessView(state, seen = new Set()) {
 export const syncedState = (doc, clientId, version = 0) => EditorState.create({ doc, plugins: [history({ newGroupDelay: 0 }), noteSyncPlugin({ clientId, version })] })
 
 export const EDITS = ["type", "type", "type", "remove", "split", "join", "mark", "move", "nest", "kind", "cut"]
+export const MIXED_EDITS = ["type", "cell", "cell", "remove", "join", "kind", "nest", "move", "move", "move", "split-type", "split-color", "color", "image", "cut-across"]
 
 /** One random edit in a view. Returns the word it typed, if any. */
 export function randomEdit(view, next, kinds, word) {
   const { state } = view, { tr, doc } = state, pick = list => list[Math.floor(next() * list.length)]
   const all = blocksOf(doc), texts = []
   doc.descendants((node, pos) => { if (node.isTextblock) texts.push({ node, from: pos + 1, to: pos + 1 + node.content.size }) })
-  const kind = pick(kinds), target = pick(all), text = pick(texts)
+  const kind = pick(kinds), target = pick(all), cells = texts.filter(({ node }) => node.type.name === "tableParagraph"), text = pick(kind === "cell" && cells.length ? cells : texts)
   const gap = ({ node, from }) => from + pick([0, ...[...node.textContent.matchAll(/_/g)].map(match => match.index + 1)])
   closeHistory(tr)
-  if (kind === "type") {
+  if (kind === "type" || kind === "cell") {
     const at = gap(text)
     // Most people type letter by letter, so half of the words arrive as several transactions.
     if (next() < 0.5) { view.dispatch(tr.insertText(word, at)); return word }
     for (let i = 0; i < word.length; i++) view.dispatch((i ? view.state.tr : tr).insertText(word[i], at + i))
     return word
   }
+  if (kind === "image") { view.dispatch(tr.insert(target.pos, image(`i${word}`, word))); return word }
+  if (kind === "color") tr.setNodeAttribute(target.pos + 1, target.node.firstChild.type.name === "codeBlock" ? "language" : "textColor", pick(["red", "yellow", "blue"]))
+  if (kind.startsWith("split-") && target.node.firstChild.type.name === "paragraph") {
+    // The second edit is inside the block that the split made, so it joins the split while both are unsent.
+    const at = target.pos + 2 + Math.floor(target.node.firstChild.content.size / 2)
+    view.dispatch(tr.split(at, 2, [{ type: schema.nodes.blockContainer, attrs: { id: `s${word}` } }, { type: schema.nodes.paragraph }]))
+    if (kind === "split-type") { view.dispatch(view.state.tr.insertText(word, at + 4)); return word }
+    view.dispatch(view.state.tr.setNodeAttribute(at + 3, "textColor", "blue"))
+    return
+  }
   if (kind === "undo") { undo(state, view.dispatch.bind(view)); return }
   if (kind === "redo") { redo(state, view.dispatch.bind(view)); return }
   if (all.length < 4) return
-  const $target = doc.resolve(target.pos), alone = $target.parent.childCount === 1
+  const $target = doc.resolve(target.pos), alone = $target.parent.childCount === 1, removable = $target.depth > 1 || !alone
   // The last child takes its group with it, as the schema requires.
   const range = alone ? [target.pos - 1, target.pos + target.node.nodeSize + 1] : [target.pos, target.pos + target.node.nodeSize]
-  if (kind === "remove" && $target.depth + alone > 1) tr.delete(...range)
-  if (kind === "split") tr.split(gap(text), 2, [{ type: schema.nodes.blockContainer, attrs: { id: `s${word}` } }, { type: schema.nodes.paragraph }])
+  if (kind === "remove" && removable) tr.delete(...range)
+  const inBlock = text.node.type.name !== "tableParagraph" && text.node.type.name !== "codeBlock"
+  if (kind === "split" && inBlock) tr.split(gap(text), 2, [{ type: schema.nodes.blockContainer, attrs: { id: `s${word}` } }, { type: schema.nodes.paragraph }])
   if (kind === "mark" && text.node.content.size) tr.addMark(text.from, text.to, schema.marks.bold.create())
-  if (kind === "kind") tr.setNodeMarkup(target.pos + 1, schema.nodes[pick(["paragraph", "heading", "bulletListItem", "quote"])])
+  if (kind === "kind" && target.node.firstChild.isTextblock) tr.setNodeMarkup(target.pos + 1, schema.nodes[pick(["paragraph", "heading", "bulletListItem", "quote"])])
   if (kind === "cut" && text.node.content.size) { const [from, to] = [gap(text), gap(text)].sort((a, b) => a - b); tr.delete(from, to) }
+  if (kind === "cut-across") {
+    const after = all.find(({ pos }) => pos === target.pos + target.node.nodeSize)
+    if (after && [target, after].every(({ node }) => node.childCount === 1 && node.firstChild.isTextblock)) tr.delete(target.pos + 2, after.pos + 2 + after.node.firstChild.content.size)
+  }
   if (kind === "join") {
     const index = $target.index(), previous = index > 0 ? $target.parent.child(index - 1) : null
-    if (previous && previous.childCount === 1) tr.delete(target.pos - 2, target.pos + 2)
+    if (previous && previous.childCount === 1 && [previous, target.node].every(node => node.firstChild.isTextblock)) tr.delete(target.pos - 2, target.pos + 2)
   }
-  if ((kind === "move" || kind === "nest") && $target.depth + alone > 1) {
+  if ((kind === "move" || kind === "nest") && removable) {
     const inside = id => { let found = false; target.node.descendants(node => { found ||= node.attrs.id === id }); return found || id === target.id }
     const place = pick(all.filter(({ id }) => !inside(id)))
     if (!place) return
@@ -88,12 +112,12 @@ export function randomEdit(view, next, kinds, word) {
 }
 
 /** Every difference that no user and no conflict explains. An empty list is a correct round. */
-export function unexplained({ authority, views, typed, conflicts, copies = false }) {
-  const issues = [], words = docWords(authority.doc), present = new Set(words), reported = new Set(conflicts.flatMap(conflict => wordsOf(conflict.text)))
+export function unexplained({ authority, views, typed, conflicts, copies = false, base = baseNote() }) {
+  const issues = [], words = docWords(authority.doc), present = new Set(words), reported = new Set(conflicts.flatMap(conflict => [...wordsOf(conflict.text), ...JSON.stringify(conflict.content).match(/(?<="url":")[^"]+/g) ?? []]))
   const seen = new Set(views.flatMap(view => [...view.seen]))
   views.forEach((view, i) => { if (!view.state.doc.eq(authority.doc)) issues.push(`peer ${i} differs from the server`) })
   try { authority.doc.check() } catch { issues.push("invalid document") }
-  for (const word of new Set([...typed, ...docWords(baseNote())])) if (!present.has(word) && !reported.has(word) && !seen.has(word)) issues.push(`lost ${word}`)
+  for (const word of new Set([...typed, ...docWords(base)])) if (!present.has(word) && !reported.has(word) && !seen.has(word)) issues.push(`lost ${word}`)
   if (!copies) {
     if (present.size !== words.length) issues.push(`duplicate text: ${words.filter((word, i) => words.indexOf(word) !== i)}`)
     const ids = blocksOf(authority.doc).map(({ id }) => id)
@@ -102,9 +126,9 @@ export function unexplained({ authority, views, typed, conflicts, copies = false
   return issues
 }
 
-/** Three peers, five offline and four online edits, through the parts below `createNoteSync`. */
-export async function partsRound(seed, kinds) {
-  const next = random(seed), base = baseNote(), authority = createNoteAuthority({ doc: base }), typed = [], conflicts = []
+/** Three peers, five offline and four online edits (more for a mixed note), through the parts below `createNoteSync`. */
+export async function partsRound(seed, kinds, base = baseNote()) {
+  const next = random(seed), authority = createNoteAuthority({ doc: base }), typed = [], conflicts = []
   const peers = ["a", "b", "c"].map(id => ({ view: headlessView(syncedState(base, id)), version: 0 })), views = peers.map(peer => peer.view)
   let serial = 0
   const edit = i => { const word = randomEdit(views[i], next, kinds, `w${seed}x${serial++}_`); if (word) typed.push(word) }
@@ -117,10 +141,11 @@ export async function partsRound(seed, kinds) {
       await authority.push(batch)
     }
   }
-  for (let i = 0; i < 5; i++) edit(2)
-  for (let i = 0; i < 4; i++) { edit(i % 2); if (next() < 0.7) await sync(peers[i % 2]) }
+  const more = kinds.includes("cell") ? 3 : 0
+  for (let i = 0; i < 5 + more; i++) edit(2)
+  for (let i = 0; i < 4 + more; i++) { edit(i % 2); if (next() < 0.7) await sync(peers[i % 2]) }
   for (const peer of [...peers, ...peers]) await sync(peer)
-  return { issues: unexplained({ authority, views, typed, conflicts, copies: kinds.includes("undo") }), conflicts: conflicts.length }
+  return { issues: unexplained({ authority, views, typed, conflicts, base, copies: kinds.includes("undo") }), conflicts: conflicts.length }
 }
 
 const turn = () => new Promise(resolve => setImmediate(resolve))
@@ -168,8 +193,8 @@ export async function openClient({ map, clientId, doc, transportFor, seen, ...op
 }
 
 /** Three complete clients with storage. `restart` closes the page of the offline client between its edits. */
-export async function clientRound(seed, { kinds = EDITS, faults = false, restart = false } = {}) {
-  const next = random(seed), base = baseNote(), authority = createNoteAuthority({ doc: base }), typed = [], conflicts = []
+export async function clientRound(seed, { kinds = EDITS, faults = false, restart = false, base = baseNote() } = {}) {
+  const next = random(seed), authority = createNoteAuthority({ doc: base }), typed = [], conflicts = []
   const transportFor = life => faults ? faultyTransport(authority, next, life) : authority
   const clients = []
   for (const id of ["a", "b", "c"]) clients.push(await openClient({ map: new Map(), clientId: `${id}${seed}`, doc: base, transportFor }))
@@ -195,7 +220,7 @@ export async function clientRound(seed, { kinds = EDITS, faults = false, restart
   while (!settled() && tries++ < 200) for (const { sync } of clients) await sync.flush()
   const issues = settled() ? [] : [`not settled: ${clients.map(({ sync }) => JSON.stringify([sync.status().phase, sync.status().error?.message]))}`]
   for (const client of clients) conflicts.push(...client.conflicts)
-  issues.push(...unexplained({ authority, views: clients.map(client => client.view), typed, conflicts }))
+  issues.push(...unexplained({ authority, views: clients.map(client => client.view), typed, conflicts, base }))
   await Promise.all(clients.map(({ sync }) => sync.close()))
   // What is on the disk must be the note as well.
   for (const { map } of clients) {

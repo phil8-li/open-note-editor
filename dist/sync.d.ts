@@ -61,6 +61,7 @@ export type NoteSyncStatus = {
     durable: boolean;
     error: NoteSyncError | null;
 };
+/** `pendingBytes` counts the characters of the unsent edits as JSON, plus 16 for each edit that undo keeps. */
 export type NoteSyncLimits = {
     pendingSteps: number;
     pendingBytes: number;
@@ -74,9 +75,12 @@ export type NoteSync = {
     /** Restore puts the content back as new blocks in one undo step. Returns false when nothing changed. */
     resolve(id: string, action: "restore" | "discard"): boolean;
     setOnline(online: boolean): void;
-    /** Save now, try to sync now, and return the status after that attempt. */
+    /**
+     * Save now, try to sync now, and return the status after that attempt. It also tries again after an error that
+     * blocked the sync. While the user composes text online, it waits for the end of the composition.
+     */
     flush(): Promise<NoteSyncStatus>;
-    /** The server has news, or a composition ended in a view that is not an `EditorView`. */
+    /** The server has news, or a composition ended in a view that is not an `EditorView`. It does not end `blocked`. */
     notify(): void;
     /** Abort the open request, save, and stop. Later edits are not saved. */
     close(): Promise<void>;
@@ -106,9 +110,16 @@ export declare function receiveNoteBatches(state: EditorState, batches: readonly
 };
 /**
  * The next batch to push, or null. The answer stays the same until `receiveNoteBatches` confirms or moves it,
- * so a retry after a lost answer is safe. Later edits go into the batch after it.
+ * so a retry after a lost answer is safe. Later edits go into the batch after it. A new batch ends before `limit`
+ * steps or `maxBytes` are passed, but it always has one step.
  */
-export declare function nextNoteBatch(state: EditorState, limit?: number): NoteSyncBatch | null;
+export declare function nextNoteBatch(state: EditorState, limit?: number, maxBytes?: number): NoteSyncBatch | null;
+/** The local edits that the server does not have, oldest first, each with the step that undoes it. A run of typing is one edit. */
+export declare function unsentNoteSteps(state: EditorState): {
+    step: Step;
+    inverted: Step;
+    addToHistory: boolean;
+}[];
 /**
  * An in-memory server for tests, demos and one process. A real server must store the document, the batch and the
  * last `seq` of the client in one commit, and must check the permission of the caller before each call.

@@ -4,9 +4,10 @@ import { setFlagsFromString } from "node:v8"
 import { runInNewContext } from "node:vm"
 import { closeHistory, redo, undo } from "@tiptap/pm/history"
 import { TextSelection } from "@tiptap/pm/state"
-import { NoteSyncError, createNoteAuthority, createNoteSync, loadNoteSync, nextNoteBatch, noteSyncPlugin, receiveNoteBatches } from "../dist/sync.js"
+import { createCollabAuthority } from "../examples/collab-three-peers.mjs"
+import { NoteSyncError, createNoteAuthority, createNoteSync, loadNoteSync, nextNoteBatch, noteSyncPlugin, receiveNoteBatches, unsentNoteSteps } from "../dist/sync.js"
 import {
-  EDITS, baseNote, block, blocksOf, clientRound, docWords, faultyTransport, headlessView, mapStorage, noteOf, openClient, partsRound, random, randomEdit, schema, syncedState,
+  EDITS, MIXED_EDITS, baseNote, block, blocksOf, clientRound, docWords, faultyTransport, headlessView, mapStorage, mixedNote, noteOf, openClient, partsRound, random, randomEdit, schema, syncedState, table,
 } from "./sync-rounds.mjs"
 
 const ROUNDS = Number(process.env.NOTE_TEST_ROUNDS ?? 1000)
@@ -15,6 +16,10 @@ const placeOf = (doc, id) => blocksOf(doc).find(entry => entry.id === id)
 const endOf = (doc, id) => { const { pos, node } = placeOf(doc, id); return pos + 2 + node.firstChild.content.size }
 const typeIn = (view, id, text) => view.dispatch(closeHistory(view.state.tr).insertText(text, endOf(view.state.doc, id)))
 const removeBlock = (view, id) => { const { pos, node } = placeOf(view.state.doc, id); view.dispatch(closeHistory(view.state.tr).delete(pos, pos + node.nodeSize)) }
+const moveBlock = (view, id, to) => {
+  const { pos, node } = placeOf(view.state.doc, id), tr = closeHistory(view.state.tr).delete(pos, pos + node.nodeSize)
+  view.dispatch(tr.insert(to === undefined ? tr.doc.content.size - 1 : placeOf(tr.doc, to).pos, node))
+}
 const until = async (check, message = "the expected state") => {
   for (const start = Date.now(); !check();) {
     if (Date.now() - start > 20_000) throw new Error(`Waited too long for ${message}`)
@@ -23,8 +28,8 @@ const until = async (check, message = "the expected state") => {
 }
 const short = () => noteOf([block("a", "Alpha"), block("b", "Beta"), block("c", "Gamma")])
 /** One client without a storage, and a second editor that talks to the server directly. */
-function pair(options = {}) {
-  const doc = short(), authority = createNoteAuthority({ doc }), view = headlessView(syncedState(doc, "local")), found = [], statuses = []
+function pair({ doc = short(), ...options } = {}) {
+  const authority = createNoteAuthority({ doc }), view = headlessView(syncedState(doc, "local")), found = [], statuses = []
   const sync = createNoteSync({ view, transport: authority, onConflict: conflict => found.push(conflict), onStatus: status => statuses.push(status), ...options })
   const other = headlessView(syncedState(doc, "other"))
   let version = 0
@@ -55,6 +60,25 @@ test("typing by three peers with an offline period loses no word", async () => {
 
 test("deletes, splits, joins, marks, moves and type changes leave no unexplained difference", async t => {
   t.diagnostic(`${await rounds(seed => partsRound(seed, EDITS))} conflicts in ${ROUNDS} rounds`)
+})
+
+test("edits in tables, code and images, and moves of them, leave no unexplained difference", async t => {
+  t.diagnostic(`${await rounds(seed => partsRound(seed, MIXED_EDITS, mixedNote()))} conflicts in ${ROUNDS} rounds`)
+  await rounds(seed => partsRound(seed, [...MIXED_EDITS, "undo", "undo", "redo"], mixedNote()))
+})
+
+test("the random edits really move, remove and format blocks", () => {
+  // A generator that skips an edit in silence would make every round above pass.
+  for (const kind of new Set([...EDITS, ...MIXED_EDITS])) {
+    const next = random(5)
+    let changed = 0
+    for (let i = 0; i < 60; i++) {
+      const view = headlessView(syncedState(i % 2 ? mixedNote() : baseNote(), "one")), { doc } = view.state
+      randomEdit(view, next, [kind], "w1x1_")
+      if (!view.state.doc.eq(doc)) changed++
+    }
+    assert.ok(changed >= 15, `${kind} changed the note in ${changed} of 60 tries`)
+  }
 })
 
 test("undo and redo between batches keep every peer equal to the server", async () => {
@@ -278,6 +302,98 @@ test("a moved block keeps the edits that others made in it meanwhile", async () 
   await sync.close()
 })
 
+test("a moved table keeps its cells when two of them were edited meanwhile", async () => {
+  const { authority, view, sync, other, push, found } = pair({ doc: noteOf([block("a", "Alpha"), table("t", [["A1", "B1"], ["C1", "D1"]]), block("c", "Gamma")]) })
+  sync.setOnline(false)
+  moveBlock(view, "t", "a")
+  const cells = []
+  other.state.doc.descendants((node, pos) => { if (node.type.name === "tableParagraph") cells.push(pos + 1) })
+  other.dispatch(other.state.tr.insertText("second ", cells[3]).insertText("first ", cells[0]))
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  const rows = placeOf(authority.doc, "t").node.firstChild.children.map(row => row.children.map(cell => cell.textContent))
+  assert.deepEqual(rows, [["first A1", "B1"], ["C1", "second D1"]])
+  assert.deepEqual(found, [])
+  await sync.close()
+})
+
+test("a block that the user moved and then edited gets the edits of others too", async () => {
+  const { authority, view, sync, other, push, found } = pair()
+  sync.setOnline(false)
+  moveBlock(view, "a")
+  typeIn(view, "a", " local")
+  other.dispatch(other.state.tr.insertText("remote ", 3))
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  assert.equal(textOf(authority.doc), "Beta|Gamma|remote Alpha local")
+  assert.deepEqual(found, [], "nothing is lost, so nothing is reported")
+  await sync.close()
+})
+
+test("a new block between two blocks that drifted apart replaces nothing", async () => {
+  const { authority, view, sync, other, push } = pair(), { nodes } = schema
+  sync.setOnline(false)
+  view.dispatch(view.state.tr.split(endOf(view.state.doc, "c") - 2, 2, [{ type: nodes.blockContainer, attrs: { id: "half" } }, { type: nodes.paragraph }]))
+  moveBlock(view, "c", "b")
+  view.dispatch(closeHistory(view.state.tr).insert(placeOf(view.state.doc, "half").pos, block("new", "New")))
+  moveBlock(other, "c", "a")
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  assert.ok(authority.doc.eq(view.state.doc))
+  const note = textOf(authority.doc)
+  for (const text of ["Alpha", "Beta", "Gam", "ma", "New"]) assert.equal(note.split("|").filter(part => part === text).length, 1, `${text} in ${note}`)
+  await sync.close()
+})
+
+test("a removed block below a moved one still reports the text that the user had not seen", async () => {
+  const { view, sync, other, push, found } = pair({ doc: noteOf([block("a", "Alpha", "paragraph", [block("x", "One"), block("y", "Two")]), block("b", "Beta")]) })
+  sync.setOnline(false)
+  removeBlock(view, "y")
+  moveBlock(view, "a")
+  typeIn(other, "y", " unseen")
+  typeIn(other, "x", " kept")
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  assert.equal(textOf(view.state.doc), "Beta|Alpha|One kept")
+  assert.deepEqual(found.map(({ reason, text }) => [reason, text]), [["unseen-removed", "unseen"]])
+  await sync.close()
+})
+
+test("text typed in a block that someone removed is reported when the user moved that block later", async () => {
+  const { view, sync, other, push } = pair()
+  sync.setOnline(false)
+  // The join does not work for the server, so the typed text has no place. The move carries it.
+  const { pos } = placeOf(view.state.doc, "c")
+  view.dispatch(view.state.tr.delete(pos - 2, pos + 2))
+  typeIn(view, "b", " typed")
+  moveBlock(view, "b", "a")
+  moveBlock(other, "c", "a")
+  removeBlock(other, "c")
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  assert.ok(`${textOf(view.state.doc)}|${sync.conflicts().map(({ text }) => text)}`.includes("typed"))
+  await sync.close()
+})
+
+test("a rebase that joins a very long run keeps every position inside the run", () => {
+  const blocks = 10_000, state = syncedState(noteOf(Array.from({ length: blocks }, (_, i) => block(`b${i}`, `Line ${i}`))), "one"), at = endOf(state.doc, "b5000")
+  let local = state, remote = syncedState(state.doc, "two")
+  // Letters times blocks is above the budget, so the run becomes one undo step.
+  for (let i = 0; i < 550; i++) local = local.apply(local.tr.insertText("a", at + i))
+  remote = remote.apply(remote.tr.insertText("Remote ", 3))
+  const { transaction } = receiveNoteBatches(local, [nextNoteBatch(remote)])
+  for (const inside of [0, 1, 250, 549, 550]) assert.equal(transaction.mapping.map(at + inside, 1), at + inside + 7)
+  local = local.apply(transaction)
+  undo(local, tr => { local = local.apply(tr) })
+  assert.equal(placeOf(local.doc, "b5000").node.textContent, "Line 5000")
+  assert.equal(placeOf(local.doc, "b0").node.textContent, "Remote Line 0")
+})
+
 test("the caret stays where the user types when remote text arrives before it or at it", async () => {
   const { view, sync, other, push } = pair()
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, endOf(view.state.doc, "b"))))
@@ -331,6 +447,39 @@ test("a batch larger than the outbox limit still survives a crash after a lost a
   assert.equal(authority.version, 1, "it recognized its batch")
   assert.ok(second.view.state.doc.eq(authority.doc))
   await second.sync.close()
+})
+
+test("a long format on short unsent text counts for the byte limit", async () => {
+  const { view, sync } = pair({ storage: mapStorage(), limits: { pendingBytes: 2_000 } })
+  sync.setOnline(false)
+  view.dispatch(view.state.tr.insertText("x", 3))
+  assert.equal((await sync.flush()).error, null)
+  view.dispatch(view.state.tr.addMark(3, 4, schema.marks.link.create({ href: `https://example.com/${"a".repeat(50_000)}` })))
+  assert.equal((await sync.flush()).error.code, "outbox-full")
+  await sync.close()
+})
+
+test("going online does not write more than the byte limit allows", async () => {
+  const doc = short(), authority = createNoteAuthority({ doc }), storage = mapStorage(), sizes = []
+  const { view, sync } = pair({ doc, storage: { ...storage, async set(key, value) { if (key.includes("/pending/")) sizes.push(value.length); return storage.set(key, value) } }, transport: authority, limits: { pendingBytes: 2_000 } })
+  sync.setOnline(false)
+  for (let i = 0; i < 20; i++) typeIn(view, i % 2 ? "a" : "c", "A".repeat(1_000))
+  sync.setOnline(true)
+  await until(() => sync.status().phase === "synced")
+  assert.ok(authority.doc.eq(view.state.doc))
+  assert.ok(Math.max(...sizes) < 6_000, `${Math.max(...sizes)} characters in one record`)
+  await sync.close()
+})
+
+test("a limit that is not a number keeps its default", async () => {
+  const { authority, view, sync } = pair({ limits: { batchSteps: NaN, pendingSteps: undefined, pendingBytes: null, conflicts: -1 } })
+  typeIn(view, "a", " kept")
+  assert.equal((await sync.flush()).phase, "synced")
+  assert.equal(textOf(authority.doc), "Alpha kept|Beta|Gamma")
+  await sync.close()
+  const state = syncedState(short(), "one")
+  assert.equal(nextNoteBatch(state.apply(state.tr.insertText("x", 3)), NaN).steps.length, 1)
+  assert.ok(Number.isSafeInteger(nextNoteBatch(state.apply(state.tr.insertText("x", 3)), NaN).seq))
 })
 
 test("the conflict limit stops the pull and drops no conflict", async () => {
@@ -400,6 +549,101 @@ test("close during any wait stops the work, leaves no timer, and rejects nothing
   } finally { process.off("unhandledRejection", fail) }
 })
 
+test("a batch that the server repeats in one answer hides no conflict", async () => {
+  const { authority } = pair()
+  const { view, sync, other, found } = pair({ transport: { push: authority.push, async pull(since, signal) { const { version, batches } = await authority.pull(since, signal); return { version, batches: batches.flatMap(batch => [batch, batch]) } } } })
+  sync.setOnline(false)
+  typeIn(view, "b", " important")
+  removeBlock(other, "b")
+  await authority.push(nextNoteBatch(other.state))
+  sync.setOnline(true)
+  assert.equal((await sync.flush()).phase, "synced")
+  assert.deepEqual([found.length, sync.conflicts()[0]?.text], [1, "important"])
+  await sync.close()
+})
+
+test("news from the server does not start a sync over unsent edits that nobody loaded", async () => {
+  const doc = short(), authority = createNoteAuthority({ doc }), map = new Map(), first = await openClient({ map, clientId: "one", doc, transportFor: () => authority })
+  first.sync.setOnline(false)
+  typeIn(first.view, "a", " unsent")
+  await first.sync.close()
+  const { sync: remote, view: remoteView } = await openClient({ map: new Map(), clientId: "two", doc, transportFor: () => authority })
+  typeIn(remoteView, "c", " remote")
+  await remote.flush()
+  let pulls = 0
+  const view = headlessView(syncedState(doc, "three")), sync = createNoteSync({ view, transport: { push: authority.push, pull: (...args) => { pulls++; return authority.pull(...args) } }, storage: mapStorage(map), key: "note" })
+  const blocked = ({ phase, error }) => assert.deepEqual([phase, error?.code], ["blocked", "storage-failed"])
+  blocked(await sync.flush())
+  sync.notify()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  blocked(sync.status())
+  // A call of the host tries again, and finds the same edits.
+  blocked(await sync.flush())
+  sync.setOnline(false)
+  sync.setOnline(true)
+  blocked(await sync.flush())
+  assert.equal(pulls, 0)
+  assert.ok(view.state.doc.eq(doc))
+  // The host decided to give up the edits.
+  map.clear()
+  assert.equal((await sync.flush()).phase, "synced")
+  await Promise.all([sync.close(), remote.close()])
+})
+
+test("an editor that throws stops the sync with that error and nothing else", async () => {
+  const failures = [], fail = error => failures.push(error), { authority, other } = pair()
+  typeIn(other, "a", " remote")
+  await authority.push(nextNoteBatch(other.state))
+  const { view, sync } = pair({ transport: authority })
+  process.on("uncaughtException", fail)
+  try {
+    view.dispatch = () => { throw new Error("refused by the host") }
+    const { phase, error } = await sync.flush()
+    assert.deepEqual([phase, error.code, error.cause.message], ["blocked", "invalid-batch", "refused by the host"])
+    await sync.close()
+    await new Promise(resolve => setTimeout(resolve, 5))
+    assert.deepEqual(failures, [])
+  } finally { process.off("uncaughtException", fail) }
+})
+
+test("going offline during a composition ends a flush, and the composition ends without a timer after close", async () => {
+  const { authority, view, sync, other, push } = pair()
+  await sync.flush()
+  typeIn(other, "a", " remote")
+  await push()
+  view.composing = true
+  const flushed = sync.flush()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  sync.setOnline(false)
+  assert.equal((await flushed).phase, "offline")
+  assert.equal(textOf(view.state.doc), "Alpha|Beta|Gamma")
+  view.composing = false
+  sync.setOnline(true)
+  await sync.flush()
+  assert.ok(authority.doc.eq(view.state.doc))
+  const timers = () => process.getActiveResourcesInfo().filter(name => name === "Timeout").length, before = timers()
+  view.state.plugins.find(plugin => plugin.props.handleDOMEvents?.compositionend).props.handleDOMEvents.compositionend()
+  await sync.close()
+  assert.equal(timers(), before)
+})
+
+test("a host that changes a reported conflict does not change the stored one", async () => {
+  const { view, sync, other, push, found } = pair()
+  sync.setOnline(false)
+  typeIn(view, "b", " kept")
+  removeBlock(other, "b")
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  const [listed] = sync.conflicts()
+  assert.deepEqual(Object.keys(listed).sort(), ["blockId", "content", "id", "reason", "text"])
+  for (const conflict of [listed, found[0]]) { conflict.content[0].content[0].attrs.textColor = "changed"; conflict.content.length = 0 }
+  assert.equal(sync.resolve(listed.id, "restore"), true)
+  assert.equal(textOf(view.state.doc), "Alpha| kept|Gamma")
+  assert.ok(!JSON.stringify(view.state.doc).includes("changed"))
+  await sync.close()
+})
+
 test("a version gap keeps the unsent edits in the storage", async () => {
   const doc = short(), authority = createNoteAuthority({ doc, version: 5 }), map = new Map()
   const { view, sync } = await openClient({ map, clientId: "one", doc, transportFor: () => authority })
@@ -430,6 +674,29 @@ test("a damaged record is an error and nothing is deleted", async () => {
   assert.deepEqual([phase, error.code], ["blocked", "storage-failed"], "a new session does not overwrite unsent edits")
   assert.equal((await loadNoteSync(mapStorage(map), "note", schema)).pending.length, 1)
 })
+
+test("a head with a wrong value is damaged, and its list of old values cannot delete another note", async () => {
+  const doc = short(), map = new Map([["other/head", "another note"]]), options = { map, clientId: "one", doc, transportFor: () => createNoteAuthority({ doc }) }
+  const { view, sync } = await openClient(options)
+  sync.setOnline(false)
+  typeIn(view, "a", " kept")
+  await sync.close()
+  const head = JSON.parse(map.get("note/head")), record = JSON.parse(map.get(`note/pending/${head.pending}`)), isDamaged = error => error instanceof NoteSyncError && error.code === "storage-failed"
+  for (const change of [{ clientId: "" }, { session: "" }, { session: 7 }, { seq: "bad" }, { unsent: 9 }, { conflicts: [null] }, { conflicts: [{ id: "x", text: "" }] }]) {
+    await assert.rejects(loadNoteSync(mapStorage(new Map(map).set("note/head", JSON.stringify({ ...head, ...change }))), "note", schema), isDamaged, JSON.stringify(change))
+  }
+  record.pending[0][0] = "bad"
+  await assert.rejects(loadNoteSync(mapStorage(new Map(map).set(`note/pending/${head.pending}`, JSON.stringify(record))), "note", schema), isDamaged)
+  // The names of the next record and of the record in use are in the list as well.
+  map.set("note/head", JSON.stringify({ ...head, trash: ["other/head", "note/head", "note/../other/head", 7, `note/base/${head.base}`, ...[0, 1, 2, 3].map(i => `note/pending/${head.pending + i}`)] }))
+  const again = await openClient(options)
+  again.sync.setOnline(false)
+  typeIn(again.view, "b", " more")
+  await again.sync.close()
+  assert.equal(map.get("other/head"), "another note")
+  assert.equal((await loadNoteSync(mapStorage(map), "note", schema)).pending.length, 2)
+})
+
 async function sameKey(map, doc) {
   const sync = createNoteSync({ view: headlessView(syncedState(doc, "fresh")), transport: createNoteAuthority({ doc }), storage: mapStorage(map), key: "note" })
   await sync.close()
@@ -474,6 +741,38 @@ test("the server accepts a batch once, and refuses a wrong one completely", asyn
   assert.equal((await authority.pull(0)).batches.length, 1)
   assert.throws(() => receiveNoteBatches(view.state, [{ ...batch, version: 4 }]), { code: "version-gap" })
   assert.throws(() => receiveNoteBatches(view.state, [{ clientId: "x", seq: 1, version: 0, steps: [{ stepType: "unknown" }] }]), { code: "invalid-batch" })
+})
+
+test("the server stops for an aborted call, refuses what is not JSON, and keeps its log to itself", async () => {
+  const doc = short(), authority = createNoteAuthority({ doc }), view = headlessView(syncedState(doc, "one")), signal = AbortSignal.abort(new Error("cancelled")), circular = {}
+  typeIn(view, "a", " one")
+  const batch = nextNoteBatch(view.state)
+  await assert.rejects(authority.pull(0, signal), /cancelled/)
+  await assert.rejects(authority.push(batch, signal), /cancelled/)
+  assert.equal(authority.version, 0)
+  circular.self = circular
+  for (const step of [circular, { from: 1n }]) await assert.rejects(authority.push({ ...batch, steps: [step] }), { code: "invalid-batch" })
+  await authority.push(batch)
+  const { batches } = await authority.pull(0)
+  batches[0].version = 9
+  batches[0].steps.push({})
+  assert.deepEqual((await authority.pull(0)).batches, [batch])
+})
+
+test("the collaboration example keeps its peers and its hub as a reader knows them", () => {
+  const hub = createCollabAuthority(schema, short()), [one, two] = ["one", "two"].map(id => hub.addPeer(id))
+  one.dispatch(one.state.tr.insertText("1", 3).insertText("2", short().content.size - 2))
+  assert.deepEqual([hub.version, one.version, two.version], [2, 2, 2], "versions count steps")
+  two.setOnline(false)
+  two.dispatch(two.state.tr.insertText("offline", 3).setMeta("addToHistory", false))
+  const [edit] = two.unconfirmed
+  assert.deepEqual([edit.step.apply(one.state.doc).doc.eq(two.state.doc), edit.invert.apply(two.state.doc).doc.eq(one.state.doc), edit.addToHistory], [true, true, false])
+  for (let i = 0; i < 510; i++) two.dispatch(two.state.tr.insertText("x", i % 2 ? 3 : endOf(two.state.doc, "c")))
+  assert.equal(two.unconfirmed.length, 511, "reading the list does not close the batch")
+  two.unconfirmed = []
+  two.setOnline(true)
+  assert.deepEqual([two.unconfirmed, hub.doc.eq(two.state.doc), hub.doc.eq(one.state.doc)], [[], true, true], "the list is only a view of the queue")
+  assert.equal(unsentNoteSteps(two.state).length, 0)
 })
 
 test("the entry imports only @tiptap/pm", async () => {
