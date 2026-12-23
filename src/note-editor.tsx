@@ -378,7 +378,7 @@ function getEditorView(editor: BlockNoteEditor<any, any, any>): EditorView | nul
 
 function blockOuterOf(root: ParentNode | null | undefined, id: string): HTMLElement | null {
   if (!root || !id) return null
-  return root.querySelector<HTMLElement>(`[data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`)
+  return root.querySelector<HTMLElement>(`[data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]:not([data-one-far])`)
 }
 
 /** An inert copy of one block: no ids, no editing hooks, no floating menus. */
@@ -457,6 +457,71 @@ function precedingHeadingContext(doc: ProseMirrorNode, blockId: string | undefin
   if (body.type.name === "paragraph" && text.length <= 48 && !/[\r\n.!?。！？]/u.test(text)) return { precedingHeading: text }
   return {}
 }
+
+/** True while only a part of the note is in the page. Whole-note clones would then miss most of it. */
+function isWindowed(state: EditorState): boolean {
+  return Boolean(BLOCK_WINDOW_KEY.getState(state)?.on)
+}
+
+/** A whole-note replay needs every block in the page. A scoped one needs only its own blocks. */
+function canReplay(snapshot: FormatTransitionSnapshot | null, state: EditorState): boolean {
+  return isSnapshotReplayable(snapshot, state.doc) && Boolean(snapshot?.scope || !isWindowed(state))
+}
+
+const COMPOSITION_LIMIT_MS = 30_000
+
+/**
+ * Resolves once no input method composes a word in `view`, one frame after the word is committed. A new word
+ * can start at once, so it checks again. Rejects on abort, or after 30 s.
+ */
+async function compositionSettled(view: EditorView, signal: AbortSignal): Promise<void> {
+  const deadline = Date.now() + COMPOSITION_LIMIT_MS
+  while (view.composing) {
+    signal.throwIfAborted()
+    const listening = new AbortController()
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const options = { once: true, signal: listening.signal }
+        const timer = setTimeout(() => reject(new Error("The current word was not finished in time.")), Math.max(0, deadline - Date.now()))
+        listening.signal.addEventListener("abort", () => clearTimeout(timer), { once: true })
+        signal.addEventListener("abort", () => reject(signal.reason), options)
+        view.dom.addEventListener("compositionend", () => requestAnimationFrame(() => resolve()), options)
+      })
+    } finally {
+      listening.abort()
+    }
+  }
+}
+
+type NoteFormatCandidate = { transaction: Transaction; changedBlocks: number }
+
+/**
+ * The whole-note format as a transaction on the current note. When the note changed since `original`, only the
+ * planned blocks that are still equal are formatted. `changedBlocks` counts the others that are still in the note.
+ * Throws when nothing can be formatted.
+ */
+function noteFormatCandidate(state: EditorState, original: ProseMirrorNode, plan: NoteFormatPlan): NoteFormatCandidate | null {
+  if (state.doc.eq(original)) {
+    const transaction = createNoteFormatTransaction(state, original, plan)
+    return transaction && { transaction, changedBlocks: 0 }
+  }
+  const now = new Map<unknown, ProseMirrorNode>()
+  state.doc.firstChild?.forEach(block => { now.set(block.attrs.id, block) })
+  const same = new Set<unknown>()
+  original.firstChild?.forEach(block => { if (now.get(block.attrs.id)?.eq(block)) same.add(block.attrs.id) })
+  const blocks = plan.blocks.filter(block => same.has(block.id))
+  if (!blocks.length) throw new Error("The note changed. Request a new format.")
+  const result = createScopedNoteFormatTransaction(state, original, blocks.map(block => block.id), { blocks })
+  return result && {
+    transaction: result.transaction,
+    changedBlocks: plan.blocks.filter(block => !same.has(block.id) && now.has(block.id)).length,
+  }
+}
+
+const FINISH_WORD = "Finish the current word, then format."
+const keptBlocksMessage = (count: number) => new Intl.PluralRules("en").select(count) === "one"
+  ? `Note formatted. ${count} block changed while formatting and was left as it is.`
+  : `Note formatted. ${count} blocks changed while formatting and were left as they are.`
 
 /** Re-solves fast-justify for every block now (also the one holding the caret), with zero history. */
 function refreshJustify(view: EditorView | null) {
@@ -710,8 +775,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     }
     // Replay stays available only while the formatted blocks are still there (Undo turns it off, Redo back on).
     if (lastFormatSnapshotRef.current) {
-      const replayable = isSnapshotReplayable(lastFormatSnapshotRef.current, document)
-      reportCanReplay(replayable)
+      reportCanReplay(canReplay(lastFormatSnapshotRef.current, editor.prosemirrorState))
     }
     if (editable && editor.isEditable) callbacks.current.onChange?.(snapshot())
   }, [editor, editable, recordsRef, keepsRecords])
@@ -1201,8 +1265,9 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     const editorEl = editor.domElement
     const body = bodyRef.current
     if (!editorEl || !body || !landing.ids.length) return
-    const find = (id: string) => editorEl.querySelector<HTMLElement>(`[data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`)
-      ?? editorEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
+    // A long insert can put its first blocks outside the window. Then the blocks land without a transition.
+    const find = (id: string) => blockOuterOf(editorEl, id)
+      ?? editorEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]:not([data-one-far])`)
     const elements = landing.ids.map(find)
     const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
     elements.at(-1)?.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" })
@@ -1515,7 +1580,9 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     // Clone the raw note and mask `.one-note-live` BEFORE committing so ProseMirror's synchronous
     // DOM update never flashes formatted blocks ahead of the transition stage (nor triggers
     // BlockNote's 200ms font-size/margin CSS transitions).
-    const rawContainerTemplate = cloneEditorContainer(body, theme)
+    // A windowed note has no elements for its far blocks, so it commits without a transition.
+    const windowed = isWindowed(view.state)
+    const rawContainerTemplate = windowed ? null : cloneEditorContainer(body, theme)
     const premounted = body && rawContainerTemplate
       ? premountWholeFormatShield(body, rawContainerTemplate, style, theme)
       : undefined
@@ -1540,6 +1607,12 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
 
     lastDocument.current = view.state.doc
     postFormatDocRef.current = view.state.doc
+    if (windowed) {
+      lastFormatSnapshotRef.current = null
+      reportCanReplay(false)
+      revealFormatChip({ scope: "note", blockIds: [] })
+      return true
+    }
     const formattedBlocks = extractFormatTransitionBlocks(view.state.doc)
     const detectedLanguages = detectVoiceLanguages(rawTranscript).detectedLanguages
     const nextSnapshot: FormatTransitionSnapshot = { rawContainerTemplate, rawTranscript, formattedBlocks, detectedLanguages }
@@ -1636,6 +1709,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     style?: FormatTransitionStyleInput
   }): Promise<boolean> => {
     if (!editable || !editor.isEditable || !requestFormat || pending.current || phase.kind !== "idle") return false
+    if (getEditorView(editor)?.composing) { announce(FINISH_WORD); return false }
     const effectiveStyle = normalizeFormatTransitionStyle(options?.style ?? transitionStyle)
     const handoff = options?.handoff ?? takeHandoff()
     const origin = options?.origin ?? handoff?.origin ?? originFromElement(formatButton.current)
@@ -1657,9 +1731,10 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     try {
       const sources = readNoteFormatSources(input)
       const [result] = await Promise.all([requestFormat(sources, controller.signal, { scope: "note" }), loadTransition(effectiveStyle)])
+      await compositionSettled(editor.prosemirrorView, controller.signal)
       if (controller.signal.aborted || pending.current !== controller) return false
       const plan = readNoteFormatPlan(result, sources)
-      const candidate = createNoteFormatTransaction(editor.prosemirrorState, original, plan)
+      const candidate = noteFormatCandidate(editor.prosemirrorState, original, plan)
       if (!candidate) {
         announce("The note is already formatted.")
         setPhase({ kind: "idle" })
@@ -1667,15 +1742,16 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       }
       if (formatReviewMode === "dialog") {
         dialogContextRef.current = { rawTranscript, origin, handoff, style: effectiveStyle }
-        setPhase({ kind: "review", original, plan, preview: docToBlocks(candidate.doc) })
+        setPhase({ kind: "review", original, plan, preview: docToBlocks(candidate.transaction.doc) })
         announce("Format ready for review.")
         return true
       }
 
-      const committed = commitFormatWithTransition(candidate, rawTranscript, effectiveStyle, origin, pressure, handoff)
+      const committed = commitFormatWithTransition(candidate.transaction, rawTranscript, effectiveStyle, origin, pressure, handoff)
       setPhase({ kind: "idle" })
       if (!committed) return false
-      setNotice(null)
+      if (candidate.changedBlocks) announce(keptBlocksMessage(candidate.changedBlocks))
+      else setNotice(null)
       return true
     } catch {
       if (controller.signal.aborted || pending.current !== controller) return false
@@ -1697,6 +1773,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     if (!editable || !editor.isEditable || !requestFormat || pending.current || phase.kind !== "idle") return false
     const view = getEditorView(editor)
     if (!view) return false
+    if (view.composing) { announce(FINISH_WORD); return false }
     const style = transitionStyle
     const handoff = takeHandoff()
     const origin = (target.kind === "selection" ? target.origin : undefined)
@@ -1748,12 +1825,11 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     try {
       const checked = readNoteFormatSources(sources)
       const [result] = await Promise.all([requestFormat(checked, controller.signal, context), loadTransition(style)])
+      await compositionSettled(view, controller.signal)
       if (controller.signal.aborted || pending.current !== controller) return false
+      // The builder decides whether a change since the request touches the target.
       const current = getEditorView(editor)
-      if (!current || !current.state.doc.eq(snapshotDoc)) {
-        announce("The note changed. Try again.")
-        return false
-      }
+      if (!current) return false
       const scoped = target.kind === "block"
         ? createScopedNoteFormatTransaction(current.state, snapshotDoc, target.opportunity.blockIds, result)
         : createSelectionNoteFormatTransaction(current.state, snapshotDoc, range!.from, range!.to, result)
@@ -1785,6 +1861,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     if (!selectionFormatOn || !editor.isEditable || pending.current || phase.kind !== "idle") return false
     const view = getEditorView(editor)
     if (!view) return false
+    if (view.composing) { announce(FINISH_WORD); return false }
     if (!view.state.selection.empty) {
       if (!detectExecutableSelectionFormat(view.state).eligible) return false
       void requestScoped({ kind: "selection", trigger: null, origin: selectionOrigin(view) })
@@ -1802,6 +1879,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   }
   noteShortcutRef.current = () => {
     if (!selectionFormatOn || !editor.isEditable || pending.current || phase.kind !== "idle" || scopedBusy !== null || showRaw) return false
+    // The input method still needs this key press, so it stays unhandled.
+    if (getEditorView(editor)?.composing) { announce(FINISH_WORD); return false }
     void request()
     return true
   }
@@ -1871,12 +1950,19 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     if (phase.kind !== "review" || !editable || !editor.isEditable) return
     const view = editor.prosemirrorView
     const ctx = dialogContextRef.current
+    if (view.composing) {
+      announce(FINISH_WORD)
+      dismiss()
+      return
+    }
     dialogContextRef.current = null
+    let changedBlocks = 0
     try {
-      const transaction = createNoteFormatTransaction(view.state, phase.original, phase.plan)
-      if (transaction) {
+      const candidate = noteFormatCandidate(view.state, phase.original, phase.plan)
+      if (candidate) {
+        changedBlocks = candidate.changedBlocks
         commitFormatWithTransition(
-          transaction,
+          candidate.transaction,
           ctx?.rawTranscript ?? noteFormatSources(phase.original).map(s => s.text).join("\n"),
           ctx?.style ?? transitionStyle,
           ctx?.origin,
@@ -1890,7 +1976,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       return
     }
     setPhase({ kind: "idle" })
-    setNotice(null)
+    if (changedBlocks) announce(keptBlocksMessage(changedBlocks))
+    else setNotice(null)
     focusNote()
   }
 
@@ -1917,7 +2004,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   }): boolean => {
     const snap = lastFormatSnapshotRef.current
     const doc = editor.prosemirrorState.doc
-    if (!snap || !isSnapshotReplayable(snap, doc)) return false
+    if (!snap || !canReplay(snap, editor.prosemirrorState)) return false
     setNoteView("formatted")
     settleActiveRuns()
     const style = normalizeFormatTransitionStyle(options?.style ?? transitionStyle)
@@ -1955,7 +2042,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     replayLastTransition,
     undoFormat,
     get canReplay() {
-      return isSnapshotReplayable(lastFormatSnapshotRef.current, editor.prosemirrorState.doc)
+      return canReplay(lastFormatSnapshotRef.current, editor.prosemirrorState)
     },
   }))
 
@@ -3037,7 +3124,7 @@ function resolveBlockIdAtPointer(body: HTMLElement, target: EventTarget | null, 
     if (hitOuter && live.contains(hitOuter)) return hitOuter.getAttribute("data-id")
   }
   const group = live.querySelector<HTMLElement>(".bn-block-group")
-  const candidates = group ? Array.from(group.children) : []
+  const candidates = group ? Array.from(group.querySelectorAll(":scope > .bn-block-outer")) : []
   for (const child of candidates) {
     if (child.getAttribute?.("data-node-type") !== "blockOuter") continue
     const rect = child.getBoundingClientRect()
