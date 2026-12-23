@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { openNote } from "../dist/engine/document.js"
 import { noteSnapshot } from "../dist/note-snapshot.js"
 
 test("Markdown is enumerable, lazy, pinned to the captured blocks and cached by revision", () => {
@@ -29,4 +30,34 @@ test("Markdown is enumerable, lazy, pinned to the captured blocks and cached by 
   assert.equal(calls, 1)
   assert.equal(next.markdown, "next")
   assert.equal(calls, 2)
+})
+
+test("blocks getter is lazy, decoded without placeholders, and cached per ProseMirror revision", () => {
+  const { doc } = openNote([
+    { id: "p1", type: "paragraph", props: { customTag: "alpha" }, content: "Hello" },
+    { id: "u1", type: "chart", payloadData: [1, 2] },
+  ])
+  let docReads = 0
+  const editor = {
+    get document() {
+      docReads++
+      throw new Error("noteSnapshot must not read editor.document eagerly for a real ProseMirror doc")
+    },
+    prosemirrorState: { doc },
+    blocksToMarkdownLossy(blocks) {
+      return blocks.map(b => b.id).join(",")
+    },
+  }
+  const snap1 = noteSnapshot(editor)
+  const snap2 = noteSnapshot(editor)
+  assert.equal(docReads, 0)
+  assert.deepEqual(Object.keys(snap1), ["blocks", "markdown"])
+  const blocks1 = snap1.blocks
+  const blocks2 = snap2.blocks
+  assert.equal(blocks1, blocks2, "same doc revision reuses cached decoded blocks")
+  assert.equal(blocks1[0].props.customTag, "alpha")
+  assert.equal("preservedProps" in blocks1[0].props, false)
+  assert.equal(blocks1[1].type, "chart")
+  assert.deepEqual(blocks1[1].payloadData, [1, 2])
+  assert.equal(snap1.markdown, "p1,u1")
 })

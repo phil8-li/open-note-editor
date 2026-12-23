@@ -1,0 +1,302 @@
+[
+  {
+    "id": "h1",
+    "type": "heading",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left",
+      "level": 1,
+      "isToggleable": false,
+      "textAlignOverride": false
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Quarterly Notes",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "p1",
+    "type": "paragraph",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "red",
+      "textAlignment": "center",
+      "textAlignOverride": false
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Summary with ",
+        "styles": {}
+      },
+      {
+        "type": "text",
+        "text": "bold",
+        "styles": {
+          "bold": true
+        }
+      },
+      {
+        "type": "text",
+        "text": " and ",
+        "styles": {}
+      },
+      {
+        "type": "link",
+        "href": "https://example.com/spec",
+        "content": [
+          {
+            "type": "text",
+            "text": "reference",
+            "styles": {
+              "italic": true
+            }
+          }
+        ]
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "b1",
+    "type": "bulletListItem",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left",
+      "textAlignOverride": false
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Top item",
+        "styles": {}
+      }
+    ],
+    "children": [
+      {
+        "id": "b1a",
+        "type": "bulletListItem",
+        "props": {
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left",
+          "textAlignOverride": false
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Nested bullet",
+            "styles": {}
+          }
+        ],
+        "children": []
+      },
+      {
+        "id": "c1",
+        "type": "checkListItem",
+        "props": {
+          "backgroundColor": "default",
+          "textColor": "default",
+          "textAlignment": "left",
+          "checked": true,
+          "textAlignOverride": false
+        },
+        "content": [
+          {
+            "type": "text",
+            "text": "Done task",
+            "styles": {}
+          }
+        ],
+        "children": []
+      }
+    ]
+  },
+  {
+    "id": "n1",
+    "type": "numberedListItem",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left",
+      "textAlignOverride": false
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "First step",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "n2",
+    "type": "numberedListItem",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default",
+      "textAlignment": "left",
+      "textAlignOverride": false
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Second step",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "q1",
+    "type": "quote",
+    "props": {
+      "backgroundColor": "default",
+      "textColor": "default"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "Keep every word intact.",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "code1",
+    "type": "codeBlock",
+    "props": {
+      "language": "ts"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "export const ok = true\n",
+        "styles": {}
+      }
+    ],
+    "children": []
+  },
+  {
+    "id": "div1",
+    "type": "divider",
+    "props": {},
+    "children": []
+  },
+  {
+    "id": "tbl1",
+    "type": "table",
+    "props": {
+      "textColor": "default"
+    },
+    "content": {
+      "type": "tableContent",
+      "columnWidths": [
+        null,
+        null
+      ],
+      "headerRows": 1,
+      "rows": [
+        {
+          "cells": [
+            {
+              "type": "tableCell",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Metric",
+                  "styles": {}
+                }
+              ],
+              "props": {
+                "colspan": 1,
+                "rowspan": 1,
+                "backgroundColor": "default",
+                "textColor": "default",
+                "textAlignment": "left"
+              }
+            },
+            {
+              "type": "tableCell",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Target",
+                  "styles": {}
+                }
+              ],
+              "props": {
+                "colspan": 1,
+                "rowspan": 1,
+                "backgroundColor": "default",
+                "textColor": "default",
+                "textAlignment": "left"
+              }
+            }
+          ]
+        },
+        {
+          "cells": [
+            {
+              "type": "tableCell",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Open 10k",
+                  "styles": {}
+                }
+              ],
+              "props": {
+                "colspan": 1,
+                "rowspan": 1,
+                "backgroundColor": "default",
+                "textColor": "default",
+                "textAlignment": "left"
+              }
+            },
+            {
+              "type": "tableCell",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "45 ms",
+                  "styles": {}
+                }
+              ],
+              "props": {
+                "colspan": 1,
+                "rowspan": 1,
+                "backgroundColor": "default",
+                "textColor": "default",
+                "textAlignment": "left"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "children": []
+  },
+  {
+    "id": "img1",
+    "type": "image",
+    "props": {
+      "textAlignment": "left",
+      "backgroundColor": "default",
+      "name": "",
+      "url": "https://example.com/diagram.png",
+      "caption": "Architecture",
+      "showPreview": true,
+      "textAlignOverride": false
+    },
+    "children": []
+  }
+]
