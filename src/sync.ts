@@ -377,11 +377,11 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   }
 
   const later = new Mapping(pending.map(entry => entry.step.getMap()))
-  /** Does a block of the local user hold text of a dropped edit? Then the version of the server lacks that text. */
-  const holdsDropped = (from: number, to: number, before: number) => dropped.some(({ index }) => {
+  /** Did a dropped edit change a block of the local user? Then the version of the server can lack text of it. */
+  const changedByDropped = (from: number, to: number, before: number) => dropped.some(({ index }) => {
     const rest = later.slice(index + 1, before)
     let inside = false
-    pending[index].step.getMap().forEach((_from, _to, start, end) => { inside ||= Math.max(rest.map(start, 1), from) < Math.min(rest.map(end, -1), to) })
+    pending[index].step.getMap().forEach((_from, _to, start, end) => { inside ||= Math.max(rest.map(start, 1), from) <= Math.min(rest.map(end, -1), to) })
     return inside
   })
   const kept: Entry[] = [], dropped: { index: number; reason: "target-removed" | "step-failed" }[] = []
@@ -419,14 +419,20 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
         for (; foreignAt < tr.steps.length; foreignAt++) foreign = mapRanges(foreign, tr.mapping.maps[foreignAt])
         // The two ends of a delete can end up in different places, for example when a block moved away. Then the
         // range covers text that the user never selected, and the delete must not run.
-        const size = (ranges: [number, number][]) => ranges.reduce((sum, [from, to]) => sum + to - from, 0)
+        const back = places.slice(pending.length - i).invert()
+        const wasSelected = (from: number, to: number): boolean => {
+          const start = back.map(from, 1), end = back.map(to - 1, 1), middle = (from + to) >> 1
+          if (![start, end].every(old => before.some(range => old >= range[0] && old < range[1]))) return false
+          // A long piece that kept its length is still whole. Look at each letter of a short one.
+          return to - from === 1 || (to - from > 256 && end - start === to - from - 1) || (wasSelected(from, middle) && wasSelected(middle, to))
+        }
         const arrived = after.flatMap(([from, to]) => foreign.map(([start, end]): [number, number] => [Math.max(start, from), Math.min(end, to)]).filter(([start, end]) => end > start))
-        if (size(after) > size(before) + size(arrived)) { drop("step-failed"); continue }
+        if (after.some(([from, to]) => !leavesBetween(now, from, to, arrived).every(piece => wasSelected(...piece)))) { drop("step-failed"); continue }
         let unseen = arrived
         for (const [from, to] of after) {
           for (const [id, { node, pos }] of wholeBlocks(now, from, to)) {
             const was = known.get(id)
-            if (was && !was.node.eq(node) && !holdsDropped(was.pos, was.pos + was.node.nodeSize, i)) moved.set(id, { id, was: was.node, now: node })
+            if (was && !was.node.eq(node) && !changedByDropped(was.pos, was.pos + was.node.nodeSize, i)) moved.set(id, { id, was: was.node, now: node })
             // A block that someone split off holds text that is not new. Report the block, not only the new part.
             if (!was && foreignIds.has(id)) unseen = joinRange(unseen, pos, pos + node.nodeSize)
           }
@@ -504,6 +510,23 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
 
 function mirror(tr: Transaction, undoIndex: number) {
   (tr.mapping as unknown as { setMirror(a: number, b: number): void }).setMirror(undoIndex, tr.steps.length - 1)
+}
+
+/** Each piece of text, image or other leaf in a range, without the parts in `except`. */
+function leavesBetween(doc: ProseMirrorNode, from: number, to: number, except: readonly [number, number][]): [number, number][] {
+  const pieces: [number, number][] = []
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (!node.isLeaf) return true
+    const end = Math.min(to, pos + node.nodeSize)
+    for (let at = Math.max(from, pos); at < end;) {
+      const hole = except.find(range => range[0] <= at && range[1] > at)
+      const next = hole ? hole[1] : Math.min(end, ...except.filter(range => range[0] > at).map(range => range[0]))
+      if (!hole) pieces.push([at, next])
+      at = next
+    }
+    return false
+  })
+  return pieces
 }
 
 function mapRanges(ranges: [number, number][], map: StepMap): [number, number][] {

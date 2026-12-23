@@ -214,6 +214,26 @@ test("a delete that also removes unseen text of another person reports that text
   await sync.close()
 })
 
+test("a delete whose two ends drift apart does not remove text that nobody selected", async () => {
+  // The local user splits the first block and moves its first half. The other person moves the whole block.
+  const { authority, view, sync, other, push } = pair(), { nodes } = schema
+  sync.setOnline(false)
+  const split = [{ type: nodes.blockContainer, attrs: { id: "half" } }, { type: nodes.paragraph }], move = (editor, id) => {
+    const { pos, node } = placeOf(editor.state.doc, id), tr = editor.state.tr.delete(pos, pos + node.nodeSize)
+    editor.dispatch(tr.insert(tr.doc.content.size - 1, node))
+  }
+  view.dispatch(view.state.tr.split(endOf(view.state.doc, "a"), 2, split))
+  move(view, "a")
+  const { pos, node } = placeOf(other.state.doc, "a"), tr = other.state.tr.delete(pos, pos + node.nodeSize)
+  other.dispatch(tr.insert(tr.mapping.map(placeOf(short(), "c").pos), node))
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  assert.ok(authority.doc.eq(view.state.doc))
+  for (const text of ["Alpha", "Beta", "Gamma"]) assert.ok(`${textOf(authority.doc)}|${sync.conflicts().map(conflict => conflict.text)}`.includes(text), `${text} is lost`)
+  await sync.close()
+})
+
 test("a moved block keeps the edits that others made in it meanwhile", async () => {
   const { authority, view, sync, other, push, found } = pair()
   sync.setOnline(false)

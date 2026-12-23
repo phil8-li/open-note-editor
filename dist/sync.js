@@ -235,11 +235,11 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     return [node, originals.length ? findBlock(originals[0], id)?.node : void 0].some((block) => block?.textContent && foreignText.includes(block.textContent));
   };
   const later = new Mapping(pending.map((entry) => entry.step.getMap()));
-  const holdsDropped = (from, to, before) => dropped.some(({ index }) => {
+  const changedByDropped = (from, to, before) => dropped.some(({ index }) => {
     const rest = later.slice(index + 1, before);
     let inside = false;
     pending[index].step.getMap().forEach((_from, _to, start, end) => {
-      inside ||= Math.max(rest.map(start, 1), from) < Math.min(rest.map(end, -1), to);
+      inside ||= Math.max(rest.map(start, 1), from) <= Math.min(rest.map(end, -1), to);
     });
     return inside;
   });
@@ -290,9 +290,14 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
       }
       if (after.length) {
         for (; foreignAt < tr.steps.length; foreignAt++) foreign = mapRanges(foreign, tr.mapping.maps[foreignAt]);
-        const size = (ranges) => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
+        const back = places.slice(pending.length - i).invert();
+        const wasSelected = (from, to) => {
+          const start = back.map(from, 1), end = back.map(to - 1, 1), middle = from + to >> 1;
+          if (![start, end].every((old) => before.some((range) => old >= range[0] && old < range[1]))) return false;
+          return to - from === 1 || to - from > 256 && end - start === to - from - 1 || wasSelected(from, middle) && wasSelected(middle, to);
+        };
         const arrived = after.flatMap(([from, to]) => foreign.map(([start, end]) => [Math.max(start, from), Math.min(end, to)]).filter(([start, end]) => end > start));
-        if (size(after) > size(before) + size(arrived)) {
+        if (after.some(([from, to]) => !leavesBetween(now, from, to, arrived).every((piece) => wasSelected(...piece)))) {
           drop("step-failed");
           continue;
         }
@@ -300,7 +305,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
         for (const [from, to] of after) {
           for (const [id, { node, pos }] of wholeBlocks(now, from, to)) {
             const was = known.get(id);
-            if (was && !was.node.eq(node) && !holdsDropped(was.pos, was.pos + was.node.nodeSize, i)) moved.set(id, { id, was: was.node, now: node });
+            if (was && !was.node.eq(node) && !changedByDropped(was.pos, was.pos + was.node.nodeSize, i)) moved.set(id, { id, was: was.node, now: node });
             if (!was && foreignIds.has(id)) unseen = joinRange(unseen, pos, pos + node.nodeSize);
           }
         }
@@ -372,6 +377,21 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
 }
 function mirror(tr, undoIndex) {
   tr.mapping.setMirror(undoIndex, tr.steps.length - 1);
+}
+function leavesBetween(doc, from, to, except) {
+  const pieces = [];
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (!node.isLeaf) return true;
+    const end = Math.min(to, pos + node.nodeSize);
+    for (let at = Math.max(from, pos); at < end; ) {
+      const hole = except.find((range) => range[0] <= at && range[1] > at);
+      const next = hole ? hole[1] : Math.min(end, ...except.filter((range) => range[0] > at).map((range) => range[0]));
+      if (!hole) pieces.push([at, next]);
+      at = next;
+    }
+    return false;
+  });
+  return pieces;
 }
 function mapRanges(ranges, map) {
   return ranges.flatMap(([from, to]) => {
