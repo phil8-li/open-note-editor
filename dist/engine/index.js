@@ -1,0 +1,75 @@
+// src/engine/index.ts
+import {
+  createBlockAlignmentTransaction,
+  createDeleteBlocksTransaction,
+  createDuplicateBlocksTransaction,
+  getNoteBlockSchema
+} from "../block-actions.js";
+import {
+  NoteDocumentError,
+  NoteOperationError,
+  NoteProposalError
+} from "./errors.js";
+import {
+  findNoteText,
+  migrateNote,
+  NOTE_FORMAT,
+  NOTE_SCHEMA_VERSION,
+  noteBlocks,
+  openNote
+} from "./document.js";
+import { noteToMarkdown } from "./markdown.js";
+import {
+  applyNoteOperations,
+  createNoteOperationLedger
+} from "./operations.js";
+import {
+  acceptNoteProposal,
+  appendNoteProposalText,
+  checkNoteProposal,
+  createNoteFormatProposal,
+  createNoteProposal,
+  extendNoteProposal,
+  finishNoteProposal,
+  previewNoteProposal,
+  rejectNoteProposal
+} from "./proposals.js";
+import {
+  createNoteAnchor,
+  mapNoteAnchor,
+  resolveNoteAnchor
+} from "./anchors.js";
+import {
+  createNoteSession
+} from "./session.js";
+export {
+  NOTE_FORMAT,
+  NOTE_SCHEMA_VERSION,
+  NoteDocumentError,
+  NoteOperationError,
+  NoteProposalError,
+  acceptNoteProposal,
+  appendNoteProposalText,
+  applyNoteOperations,
+  checkNoteProposal,
+  createBlockAlignmentTransaction,
+  createDeleteBlocksTransaction,
+  createDuplicateBlocksTransaction,
+  createNoteAnchor,
+  createNoteFormatProposal,
+  createNoteOperationLedger,
+  createNoteProposal,
+  createNoteSession,
+  extendNoteProposal,
+  findNoteText,
+  finishNoteProposal,
+  getNoteBlockSchema,
+  mapNoteAnchor,
+  migrateNote,
+  noteBlocks,
+  noteToMarkdown,
+  openNote,
+  previewNoteProposal,
+  rejectNoteProposal,
+  resolveNoteAnchor
+};

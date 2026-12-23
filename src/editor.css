@@ -3108,7 +3108,7 @@
 }
 
 @media (forced-colors: active) {
-  .one-voice, .one-engine, .one-tabs, .one-view-switch, .one-toast, .one-undo-chip, .one-review, .one-block-format-pill:is(:hover, :focus-visible, [data-state="busy"]) {
+  .one-voice, .one-engine, .one-tabs, .one-view-switch, .one-toast, .one-undo-chip, .one-review, .one-block-format-pill:is(:hover, :focus-visible, [data-state="busy"]), .one-unknown-block, .one-unknown-inline {
     border: 1px solid CanvasText;
   }
   .one-block-format-pill > svg,
@@ -3127,3 +3127,33 @@
 }
 
 /* === end pkg:chrome === */
+
+/* === Unknown content placeholders ============================================================ */
+.one-unknown-block {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--one-space-xs) var(--one-space-sm);
+  border: 1px solid var(--one-hairline);
+  border-radius: var(--radius-md, 6px);
+  background: var(--one-tint-surface);
+  color: var(--one-ink-muted);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-ui);
+  line-height: 1.4;
+  user-select: none;
+}
+
+.one-unknown-inline {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--one-space-xs);
+  border: 1px solid var(--one-hairline);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--one-tint-surface);
+  color: var(--one-ink-muted);
+  font-family: var(--one-font-sans);
+  font-size: var(--one-text-ui-sm);
+  line-height: 1.4;
+  user-select: none;
+}
+
