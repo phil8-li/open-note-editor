@@ -227,13 +227,22 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
   const base = tr.doc, foreignIds = new Set(received.flatMap(sliceIds));
   let foreignAt = tr.steps.length;
   let foreignText;
-  const textIsElsewhere = ({ textContent }) => {
+  const textIsElsewhere = (id, node) => {
     foreignText ??= received.map((step) => {
       const { slice } = step;
       return slice ? slice.content.textBetween(0, slice.content.size, "\n") : "";
     }).join("\n");
-    return Boolean(textContent) && foreignText.includes(textContent);
+    return [node, originals.length ? findBlock(originals[0], id)?.node : void 0].some((block) => block?.textContent && foreignText.includes(block.textContent));
   };
+  const later = new Mapping(pending.map((entry) => entry.step.getMap()));
+  const holdsDropped = (from, to, before) => dropped.some(({ index }) => {
+    const rest = later.slice(index + 1, before);
+    let inside = false;
+    pending[index].step.getMap().forEach((_from, _to, start, end) => {
+      inside ||= Math.max(rest.map(start, 1), from) < Math.min(rest.map(end, -1), to);
+    });
+    return inside;
+  });
   const kept = [], dropped = [];
   const swallowed = [], moved = /* @__PURE__ */ new Map(), notRemoved = /* @__PURE__ */ new Set();
   for (let i = 0; i < pending.length; i++) {
@@ -242,7 +251,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
       dropped.push({ index: i, reason });
       entry.step.getMap().forEach((from, to) => {
         if (to > from) {
-          for (const [id, { node }] of wholeBlocks(original, from, to)) if (reason === "step-failed" || textIsElsewhere(node)) notRemoved.add(id);
+          for (const [id, { node }] of wholeBlocks(original, from, to)) if (reason === "step-failed" || textIsElsewhere(id, node)) notRemoved.add(id);
         }
       });
     };
@@ -277,7 +286,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
           drop("step-failed");
           continue;
         }
-        for (const id of missing) if (textIsElsewhere(known.get(id).node)) notRemoved.add(id);
+        for (const id of missing) if (textIsElsewhere(id, known.get(id).node)) notRemoved.add(id);
       }
       if (after.length) {
         for (; foreignAt < tr.steps.length; foreignAt++) foreign = mapRanges(foreign, tr.mapping.maps[foreignAt]);
@@ -291,8 +300,8 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
         for (const [from, to] of after) {
           for (const [id, { node, pos }] of wholeBlocks(now, from, to)) {
             const was = known.get(id);
-            if (was && !was.node.eq(node)) moved.set(id, { id, was: was.node, now: node });
-            else if (!was && foreignIds.has(id)) unseen = joinRange(unseen, pos, pos + node.nodeSize);
+            if (was && !was.node.eq(node) && !holdsDropped(was.pos, was.pos + was.node.nodeSize, i)) moved.set(id, { id, was: was.node, now: node });
+            if (!was && foreignIds.has(id)) unseen = joinRange(unseen, pos, pos + node.nodeSize);
           }
         }
         for (const [from, to] of unseen) swallowed.push({ doc: now, from, to });
@@ -326,7 +335,6 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     kept.push(next);
   }
   const conflicts = conflictList(`${own.clientId}:${version}`);
-  const later = new Mapping(pending.map((entry) => entry.step.getMap()));
   const lost = [];
   for (const { index, reason } of dropped) {
     const rest = later.slice(index + 1), { step } = pending[index];

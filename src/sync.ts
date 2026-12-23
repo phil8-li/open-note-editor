@@ -367,14 +367,23 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
 
   /** Text that the received steps inserted. It includes text that someone moved or joined to another block. */
   let foreignText: string | undefined
-  const textIsElsewhere = ({ textContent }: ProseMirrorNode) => {
+  const textIsElsewhere = (id: string, node: ProseMirrorNode) => {
     foreignText ??= received.map(step => {
       const { slice } = step as unknown as { slice?: Slice }
       return slice ? slice.content.textBetween(0, slice.content.size, "\n") : ""
     }).join("\n")
-    return Boolean(textContent) && foreignText.includes(textContent)
+    // The other person moved the text as it was before the unsent edits.
+    return [node, originals.length ? findBlock(originals[0], id)?.node : undefined].some(block => block?.textContent && foreignText!.includes(block.textContent))
   }
 
+  const later = new Mapping(pending.map(entry => entry.step.getMap()))
+  /** Does a block of the local user hold text of a dropped edit? Then the version of the server lacks that text. */
+  const holdsDropped = (from: number, to: number, before: number) => dropped.some(({ index }) => {
+    const rest = later.slice(index + 1, before)
+    let inside = false
+    pending[index].step.getMap().forEach((_from, _to, start, end) => { inside ||= Math.max(rest.map(start, 1), from) < Math.min(rest.map(end, -1), to) })
+    return inside
+  })
   const kept: Entry[] = [], dropped: { index: number; reason: "target-removed" | "step-failed" }[] = []
   const swallowed: { doc: ProseMirrorNode; from: number; to: number }[] = [], moved = new Map<string, Repair>(), notRemoved = new Set<string>()
   for (let i = 0; i < pending.length; i++) {
@@ -382,7 +391,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     const drop = (reason: "target-removed" | "step-failed") => {
       dropped.push({ index: i, reason })
       entry.step.getMap().forEach((from, to) => {
-        if (to > from) for (const [id, { node }] of wholeBlocks(original, from, to)) if (reason === "step-failed" || textIsElsewhere(node)) notRemoved.add(id)
+        if (to > from) for (const [id, { node }] of wholeBlocks(original, from, to)) if (reason === "step-failed" || textIsElsewhere(id, node)) notRemoved.add(id)
       })
     }
     const step = entry.step.map(places.slice(pending.length - i)) ?? followMovedBlock(entry.step, original, now, foreignIds)
@@ -404,7 +413,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
       // A block that the delete no longer reaches stays in the note, so the delete did not work.
       if (missing.length) {
         if (blockPlaces(now, new Set(missing)).some(pos => !after.some(([from, to]) => pos >= from && pos < to))) { drop("step-failed"); continue }
-        for (const id of missing) if (textIsElsewhere(known.get(id)!.node)) notRemoved.add(id)
+        for (const id of missing) if (textIsElsewhere(id, known.get(id)!.node)) notRemoved.add(id)
       }
       if (after.length) {
         for (; foreignAt < tr.steps.length; foreignAt++) foreign = mapRanges(foreign, tr.mapping.maps[foreignAt])
@@ -417,9 +426,9 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
         for (const [from, to] of after) {
           for (const [id, { node, pos }] of wholeBlocks(now, from, to)) {
             const was = known.get(id)
-            if (was && !was.node.eq(node)) moved.set(id, { id, was: was.node, now: node })
+            if (was && !was.node.eq(node) && !holdsDropped(was.pos, was.pos + was.node.nodeSize, i)) moved.set(id, { id, was: was.node, now: node })
             // A block that someone split off holds text that is not new. Report the block, not only the new part.
-            else if (!was && foreignIds.has(id)) unseen = joinRange(unseen, pos, pos + node.nodeSize)
+            if (!was && foreignIds.has(id)) unseen = joinRange(unseen, pos, pos + node.nodeSize)
           }
         }
         for (const [from, to] of unseen) swallowed.push({ doc: now, from, to })
@@ -452,7 +461,6 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   }
 
   const conflicts = conflictList(`${own.clientId}:${version}`)
-  const later = new Mapping(pending.map(entry => entry.step.getMap()))
   const lost: { from: number; to: number; reason: "target-removed" | "step-failed" }[] = []
   for (const { index, reason } of dropped) {
     const rest = later.slice(index + 1), { step } = pending[index]
