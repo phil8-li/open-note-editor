@@ -1,6 +1,6 @@
 /**
  * Public, self-contained 3-peer collaborative editing example with:
- * - Central ProseMirror Step + Mapping OT authority (concurrent inserts, deletes, offline reconnect)
+ * - One server that orders ProseMirror steps, and peers that rebase their unsent edits (`dist/sync.js`)
  * - Stable block-ID VoiceInsertionAnchor tracking (zero drift under peer inserts)
  * - Stale deleted anchor preservation & explicit re-anchoring (zero silent end-of-doc dump)
  * - Single-confirm, single-undo removing ONLY Peer A's voice insertion while preserving Peer B & C edits
@@ -9,6 +9,8 @@
  * Run: `node examples/collab-three-peers.mjs`
  */
 import assert from "node:assert/strict"
+import { realpathSync } from "node:fs"
+import { pathToFileURL } from "node:url"
 import { BlockNoteEditor } from "@blocknote/core"
 import { history, undo } from "@tiptap/pm/history"
 import { Step } from "@tiptap/pm/transform"
@@ -20,86 +22,59 @@ import {
   createVoiceInsertAtAnchorTransaction,
   mapVoiceInsertionAnchor,
 } from "../dist/transactions.js"
+import { nextNoteBatch, noteSyncPlugin, receiveNoteBatches } from "../dist/sync.js"
 
 /**
- * Minimal authoritative ProseMirror OT hub (same step/version rebasing model as `prosemirror-collab`).
- * Remote steps arrive with `addToHistory: false` so ProseMirror `history()` maps each peer's
- * local undo stack cleanly across concurrent remote edits.
+ * A server and its peers in one process, on the parts of `dist/sync.js`. A real host uses `createNoteSync` with
+ * its own transport instead (see `offline-note.mjs`). A peer keeps each edit it could not place in `conflicts`.
  */
 export function createCollabAuthority(schema, initialDoc) {
   let doc = initialDoc
-  let version = 0
-  const log = [] // { version, clientId, stepJson }
+  const log = [] // One batch for each version.
   const peers = new Map()
 
-  const applyRemoteToPeer = (peer, entries) => {
-    const unconfirmed = [...peer.unconfirmed]
-    // Roll back unconfirmed local steps, apply authoritative remote steps, then rebase local steps.
-    let state = peer.state
-    if (unconfirmed.length) {
-      const tr = state.tr.setMeta("addToHistory", false)
-      for (let i = unconfirmed.length - 1; i >= 0; i--) {
-        tr.step(unconfirmed[i].invert)
-      }
-      if (peer.voiceAnchor) peer.voiceAnchor = mapVoiceInsertionAnchor(peer.voiceAnchor, tr)
-      state = state.apply(tr)
-    }
+  const receive = peer => {
+    const { transaction, conflicts } = receiveNoteBatches(peer.state, log.slice(peer.version))
+    peer.version = log.length
+    peer.conflicts.push(...conflicts)
+    peer.apply(transaction)
+  }
 
-    const remoteTr = state.tr.setMeta("addToHistory", false).setMeta("collabRemote", true)
-    for (const entry of entries) {
-      remoteTr.step(Step.fromJSON(schema, entry.stepJson))
-    }
-    if (peer.voiceAnchor) peer.voiceAnchor = mapVoiceInsertionAnchor(peer.voiceAnchor, remoteTr)
-    state = state.apply(remoteTr)
-
-    const rebasedUnconfirmed = []
-    if (unconfirmed.length) {
-      let mapping = remoteTr.mapping
-      for (const local of unconfirmed) {
-        const mapped = local.step.map(mapping)
-        if (!mapped) continue
-        const reTr = state.tr
-        const res = reTr.maybeStep(mapped)
-        if (!res.failed) {
-          reTr.setMeta("addToHistory", local.addToHistory)
-          if (peer.voiceAnchor) peer.voiceAnchor = mapVoiceInsertionAnchor(peer.voiceAnchor, reTr)
-          const inv = mapped.invert(state.doc)
-          state = state.apply(reTr)
-          rebasedUnconfirmed.push({ step: mapped, invert: inv, addToHistory: local.addToHistory })
-          mapping = reTr.mapping
-        }
+  const flushPeer = peer => {
+    receive(peer)
+    for (let batch; (batch = nextNoteBatch(peer.state));) {
+      let next = doc
+      for (const step of batch.steps) {
+        const result = Step.fromJSON(schema, step).apply(next)
+        if (result.failed) throw new Error(`The server refused a step of ${peer.clientId}: ${result.failed}`)
+        next = result.doc
       }
+      doc = next
+      log.push(batch)
+      for (const other of peers.values()) if (other === peer || other.online) receive(other)
     }
-    peer.state = state
-    peer.version = version
-    peer.unconfirmed = rebasedUnconfirmed
   }
 
   return {
     get doc() { return doc },
-    get version() { return version },
+    get version() { return log.length },
     addPeer(clientId) {
       const peer = {
         clientId,
         online: true,
-        version,
-        unconfirmed: [],
+        version: log.length,
+        conflicts: [],
+        // Only for this peer. To show it to others, a host can send a `NoteAnchor` from `./engine` next to the batches.
         voiceAnchor: null,
-        state: EditorState.create({ schema, doc, plugins: [history()] }),
-        dispatch(tr) {
-          const prevDoc = peer.state.doc
-          const addToHistory = tr.getMeta("addToHistory") !== false
-          if (peer.voiceAnchor && tr.docChanged) {
-            peer.voiceAnchor = mapVoiceInsertionAnchor(peer.voiceAnchor, tr)
-          }
+        state: EditorState.create({ schema, doc, plugins: [history(), noteSyncPlugin({ clientId, version: log.length })] }),
+        get unconfirmed() { return nextNoteBatch(peer.state)?.steps ?? [] },
+        apply(tr) {
+          if (peer.voiceAnchor && tr.docChanged) peer.voiceAnchor = mapVoiceInsertionAnchor(peer.voiceAnchor, tr)
           peer.state = peer.state.apply(tr)
-          if (!tr.docChanged) return
-          for (let i = 0; i < tr.steps.length; i++) {
-            const step = tr.steps[i]
-            const before = i === 0 ? prevDoc : tr.docs[i]
-            peer.unconfirmed.push({ step, invert: step.invert(before), addToHistory })
-          }
-          if (peer.online) flushPeer(peer)
+        },
+        dispatch(tr) {
+          peer.apply(tr)
+          if (tr.docChanged && peer.online) flushPeer(peer)
         },
         setOnline(nextOnline) {
           peer.online = nextOnline
@@ -110,40 +85,8 @@ export function createCollabAuthority(schema, initialDoc) {
       return peer
     },
     syncAll() {
-      for (const peer of peers.values()) {
-        if (peer.online) flushPeer(peer)
-      }
+      for (const peer of peers.values()) if (peer.online) flushPeer(peer)
     },
-  }
-
-  function flushPeer(peer) {
-    // 1. Pull missed authoritative entries if peer is behind.
-    if (peer.version < version) {
-      const missed = log.slice(peer.version)
-      applyRemoteToPeer(peer, missed)
-    }
-    if (!peer.unconfirmed.length) return
-
-    // 2. Commit peer's (now rebased) local steps to authoritative log.
-    const committed = []
-    for (const item of peer.unconfirmed) {
-      const applied = item.step.apply(doc)
-      if (applied.failed) throw new Error(`Authoritative apply failed for ${peer.clientId}: ${applied.failed}`)
-      doc = applied.doc
-      version++
-      const entry = { version, clientId: peer.clientId, stepJson: item.step.toJSON() }
-      log.push(entry)
-      committed.push(entry)
-    }
-    peer.unconfirmed = []
-    peer.version = version
-
-    // 3. Broadcast to all OTHER online peers.
-    for (const other of peers.values()) {
-      if (other !== peer && other.online) {
-        applyRemoteToPeer(other, committed)
-      }
-    }
   }
 }
 
@@ -255,7 +198,7 @@ export function runThreePeerScenario() {
   return { convergedVersion: hub.version, finalBlockIds: idsAfterUndo }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (import.meta.main || (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url)) {
   const result = runThreePeerScenario()
   console.log("3-peer collaboration scenario passed:", JSON.stringify(result))
 }
