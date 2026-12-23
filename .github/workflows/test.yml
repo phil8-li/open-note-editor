@@ -24,3 +24,5 @@ jobs:
         if: matrix.node == 24
       - run: npm run test:stress
         if: matrix.node == 24
+        env:
+          NOTE_TEST_ROUNDS: 3000
