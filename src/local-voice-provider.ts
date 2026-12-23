@@ -31,8 +31,10 @@ export type LocalVoiceProviderOptions = {
   fetcher?: typeof fetch
   /** Used when the local server is not running or its speech model failed to load. */
   fallbackDictation?: DictationProvider
-  /** How often audio recorded so far is re-transcribed for live text. Default 1600 ms. */
+  /** How often the active live window is transcribed for interim text. Default 1600 ms. */
   interimIntervalMs?: number
+  /** Rolling live window duration in ms. Default 20 000 ms, minimum 5 000 ms. */
+  interimWindowMs?: number
   language?: VoiceLanguageMode
   hotwords?: readonly string[]
   /**
@@ -255,29 +257,90 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
     const language = captureOptions.language ?? options.language ?? "auto"
     const hotwords = captureOptions.hotwords ?? options.hotwords
     const interval = Math.max(600, captureOptions.interimIntervalMs ?? options.interimIntervalMs ?? 1600)
+    const windowMs = Math.max(5_000, options.interimWindowMs ?? 20_000)
     const micTimeoutMs = Math.max(1, options.micTimeoutMs ?? 30_000)
+    const MAX_PENDING_CLOSED_WINDOWS = 2
+    const LIVE_STOP_TIMEOUT_MS = 1_000
     const controllers = new Set<AbortController>()
     const timers = new Set<ReturnType<typeof setTimeout>>()
     const chunks: Blob[] = []
     let aborted = false
     let ended = false
     let finalizing = false
+    let uploadingFinal = false
     let stopRequested = false
     let recording = false
+    let liveDisabled = false
     let startedAt = Date.now()
     let stream: MediaStream | undefined
     let audioContext: AudioContext | undefined
     let meter: ReturnType<typeof setInterval> | undefined
     let recorder: MediaRecorder | undefined
     let fallback: DictationSession | undefined
+    let pendingAudio: { blob: Blob; durationMs: number } | undefined
     let mimeType = ""
+
+    type LiveWindow = {
+      id: number
+      chunks: Blob[]
+      recorder?: MediaRecorder
+      seen: number
+      text: string
+      sequence: number
+      delivered: number
+      activeController?: AbortController
+    }
+    type ClosedWindowSlot = {
+      id: number
+      status: "pending" | "done" | "gap"
+      text: string
+      controller?: AbortController
+      chunks?: Blob[]
+    }
+
+    let windowSeq = 0
+    let activeWindow: LiveWindow = { id: 0, chunks: [], seen: 0, text: "", sequence: 0, delivered: 0 }
+    const closedSlots: ClosedWindowSlot[] = []
+    const liveStopping = new Set<MediaRecorder>()
+    let interimTimer: ReturnType<typeof setTimeout> | undefined
+    let windowTimer: ReturnType<typeof setTimeout> | undefined
 
     const later = (run: () => void, ms: number) => {
       const timer = setTimeout(() => { timers.delete(timer); run() }, ms)
       timers.add(timer)
+      return timer
+    }
+    const clearTimer = (timer: ReturnType<typeof setTimeout> | undefined) => {
+      if (timer === undefined) return
+      clearTimeout(timer)
+      timers.delete(timer)
+    }
+    const teardownRecorder = (target: MediaRecorder | undefined) => {
+      if (!target) return
+      target.ondataavailable = null
+      target.onstop = null
+      target.onerror = null
+      if (target.state !== "inactive") {
+        try { target.stop() } catch { /* Already stopped. */ }
+      }
+    }
+    const stopAllLiveRecorders = () => {
+      clearTimer(interimTimer)
+      interimTimer = undefined
+      clearTimer(windowTimer)
+      windowTimer = undefined
+      teardownRecorder(activeWindow.recorder)
+      activeWindow.recorder = undefined
+      liveStopping.forEach(live => teardownRecorder(live))
+      liveStopping.clear()
+      closedSlots.forEach(slot => {
+        slot.chunks = undefined
+        slot.controller = undefined
+      })
     }
     const release = () => {
       recording = false
+      stopAllLiveRecorders()
       if (meter) clearInterval(meter)
       meter = undefined
       timers.forEach(timer => clearTimeout(timer))
@@ -291,13 +354,35 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
     const finish = () => {
       if (ended) return
       ended = true
+      pendingAudio = undefined
       release()
       callbacks.onEnd?.()
     }
     const fail = (error: VoiceCaptureError) => {
       if (aborted || ended) return
+      stopAllLiveRecorders()
+      controllers.forEach(controller => controller.abort())
+      controllers.clear()
+      teardownRecorder(recorder)
       callbacks.onError(error)
       finish()
+    }
+
+    const composeLiveTranscript = () => {
+      const parts: string[] = []
+      for (const slot of closedSlots) {
+        if (slot.status === "gap") parts.push("…")
+        else if (slot.text) parts.push(slot.text)
+      }
+      if (activeWindow.text) parts.push(activeWindow.text)
+      return parts.join(" ")
+    }
+
+    const emitInterim = (result?: Partial<VoiceTranscriptionResult>) => {
+      if (aborted || ended || !recording) return
+      const spoken = composeLiveTranscript()
+      if (!spoken) return
+      callbacks.onInterim?.(spoken, result)
     }
 
     const startMeter = (source: MediaStream) => {
@@ -366,6 +451,65 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
       return true
     }
 
+    const uploadFinal = async (blob: Blob, durationMs: number) => {
+      if (aborted || ended || uploadingFinal) return
+      uploadingFinal = true
+      const until = Date.now() + 90_000
+      for (;;) {
+        const controller = new AbortController()
+        controllers.add(controller)
+        try {
+          const result = await transcribeAudioBlob(blob, { serverUrl, language, interim: false, hotwords, fetcher, signal: controller.signal })
+          if (aborted || ended) {
+            uploadingFinal = false
+            return
+          }
+          uploadingFinal = false
+          pendingAudio = undefined
+          callbacks.onFinal({ ...result, durationMs: result.durationMs || durationMs })
+          finish()
+          return
+        } catch (error) {
+          if (aborted || ended) {
+            uploadingFinal = false
+            return
+          }
+          if (error instanceof LocalVoiceServerError && error.loading && Date.now() < until) {
+            await new Promise<void>(resolve => { later(resolve, 1500) })
+            if (aborted || ended) {
+              uploadingFinal = false
+              return
+            }
+            continue
+          }
+          uploadingFinal = false
+          pendingAudio = { blob, durationMs }
+          const unreachable = error instanceof LocalVoiceServerError && error.code === "server-unreachable"
+          // Keep the session open (no onEnd) so the host can call resume() or save error.audio.
+          callbacks.onError(unreachable
+            ? {
+                code: "server-unreachable",
+                message: "The local voice server stopped answering. Your recording is kept. Start the server, then try again.",
+                recoverable: true,
+                retry: "upload",
+                retryHint: "Start the local voice server, then try again.",
+                audio: blob,
+              }
+            : {
+                code: "transcription-failed",
+                message: error instanceof Error ? error.message : "Could not transcribe the recording.",
+                recoverable: true,
+                retry: "upload",
+                retryHint: "Try transcribing your recording again.",
+                audio: blob,
+              })
+          return
+        } finally {
+          controllers.delete(controller)
+        }
+      }
+    }
+
     const transcribeFinal = async () => {
       // Guard synchronously BEFORE any async upload so recorder.stop() throwing
       // plus a late onstop event can NEVER double-upload or double-fire onFinal.
@@ -378,6 +522,7 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
       }
       const durationMs = Date.now() - startedAt
       const blob = new Blob(chunks, { type: mimeType || "audio/webm" })
+      chunks.length = 0
       release()
       if (aborted || ended) return
       if (!blob.size) {
@@ -385,58 +530,170 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
         finish()
         return
       }
-      const until = Date.now() + 90_000
-      for (;;) {
-        const controller = new AbortController()
-        controllers.add(controller)
-        try {
-          const result = await transcribeAudioBlob(blob, { serverUrl, language, interim: false, hotwords, fetcher, signal: controller.signal })
-          if (aborted || ended) return
-          callbacks.onFinal({ ...result, durationMs: result.durationMs || durationMs })
-          finish()
-          return
-        } catch (error) {
-          if (aborted || ended) return
-          if (error instanceof LocalVoiceServerError && error.loading && Date.now() < until) {
-            await new Promise<void>(resolve => later(resolve, 1500))
-            continue
-          }
-          const unreachable = error instanceof LocalVoiceServerError && error.code === "server-unreachable"
-          fail(unreachable
-            ? { code: "server-unreachable", message: "The local voice server stopped answering. Your recording was not transcribed." }
-            : { code: "transcription-failed", message: error instanceof Error ? error.message : "Could not transcribe the recording." })
-          return
-        } finally {
-          controllers.delete(controller)
-        }
+      await uploadFinal(blob, durationMs)
+    }
+
+    const enqueueClosedWindow = (closed: LiveWindow) => {
+      if (aborted || ended || !recording || liveDisabled) return
+      const audioChunks = closed.chunks
+      if (!audioChunks.length) return
+      const slot: ClosedWindowSlot = {
+        id: closed.id,
+        status: "pending",
+        text: closed.text,
+        chunks: audioChunks,
       }
+      closedSlots.push(slot)
+      const pending = closedSlots.filter(entry => entry.status === "pending")
+      let evicted = false
+      while (pending.length > MAX_PENDING_CLOSED_WINDOWS) {
+        const oldest = pending.shift()!
+        oldest.status = "gap"
+        oldest.text = "…"
+        oldest.chunks = undefined
+        if (oldest.controller) {
+          oldest.controller.abort()
+          controllers.delete(oldest.controller)
+          oldest.controller = undefined
+        }
+        evicted = true
+      }
+      if (evicted) emitInterim()
+
+      const controller = new AbortController()
+      slot.controller = controller
+      controllers.add(controller)
+      const blob = new Blob(audioChunks, { type: mimeType || "audio/webm" })
+      slot.chunks = undefined
+      void transcribeAudioBlob(blob, { serverUrl, language, interim: true, hotwords, fetcher, signal: controller.signal })
+        .then(result => {
+          if (aborted || ended || !recording || slot.status !== "pending") return
+          slot.status = "done"
+          slot.text = (result.rawText || result.text).trim()
+          emitInterim(result)
+        }, () => {
+          // Best effort: keep whatever text was already shown for this window and free the pending slot.
+          if (slot.status === "pending") slot.status = "done"
+        })
+        .finally(() => {
+          controllers.delete(controller)
+          if (slot.controller === controller) slot.controller = undefined
+        })
     }
 
     let interimBusy = false
-    let interimSeen = 0
-    let interimSequence = 0
-    let interimDelivered = 0
-    const scheduleInterim = (delay: number) => later(() => { void runInterim() }, delay)
+    const scheduleInterim = (delay: number) => {
+      clearTimer(interimTimer)
+      interimTimer = undefined
+      if (aborted || ended || !recording || liveDisabled) return
+      interimTimer = later(() => { interimTimer = undefined; void runInterim() }, delay)
+    }
     const runInterim = async () => {
-      if (aborted || ended || !recording) return
-      if (interimBusy || !chunks.length || chunks.length === interimSeen) { scheduleInterim(interval); return }
+      if (aborted || ended || !recording || liveDisabled) return
+      const win = activeWindow
+      if (interimBusy || !win.chunks.length || win.chunks.length === win.seen) { scheduleInterim(interval); return }
       interimBusy = true
-      interimSeen = chunks.length
-      const sequence = ++interimSequence
+      win.seen = win.chunks.length
+      const sequence = ++win.sequence
       const controller = new AbortController()
+      win.activeController = controller
       controllers.add(controller)
       const started = Date.now()
       try {
-        // WebM/MP4 chunks only decode from the start, so each interim pass sends the audio so far.
-        const result = await transcribeAudioBlob(new Blob(chunks, { type: mimeType || "audio/webm" }), { serverUrl, language, interim: true, hotwords, fetcher, signal: controller.signal })
-        if (!aborted && !ended && recording && sequence > interimDelivered) {
-          interimDelivered = sequence
-          callbacks.onInterim?.(result.rawText || result.text, result)
+        const result = await transcribeAudioBlob(new Blob(win.chunks, { type: mimeType || "audio/webm" }), { serverUrl, language, interim: true, hotwords, fetcher, signal: controller.signal })
+        if (!aborted && !ended && recording && activeWindow === win && sequence > win.delivered) {
+          win.delivered = sequence
+          win.text = (result.rawText || result.text).trim()
+          emitInterim(result)
         }
       } catch { /* Live text is best effort; the final upload decides. */ } finally {
         controllers.delete(controller)
+        if (win.activeController === controller) win.activeController = undefined
         interimBusy = false
-        if (recording) scheduleInterim(Math.max(interval, (Date.now() - started) * 1.25))
+        if (recording && !liveDisabled) scheduleInterim(Math.max(interval, (Date.now() - started) * 1.25))
+      }
+    }
+
+    const scheduleWindowRotation = () => {
+      clearTimer(windowTimer)
+      windowTimer = undefined
+      if (aborted || ended || !recording || liveDisabled) return
+      windowTimer = later(() => { windowTimer = undefined; rotateWindow() }, windowMs)
+    }
+
+    const rotateWindow = () => {
+      if (aborted || ended || !recording || liveDisabled || !stream) return
+      const prevWindow = activeWindow
+      const nextChunks: Blob[] = []
+      let nextRecorder: MediaRecorder | undefined
+      try {
+        try {
+          nextRecorder = new MediaRecorder(stream, mimeType ? { mimeType, audioBitsPerSecond: 64_000 } : undefined)
+        } catch {
+          nextRecorder = new MediaRecorder(stream)
+        }
+        nextRecorder.ondataavailable = event => { if (event.data?.size) nextChunks.push(event.data) }
+        nextRecorder.onerror = () => { /* Live recorder failure does not stop the main recording. */ }
+        nextRecorder.start(250)
+      } catch {
+        teardownRecorder(nextRecorder)
+        teardownRecorder(prevWindow.recorder)
+        prevWindow.recorder = undefined
+        liveDisabled = true
+        clearTimer(interimTimer)
+        interimTimer = undefined
+        clearTimer(windowTimer)
+        windowTimer = undefined
+        return
+      }
+
+      if (prevWindow.activeController) {
+        prevWindow.activeController.abort()
+        controllers.delete(prevWindow.activeController)
+        prevWindow.activeController = undefined
+      }
+
+      activeWindow = {
+        id: ++windowSeq,
+        chunks: nextChunks,
+        recorder: nextRecorder,
+        seen: 0,
+        text: "",
+        sequence: 0,
+        delivered: 0,
+      }
+      scheduleWindowRotation()
+
+      const oldRecorder = prevWindow.recorder
+      prevWindow.recorder = undefined
+      if (!oldRecorder) {
+        enqueueClosedWindow(prevWindow)
+        return
+      }
+
+      liveStopping.add(oldRecorder)
+      let settled = false
+      let stopTimer: ReturnType<typeof setTimeout> | undefined
+      const finishOld = () => {
+        if (settled) return
+        settled = true
+        clearTimer(stopTimer)
+        stopTimer = undefined
+        liveStopping.delete(oldRecorder)
+        oldRecorder.ondataavailable = null
+        oldRecorder.onstop = null
+        oldRecorder.onerror = null
+        enqueueClosedWindow(prevWindow)
+      }
+      oldRecorder.onstop = finishOld
+      oldRecorder.onerror = finishOld
+      stopTimer = later(finishOld, LIVE_STOP_TIMEOUT_MS)
+      try { oldRecorder.requestData() } catch { /* Some engines refuse requestData while stopping. */ }
+      try {
+        if (oldRecorder.state !== "inactive") oldRecorder.stop()
+        else finishOld()
+      } catch {
+        finishOld()
       }
     }
 
@@ -456,7 +713,7 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
           lateReleased = true
           late.getTracks().forEach(track => track.stop())
         }, () => {})
-        source = await Promise.race([request, new Promise<never>((_, reject) => later(() => reject(MIC_TIMEOUT), micTimeoutMs))])
+        source = await Promise.race([request, new Promise<never>((_, reject) => { later(() => reject(MIC_TIMEOUT), micTimeoutMs) })])
       } catch (error) {
         if (error === MIC_TIMEOUT) {
           fail({ code: "permission-denied", message: "The microphone did not open. Answer the browser's microphone prompt or allow access in settings, then try again." })
@@ -475,19 +732,19 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
           recorder = new MediaRecorder(source)
         }
         mimeType = recorder.mimeType || mimeType
-        recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data) }
+        activeWindow = { id: 0, chunks: [], seen: 0, text: "", sequence: 0, delivered: 0 }
+        recorder.ondataavailable = event => {
+          if (!event.data?.size) return
+          chunks.push(event.data)
+          if (activeWindow.id === 0) activeWindow.chunks.push(event.data)
+        }
         recorder.onstop = () => { void transcribeFinal() }
         recorder.onerror = () => fail({ code: "transcription-failed", message: "Recording stopped unexpectedly. Try again." })
         startedAt = Date.now()
         recorder.start(250)
       } catch {
-        if (recorder) {
-          recorder.ondataavailable = null
-          recorder.onstop = null
-          recorder.onerror = null
-          if (recorder.state !== "inactive") try { recorder.stop() } catch { /* Already stopped. */ }
-          recorder = undefined
-        }
+        teardownRecorder(recorder)
+        recorder = undefined
         fail({ code: "unsupported", message: "Could not start microphone recording in this browser." })
         return
       }
@@ -495,6 +752,7 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
       startMeter(source)
       callbacks.onStarted?.()
       scheduleInterim(interval)
+      scheduleWindowRotation()
       if (stopRequested) stopRecorder()
     }
 
@@ -503,6 +761,7 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
       // even if the recorder has become inactive but onstop is still queued.
       if (!recording) return
       recording = false
+      stopAllLiveRecorders()
       controllers.forEach(controller => controller.abort())
       controllers.clear()
       if (!recorder || recorder.state === "inactive") return
@@ -553,18 +812,19 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
         }
         stopRecorder()
       },
+      resume: () => {
+        if (aborted || ended || uploadingFinal || !pendingAudio) return
+        void uploadFinal(pendingAudio.blob, pendingAudio.durationMs)
+      },
       abort: () => {
         if (aborted) return
         aborted = true
+        pendingAudio = undefined
+        chunks.length = 0
         controllers.forEach(controller => controller.abort())
         controllers.clear()
         try { fallback?.abort() } catch { /* Already stopped. */ }
-        if (recorder) {
-          recorder.ondataavailable = null
-          recorder.onstop = null
-          recorder.onerror = null
-          if (recorder.state !== "inactive") try { recorder.stop() } catch { /* Already stopped. */ }
-        }
+        teardownRecorder(recorder)
         release()
       },
     }
@@ -580,12 +840,18 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
     formatTranscript: (request, signal) => formatVoiceTranscript(request, { serverUrl, fetcher, signal }),
     asDictationProvider: captureOptions => callbacks => {
       let failed = false
-      return provider.startCapture({
+      let session: VoiceCaptureSession | undefined
+      session = provider.startCapture({
         onInterim: spoken => callbacks.onTranscript(spoken),
         onFinal: result => callbacks.onTranscript(result.rawText || result.text),
-        onError: () => { failed = true; callbacks.onError() },
+        onError: () => {
+          failed = true
+          session?.abort()
+          callbacks.onError()
+        },
         onEnd: () => { if (!failed) callbacks.onEnd() },
       }, captureOptions)
+      return session
     },
   }
   return provider

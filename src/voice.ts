@@ -175,8 +175,11 @@ export type VoiceCaptureError = {
   message: string
   /** Optional long-audio recovery metadata (compatible with external / long-audio runtimes). */
   recoverable?: boolean
+  retry?: "capture" | "upload"
   retryHint?: string
   retryFromSample?: number
+  /** Retained final audio blob when upload fails, so the host can retry or save it. */
+  audio?: Blob
 }
 
 // --- Long-audio & optional external provider contracts -----------------------

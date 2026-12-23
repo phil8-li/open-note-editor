@@ -396,6 +396,7 @@ export function VoiceMode({
   const rawRef = useRef<HTMLElement | null>(null)
   const formattedRef = useRef<HTMLDivElement>(null)
   const primaryRef = useRef<HTMLButtonElement>(null)
+  const retryRef = useRef<HTMLButtonElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const tabRefs = useRef<Partial<Record<VoiceReviewTab, HTMLButtonElement | null>>>({})
   const runRef = useRef<FormatTransitionHandle | null>(null)
@@ -517,6 +518,8 @@ export function VoiceMode({
       if (active && active !== document.body && active !== returnFocusRef?.current) return
       if (voice.phase === "review" || voice.phase === "transforming") {
         (voice.reviewTab === "raw" ? textareaRef.current : tabRefs.current[voice.reviewTab])?.focus()
+      } else if (voice.phase === "error") {
+        (retryRef.current ?? primaryRef.current)?.focus()
       } else primaryRef.current?.focus()
     })
     return () => cancelAnimationFrame(frame)
@@ -533,7 +536,9 @@ export function VoiceMode({
       if (!lost && !(active === primaryRef.current && (before === "recording" || before === "finishing"))) return
       if (phase === "review" || phase === "transforming") {
         (voice.reviewTab === "raw" ? textareaRef.current : tabRefs.current[voice.reviewTab])?.focus()
-      } else if (phase === "idle" || phase === "error") primaryRef.current?.focus()
+      } else if (phase === "error") {
+        (retryRef.current ?? primaryRef.current)?.focus()
+      } else if (phase === "idle") primaryRef.current?.focus()
     })
     return () => cancelAnimationFrame(frame)
   }, [phase]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -621,6 +626,8 @@ export function VoiceMode({
   const busyPrimary = phase === "finishing" || phase === "connecting" || transforming
   const showDirty = voice.isRawDirty || voice.isFormatStale
   const error = voice.error ?? (notice?.tone === "error" ? { message: notice.message } : null)
+  const isUploadRetry = Boolean(voice.error?.recoverable && voice.error.retry === "upload")
+  const hasKeptWork = hasDraftText(voice) || isUploadRetry
 
   const rawEditor = <>
     <textarea ref={element => { textareaRef.current = element; if (reviewTab === "raw") rawRef.current = element }}
@@ -642,11 +649,20 @@ export function VoiceMode({
     stage = <p className="one-voice-progress"><LoaderCircle size={16} className="one-spin" />Transcribing {pendingClip} with the local speech model.</p>
   } else if (ready) {
     stage = <div className="one-voice-ready">
-      {error ? <p className="one-voice-error">
-        <CircleAlert size={16} />
-        <span>{error.message}</span>
-        {voice.error?.recoverable && <Button type="button" variant="ghost" onClick={() => voice.resumeRecording()}>Resume</Button>}
-      </p>
+      {error ? <>
+        <p className="one-voice-error">
+          <CircleAlert size={16} />
+          <span>{error.message}</span>
+          {voice.error?.recoverable && !isUploadRetry && <Button ref={retryRef} type="button" variant="ghost" onClick={() => voice.resumeRecording()}>Resume</Button>}
+        </p>
+        {isUploadRetry && <div className="one-voice-samples" role="group" aria-label="Recording recovery">
+          <Button ref={retryRef} type="button" variant="secondary" onClick={() => voice.resumeRecording()}>Try again</Button>
+          {voice.error?.audio && <Button type="button" variant="ghost"
+            onClick={() => saveAudioBlob(voice.error!.audio!, announce)}>
+            Save audio
+          </Button>}
+        </div>}
+      </>
         : <p className="one-voice-hint">Speak in English, 中文, or both.</p>}
       {samples?.length ? <div className="one-voice-samples" role="group" aria-label="Sample transcripts">
         <span>Try a sample</span>
@@ -759,7 +775,7 @@ export function VoiceMode({
     </>
   } else {
     footer = <>
-      <span />
+      {isUploadRetry ? <Button type="button" variant="ghost" onClick={discard}>Discard</Button> : <span />}
       <Button type="button" ref={primaryRef} aria-disabled={pendingClip ? true : undefined}
         onClick={() => { if (!pendingClip) voice.startRecording() }}>
         <MicrophoneIcon size={16} />{error ? "Record again" : "Record"}
@@ -799,11 +815,11 @@ export function VoiceMode({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button type="button" variant="ghost" size="icon" iconTone="primary" data-icon-button="primary" className="one-voice-close"
-              aria-label={hasDraftText(voice) ? "Hide voice draft" : "Close voice note"} onClick={close}>
+              aria-label={hasKeptWork ? "Hide voice draft" : "Close voice note"} onClick={close}>
               <X size={16} />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>{hasDraftText(voice) ? "Hide voice draft" : "Close"}</TooltipContent>
+          <TooltipContent>{hasKeptWork ? "Hide voice draft" : "Close"}</TooltipContent>
         </Tooltip>
       </div>
       <p id={engineNoteId} className="one-voice-note" hidden={!engineOpen}>
@@ -876,6 +892,32 @@ export function VoiceMode({
 
 function hasDraftText(voice: UseVoiceNoteController) {
   return Boolean(voice.rawOriginal.trim() || voice.interimText.trim())
+}
+
+function audioFileExtension(type: string) {
+  if (/mp4|m4a|aac/u.test(type)) return "mp4"
+  if (/ogg/u.test(type)) return "ogg"
+  if (/wav/u.test(type)) return "wav"
+  if (/mpeg|mp3/u.test(type)) return "mp3"
+  if (/flac/u.test(type)) return "flac"
+  return "webm"
+}
+
+function saveAudioBlob(blob: Blob, announce?: (message: string, priority?: "polite" | "assertive") => void) {
+  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function" || typeof document === "undefined") return
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement("a")
+  link.href = url
+  link.download = `voice-recording.${audioFileExtension(blob.type)}`
+  link.style.display = "none"
+  document.body.appendChild(link)
+  try {
+    link.click()
+    announce?.("Saved audio recording.")
+  } finally {
+    link.remove()
+    queueMicrotask(() => URL.revokeObjectURL(url))
+  }
 }
 
 // --- Saved raw transcripts ---------------------------------------------------------------------

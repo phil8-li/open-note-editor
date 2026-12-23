@@ -269,10 +269,17 @@ function useVoiceNote(options) {
       } else update({ phase: active.base ? "review" : "error", interimText: "", error });
       announce(error.message, error.code === "permission-denied" || error.code === "no-microphone" || error.code === "server-unreachable" ? "assertive" : "polite");
     };
+    const hasPendingUpload = (state2) => Boolean(
+      state2.phase === "error" && state2.error?.recoverable && state2.error.retry === "upload" && activeRef.current?.session?.resume
+    );
     const startRecording = () => {
       if (!isEnabled()) return;
       const state2 = read();
       if (state2.phase === "connecting" || state2.phase === "recording" || state2.phase === "finishing" || state2.phase === "transforming") return;
+      if (hasPendingUpload(state2)) {
+        announce("Your last recording is not transcribed yet. Try again or discard it.", "assertive");
+        return;
+      }
       abortAll();
       optionsRef.current.onBeforeCaptureStart?.();
       const active = { kind: "mic", noteId: state2.noteId, base: state2.rawOriginal, baseEdited: state2.rawEdited };
@@ -435,12 +442,22 @@ function useVoiceNote(options) {
       const active = activeRef.current;
       const current = read();
       if (!active?.session?.resume || !current.error?.recoverable) return;
-      update({ phase: "recording", error: null });
-      startClock();
+      const isUploadRetry = current.error.retry === "upload";
+      if (isUploadRetry) {
+        update({ phase: "finishing", error: null });
+        announce("Transcribing your recording again.");
+      } else {
+        update({ phase: "recording", error: null });
+        startClock();
+      }
       try {
         active.session.resume();
       } catch {
-        failTake(active, { code: "transcription-failed", message: "Could not resume recording.", recoverable: false });
+        failTake(active, {
+          code: "transcription-failed",
+          message: isUploadRetry ? "Could not retry transcribing your recording." : "Could not resume recording.",
+          recoverable: false
+        });
       }
     };
     const reanchor = () => {
@@ -483,7 +500,7 @@ function useVoiceNote(options) {
     };
     const close = () => {
       const state2 = read();
-      if (state2.phase === "finishing" || state2.phase === "transforming") {
+      if (state2.phase === "finishing" || state2.phase === "transforming" || hasPendingUpload(state2)) {
         update({ isOpen: false });
         return;
       }
@@ -734,15 +751,25 @@ function useVoiceNote(options) {
       if (target === "formatted" && !record.formattedBlocks.length) return "unavailable";
       if (target === "raw" && !raw) return "unavailable";
       const host = optionsRef.current;
+      const expected = current === "raw" ? raw : [...record.formattedBlocks];
       let ids = null;
+      let keptBlockIds = [];
       let outcome = "replaced";
       try {
         if (live.blockIds.length && host.onReplaceBlocks) {
-          ids = host.onReplaceBlocks([...live.blockIds], target === "raw" ? raw : [...record.formattedBlocks]);
+          const result = host.onReplaceBlocks([...live.blockIds], target === "raw" ? raw : [...record.formattedBlocks], { expected });
+          if (Array.isArray(result)) {
+            ids = result;
+          } else if (result) {
+            ids = result.blockIds;
+            keptBlockIds = result.keptBlockIds ?? [];
+          }
         }
         if (!ids) {
           outcome = "inserted-copy";
           ids = target === "raw" ? host.onInsertRaw(raw, record) : host.onInsertFormatted([...record.formattedBlocks], record);
+        } else if (keptBlockIds.length > 0) {
+          outcome = "inserted-copy";
         }
       } catch {
         announce("Could not change the voice blocks. The note is unchanged.", "assertive");
@@ -764,7 +791,7 @@ function useVoiceNote(options) {
       };
       if (next[index][currentKey] === void 0) delete next[index][currentKey];
       setRecords(next);
-      announce(target === "raw" ? outcome === "replaced" ? "Reverted voice blocks to raw transcript. Use Undo to restore." : "Inserted a raw copy of the transcript. Use Undo to remove it." : outcome === "replaced" ? "Restored formatted voice blocks. Use Undo to revert." : "Inserted the formatted voice note. Use Undo to remove it.");
+      announce(keptBlockIds.length > 0 ? "You edited this text, so your version stays. The other version was added below it. Use Undo to remove it." : target === "raw" ? outcome === "replaced" ? "Reverted voice blocks to raw transcript. Use Undo to restore." : "Inserted a raw copy of the transcript. Use Undo to remove it." : outcome === "replaced" ? "Restored formatted voice blocks. Use Undo to revert." : "Inserted the formatted voice note. Use Undo to remove it.");
       return outcome;
     };
     const deleteRecord = (id) => {

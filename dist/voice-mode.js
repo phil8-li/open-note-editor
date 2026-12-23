@@ -348,6 +348,7 @@ function VoiceMode({
   const rawRef = useRef(null);
   const formattedRef = useRef(null);
   const primaryRef = useRef(null);
+  const retryRef = useRef(null);
   const textareaRef = useRef(null);
   const tabRefs = useRef({});
   const runRef = useRef(null);
@@ -468,6 +469,8 @@ function VoiceMode({
       if (active && active !== document.body && active !== returnFocusRef?.current) return;
       if (voice.phase === "review" || voice.phase === "transforming") {
         (voice.reviewTab === "raw" ? textareaRef.current : tabRefs.current[voice.reviewTab])?.focus();
+      } else if (voice.phase === "error") {
+        (retryRef.current ?? primaryRef.current)?.focus();
       } else primaryRef.current?.focus();
     });
     return () => cancelAnimationFrame(frame);
@@ -483,7 +486,9 @@ function VoiceMode({
       if (!lost && !(active === primaryRef.current && (before === "recording" || before === "finishing"))) return;
       if (phase === "review" || phase === "transforming") {
         (voice.reviewTab === "raw" ? textareaRef.current : tabRefs.current[voice.reviewTab])?.focus();
-      } else if (phase === "idle" || phase === "error") primaryRef.current?.focus();
+      } else if (phase === "error") {
+        (retryRef.current ?? primaryRef.current)?.focus();
+      } else if (phase === "idle") primaryRef.current?.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, [phase]);
@@ -569,6 +574,8 @@ function VoiceMode({
   const busyPrimary = phase === "finishing" || phase === "connecting" || transforming;
   const showDirty = voice.isRawDirty || voice.isFormatStale;
   const error = voice.error ?? (notice?.tone === "error" ? { message: notice.message } : null);
+  const isUploadRetry = Boolean(voice.error?.recoverable && voice.error.retry === "upload");
+  const hasKeptWork = hasDraftText(voice) || isUploadRetry;
   const rawEditor = /* @__PURE__ */ jsxs(Fragment, { children: [
     /* @__PURE__ */ jsx(
       "textarea",
@@ -611,10 +618,24 @@ function VoiceMode({
     ] });
   } else if (ready) {
     stage = /* @__PURE__ */ jsxs("div", { className: "one-voice-ready", children: [
-      error ? /* @__PURE__ */ jsxs("p", { className: "one-voice-error", children: [
-        /* @__PURE__ */ jsx(CircleAlert, { size: 16 }),
-        /* @__PURE__ */ jsx("span", { children: error.message }),
-        voice.error?.recoverable && /* @__PURE__ */ jsx(Button, { type: "button", variant: "ghost", onClick: () => voice.resumeRecording(), children: "Resume" })
+      error ? /* @__PURE__ */ jsxs(Fragment, { children: [
+        /* @__PURE__ */ jsxs("p", { className: "one-voice-error", children: [
+          /* @__PURE__ */ jsx(CircleAlert, { size: 16 }),
+          /* @__PURE__ */ jsx("span", { children: error.message }),
+          voice.error?.recoverable && !isUploadRetry && /* @__PURE__ */ jsx(Button, { ref: retryRef, type: "button", variant: "ghost", onClick: () => voice.resumeRecording(), children: "Resume" })
+        ] }),
+        isUploadRetry && /* @__PURE__ */ jsxs("div", { className: "one-voice-samples", role: "group", "aria-label": "Recording recovery", children: [
+          /* @__PURE__ */ jsx(Button, { ref: retryRef, type: "button", variant: "secondary", onClick: () => voice.resumeRecording(), children: "Try again" }),
+          voice.error?.audio && /* @__PURE__ */ jsx(
+            Button,
+            {
+              type: "button",
+              variant: "ghost",
+              onClick: () => saveAudioBlob(voice.error.audio, announce),
+              children: "Save audio"
+            }
+          )
+        ] })
       ] }) : /* @__PURE__ */ jsx("p", { className: "one-voice-hint", children: "Speak in English, \u4E2D\u6587, or both." }),
       samples?.length ? /* @__PURE__ */ jsxs("div", { className: "one-voice-samples", role: "group", "aria-label": "Sample transcripts", children: [
         /* @__PURE__ */ jsx("span", { children: "Try a sample" }),
@@ -805,7 +826,7 @@ function VoiceMode({
     ] });
   } else {
     footer = /* @__PURE__ */ jsxs(Fragment, { children: [
-      /* @__PURE__ */ jsx("span", {}),
+      isUploadRetry ? /* @__PURE__ */ jsx(Button, { type: "button", variant: "ghost", onClick: discard, children: "Discard" }) : /* @__PURE__ */ jsx("span", {}),
       /* @__PURE__ */ jsxs(
         Button,
         {
@@ -892,12 +913,12 @@ function VoiceMode({
                 iconTone: "primary",
                 "data-icon-button": "primary",
                 className: "one-voice-close",
-                "aria-label": hasDraftText(voice) ? "Hide voice draft" : "Close voice note",
+                "aria-label": hasKeptWork ? "Hide voice draft" : "Close voice note",
                 onClick: close,
                 children: /* @__PURE__ */ jsx(X, { size: 16 })
               }
             ) }),
-            /* @__PURE__ */ jsx(TooltipContent, { children: hasDraftText(voice) ? "Hide voice draft" : "Close" })
+            /* @__PURE__ */ jsx(TooltipContent, { children: hasKeptWork ? "Hide voice draft" : "Close" })
           ] })
         ] }),
         /* @__PURE__ */ jsxs("p", { id: engineNoteId, className: "one-voice-note", hidden: !engineOpen, children: [
@@ -1023,6 +1044,30 @@ function VoiceMode({
 }
 function hasDraftText(voice) {
   return Boolean(voice.rawOriginal.trim() || voice.interimText.trim());
+}
+function audioFileExtension(type) {
+  if (/mp4|m4a|aac/u.test(type)) return "mp4";
+  if (/ogg/u.test(type)) return "ogg";
+  if (/wav/u.test(type)) return "wav";
+  if (/mpeg|mp3/u.test(type)) return "mp3";
+  if (/flac/u.test(type)) return "flac";
+  return "webm";
+}
+function saveAudioBlob(blob, announce) {
+  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function" || typeof document === "undefined") return;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `voice-recording.${audioFileExtension(blob.type)}`;
+  link.style.display = "none";
+  document.body.appendChild(link);
+  try {
+    link.click();
+    announce?.("Saved audio recording.");
+  } finally {
+    link.remove();
+    queueMicrotask(() => URL.revokeObjectURL(url));
+  }
 }
 function recordTime(createdAt) {
   const date = new Date(createdAt);

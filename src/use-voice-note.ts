@@ -28,8 +28,11 @@ export type VoiceNoteError = {
   code: VoiceCaptureError["code"] | "format-failed" | "anchor-stale" | "insert-failed"
   message: string
   recoverable?: boolean
+  retry?: "capture" | "upload"
   retryHint?: string
   retryFromSample?: number
+  /** Retained final audio blob when upload fails, so the host can retry or save it. */
+  audio?: Blob
 }
 export type VoiceLevelListener = (level: number, bands?: readonly number[]) => void
 export type VoiceSampleOptions = {
@@ -62,8 +65,12 @@ export type UseVoiceNoteOptions = {
   onInsertFormatted: (blocks: VoiceFormattedBlock[], record: VoiceNoteRecord) => string[]
   /** Insert the raw transcript as literal paragraphs. Return the new block IDs. */
   onInsertRaw: (rawText: string, record: VoiceNoteRecord) => string[]
-  /** Replace inserted blocks in one undoable step. Return the new IDs, or null when none of the blocks remain. */
-  onReplaceBlocks?: (blockIds: string[], next: VoiceFormattedBlock[] | string) => string[] | null
+  /** Replace inserted blocks in one undoable step. Return the new IDs (or `{ blockIds, keptBlockIds }`), or null when none remain. */
+  onReplaceBlocks?: (
+    blockIds: string[],
+    next: VoiceFormattedBlock[] | string,
+    context?: { expected: VoiceFormattedBlock[] | string },
+  ) => string[] | { blockIds: string[]; keptBlockIds: string[] } | null
   /**
    * Whether a block ID is in the note now. With it, records follow note Undo and Redo:
    * `getRecordLiveState` and `toggleRecordMode` read which block set is live instead of
@@ -268,8 +275,10 @@ type Active = { kind: "mic" | "sample"; noteId: string; base: string; baseEdited
  * Formatted / Raw / Split review, commit into the note and the saved records
  * that keep every raw transcript inspectable after insertion and Undo.
  *
- * Everything is keyed to `noteId`: a new note aborts capture, requests and
- * timers and starts with that note's `initialRecords`.
+ * Everything is keyed to `noteId`: a new note or unmount aborts capture, requests,
+ * timers, and any retained retry audio (hosts that want to persist failed audio
+ * across note switches can read `error.audio`), and starts with that note's
+ * `initialRecords`.
  */
 export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteController {
   const optionsRef = useRef(options)
@@ -464,10 +473,21 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
       announce(error.message, error.code === "permission-denied" || error.code === "no-microphone" || error.code === "server-unreachable" ? "assertive" : "polite")
     }
 
+    const hasPendingUpload = (state: State) => Boolean(
+      state.phase === "error"
+      && state.error?.recoverable
+      && state.error.retry === "upload"
+      && activeRef.current?.session?.resume,
+    )
+
     const startRecording = () => {
       if (!isEnabled()) return
       const state = read()
       if (state.phase === "connecting" || state.phase === "recording" || state.phase === "finishing" || state.phase === "transforming") return
+      if (hasPendingUpload(state)) {
+        announce("Your last recording is not transcribed yet. Try again or discard it.", "assertive")
+        return
+      }
       abortAll()
       optionsRef.current.onBeforeCaptureStart?.()
       const active: Active = { kind: "mic", noteId: state.noteId, base: state.rawOriginal, baseEdited: state.rawEdited }
@@ -615,12 +635,22 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
       const active = activeRef.current
       const current = read()
       if (!active?.session?.resume || !current.error?.recoverable) return
-      update({ phase: "recording", error: null })
-      startClock()
+      const isUploadRetry = current.error.retry === "upload"
+      if (isUploadRetry) {
+        update({ phase: "finishing", error: null })
+        announce("Transcribing your recording again.")
+      } else {
+        update({ phase: "recording", error: null })
+        startClock()
+      }
       try {
         active.session.resume()
       } catch {
-        failTake(active, { code: "transcription-failed", message: "Could not resume recording.", recoverable: false })
+        failTake(active, {
+          code: "transcription-failed",
+          message: isUploadRetry ? "Could not retry transcribing your recording." : "Could not resume recording.",
+          recoverable: false,
+        })
       }
     }
 
@@ -657,9 +687,9 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
 
     const close = () => {
       const state = read()
-      // Hiding while finishing or transforming lets the active upload/format finish invisibly
-      // and retain its result in draft state without aborting in-flight work.
-      if (state.phase === "finishing" || state.phase === "transforming") {
+      // Hiding while finishing, transforming, or holding a failed final upload keeps the session
+      // alive so the user can reopen the panel and retry or save their recording.
+      if (state.phase === "finishing" || state.phase === "transforming" || hasPendingUpload(state)) {
         update({ isOpen: false })
         return
       }
@@ -917,15 +947,25 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
       if (target === "formatted" && !record.formattedBlocks.length) return "unavailable"
       if (target === "raw" && !raw) return "unavailable"
       const host = optionsRef.current
+      const expected: VoiceFormattedBlock[] | string = current === "raw" ? raw : [...record.formattedBlocks]
       let ids: string[] | null = null
+      let keptBlockIds: string[] = []
       let outcome: VoiceRecordToggleResult = "replaced"
       try {
         if (live.blockIds.length && host.onReplaceBlocks) {
-          ids = host.onReplaceBlocks([...live.blockIds], target === "raw" ? raw : [...record.formattedBlocks])
+          const result = host.onReplaceBlocks([...live.blockIds], target === "raw" ? raw : [...record.formattedBlocks], { expected })
+          if (Array.isArray(result)) {
+            ids = result
+          } else if (result) {
+            ids = result.blockIds
+            keptBlockIds = result.keptBlockIds ?? []
+          }
         }
         if (!ids) {
           outcome = "inserted-copy"
           ids = target === "raw" ? host.onInsertRaw(raw, record) : host.onInsertFormatted([...record.formattedBlocks], record)
+        } else if (keptBlockIds.length > 0) {
+          outcome = "inserted-copy"
         }
       } catch {
         announce("Could not change the voice blocks. The note is unchanged.", "assertive")
@@ -948,9 +988,11 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
       }
       if (next[index][currentKey] === undefined) delete next[index][currentKey]
       setRecords(next)
-      announce(target === "raw"
-        ? outcome === "replaced" ? "Reverted voice blocks to raw transcript. Use Undo to restore." : "Inserted a raw copy of the transcript. Use Undo to remove it."
-        : outcome === "replaced" ? "Restored formatted voice blocks. Use Undo to revert." : "Inserted the formatted voice note. Use Undo to remove it.")
+      announce(keptBlockIds.length > 0
+        ? "You edited this text, so your version stays. The other version was added below it. Use Undo to remove it."
+        : target === "raw"
+          ? outcome === "replaced" ? "Reverted voice blocks to raw transcript. Use Undo to restore." : "Inserted a raw copy of the transcript. Use Undo to remove it."
+          : outcome === "replaced" ? "Restored formatted voice blocks. Use Undo to revert." : "Inserted the formatted voice note. Use Undo to remove it.")
       return outcome
     }
 
