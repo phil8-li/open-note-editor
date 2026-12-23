@@ -268,6 +268,21 @@ for (const [name, limits] of [["step", { pendingSteps: 5 }], ["byte", { pendingB
   await sync.close()
 })
 
+test("a batch larger than the outbox limit still survives a crash after a lost answer", async () => {
+  const doc = short(), authority = createNoteAuthority({ doc }), map = new Map(), options = { map, clientId: "one", doc, limits: { pendingBytes: 100 } }
+  const first = await openClient({ ...options, transportFor: () => ({ pull: authority.pull, async push(batch) { await authority.push(batch); throw new Error("answer lost") } }) })
+  first.sync.setOnline(false)
+  for (const id of ["a", "b", "c"]) typeIn(first.view, id, ` ${"long ".repeat(30)}`)
+  first.sync.setOnline(true)
+  await until(() => authority.version === 1)
+  first.crash()
+  const second = await openClient({ ...options, transportFor: () => authority })
+  assert.equal((await second.sync.flush()).phase, "synced")
+  assert.equal(authority.version, 1, "it recognized its batch")
+  assert.ok(second.view.state.doc.eq(authority.doc))
+  await second.sync.close()
+})
+
 test("the conflict limit stops the pull and drops no conflict", async () => {
   const { view, sync, other, push, authority } = pair({ limits: { conflicts: 1 } })
   sync.setOnline(false)

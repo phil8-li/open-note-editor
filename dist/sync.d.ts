@@ -44,7 +44,7 @@ export type NoteSyncView = {
  * - `step-failed`: a local edit no longer fits the document.
  * - `unseen-removed`: a local delete also removed text of another person that this user had not seen yet.
  *
- * `text` is empty for a lost format or delete. `content` holds block JSON that `resolve` can restore.
+ * `text` is empty for a lost format, delete or image. `content` holds block JSON that `resolve` can restore.
  */
 export type NoteSyncConflict = {
     id: string;
@@ -69,6 +69,7 @@ export type NoteSyncLimits = {
 };
 export type NoteSync = {
     status(): NoteSyncStatus;
+    /** All unresolved conflicts. Those of an earlier session appear after the storage was read. */
     conflicts(): NoteSyncConflict[];
     /** Restore puts the content back as new blocks in one undo step. Returns false when nothing changed. */
     resolve(id: string, action: "restore" | "discard"): boolean;

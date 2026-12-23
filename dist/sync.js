@@ -316,7 +316,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
         } catch {
           failed = true;
         }
-        if (failed) return rebase(state, own, version, received, /* @__PURE__ */ new Set([...joined, entry]));
+        if (failed) return rebase(state, own, version, received, new Set(pending.filter(({ run, count }) => run && count > 1)));
         mirror(tr, index);
         previous = { step: part, inverted: part.invert(at), previous };
       }
@@ -425,6 +425,7 @@ function receiveNoteBatches(state, batches) {
     if (batch.clientId === own.clientId && own.pending.length && own.pending[0].seq === batch.seq) {
       if (received.length) throw new NoteSyncError("invalid-batch", "The server returned an edit of this client after edits that it did not know. Load the note again.");
       const count = own.pending.findIndex((entry) => entry.seq !== batch.seq), sent = own.pending.slice(0, count < 0 ? void 0 : count), rest = own.pending.slice(sent.length);
+      if (sent.length !== batch.steps.length) throw new NoteSyncError("invalid-batch", "The server has another version of an edit of this client. Give each editor its own client id, and load the note again.");
       const base2 = rest.length ? sent.reduce((doc, { step }) => step.apply(doc).doc, own.base) : state.doc;
       own = { ...own, base: base2, pending: rest, seq: Math.max(own.seq, batch.seq), bytes: rest.reduce((sum, entry) => sum + entry.bytes, 0) };
     } else {
@@ -646,7 +647,7 @@ function createNoteSync(options) {
         storageError = null;
         return;
       }
-      const number = (stored?.pending ?? 0) + 1, old = trash.slice();
+      const number = (stored?.pending ?? 0) + 1, old = trash.slice(-1e3);
       let steps = since.filter((batch) => batch.version >= (baseVersion ?? Infinity) && batch.version < own.version), base = stored?.base ?? 0;
       const large = steps.reduce((sum, batch) => sum + batch.count + batch.steps.length / 5e3, 0) >= BASE_STEPS && Date.now() - baseTime >= BASE_INTERVAL_MS;
       const whole = baseVersion === null || steps.length !== own.version - baseVersion || large;
@@ -657,7 +658,10 @@ function createNoteSync(options) {
         await storage.set(`${key}/base/${base}`, JSON.stringify(own.base.toJSON()));
       }
       let count = 0;
-      for (let bytes = 0; count < own.pending.length && count < limits.pendingSteps; count++) if ((bytes += own.pending[count].bytes) > limits.pendingBytes) break;
+      for (let bytes = 0; count < own.pending.length; count++) {
+        bytes += own.pending[count].bytes;
+        if (own.pending[count].seq === null && (count >= limits.pendingSteps || bytes > limits.pendingBytes)) break;
+      }
       const pending = own.pending.slice(0, count).map((entry) => `[${entry.seq},${stepJson(entry)}]`);
       await storage.set(`${key}/pending/${number}`, `{"since":[${steps.map((batch) => batch.steps).join()}],"pending":[${pending.join()}]}`);
       if (stored) old.push(`${key}/pending/${stored.pending}`);
