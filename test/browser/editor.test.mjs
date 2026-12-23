@@ -25,6 +25,40 @@ test("a note with a block that this build does not know opens at once and after 
   }
 })
 
+test("a reviewed format of a note with unknown content changes only the text that this build knows", async () => {
+  const result = await page.run(async initialBlocks => {
+    await host.mount({ initialBlocks, formatReviewMode: "dialog", requestFormat: host.bullets })
+    await host.format.format(); await host.pause(300)
+    const preview = document.querySelector("dialog[open]").innerText
+    host.press("Apply format", document.querySelector("dialog")); await host.pause(700)
+    return { preview, blocks: host.last.blocks }
+  }, [known, unknown])
+  assert.match(result.preview, /Keep me[^]*Unsupported block: chart/)
+  assert.equal(result.blocks[0].type, "bulletListItem")
+  assert.deepEqual(result.blocks[1], { ...unknown, children: [] })
+})
+
+test("a proposal accepted in the mounted editor is one undo step and lands once", async () => {
+  const result = await page.run(async initialBlocks => {
+    const { acceptNoteProposal, createNoteOperationLedger, createNoteProposal, extendNoteProposal, finishNoteProposal } = host.engine
+    await host.mount({ initialBlocks, extensions: [{ key: "ledger", prosemirrorPlugins: [createNoteOperationLedger()] }] })
+    const view = host.view(), texts = () => host.blocks().map(block => block.text).filter(Boolean)
+    let proposal = createNoteProposal({ id: "plan", author: { kind: "agent", id: "helper" } })
+    proposal = finishNoteProposal(extendNoteProposal(proposal, view.state.doc, [
+      { type: "replaceText", id: "a", from: 0, to: 3, expect: "One", text: "First" },
+      { type: "insert", place: { after: "b" }, blocks: [{ type: "paragraph", content: "Three." }] },
+    ]))
+    // The user edits another block before the review ends.
+    view.dispatch(view.state.tr.insertText("!", host.at("b") + 6))
+    const { transaction, conflicts } = acceptNoteProposal(view.state, proposal)
+    view.dispatch(transaction)
+    const accepted = texts(), again = acceptNoteProposal(view.state, proposal).transaction
+    host.undo()
+    return { conflicts, accepted, again, undone: texts() }
+  }, [{ id: "a", type: "paragraph", content: "One." }, { id: "b", type: "paragraph", content: "Two." }])
+  assert.deepEqual(result, { conflicts: [], accepted: ["First.", "Two.!", "Three."], again: null, undone: ["One.", "Two.!"] })
+})
+
 test("the switch to the raw transcript keeps a voice block that the user edited", async () => {
   const formattedBlocks = [{ id: "v1", type: "paragraph", text: "Ship on Friday." }, { id: "v2", type: "paragraph", text: "Tell the team." }]
   await page.run((formattedBlocks, record) => host.mount({
