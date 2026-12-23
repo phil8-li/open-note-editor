@@ -1,10 +1,12 @@
 "use client"
 
-import { createExtension, docToBlocks, type BlockNoteEditor, type Block, type PartialBlock } from "@blocknote/core"
+import { createExtension, docToBlocks, type BlockNoteEditor, type BlockNoteEditorOptions, type Block, type PartialBlock } from "@blocknote/core"
 import { NoteEditorSurface, useCreateNoteEditor } from "./surface.ts"
 import { NOTE_DROP_CURSOR, NoteSideMenuController, NoteTableHandlesController } from "./block-controls.tsx"
 import { NoteBlockMenuHost, NoteSlashMenuController, NoteLinkToolbarController, NoteFormattingToolbarController } from "./menu-controllers.tsx"
 import { getNoteBlockSchema } from "./block-actions.ts"
+import { BLOCK_WINDOW_KEY, createBlockWindowPlugin } from "./block-window.ts"
+import { windowedNoteSchema } from "./window-schema.ts"
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.ts"
 import { measureFirstLine } from "./first-line.ts"
 import { getEditorSurfaceStore, getCachedFormatOpportunities, isSurfaceBlockingAiForEditor, resolveSafeSelectionBookmark, useEditorSurfaceState } from "./editor-surface-state.ts"
@@ -184,6 +186,18 @@ export type NoteEditorProps = ({ initialBlocks?: PartialBlock[]; initialMarkdown
     isolateAfter?: (view: EditorView) => void
     undo?: (state: EditorState, dispatch: (tr: Transaction) => void) => boolean
   }
+  /**
+   * "auto" (default): a note above 2,000 top-level blocks keeps only the blocks near the viewport and the
+   * selection in the page. "off": every block stays in the page. The document is complete in both modes.
+   * Read when the editor mounts.
+   */
+  windowing?: "auto" | "off"
+  /**
+   * BlockNote extensions of the host, added after the extensions of this package. An extension that owns the
+   * content (for example a collaboration binding) must be used without `initialBlocks` and `initialMarkdown`.
+   * Read when the editor mounts.
+   */
+  extensions?: BlockNoteEditorOptions<any, any, any>["extensions"] // eslint-disable-line @typescript-eslint/no-explicit-any
 }
 
 type FormatPhase = { kind: "idle" }
@@ -625,11 +639,13 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     noteId, label = "Note", initialBlocks, initialMarkdown, editable = true, theme = "light", onChange, requestFormat, dictation,
     formatTransition = "siri-wave", textJustify = "fast-justify", formatReviewMode = "inline", formatHandleRef, onCanReplayChange,
     voice, voiceCapture, formatVoice, voiceServerUrl, voiceSamples, initialVoiceRecords, onVoiceRecordSave, voiceLanding = true,
-    voiceHandleRef, editorRootRef, editorRef, collabHistory,
+    voiceHandleRef, editorRootRef, editorRef, collabHistory, windowing = "auto", extensions,
   } = props
   // Legacy "siri" and "waves" run the content-only "siri-wave" engine.
   const transitionStyle = normalizeFormatTransitionStyle(formatTransition)
-  const noteSchema = useMemo(() => getNoteBlockSchema(), [])
+  // The first render decides: a schema and its plugins belong to the whole life of an editor.
+  const [windowed] = useState(windowing !== "off")
+  const noteSchema = useMemo(() => windowed ? windowedNoteSchema(getNoteBlockSchema()) : getNoteBlockSchema(), [windowed])
   // Disable right-edge negative margin hanging in live inline flow so browsers never wrap a
   // punctuation-bearing word onto the next line and collapse the space following it.
   const fastJustifyExtension = useMemo(
@@ -639,15 +655,19 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     }),
     [], // eslint-disable-line react-hooks/exhaustive-deps -- mode updates live via setFastJustifyMode
   )
+  const windowExtension = useMemo(
+    () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin()] }),
+    [],
+  )
+  // A new view first renders its document without plugins, so a long note would mount in full. The editor
+  // starts empty, and the layout effect below installs the note before the first paint.
   const editor = useCreateNoteEditor({
     schema: noteSchema as any, // eslint-disable-line @typescript-eslint/no-explicit-any
-    initialContent: initialBlocks?.length ? initialBlocks : undefined,
     ...noteContentOptions({ label, editable }),
     ...(NOTE_DROP_CURSOR ? { dropCursor: NOTE_DROP_CURSOR } : {}),
-    extensions: [fastJustifyExtension, noteKeyboardExtension],
+    extensions: [...(windowed ? [windowExtension] : []), fastJustifyExtension, noteKeyboardExtension, ...(extensions ?? [])],
   })
   useContentSemantics(editor, { editable, textJustify })
-  useImperativeHandle(editorRef, () => editor, [editor])
   const uid = useId()
   const voiceOn = editable && voiceIsOn(props)
   const voiceOptions: NoteEditorVoiceOptions = voice && typeof voice === "object" && !isVoiceProvider(voice) ? voice : {}
@@ -796,7 +816,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     }, () => {})
   }
 
-  const installedNote = useRef(initialMarkdown === undefined ? noteId : null)
+  // Without content from the host, the editor keeps what an extension put there.
+  const installedNote = useRef(initialBlocks === undefined && initialMarkdown === undefined ? noteId : null)
   useLayoutEffect(() => {
     const view = getEditorView(editor)
     if (!view || view.isDestroyed) return
@@ -843,6 +864,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     if (FAST_JUSTIFY_PLUGIN_KEY.getState(view.state)?.mode !== mode) setFastJustifyMode(view, mode)
     else if (mode !== "left" && !isFastJustifyCurrent(view)) refreshFastJustify(view)
   }, [editor, noteId, label])
+  // After the note: a host that receives the editor can read the full document at once.
+  useImperativeHandle(editorRef, () => editor, [editor])
 
   // Live-switch paragraph justification via ProseMirror metadata without remounting or touching Undo
   // history. A layout effect runs after BlockNote mounts the view and before the first paint, so the
@@ -2283,6 +2306,8 @@ const NoteEditorSurfaceHost = memo(function NoteEditorSurfaceHost({ noteId, edit
 
 const WHOLE_TRANSITION_HIDE_CSS =
   ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}"
+  // A hidden element loses the focus, and the next keys with it. The parent keeps `opacity:0`, so nothing shows.
+  + ".one-body[data-format-transition] > .one-note-live .bn-editor{visibility:visible}"
   + ".one-body[data-format-transition] .bn-block-outer,.one-body[data-format-transition] .bn-block-content,"
   + ".one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}"
 

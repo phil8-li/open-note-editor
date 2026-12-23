@@ -51,10 +51,9 @@
   white-space: normal;
 }
 
-/* Large-document (>250 top-level blocks) layout/style/paint containment: isolates per-block
-   reflows and pre-paint without triggering 10k content-visibility IntersectionObserver checks
-   per frame; 32px overflow-clip-margin preserves markers, focus rings, and shadows. */
+/* Large-document (>250 top-level blocks) layout and style containment: isolates per-block reflows.
+   No paint containment: with it, the time to open a note grew with the square of its length.
+   Without it, markers, focus rings and shadows also need no clip margin. */
 [data-one-large-doc="true"] > .bn-block-group > .bn-block-outer {
-  contain: content;
-  overflow-clip-margin: 32px;
+  contain: layout style;
 }

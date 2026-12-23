@@ -6,6 +6,8 @@ import { NoteEditorSurface, useCreateNoteEditor } from "./surface.js";
 import { NOTE_DROP_CURSOR, NoteSideMenuController, NoteTableHandlesController } from "./block-controls.js";
 import { NoteBlockMenuHost, NoteSlashMenuController, NoteLinkToolbarController, NoteFormattingToolbarController } from "./menu-controllers.js";
 import { getNoteBlockSchema } from "./block-actions.js";
+import { createBlockWindowPlugin } from "./block-window.js";
+import { windowedNoteSchema } from "./window-schema.js";
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.js";
 import { measureFirstLine } from "./first-line.js";
 import { getEditorSurfaceStore, getCachedFormatOpportunities, isSurfaceBlockingAiForEditor, resolveSafeSelectionBookmark, useEditorSurfaceState } from "./editor-surface-state.js";
@@ -455,10 +457,13 @@ function EditorSession(props) {
     voiceHandleRef,
     editorRootRef,
     editorRef,
-    collabHistory
+    collabHistory,
+    windowing = "auto",
+    extensions
   } = props;
   const transitionStyle = normalizeFormatTransitionStyle(formatTransition);
-  const noteSchema = useMemo(() => getNoteBlockSchema(), []);
+  const [windowed] = useState(windowing !== "off");
+  const noteSchema = useMemo(() => windowed ? windowedNoteSchema(getNoteBlockSchema()) : getNoteBlockSchema(), [windowed]);
   const fastJustifyExtension = useMemo(
     () => createExtension({
       key: "one-fast-justify",
@@ -467,16 +472,18 @@ function EditorSession(props) {
     []
     // eslint-disable-line react-hooks/exhaustive-deps -- mode updates live via setFastJustifyMode
   );
+  const windowExtension = useMemo(
+    () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin()] }),
+    []
+  );
   const editor = useCreateNoteEditor({
     schema: noteSchema,
     // eslint-disable-line @typescript-eslint/no-explicit-any
-    initialContent: initialBlocks?.length ? initialBlocks : void 0,
     ...noteContentOptions({ label, editable }),
     ...NOTE_DROP_CURSOR ? { dropCursor: NOTE_DROP_CURSOR } : {},
-    extensions: [fastJustifyExtension, noteKeyboardExtension]
+    extensions: [...windowed ? [windowExtension] : [], fastJustifyExtension, noteKeyboardExtension, ...extensions ?? []]
   });
   useContentSemantics(editor, { editable, textJustify });
-  useImperativeHandle(editorRef, () => editor, [editor]);
   const uid = useId();
   const voiceOn = editable && voiceIsOn(props);
   const voiceOptions = voice && typeof voice === "object" && !isVoiceProvider(voice) ? voice : {};
@@ -612,7 +619,7 @@ function EditorSession(props) {
     }, () => {
     });
   };
-  const installedNote = useRef(initialMarkdown === void 0 ? noteId : null);
+  const installedNote = useRef(initialBlocks === void 0 && initialMarkdown === void 0 ? noteId : null);
   useLayoutEffect(() => {
     const view = getEditorView(editor);
     if (!view || view.isDestroyed) return;
@@ -659,6 +666,7 @@ function EditorSession(props) {
     if (FAST_JUSTIFY_PLUGIN_KEY.getState(view.state)?.mode !== mode) setFastJustifyMode(view, mode);
     else if (mode !== "left" && !isFastJustifyCurrent(view)) refreshFastJustify(view);
   }, [editor, noteId, label]);
+  useImperativeHandle(editorRef, () => editor, [editor]);
   useLayoutEffect(() => {
     let cancelled = false;
     const applyJustifyMode = () => {
@@ -2072,7 +2080,7 @@ var NoteEditorSurfaceHost = memo(function NoteEditorSurfaceHost2({ noteId, edito
     }
   ) });
 });
-var WHOLE_TRANSITION_HIDE_CSS = ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}.one-body[data-format-transition] .bn-block-outer,.one-body[data-format-transition] .bn-block-content,.one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}";
+var WHOLE_TRANSITION_HIDE_CSS = ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}.one-body[data-format-transition] > .one-note-live .bn-editor{visibility:visible}.one-body[data-format-transition] .bn-block-outer,.one-body[data-format-transition] .bn-block-content,.one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}";
 function scopedTransitionHideCss(ids) {
   const hideRule = ids.length ? `${ids.map((id) => `.one-body[data-format-scope] > .one-note-live [data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`).join(",")}{visibility:hidden;opacity:0}` : "";
   return `${hideRule}.one-body[data-format-scope] .bn-block-outer,.one-body[data-format-scope] .bn-block-content,.one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}`;
