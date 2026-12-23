@@ -529,6 +529,23 @@ test("idempotent commits: 1,000 deliveries land once across all builders, ledger
     assert.equal(retry.transaction.docChanged, false)
     assert.deepEqual(retry.insertedBlockIds, ["op-rep/0"])
   }
+
+  // 6. Operation id matching requires exact `${operationId}/<digits>` (path prefixes do not collide).
+  {
+    let state = EditorState.create({ schema, doc: base, plugins: [history()] })
+    const first = createVoiceBlocksTransaction(state, [{ id: "1", type: "paragraph", text: "First." }], undefined, { operationId: "note-7/take-1" })
+    assert.ok(first && !first.duplicate)
+    state = state.apply(first.transaction)
+    const second = createVoiceBlocksTransaction(state, [{ id: "1", type: "paragraph", text: "Second." }], undefined, { operationId: "note-7" })
+    assert.ok(second && !second.duplicate)
+    state = state.apply(second.transaction)
+    assert.ok(state.doc.textContent.includes("First.") && state.doc.textContent.includes("Second."))
+    assert.deepEqual(second.insertedBlockIds, ["note-7/0"])
+    // Retrying "note-7" now returns only ["note-7/0"], never "note-7/take-1/0".
+    const retrySecond = createVoiceBlocksTransaction(state, [{ id: "1", type: "paragraph", text: "Second." }], undefined, { operationId: "note-7" })
+    assert.equal(retrySecond.duplicate, true)
+    assert.deepEqual(retrySecond.insertedBlockIds, ["note-7/0"])
+  }
 })
 
 test("voice replace: keeps edited blocks (first, middle, last, all), reports replaced, and respects edit rules", () => {
@@ -656,6 +673,78 @@ test("voice replace: keeps edited blocks (first, middle, last, all), reports rep
     const rep = createVoiceReplaceBlocksTransaction(state, ["del-1", "del-3"], "raw", () => `r-${++seq}`, { expected: formatted })
     assert.deepEqual(rep.keptBlockIds, [])
     assert.deepEqual(rep.replaced.map(r => r.blockId), ["del-1", "del-3"])
+  }
+
+  // Nested voice blocks:
+  // (a) Edited voice block nested under an unedited voice block is lifted out and kept; parent is removed.
+  {
+    const exp = [
+      { id: "1", type: "paragraph", text: "Plan the launch." },
+      { id: "2", type: "bulletListItem", text: "Call the venue." },
+    ]
+    const initial = docOf(
+      block("intro", "paragraph", "Intro."),
+      block("v1", "paragraph", "Plan the launch.", null, [
+        block("v2", "bulletListItem", "Call the venue at +1 555 0100, ask for Ana."),
+      ]),
+    )
+    let state = EditorState.create({ schema, doc: initial, plugins: [history()] })
+    const dispatch = tr => { state = state.apply(tr) }
+    const rep = createVoiceReplaceBlocksTransaction(state, ["v1", "v2"], "raw words of the note", () => "raw-1", { expected: exp })
+    assert.ok(rep)
+    assert.deepEqual(rep.keptBlockIds, ["v2"])
+    assert.deepEqual(rep.replaced, [{ blockId: "v1", text: "Plan the launch." }])
+    dispatch(rep.transaction)
+    state.doc.check()
+    assert.ok(state.doc.textContent.includes("ask for Ana"))
+    assert.ok(state.doc.textContent.includes("raw words of the note"))
+    assert.equal(state.doc.textContent.includes("Plan the launch."), false)
+    assert.equal(undo(state, dispatch), true)
+    assert.ok(state.doc.eq(initial))
+  }
+
+  // (b) Unedited voice block nested under an edited voice block is removed and reported in `replaced`.
+  {
+    const exp = [
+      { id: "1", type: "paragraph", text: "Plan the launch." },
+      { id: "2", type: "bulletListItem", text: "Call the venue." },
+    ]
+    const initial = docOf(
+      block("intro", "paragraph", "Intro."),
+      block("v1", "paragraph", "Plan the launch carefully.", null, [
+        block("v2", "bulletListItem", "Call the venue."),
+      ]),
+    )
+    let state = EditorState.create({ schema, doc: initial, plugins: [history()] })
+    const dispatch = tr => { state = state.apply(tr) }
+    const rep = createVoiceReplaceBlocksTransaction(state, ["v1", "v2"], "raw words", () => "raw-1", { expected: exp })
+    assert.ok(rep)
+    assert.deepEqual(rep.keptBlockIds, ["v1"])
+    assert.deepEqual(rep.replaced, [{ blockId: "v2", text: "Call the venue." }])
+    dispatch(rep.transaction)
+    state.doc.check()
+    assert.ok(state.doc.textContent.includes("Plan the launch carefully."))
+    assert.ok(state.doc.textContent.includes("raw words"))
+    assert.equal(state.doc.textContent.includes("Call the venue."), false)
+    assert.equal(undo(state, dispatch), true)
+    assert.ok(state.doc.eq(initial))
+  }
+
+  // (c) Without `expected`, `replaced` still lists nested removed voice blocks too.
+  {
+    const initial = docOf(
+      block("intro", "paragraph", "Intro."),
+      block("v1", "paragraph", "Outer.", null, [
+        block("v2", "bulletListItem", "Inner."),
+      ]),
+    )
+    const state = EditorState.create({ schema, doc: initial, plugins: [history()] })
+    const rep = createVoiceReplaceBlocksTransaction(state, ["v1", "v2"], "raw words", () => "raw-1")
+    assert.ok(rep)
+    assert.deepEqual(rep.replaced, [
+      { blockId: "v1", text: "Outer." },
+      { blockId: "v2", text: "Inner." },
+    ])
   }
 })
 

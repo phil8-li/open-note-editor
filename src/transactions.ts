@@ -388,7 +388,8 @@ export function createNoteFormatTransaction(state: EditorState, snapshot: ProseM
  *
  * Accepts a `state.doc` that differs from `snapshot` when every target block is
  * still present and unchanged (`current.eq(original)`), preserving concurrent
- * edits in other blocks.
+ * edits in other blocks. Also formats targeted blocks that are nested inside
+ * other containers (such as quotes or list items) while leaving their parents intact.
  */
 export function createScopedNoteFormatTransaction(
   state: EditorState,
@@ -504,7 +505,8 @@ export function createScopedNoteFormatTransaction(
  * and partial intra-block selections — in one atomic `closeHistory` Undo step.
  *
  * Accepts a `state.doc` that differs from `snapshot` when every target block is
- * still present and unchanged (`current.eq(original)`).
+ * still present and unchanged (`current.eq(original)`). Also formats targeted
+ * blocks nested inside other containers (such as quotes or list items).
  */
 export function createSelectionNoteFormatTransaction(
   state: EditorState,
@@ -728,13 +730,24 @@ function ledgerHasOperation(state: EditorState, operationId: string): boolean {
   return typeof pluginState?.has === "function" && Boolean(pluginState.has(operationId))
 }
 
+function isOperationBlockId(id: string, prefix: string): boolean {
+  if (!id.startsWith(prefix)) return false
+  const suffix = id.slice(prefix.length)
+  if (!suffix.length) return false
+  for (let i = 0; i < suffix.length; i++) {
+    const code = suffix.charCodeAt(i)
+    if (code < 48 || code > 57) return false
+  }
+  return true
+}
+
 function findOperationBlockIds(doc: ProseMirrorNode, operationId: string): string[] {
   const prefix = `${operationId}/`
   const ids: string[] = []
   doc.descendants(node => {
     if (node.type.name === "blockContainer") {
       const id = typeof node.attrs.id === "string" ? node.attrs.id : ""
-      if (id.startsWith(prefix)) ids.push(id)
+      if (isOperationBlockId(id, prefix)) ids.push(id)
     }
     return true
   })
@@ -1076,12 +1089,13 @@ export function createVoiceReplaceBlocksTransaction(
   }
   const ids = new Set(blockIds ?? [])
   if (!ids.size) return null
+  const expectedTexts = options?.expected !== undefined ? expectedVoiceTexts(schema, options.expected) : null
   const matches: { pos: number; node: ProseMirrorNode }[] = []
   doc.descendants((node, pos) => {
     if (node.type !== container) return true
     if (ids.has(String(node.attrs.id))) {
       matches.push({ pos, node })
-      return false
+      if (expectedTexts === null) return false
     }
     return true
   })
@@ -1089,15 +1103,51 @@ export function createVoiceReplaceBlocksTransaction(
   const nodes = voiceNodes(schema, replacement, blockIdGenerator(operationId, newId))
   if (!nodes.length) return null
 
-  const expectedTexts = options?.expected !== undefined ? expectedVoiceTexts(schema, options.expected) : null
-  const toRemove: { pos: number; node: ProseMirrorNode; text: string }[] = []
-  const keptMatches: { pos: number; node: ProseMirrorNode }[] = []
+  const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "replace" })
+  if (operationId) transaction.setMeta(OPERATION_META_KEY, { operationId })
 
   if (expectedTexts === null) {
-    for (const match of matches) {
-      toRemove.push({ ...match, text: extractBlockContentInfo(match.node).text })
+    const replaced: { blockId: string; text: string }[] = []
+    const nestedKept: ProseMirrorNode[] = []
+    const keepChildren = (node: ProseMirrorNode) => {
+      const nested = node.childCount > 1 ? node.child(1) : null
+      nested?.forEach(child => {
+        if (child.type === container && ids.has(String(child.attrs.id))) {
+          replaced.push({ blockId: String(child.attrs.id), text: extractBlockContentInfo(child).text })
+          keepChildren(child)
+        } else {
+          nestedKept.push(child)
+        }
+      })
     }
-  } else if (blockIds.length === expectedTexts.length) {
+    for (const match of matches) {
+      replaced.push({ blockId: String(match.node.attrs.id), text: extractBlockContentInfo(match.node).text })
+      keepChildren(match.node)
+    }
+    const at = matches[0].pos
+    transaction.insert(at, [...nodes, ...nestedKept])
+    for (const match of [...matches].reverse()) {
+      const from = transaction.mapping.map(match.pos)
+      const to = transaction.mapping.map(match.pos + match.node.nodeSize)
+      const $from = transaction.doc.resolve(from)
+      // A nested group may not be empty: remove the group with its last block.
+      if ($from.depth > 1 && $from.parent.childCount === 1) transaction.delete($from.before(), $from.after())
+      else transaction.delete(from, to)
+    }
+    const end = at + totalSize(nodes)
+    transaction.setSelection(TextSelection.near(transaction.doc.resolve(Math.min(end - 1, transaction.doc.content.size)), -1))
+    return {
+      transaction,
+      insertedBlockIds: nodes.map(node => String(node.attrs.id)),
+      replaced,
+      keptBlockIds: [],
+    }
+  }
+
+  const removedPos = new Set<number>()
+  const textByPos = new Map<number, string>()
+
+  if (blockIds.length === expectedTexts.length) {
     const expectedById = new Map<string, string>()
     for (let i = 0; i < blockIds.length; i++) {
       if (!expectedById.has(blockIds[i])) expectedById.set(blockIds[i], expectedTexts[i])
@@ -1105,15 +1155,34 @@ export function createVoiceReplaceBlocksTransaction(
     for (const match of matches) {
       const id = String(match.node.attrs.id)
       const info = extractBlockContentInfo(match.node)
+      textByPos.set(match.pos, info.text)
       const expectedText = expectedById.get(id)
       const unedited = expectedText !== undefined && !info.hasMarks && !info.hasForeignInline && info.text === expectedText
-      if (unedited) toRemove.push({ ...match, text: info.text })
-      else keptMatches.push(match)
+      if (unedited) removedPos.add(match.pos)
     }
   } else {
-    let cursor = 0
+    const byId = new Map<string, { pos: number; node: ProseMirrorNode }[]>()
     for (const match of matches) {
+      const id = String(match.node.attrs.id)
+      const bucket = byId.get(id)
+      if (bucket) bucket.push(match)
+      else byId.set(id, [match])
+    }
+    const ordered: { pos: number; node: ProseMirrorNode }[] = []
+    const seenPos = new Set<number>()
+    for (const id of blockIds) {
+      const bucket = byId.get(id)
+      if (!bucket) continue
+      for (const match of bucket) {
+        if (seenPos.has(match.pos)) continue
+        seenPos.add(match.pos)
+        ordered.push(match)
+      }
+    }
+    let cursor = 0
+    for (const match of ordered) {
       const info = extractBlockContentInfo(match.node)
+      textByPos.set(match.pos, info.text)
       let matchedIndex = -1
       if (!info.hasMarks && !info.hasForeignInline) {
         for (let j = cursor; j < expectedTexts.length; j++) {
@@ -1125,41 +1194,62 @@ export function createVoiceReplaceBlocksTransaction(
       }
       if (matchedIndex >= 0) {
         cursor = matchedIndex + 1
-        toRemove.push({ ...match, text: info.text })
-      } else {
-        keptMatches.push(match)
+        removedPos.add(match.pos)
       }
     }
   }
 
-  const nestedKept: ProseMirrorNode[] = []
-  const keepChildren = (node: ProseMirrorNode) => {
-    const nested = node.childCount > 1 ? node.child(1) : null
-    nested?.forEach(child => {
-      if (child.type === container && ids.has(String(child.attrs.id))) keepChildren(child)
-      else nestedKept.push(child)
-    })
+  const toRemove: { pos: number; node: ProseMirrorNode; text: string }[] = []
+  const keptMatches: { pos: number; node: ProseMirrorNode }[] = []
+  for (const match of matches) {
+    if (removedPos.has(match.pos)) toRemove.push({ ...match, text: textByPos.get(match.pos) ?? "" })
+    else keptMatches.push(match)
   }
-  toRemove.forEach(match => keepChildren(match.node))
 
-  const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "replace" })
-  if (operationId) transaction.setMeta(OPERATION_META_KEY, { operationId })
-  const insertPos = keptMatches.length > 0
-    ? keptMatches[keptMatches.length - 1].pos + keptMatches[keptMatches.length - 1].node.nodeSize
-    : matches[0].pos
-  transaction.insert(insertPos, [...nodes, ...nestedKept])
-  const stepIndexAfterInsert = transaction.steps.length
-  const nodesEndBeforeDeletes = insertPos + totalSize(nodes) - 1
-  for (const match of [...toRemove].reverse()) {
-    const from = transaction.mapping.map(match.pos)
-    const to = transaction.mapping.map(match.pos + match.node.nodeSize)
-    const $from = transaction.doc.resolve(from)
-    // A nested group may not be empty: remove the group with its last block.
-    if ($from.depth > 1 && $from.parent.childCount === 1) transaction.delete($from.before(), $from.after())
-    else transaction.delete(from, to)
+  const removeBottomUp = () => {
+    for (const match of [...toRemove].reverse()) {
+      const from = transaction.mapping.map(match.pos, 1)
+      const current = transaction.doc.nodeAt(from)
+      if (!current || current.type !== container) continue
+      const lifted: ProseMirrorNode[] = []
+      if (current.childCount > 1) {
+        current.child(1).forEach(child => lifted.push(child))
+      }
+      if (lifted.length > 0) {
+        transaction.replaceWith(from, from + current.nodeSize, lifted)
+      } else {
+        const $from = transaction.doc.resolve(from)
+        // A nested group may not be empty: remove the group with its last block.
+        if ($from.depth > 1 && $from.parent.childCount === 1) transaction.delete($from.before(), $from.after())
+        else transaction.delete(from, from + current.nodeSize)
+      }
+    }
   }
-  const mappedEnd = transaction.mapping.slice(stepIndexAfterInsert).map(nodesEndBeforeDeletes, -1)
-  transaction.setSelection(TextSelection.near(transaction.doc.resolve(Math.min(mappedEnd, transaction.doc.content.size)), -1))
+
+  if (keptMatches.length > 0) {
+    removeBottomUp()
+    const lastKeptId = String(keptMatches[keptMatches.length - 1].node.attrs.id)
+    let insertPos = -1
+    transaction.doc.descendants((node, pos) => {
+      if (node.type === container && String(node.attrs.id) === lastKeptId) {
+        insertPos = pos + node.nodeSize
+      }
+      return true
+    })
+    if (insertPos < 0) insertPos = transaction.doc.firstChild!.nodeSize - 1
+    transaction.insert(insertPos, nodes)
+    const endPos = Math.min(insertPos + totalSize(nodes) - 1, transaction.doc.content.size)
+    transaction.setSelection(TextSelection.near(transaction.doc.resolve(endPos), -1))
+  } else {
+    const insertPos = matches[0].pos
+    transaction.insert(insertPos, nodes)
+    const stepIndexAfterInsert = transaction.steps.length
+    const nodesEndBeforeDeletes = insertPos + totalSize(nodes) - 1
+    removeBottomUp()
+    const mappedEnd = transaction.mapping.slice(stepIndexAfterInsert).map(nodesEndBeforeDeletes, -1)
+    transaction.setSelection(TextSelection.near(transaction.doc.resolve(Math.min(mappedEnd, transaction.doc.content.size)), -1))
+  }
+
   return {
     transaction,
     insertedBlockIds: nodes.map(node => String(node.attrs.id)),

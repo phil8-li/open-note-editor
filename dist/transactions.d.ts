@@ -85,7 +85,8 @@ export declare function createNoteFormatTransaction(state: EditorState, snapshot
  *
  * Accepts a `state.doc` that differs from `snapshot` when every target block is
  * still present and unchanged (`current.eq(original)`), preserving concurrent
- * edits in other blocks.
+ * edits in other blocks. Also formats targeted blocks that are nested inside
+ * other containers (such as quotes or list items) while leaving their parents intact.
  */
 export declare function createScopedNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, blockIds: readonly string[], input: unknown, newId?: () => string): ScopedNoteFormatResult | null;
 /**
@@ -93,7 +94,8 @@ export declare function createScopedNoteFormatTransaction(state: EditorState, sn
  * and partial intra-block selections — in one atomic `closeHistory` Undo step.
  *
  * Accepts a `state.doc` that differs from `snapshot` when every target block is
- * still present and unchanged (`current.eq(original)`).
+ * still present and unchanged (`current.eq(original)`). Also formats targeted
+ * blocks nested inside other containers (such as quotes or list items).
  */
 export declare function createSelectionNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, from: number, to: number, input: unknown, newId?: () => string): ScopedNoteFormatResult | null;
 export declare function createSelectionNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, range: SelectionRange, input: unknown, newId?: () => string): ScopedNoteFormatResult | null;
