@@ -229,6 +229,12 @@ export type VoiceLongAudioSessionHandle = {
 export type VoiceProviderKind = "local-asr" | "external" | "long-audio"
 
 export type VoiceCaptureCallbacks = {
+  /**
+   * Live transcript update while recording. `text` is the full transcript so far across
+   * the current take; when rolling live windows are used, the optional `result` payload
+   * describes only the window that just finished transcribing (`result.text`,
+   * `result.segments`, and `result.durationMs` are scoped to that window).
+   */
   onInterim?: (text: string, result?: Partial<VoiceTranscriptionResult>) => void
   onFinal: (result: VoiceTranscriptionResult) => void
   /**

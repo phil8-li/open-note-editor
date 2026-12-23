@@ -105,8 +105,10 @@ export type UseVoiceNoteController = {
     close: () => void;
     startRecording: () => void;
     stopRecording: () => void;
-    /** Resume a paused long-audio capture session after a recoverable error. */
+    /** Resume a paused long-audio capture session or retry a failed final upload. */
     resumeRecording: () => void;
+    /** Drop a waiting upload retry and move any kept draft or live words into review. */
+    reviewKeptText?: () => void;
     /** Clear a stale-anchor error and re-capture a fresh insertion target from the host. */
     reanchor: () => void;
     discardDraft: () => void;

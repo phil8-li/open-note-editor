@@ -130,8 +130,10 @@ export type UseVoiceNoteController = {
   close: () => void
   startRecording: () => void
   stopRecording: () => void
-  /** Resume a paused long-audio capture session after a recoverable error. */
+  /** Resume a paused long-audio capture session or retry a failed final upload. */
   resumeRecording: () => void
+  /** Drop a waiting upload retry and move any kept draft or live words into review. */
+  reviewKeptText?: () => void
   /** Clear a stale-anchor error and re-capture a fresh insertion target from the host. */
   reanchor: () => void
   discardDraft: () => void
@@ -660,17 +662,62 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
       announce("Insertion target updated. You can insert your voice note now.")
     }
 
-    const snapshot = (state: State): Draft => ({
-      rawOriginal: state.rawOriginal || state.interimText, rawEdited: state.rawEdited || state.interimText, interimText: "",
-      formattedFrom: state.formattedFrom, formattedBlocks: state.formattedBlocks, corrections: state.corrections,
-      detectedLanguages: state.detectedLanguages, formatMode: state.formatMode, formatModel: state.formatModel,
-      inferenceMs: state.inferenceMs, error: null, longAudioProgress: null, engine: state.engine, durationMs: state.durationMs, reviewTab: state.reviewTab,
-      checkOverrides: { ...state.checkOverrides },
-    })
+    const partialOf = (state: State) => (state.longAudioProgress?.finalText.trim() || state.interimText.trim())
+
+    const mergeKeptDraft = (state: State) => {
+      const partial = partialOf(state)
+      const rawOriginal = partial ? joinVoiceTranscripts(state.rawOriginal, partial) : state.rawOriginal
+      const rawEdited = partial
+        ? (state.rawEdited !== state.rawOriginal ? joinVoiceTranscripts(state.rawEdited, partial) : rawOriginal)
+        : (state.rawEdited || state.rawOriginal)
+      return { partial, rawOriginal, rawEdited }
+    }
+
+    const snapshot = (state: State): Draft => {
+      const { partial, rawOriginal, rawEdited } = mergeKeptDraft(state)
+      return {
+        rawOriginal,
+        rawEdited,
+        interimText: "",
+        formattedFrom: state.formattedFrom,
+        formattedBlocks: state.formattedBlocks,
+        corrections: state.corrections,
+        detectedLanguages: partial ? languagesOf(rawOriginal) : state.detectedLanguages,
+        formatMode: state.formatMode,
+        formatModel: state.formatModel,
+        inferenceMs: state.inferenceMs,
+        error: null,
+        longAudioProgress: null,
+        engine: state.engine,
+        durationMs: state.durationMs,
+        reviewTab: partial ? "raw" : state.reviewTab,
+        checkOverrides: { ...state.checkOverrides },
+      }
+    }
+
+    const reviewKeptText = () => {
+      const state = read()
+      const { partial, rawOriginal, rawEdited } = mergeKeptDraft(state)
+      if (!partial && !rawOriginal.trim() && !rawEdited.trim()) return
+      abortAll()
+      update({
+        rawOriginal,
+        rawEdited,
+        ...(partial ? { detectedLanguages: languagesOf(rawOriginal) } : {}),
+        interimText: "",
+        longAudioProgress: null,
+        error: null,
+        isConnectionSlow: false,
+        phase: "review",
+        reviewTab: "raw",
+        isOpen: true,
+      })
+      announce("Kept text ready to review.")
+    }
 
     const discardDraft = () => {
       const state = read()
-      const hadDraft = Boolean(state.rawOriginal.trim() || state.interimText.trim())
+      const hadDraft = Boolean(state.rawOriginal.trim() || state.rawEdited.trim() || partialOf(state))
       abortAll()
       discardedRef.current = hadDraft ? snapshot(state) : null
       update({ ...EMPTY_DRAFT, phase: "idle", isOpen: false, elapsedMs: 0, canUndoDiscard: hadDraft })
@@ -713,15 +760,32 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
 
     const disableAndCleanup = () => {
       const state = read()
-      const partial = state.interimText.trim()
+      const { partial, rawOriginal, rawEdited } = mergeKeptDraft(state)
+      const wasResumableError = state.phase === "error" && Boolean(state.error?.recoverable)
       abortAll()
-      if (state.phase === "connecting" || state.phase === "recording" || state.phase === "finishing") {
-        if (partial || state.rawOriginal) {
-          const rawOriginal = joinVoiceTranscripts(state.rawOriginal, partial)
-          update({ rawOriginal, rawEdited: state.rawEdited !== state.rawOriginal ? joinVoiceTranscripts(state.rawEdited, partial) : rawOriginal,
-            interimText: "", isConnectionSlow: false, phase: "review", reviewTab: "raw", isOpen: false })
+      if (state.phase === "connecting" || state.phase === "recording" || state.phase === "finishing" || wasResumableError) {
+        if (partial || rawOriginal.trim() || rawEdited.trim()) {
+          update({
+            rawOriginal,
+            rawEdited,
+            ...(partial ? { detectedLanguages: languagesOf(rawOriginal) } : {}),
+            interimText: "",
+            longAudioProgress: null,
+            error: null,
+            isConnectionSlow: false,
+            phase: "review",
+            reviewTab: "raw",
+            isOpen: false,
+          })
         } else {
-          update({ interimText: "", isConnectionSlow: false, phase: "idle", isOpen: false })
+          update({
+            interimText: "",
+            longAudioProgress: null,
+            error: null,
+            isConnectionSlow: false,
+            phase: "idle",
+            isOpen: false,
+          })
         }
         return
       }
@@ -761,6 +825,10 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
 
     const loadSampleTranscript = (text: string, sampleOptions: VoiceSampleOptions = {}) => {
       if (!isEnabled()) return
+      if (hasPendingUpload(read())) {
+        announce("Your last recording is not transcribed yet. Try again or discard it.", "assertive")
+        return
+      }
       const sample = text.trim()
       if (!sample) return
       abortAll()
@@ -897,6 +965,10 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
     }
 
     const reopenRecord = (id: string) => {
+      if (hasPendingUpload(read())) {
+        announce("Your last recording is not transcribed yet. Try again or discard it.", "assertive")
+        return
+      }
       const record = read().records.find(entry => entry.id === id)
       if (!record) return
       abortAll()
@@ -1020,6 +1092,10 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
     const transformNow = () => {
       const state = read()
       if (busy(state.phase)) return
+      if (hasPendingUpload(state)) {
+        announce("Your last recording is not transcribed yet. Try again or discard it.", "assertive")
+        return
+      }
       void transform(state.rawEdited.trim() ? state.rawEdited : state.rawOriginal)
     }
     const commitAs = (mode: "formatted" | "raw") => (mode === "formatted" ? commitFormatted() : commitRaw())
@@ -1030,6 +1106,7 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
       startRecording,
       stopRecording,
       resumeRecording,
+      reviewKeptText,
       reanchor,
       discardDraft,
       undoDiscard,
@@ -1103,7 +1180,9 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
     rawOriginal: state.rawOriginal,
     rawEdited: state.rawEdited,
     interimText: state.interimText,
-    liveTranscript: state.phase === "connecting" || state.phase === "recording" || state.phase === "finishing" ? joinVoiceTranscripts(state.rawOriginal, state.interimText) : state.rawOriginal,
+    liveTranscript: state.phase === "connecting" || state.phase === "recording" || state.phase === "finishing" || (state.phase === "error" && Boolean(state.error?.recoverable))
+      ? joinVoiceTranscripts(state.rawOriginal, state.interimText)
+      : state.rawOriginal,
     isRawDirty: state.rawEdited !== state.rawOriginal,
     isFormatStale: state.formattedBlocks.length > 0 && state.formattedFrom !== state.rawEdited,
     formattedBlocks: state.formattedBlocks,

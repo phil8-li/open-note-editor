@@ -22,7 +22,7 @@ import { effectiveJustificationForElement } from "./content-options.ts"
 import { prefersReducedMotion } from "./reduced-motion.ts"
 import { AI_LABELS, MOTION } from "./editor-ui.ts"
 import { applyFastJustifyToElement, type TextJustifyMode } from "./fast-justify.ts"
-import type { UseVoiceNoteController, VoiceReviewTab } from "./use-voice-note.ts"
+import { joinVoiceTranscripts, type UseVoiceNoteController, type VoiceReviewTab } from "./use-voice-note.ts"
 import { resolveVoiceRecordLiveState, summarizeVoiceCorrections } from "./voice-format.ts"
 import type {
   VoiceCorrection, VoiceDetectedLanguage, VoiceEngineStatus, VoiceFormattedBlock, VoiceLanguageMode, VoiceNoteRecord,
@@ -627,6 +627,10 @@ export function VoiceMode({
   const showDirty = voice.isRawDirty || voice.isFormatStale
   const error = voice.error ?? (notice?.tone === "error" ? { message: notice.message } : null)
   const isUploadRetry = Boolean(voice.error?.recoverable && voice.error.retry === "upload")
+  const partialRetryText = voice.longAudioProgress?.finalText.trim() || voice.interimText.trim()
+  const keptRetryText = isUploadRetry
+    ? (partialRetryText ? joinVoiceTranscripts(rawText, partialRetryText) : rawText.trim())
+    : ""
   const hasKeptWork = hasDraftText(voice) || isUploadRetry
 
   const rawEditor = <>
@@ -661,10 +665,15 @@ export function VoiceMode({
             onClick={() => saveAudioBlob(voice.error!.audio!, announce)}>
             Save audio
           </Button>}
+          {keptRetryText && voice.reviewKeptText && <Button type="button" variant="ghost"
+            onClick={() => voice.reviewKeptText?.()}>
+            Review text
+          </Button>}
         </div>}
+        {keptRetryText && <p className="one-voice-pending-raw">{keptRetryText}</p>}
       </>
         : <p className="one-voice-hint">Speak in English, 中文, or both.</p>}
-      {samples?.length ? <div className="one-voice-samples" role="group" aria-label="Sample transcripts">
+      {!isUploadRetry && samples?.length ? <div className="one-voice-samples" role="group" aria-label="Sample transcripts">
         <span>Try a sample</span>
         {samples.map(sample => <Button key={sample.id} type="button" variant="secondary"
           onClick={() => voice.loadSampleTranscript(sample.text, { mode: sampleMode })}>{sample.label}</Button>)}
@@ -783,7 +792,7 @@ export function VoiceMode({
     </>
   }
 
-  const compactErrorStage = Boolean(ready && error && !samples?.length && !pendingClip)
+  const compactErrorStage = Boolean(ready && error && !samples?.length && !pendingClip && !keptRetryText)
 
   return <TooltipProvider>
     <section ref={panelRef} id={panelId} className="one-voice" aria-label={label} data-voice-phase={phase}

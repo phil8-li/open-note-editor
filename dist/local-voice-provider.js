@@ -162,9 +162,22 @@ function createLocalVoiceProvider(options = {}) {
   const startCapture = (callbacks, captureOptions = {}) => {
     const language = captureOptions.language ?? options.language ?? "auto";
     const hotwords = captureOptions.hotwords ?? options.hotwords;
-    const interval = Math.max(600, captureOptions.interimIntervalMs ?? options.interimIntervalMs ?? 1600);
-    const windowMs = Math.max(5e3, options.interimWindowMs ?? 2e4);
-    const micTimeoutMs = Math.max(1, options.micTimeoutMs ?? 3e4);
+    const MAX_TIMEOUT_MS = 2147483647;
+    const rawInterval = captureOptions.interimIntervalMs ?? options.interimIntervalMs;
+    const interval = Math.min(
+      MAX_TIMEOUT_MS,
+      Math.max(600, typeof rawInterval === "number" && Number.isFinite(rawInterval) ? rawInterval : 1600)
+    );
+    const rawWindowMs = options.interimWindowMs;
+    const windowMs = Math.min(
+      MAX_TIMEOUT_MS,
+      Math.max(5e3, typeof rawWindowMs === "number" && Number.isFinite(rawWindowMs) ? rawWindowMs : 2e4)
+    );
+    const rawMicTimeout = options.micTimeoutMs;
+    const micTimeoutMs = Math.min(
+      MAX_TIMEOUT_MS,
+      Math.max(1, typeof rawMicTimeout === "number" && Number.isFinite(rawMicTimeout) ? rawMicTimeout : 3e4)
+    );
     const MAX_PENDING_CLOSED_WINDOWS = 2;
     const LIVE_STOP_TIMEOUT_MS = 1e3;
     const controllers = /* @__PURE__ */ new Set();
@@ -421,15 +434,11 @@ function createLocalVoiceProvider(options = {}) {
       }
       await uploadFinal(blob, durationMs);
     };
-    const enqueueClosedWindow = (closed) => {
-      if (aborted || ended || !recording || liveDisabled) return;
-      const audioChunks = closed.chunks;
-      if (!audioChunks.length) return;
+    const reserveClosedSlot = (closed) => {
       const slot = {
         id: closed.id,
         status: "pending",
-        text: closed.text,
-        chunks: audioChunks
+        text: closed.text
       };
       closedSlots.push(slot);
       const pending = closedSlots.filter((entry) => entry.status === "pending");
@@ -447,11 +456,20 @@ function createLocalVoiceProvider(options = {}) {
         evicted = true;
       }
       if (evicted) emitInterim();
+      return slot;
+    };
+    const uploadClosedSlot = (slot, closed) => {
+      const audioChunks = closed.chunks;
+      closed.chunks = [];
+      if (aborted || ended || !recording || liveDisabled || slot.status !== "pending") return;
+      if (!audioChunks.length) {
+        slot.status = "done";
+        return;
+      }
       const controller = new AbortController();
       slot.controller = controller;
       controllers.add(controller);
       const blob = new Blob(audioChunks, { type: mimeType || "audio/webm" });
-      slot.chunks = void 0;
       void transcribeAudioBlob(blob, { serverUrl, language, interim: true, hotwords, fetcher, signal: controller.signal }).then((result) => {
         if (aborted || ended || !recording || slot.status !== "pending") return;
         slot.status = "done";
@@ -546,6 +564,14 @@ function createLocalVoiceProvider(options = {}) {
         controllers.delete(prevWindow.activeController);
         prevWindow.activeController = void 0;
       }
+      const oldRecorder = prevWindow.recorder;
+      prevWindow.recorder = void 0;
+      if (!oldRecorder && recorder && recorder.state !== "inactive") {
+        try {
+          recorder.requestData();
+        } catch {
+        }
+      }
       activeWindow = {
         id: ++windowSeq,
         chunks: nextChunks,
@@ -556,10 +582,13 @@ function createLocalVoiceProvider(options = {}) {
         delivered: 0
       };
       scheduleWindowRotation();
-      const oldRecorder = prevWindow.recorder;
-      prevWindow.recorder = void 0;
+      const slot = prevWindow.chunks.length || oldRecorder || prevWindow.text ? reserveClosedSlot(prevWindow) : null;
+      if (aborted || ended || !recording || liveDisabled) {
+        teardownRecorder(oldRecorder);
+        return;
+      }
       if (!oldRecorder) {
-        enqueueClosedWindow(prevWindow);
+        if (slot) uploadClosedSlot(slot, prevWindow);
         return;
       }
       liveStopping.add(oldRecorder);
@@ -574,7 +603,7 @@ function createLocalVoiceProvider(options = {}) {
         oldRecorder.ondataavailable = null;
         oldRecorder.onstop = null;
         oldRecorder.onerror = null;
-        enqueueClosedWindow(prevWindow);
+        if (slot) uploadClosedSlot(slot, prevWindow);
       };
       oldRecorder.onstop = finishOld;
       oldRecorder.onerror = finishOld;

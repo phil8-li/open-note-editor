@@ -39,6 +39,7 @@ import { effectiveJustificationForElement } from "./content-options.js";
 import { prefersReducedMotion } from "./reduced-motion.js";
 import { AI_LABELS, MOTION } from "./editor-ui.js";
 import { applyFastJustifyToElement } from "./fast-justify.js";
+import { joinVoiceTranscripts } from "./use-voice-note.js";
 import { resolveVoiceRecordLiveState, summarizeVoiceCorrections } from "./voice-format.js";
 import { MicrophoneIcon } from "./editor-icons.js";
 import { shortVoiceModel } from "./voice-model.js";
@@ -575,6 +576,8 @@ function VoiceMode({
   const showDirty = voice.isRawDirty || voice.isFormatStale;
   const error = voice.error ?? (notice?.tone === "error" ? { message: notice.message } : null);
   const isUploadRetry = Boolean(voice.error?.recoverable && voice.error.retry === "upload");
+  const partialRetryText = voice.longAudioProgress?.finalText.trim() || voice.interimText.trim();
+  const keptRetryText = isUploadRetry ? partialRetryText ? joinVoiceTranscripts(rawText, partialRetryText) : rawText.trim() : "";
   const hasKeptWork = hasDraftText(voice) || isUploadRetry;
   const rawEditor = /* @__PURE__ */ jsxs(Fragment, { children: [
     /* @__PURE__ */ jsx(
@@ -634,10 +637,20 @@ function VoiceMode({
               onClick: () => saveAudioBlob(voice.error.audio, announce),
               children: "Save audio"
             }
+          ),
+          keptRetryText && voice.reviewKeptText && /* @__PURE__ */ jsx(
+            Button,
+            {
+              type: "button",
+              variant: "ghost",
+              onClick: () => voice.reviewKeptText?.(),
+              children: "Review text"
+            }
           )
-        ] })
+        ] }),
+        keptRetryText && /* @__PURE__ */ jsx("p", { className: "one-voice-pending-raw", children: keptRetryText })
       ] }) : /* @__PURE__ */ jsx("p", { className: "one-voice-hint", children: "Speak in English, \u4E2D\u6587, or both." }),
-      samples?.length ? /* @__PURE__ */ jsxs("div", { className: "one-voice-samples", role: "group", "aria-label": "Sample transcripts", children: [
+      !isUploadRetry && samples?.length ? /* @__PURE__ */ jsxs("div", { className: "one-voice-samples", role: "group", "aria-label": "Sample transcripts", children: [
         /* @__PURE__ */ jsx("span", { children: "Try a sample" }),
         samples.map((sample) => /* @__PURE__ */ jsx(
           Button,
@@ -844,7 +857,7 @@ function VoiceMode({
       )
     ] });
   }
-  const compactErrorStage = Boolean(ready && error && !samples?.length && !pendingClip);
+  const compactErrorStage = Boolean(ready && error && !samples?.length && !pendingClip && !keptRetryText);
   return /* @__PURE__ */ jsx(TooltipProvider, { children: /* @__PURE__ */ jsxs(
     "section",
     {

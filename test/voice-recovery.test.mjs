@@ -251,9 +251,10 @@ test("final upload failures: HTTP 500, HTTP 503 past 90s loading limit, and bad 
   }
 })
 
-test("abort in each phase stops requests, drops audio, and emits no late callbacks", async () => {
-  // 1. Abort during recording (after a live window rotated)
+test("abort in each phase stops requests, drops audio, and emits no late callbacks", async t => {
+  // 1. Abort during recording after a live window actually rotated
   {
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] })
     const media = installFakeMedia()
     try {
       const events = []
@@ -271,15 +272,23 @@ test("abort in each phase stops requests, drops audio, and emits no late callbac
       })
       await flushMany()
       media.recorders[0].emitChunk(2000)
+      t.mock.timers.tick(5000)
+      await flushMany()
+      assert.equal(media.recorders.length, 2, "live window must have rotated before abort")
+      media.recorders[1].emitChunk(2000)
       session.abort()
       await flushMany()
       assert.equal(media.stoppedTracks, 1)
-      assert.equal(media.recorders[0].ondataavailable, null)
-      assert.equal(media.recorders[0].onstop, null)
-      assert.equal(media.recorders[0].onerror, null)
+      for (const rec of media.recorders) {
+        assert.equal(rec.state, "inactive")
+        assert.equal(rec.ondataavailable, null)
+        assert.equal(rec.onstop, null)
+        assert.equal(rec.onerror, null)
+      }
       assert.deepEqual(events, [])
     } finally {
       media.restore()
+      t.mock.timers.reset()
     }
   }
 
@@ -535,8 +544,10 @@ test("rolling live windows: preserves window text order on late closed-window an
 
 test("useVoiceNote: retry upload goes to finishing without clock, survives panel close/reopen, blocks new recording, and drops audio on discard or noteId switch", async () => {
   const media = installFakeMedia()
+  let hook = null
   try {
     let finalAttempts = 0
+    let pendingRetry = null
     const provider = createLocalVoiceProvider({
       interimIntervalMs: 60000,
       fetcher: async (url, init) => {
@@ -544,7 +555,11 @@ test("useVoiceNote: retry upload goes to finishing without clock, survives panel
         if (init.body.get("interim") === "false") {
           finalAttempts++
           if (finalAttempts === 1) throw new TypeError("fetch failed")
-          return Response.json({ text: "Retried text works.", rawText: "Retried text works.", segments: [], language: "en", detectedLanguages: ["en"], durationMs: 1500, inferenceMs: 20, model: "m" })
+          if (finalAttempts === 2) {
+            pendingRetry = Promise.withResolvers()
+            return pendingRetry.promise
+          }
+          throw new TypeError("fetch failed")
         }
         return Response.json({ text: "", rawText: "", segments: [], language: "en", detectedLanguages: ["en"], durationMs: 0, inferenceMs: 0, model: "m" })
       },
@@ -558,7 +573,7 @@ test("useVoiceNote: retry upload goes to finishing without clock, survives panel
       onInsertRaw: () => ["r1"],
       onAnnounce: msg => announcements.push(msg),
     })
-    const hook = await renderVoiceHook(makeProps("note-1"))
+    hook = await renderVoiceHook(makeProps("note-1"))
 
     await hook.act(async () => {
       hook.current.startRecording()
@@ -592,13 +607,25 @@ test("useVoiceNote: retry upload goes to finishing without clock, survives panel
     await hook.act(async () => { hook.current.open() })
     assert.equal(hook.current.isOpen, true)
 
-    // resumeRecording goes to finishing (not recording), starts no clock, announces, and completes.
+    // resumeRecording goes to finishing (not recording), starts no clock (even past the 250 ms tick), announces, and completes.
     const elapsedBefore = hook.current.elapsedMs
     await hook.act(async () => {
       hook.current.resumeRecording()
+      await flushMany()
     })
+    assert.equal(hook.current.phase, "finishing")
     assert.equal(announcements.includes("Transcribing your recording again."), true)
-    await hook.act(async () => { await flushMany() })
+    assert.ok(pendingRetry, "retry fetch is in flight")
+    await hook.act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 350))
+    })
+    assert.equal(hook.current.phase, "finishing")
+    assert.equal(hook.current.elapsedMs, elapsedBefore, "upload retry must not start the recording clock")
+
+    await hook.act(async () => {
+      pendingRetry.resolve(Response.json({ text: "Retried text works.", rawText: "Retried text works.", segments: [], language: "en", detectedLanguages: ["en"], durationMs: 1500, inferenceMs: 20, model: "m" }))
+      await flushMany()
+    })
     assert.equal(hook.current.phase, "review")
     assert.equal(hook.current.rawOriginal, "Retried text works.")
     assert.equal(hook.current.elapsedMs, elapsedBefore)
@@ -621,9 +648,8 @@ test("useVoiceNote: retry upload goes to finishing without clock, survives panel
     await hook.rerender(makeProps("note-2"))
     assert.equal(hook.current.phase, "idle")
     assert.equal(hook.current.error, null)
-
-    await hook.unmount()
   } finally {
+    if (hook) await hook.unmount()
     media.restore()
   }
 })
@@ -667,4 +693,352 @@ test("useVoiceNote toggleRecordMode passes expected and announces when edited bl
     "You edited this text, so your version stays. The other version was added below it. Use Undo to remove it.",
   )
   await hook.unmount()
+})
+
+test("rolling live windows: enforces 5,000 ms minimum and clamps non-finite or >= 2^31 interimWindowMs", async t => {
+  // 1. Minimum 5,000 ms even when caller passes a smaller value.
+  {
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] })
+    const media = installFakeMedia()
+    try {
+      const provider = createLocalVoiceProvider({
+        interimWindowMs: 100,
+        interimIntervalMs: 60_000,
+        fetcher: async url => url.endsWith("/health")
+          ? Response.json(HEALTH)
+          : Response.json({ text: "ok", rawText: "ok", segments: [], language: "en", detectedLanguages: ["en"], durationMs: 1, inferenceMs: 1, model: "m" }),
+      })
+      const session = provider.startCapture({ onFinal() {}, onError(e) { throw new Error(e.message) } })
+      await flushMany()
+      media.recorders[0].emitChunk(1000)
+      t.mock.timers.tick(4_750)
+      await flushMany()
+      assert.equal(media.recorders.length, 1, "must not rotate before 5,000 ms minimum")
+      t.mock.timers.tick(250)
+      await flushMany()
+      assert.equal(media.recorders.length, 2, "must rotate at 5,000 ms minimum")
+      session.abort()
+    } finally {
+      media.restore()
+      t.mock.timers.reset()
+    }
+  }
+
+  // 2. Non-finite (Infinity, NaN) and >= 2^31 values do not collapse setTimeout to 1 ms.
+  for (const interimWindowMs of [2 ** 31, Infinity, NaN]) {
+    const media = installFakeMedia()
+    try {
+      const provider = createLocalVoiceProvider({
+        interimWindowMs,
+        interimIntervalMs: 60_000,
+        fetcher: async url => url.endsWith("/health")
+          ? Response.json(HEALTH)
+          : Response.json({ text: "ok", rawText: "ok", segments: [], language: "en", detectedLanguages: ["en"], durationMs: 1, inferenceMs: 1, model: "m" }),
+      })
+      const session = provider.startCapture({ onFinal() {}, onError(e) { throw new Error(e.message) } })
+      await flushMany()
+      media.recorders[0].emitChunk(1000)
+      await new Promise(resolve => setTimeout(resolve, 60))
+      assert.equal(media.recorders.length, 1, `interimWindowMs=${String(interimWindowMs)} must not spin up recorders`)
+      session.abort()
+    } finally {
+      media.restore()
+    }
+  }
+})
+
+test("rolling live windows: silent live recorder settles after 1 s timeout without dropping shown live text", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] })
+  const media = installFakeMedia({ secondMode: "no-onstop" })
+  try {
+    const interims = []
+    let closedUploads = 0
+    const provider = createLocalVoiceProvider({
+      interimIntervalMs: 600,
+      interimWindowMs: 5_000,
+      fetcher: async (url, init) => {
+        if (url.endsWith("/health")) return Response.json(HEALTH)
+        const bytes = new Uint8Array(await init.body.get("audio").arrayBuffer())
+        const tag = bytes[0]
+        if (bytes.length === 2001) closedUploads++
+        return Response.json({
+          text: `w${tag}`,
+          rawText: `w${tag}`,
+          segments: [],
+          language: "en",
+          detectedLanguages: ["en"],
+          durationMs: 100,
+          inferenceMs: 1,
+          model: "m",
+        })
+      },
+    })
+    const emitTagged = (rec, tag, size = 2000) => {
+      rec.ondataavailable?.({ data: new Blob([new Uint8Array(size).fill(tag)], { type: rec.mimeType }) })
+    }
+    const session = provider.startCapture({
+      onInterim: text => interims.push(text),
+      onFinal() {},
+      onError(error) { throw new Error(error.message) },
+    })
+    await flushMany()
+
+    // Window 0 (0..5s): tag 0
+    emitTagged(media.recorders[0], 0, 2000)
+    t.mock.timers.tick(600)
+    await flushMany()
+    assert.equal(interims.at(-1), "w0")
+    t.mock.timers.tick(4_400) // rotates to window 1 at 5,000 ms
+    await flushMany()
+    assert.equal(media.recorders.length, 2)
+    assert.ok(media.recorders[0].requestDataCalls >= 1, "window 0 flushes main recorder before switching")
+
+    // Window 1 (5..10s): tag 1 (recorder 1 fires NO onstop)
+    emitTagged(media.recorders[1], 1, 2001)
+    t.mock.timers.tick(600)
+    await flushMany()
+    assert.equal(interims.at(-1), "w0 w1")
+    const closedBefore = closedUploads
+    t.mock.timers.tick(4_400) // rotates to window 2 at 10,000 ms; recorder 1 stopped silently
+    await flushMany()
+    assert.equal(media.recorders.length, 3)
+
+    // Window 2 gets live text BEFORE the 1 s timeout settles recorder 1: w1 MUST NOT vanish!
+    emitTagged(media.recorders[2], 2, 2000)
+    t.mock.timers.tick(600)
+    await flushMany()
+    assert.equal(interims.at(-1), "w0 w1 w2", "already-shown window 1 must stay visible while waiting for stop")
+    assert.equal(closedUploads, closedBefore, "window 1 closed upload waits up to 1 s for missing onstop")
+
+    // Crossing the 1,000 ms timeout triggers the closed upload for silent recorder 1.
+    t.mock.timers.tick(400)
+    await flushMany()
+    assert.equal(closedUploads, closedBefore + 1, "missing onstop must settle after 1 s timeout")
+    assert.equal(interims.at(-1), "w0 w1 w2")
+
+    session.abort()
+  } finally {
+    media.restore()
+    t.mock.timers.reset()
+  }
+})
+
+test("useVoiceNote: sample buttons, reopenRecord, and transformNow refuse while a recording waits for upload retry", async () => {
+  const media = installFakeMedia()
+  let hook = null
+  try {
+    let up = false
+    let retried = 0
+    const saved = {
+      id: "old-rec",
+      createdAt: 1,
+      rawTranscript: "older note",
+      detectedLanguages: ["en"],
+      isMixedLanguage: false,
+      formattedBlocks: [{ id: "1", type: "paragraph", text: "Older note." }],
+      corrections: [],
+      engine: "m",
+      activeMode: "raw",
+      insertedBlockIds: ["x"],
+    }
+    const provider = createLocalVoiceProvider({
+      interimIntervalMs: 60_000,
+      fetcher: async url => {
+        if (url.endsWith("/health")) return Response.json(HEALTH)
+        if (!up) throw new TypeError("fetch failed")
+        retried++
+        return Response.json({ text: "kept speech", rawText: "kept speech", segments: [], language: "en", detectedLanguages: ["en"], durationMs: 1000, inferenceMs: 1, model: "m" })
+      },
+    })
+    const said = []
+    hook = await renderVoiceHook({
+      noteId: "n-guard",
+      provider,
+      defaultAutoFormat: false,
+      initialRecords: [saved],
+      onInsertFormatted: () => ["f"],
+      onInsertRaw: () => ["r"],
+      onAnnounce: msg => said.push(msg),
+    })
+    await hook.act(async () => {
+      hook.current.startRecording()
+      await flushMany()
+    })
+    media.recorders[0].emitChunk(4096)
+    await hook.act(async () => {
+      hook.current.stopRecording()
+      await flushMany()
+    })
+    assert.equal(hook.current.error?.retry, "upload")
+    said.length = 0
+
+    await hook.act(async () => {
+      hook.current.loadSampleTranscript("Sample words.", { mode: "instant" })
+      hook.current.reopenRecord("old-rec")
+      hook.current.transformNow()
+      await flushMany()
+    })
+    assert.equal(hook.current.phase, "error")
+    assert.ok(hook.current.error?.audio instanceof Blob)
+    assert.deepEqual(said, [
+      "Your last recording is not transcribed yet. Try again or discard it.",
+      "Your last recording is not transcribed yet. Try again or discard it.",
+      "Your last recording is not transcribed yet. Try again or discard it.",
+    ])
+
+    up = true
+    await hook.act(async () => {
+      hook.current.resumeRecording()
+      await flushMany()
+    })
+    assert.equal(retried, 1)
+    assert.equal(hook.current.phase, "review")
+    assert.equal(hook.current.rawOriginal, "kept speech")
+  } finally {
+    if (hook) await hook.unmount()
+    media.restore()
+  }
+})
+
+test("useVoiceNote: failed later take keeps live words in snapshot, reviewKeptText, and clean retry", async () => {
+  const media = installFakeMedia()
+  let hook = null
+  try {
+    let up = true
+    let take = 0
+    const provider = createLocalVoiceProvider({
+      interimIntervalMs: 600,
+      fetcher: async (url, init) => {
+        if (url.endsWith("/health")) return Response.json(HEALTH)
+        if (!up) throw new TypeError("fetch failed")
+        const isInterim = init.body.get("interim") === "true"
+        const text = isInterim ? `live words ${take}` : `final words ${take}`
+        return Response.json({ text, rawText: text, segments: [], language: "en", detectedLanguages: ["en"], durationMs: 500, inferenceMs: 1, model: "m" })
+      },
+    })
+    hook = await renderVoiceHook({
+      noteId: "n-later",
+      provider,
+      defaultAutoFormat: false,
+      onInsertFormatted: () => ["f"],
+      onInsertRaw: () => ["r"],
+    })
+
+    // Take 1 succeeds.
+    take = 1
+    await hook.act(async () => {
+      hook.current.startRecording()
+      await flushMany()
+    })
+    media.recorders.at(-1).emitChunk(2000)
+    await hook.act(async () => {
+      hook.current.stopRecording()
+      await flushMany()
+    })
+    assert.equal(hook.current.phase, "review")
+    assert.equal(hook.current.rawEdited, "final words 1")
+
+    // Take 2 gets live words, then fails on final upload.
+    take = 2
+    await hook.act(async () => {
+      hook.current.startRecording()
+      await flushMany()
+    })
+    media.recorders.at(-1).emitChunk(2000)
+    await hook.act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 680))
+      await flushMany()
+    })
+    assert.equal(hook.current.interimText, "live words 2")
+    up = false
+    await hook.act(async () => {
+      hook.current.stopRecording()
+      await flushMany()
+    })
+    assert.equal(hook.current.phase, "error")
+    assert.equal(hook.current.liveTranscript, "final words 1\nlive words 2")
+
+    // Discard + Undo preserves both take 1 and take 2's live words.
+    await hook.act(async () => { hook.current.discardDraft() })
+    await hook.act(async () => { hook.current.undoDiscard() })
+    assert.equal(hook.current.phase, "review")
+    assert.equal(hook.current.rawEdited, "final words 1\nlive words 2")
+
+    // Take 3 gets live words, fails, and reviewKeptText moves straight to review with all words.
+    take = 3
+    up = true
+    await hook.act(async () => {
+      hook.current.startRecording()
+      await flushMany()
+    })
+    media.recorders.at(-1).emitChunk(2000)
+    await hook.act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 680))
+      await flushMany()
+    })
+    up = false
+    await hook.act(async () => {
+      hook.current.stopRecording()
+      await flushMany()
+    })
+    assert.equal(hook.current.phase, "error")
+    await hook.act(async () => { hook.current.reviewKeptText() })
+    assert.equal(hook.current.phase, "review")
+    assert.equal(hook.current.error, null)
+    assert.equal(hook.current.rawEdited, "final words 1\nlive words 2\nlive words 3")
+  } finally {
+    if (hook) await hook.unmount()
+    media.restore()
+  }
+})
+
+test("useVoiceNote: toggling enabled false then true clears upload-retry error and preserves live text in review", async () => {
+  const media = installFakeMedia()
+  let hook = null
+  try {
+    let up = true
+    const provider = createLocalVoiceProvider({
+      interimIntervalMs: 600,
+      fetcher: async (url, init) => {
+        if (url.endsWith("/health")) return Response.json(HEALTH)
+        if (!up) throw new TypeError("fetch failed")
+        return Response.json({ text: "live words", rawText: "live words", segments: [], language: "en", detectedLanguages: ["en"], durationMs: 500, inferenceMs: 1, model: "m" })
+      },
+    })
+    const props = {
+      noteId: "n-disable",
+      provider,
+      defaultAutoFormat: false,
+      enabled: true,
+      onInsertFormatted: () => ["f"],
+      onInsertRaw: () => ["r"],
+    }
+    hook = await renderVoiceHook(props)
+    await hook.act(async () => {
+      hook.current.startRecording()
+      await flushMany()
+    })
+    media.recorders[0].emitChunk(2000)
+    await hook.act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 680))
+      await flushMany()
+    })
+    up = false
+    await hook.act(async () => {
+      hook.current.stopRecording()
+      await flushMany()
+    })
+    assert.equal(hook.current.phase, "error")
+    assert.equal(hook.current.error?.retry, "upload")
+
+    await hook.rerender({ ...props, enabled: false })
+    await hook.rerender(props)
+    assert.equal(hook.current.phase, "review")
+    assert.equal(hook.current.error, null)
+    assert.equal(hook.current.rawEdited, "live words")
+    assert.equal(hook.current.interimText, "")
+  } finally {
+    if (hook) await hook.unmount()
+    media.restore()
+  }
 })

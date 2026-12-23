@@ -33,7 +33,11 @@ export type LocalVoiceProviderOptions = {
   fallbackDictation?: DictationProvider
   /** How often the active live window is transcribed for interim text. Default 1600 ms. */
   interimIntervalMs?: number
-  /** Rolling live window duration in ms. Default 20 000 ms, minimum 5 000 ms. */
+  /**
+   * Rolling live window duration in ms. Default 20 000 ms, minimum 5 000 ms, capped below 2^31 ms.
+   * Non-finite values fall back to the default. Each `onInterim(text, result)` passes the full
+   * transcript so far as `text`, while `result` covers only the window that just finished transcribing.
+   */
   interimWindowMs?: number
   language?: VoiceLanguageMode
   hotwords?: readonly string[]
@@ -256,9 +260,22 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
   const startCapture = (callbacks: VoiceCaptureCallbacks, captureOptions: VoiceCaptureOptions = {}): VoiceCaptureSession => {
     const language = captureOptions.language ?? options.language ?? "auto"
     const hotwords = captureOptions.hotwords ?? options.hotwords
-    const interval = Math.max(600, captureOptions.interimIntervalMs ?? options.interimIntervalMs ?? 1600)
-    const windowMs = Math.max(5_000, options.interimWindowMs ?? 20_000)
-    const micTimeoutMs = Math.max(1, options.micTimeoutMs ?? 30_000)
+    const MAX_TIMEOUT_MS = 2_147_483_647
+    const rawInterval = captureOptions.interimIntervalMs ?? options.interimIntervalMs
+    const interval = Math.min(
+      MAX_TIMEOUT_MS,
+      Math.max(600, typeof rawInterval === "number" && Number.isFinite(rawInterval) ? rawInterval : 1600),
+    )
+    const rawWindowMs = options.interimWindowMs
+    const windowMs = Math.min(
+      MAX_TIMEOUT_MS,
+      Math.max(5_000, typeof rawWindowMs === "number" && Number.isFinite(rawWindowMs) ? rawWindowMs : 20_000),
+    )
+    const rawMicTimeout = options.micTimeoutMs
+    const micTimeoutMs = Math.min(
+      MAX_TIMEOUT_MS,
+      Math.max(1, typeof rawMicTimeout === "number" && Number.isFinite(rawMicTimeout) ? rawMicTimeout : 30_000),
+    )
     const MAX_PENDING_CLOSED_WINDOWS = 2
     const LIVE_STOP_TIMEOUT_MS = 1_000
     const controllers = new Set<AbortController>()
@@ -533,15 +550,11 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
       await uploadFinal(blob, durationMs)
     }
 
-    const enqueueClosedWindow = (closed: LiveWindow) => {
-      if (aborted || ended || !recording || liveDisabled) return
-      const audioChunks = closed.chunks
-      if (!audioChunks.length) return
+    const reserveClosedSlot = (closed: LiveWindow): ClosedWindowSlot => {
       const slot: ClosedWindowSlot = {
         id: closed.id,
         status: "pending",
         text: closed.text,
-        chunks: audioChunks,
       }
       closedSlots.push(slot)
       const pending = closedSlots.filter(entry => entry.status === "pending")
@@ -559,12 +572,21 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
         evicted = true
       }
       if (evicted) emitInterim()
+      return slot
+    }
 
+    const uploadClosedSlot = (slot: ClosedWindowSlot, closed: LiveWindow) => {
+      const audioChunks = closed.chunks
+      closed.chunks = []
+      if (aborted || ended || !recording || liveDisabled || slot.status !== "pending") return
+      if (!audioChunks.length) {
+        slot.status = "done"
+        return
+      }
       const controller = new AbortController()
       slot.controller = controller
       controllers.add(controller)
       const blob = new Blob(audioChunks, { type: mimeType || "audio/webm" })
-      slot.chunks = undefined
       void transcribeAudioBlob(blob, { serverUrl, language, interim: true, hotwords, fetcher, signal: controller.signal })
         .then(result => {
           if (aborted || ended || !recording || slot.status !== "pending") return
@@ -654,6 +676,12 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
         prevWindow.activeController = undefined
       }
 
+      const oldRecorder = prevWindow.recorder
+      prevWindow.recorder = undefined
+      if (!oldRecorder && recorder && recorder.state !== "inactive") {
+        try { recorder.requestData() } catch { /* Some engines refuse requestData mid-recording. */ }
+      }
+
       activeWindow = {
         id: ++windowSeq,
         chunks: nextChunks,
@@ -665,10 +693,19 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
       }
       scheduleWindowRotation()
 
-      const oldRecorder = prevWindow.recorder
-      prevWindow.recorder = undefined
+      // Reserve the closed slot immediately with the text already shown so live
+      // transcript updates never drop a rotated window while waiting for `onstop`.
+      const slot = (prevWindow.chunks.length || oldRecorder || prevWindow.text)
+        ? reserveClosedSlot(prevWindow)
+        : null
+
+      if (aborted || ended || !recording || liveDisabled) {
+        teardownRecorder(oldRecorder)
+        return
+      }
+
       if (!oldRecorder) {
-        enqueueClosedWindow(prevWindow)
+        if (slot) uploadClosedSlot(slot, prevWindow)
         return
       }
 
@@ -684,7 +721,7 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
         oldRecorder.ondataavailable = null
         oldRecorder.onstop = null
         oldRecorder.onerror = null
-        enqueueClosedWindow(prevWindow)
+        if (slot) uploadClosedSlot(slot, prevWindow)
       }
       oldRecorder.onstop = finishOld
       oldRecorder.onerror = finishOld
