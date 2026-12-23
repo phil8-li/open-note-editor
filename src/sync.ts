@@ -104,6 +104,8 @@ const BASE_STEPS = 200
 const RECEIVE_STEPS = 500
 /** Undo steps kept one by one in a rebase, times the top-level blocks that each of them copies. */
 const REBASE_COPIES = 5_000_000
+/** What one edit inside a run counts for in the byte limit, because undo keeps each edit in memory. */
+const PART_BYTES = 16
 
 type Part = { step: Step; inverted: Step; previous: Part | null }
 
@@ -172,12 +174,12 @@ function appendLocal(own: SyncState, tr: Transaction): SyncState {
     const loaded = loadedSteps.get(step), last = pending.at(-1), range = touched(step)
     if (loaded) { session = loaded.session; seq = Math.max(seq, loaded.lastSeq) }
     if (!loaded && range && last?.run && last.seq === null && range[0] >= last.run.from && range[1] <= last.run.from + last.run.size) {
-      const { from } = last.run, grown = after.content.size - before.content.size, size = last.run.size + grown
+      const { from } = last.run, grown = after.content.size - before.content.size, size = last.run.size + grown, cost = PART_BYTES + Math.max(0, grown)
       pending[pending.length - 1] = {
         step: new ReplaceStep(from, from, after.slice(from, from + size)), run: { from, size },
-        parts: { step, inverted, previous: last.parts }, count: last.count + 1, bytes: last.bytes + Math.max(0, grown), seq: null,
+        parts: { step, inverted, previous: last.parts }, count: last.count + 1, bytes: last.bytes + cost, seq: null,
       }
-      bytes += Math.max(0, grown)
+      bytes += cost
     } else {
       const entry = entryOf(step, inverted, loaded?.seq)
       pending.push(entry)

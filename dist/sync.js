@@ -18,6 +18,7 @@ var BASE_INTERVAL_MS = 5e3;
 var BASE_STEPS = 200;
 var RECEIVE_STEPS = 500;
 var REBASE_COPIES = 5e6;
+var PART_BYTES = 16;
 var syncKey = new PluginKey("openNoteEditorSync");
 var loadedSteps = /* @__PURE__ */ new WeakMap();
 var randomId = () => Array.from(crypto.getRandomValues(new Uint32Array(3)), (part) => part.toString(36)).join("");
@@ -50,16 +51,16 @@ function appendLocal(own, tr) {
       seq = Math.max(seq, loaded.lastSeq);
     }
     if (!loaded && range && last?.run && last.seq === null && range[0] >= last.run.from && range[1] <= last.run.from + last.run.size) {
-      const { from } = last.run, grown = after.content.size - before.content.size, size = last.run.size + grown;
+      const { from } = last.run, grown = after.content.size - before.content.size, size = last.run.size + grown, cost = PART_BYTES + Math.max(0, grown);
       pending[pending.length - 1] = {
         step: new ReplaceStep(from, from, after.slice(from, from + size)),
         run: { from, size },
         parts: { step, inverted, previous: last.parts },
         count: last.count + 1,
-        bytes: last.bytes + Math.max(0, grown),
+        bytes: last.bytes + cost,
         seq: null
       };
-      bytes += Math.max(0, grown);
+      bytes += cost;
     } else {
       const entry = entryOf(step, inverted, loaded?.seq);
       pending.push(entry);
