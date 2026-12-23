@@ -184,3 +184,61 @@ test("the mobile posture entry depends on React alone and ships its Liquid Glass
     assert.ok(css.includes(query), `glass layer handles ${query}`)
   }
 })
+
+test("the ./engine entry stays free of React, Mantine and UI peers and ships the headless example", async () => {
+  assert.deepEqual(manifest.exports["./engine"], {
+    types: "./dist/engine/index.d.ts",
+    default: "./dist/engine/index.js",
+  })
+  assert.ok(manifest.files.includes("examples/headless-engine.mjs"))
+
+  const engineImports = await externalImports("./engine")
+  for (const forbidden of ["react", "react-dom", "@blocknote/react", "@blocknote/mantine", ...uiPeers]) {
+    assert.ok(
+      engineImports.every(path => path !== forbidden && !path.startsWith(`${forbidden}/`)),
+      `./engine must not import ${forbidden} (saw ${engineImports.join(", ")})`,
+    )
+  }
+
+  const exported = await exportedNames("./engine")
+  for (const name of [
+    "getNoteBlockSchema",
+    "createDeleteBlocksTransaction",
+    "createDuplicateBlocksTransaction",
+    "createBlockAlignmentTransaction",
+    "NOTE_FORMAT",
+    "NOTE_SCHEMA_VERSION",
+    "openNote",
+    "noteBlocks",
+    "migrateNote",
+    "noteToMarkdown",
+    "findNoteText",
+    "applyNoteOperations",
+    "createNoteOperationLedger",
+    "createNoteProposal",
+    "extendNoteProposal",
+    "appendNoteProposalText",
+    "finishNoteProposal",
+    "createNoteFormatProposal",
+    "checkNoteProposal",
+    "previewNoteProposal",
+    "acceptNoteProposal",
+    "rejectNoteProposal",
+    "createNoteAnchor",
+    "mapNoteAnchor",
+    "resolveNoteAnchor",
+    "createNoteSession",
+    "NoteDocumentError",
+    "NoteOperationError",
+    "NoteProposalError",
+  ]) {
+    assert.ok(exported.has(name), `./engine must export ${name}`)
+  }
+
+  // Run the headless example directly with node (this checkout path contains a space).
+  const stdout = execFileSync(process.execPath, [resolve(root, "examples/headless-engine.mjs")], {
+    cwd: root,
+    encoding: "utf8",
+  })
+  assert.match(stdout, /Headless engine OK/)
+})

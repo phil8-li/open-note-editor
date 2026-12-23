@@ -41,7 +41,8 @@
     "src/fast-justify.css",
     "src/mobile-glass.css",
     "INTEGRATION.md",
-    "examples/format-handler.mjs"
+    "examples/format-handler.mjs",
+    "examples/headless-engine.mjs"
   ],
   "exports": {
     ".": {
@@ -51,6 +52,10 @@
     "./core": {
       "types": "./dist/core.d.ts",
       "default": "./dist/core.js"
+    },
+    "./engine": {
+      "types": "./dist/engine/index.d.ts",
+      "default": "./dist/engine/index.js"
     },
     "./browser-speech": {
       "types": "./dist/browser-speech.d.ts",
