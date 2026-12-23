@@ -3,6 +3,7 @@
 export * from "./surface.ts"
 export { useDictationDraft } from "./use-dictation-draft.ts"
 export * from "./use-voice-note.ts"
+export * from "./external-voice-provider.ts"
 export * from "./content-transform.ts"
 export * from "./format-detector.ts"
 export * from "./siri-wave-transition.ts"

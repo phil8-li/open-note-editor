@@ -1,5 +1,5 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import type { EditorState } from "@tiptap/pm/state";
+import type { EditorState, Transaction } from "@tiptap/pm/state";
 export type FormatOpportunityReason = "ordinal-steps" | "parallel-list" | "dense-paragraph" | "section-heading";
 export type FormatOpportunity = {
     blockId: string;
@@ -25,8 +25,16 @@ export type SelectionFormatOpportunity = {
  * Inspect top-level `blockContainer` nodes in document order and identify
  * unformatted prose blocks that benefit from structural auto-formatting.
  * Rich media/opaque blocks and already-formatted blocks are skipped cleanly.
+ * Uses a per-immutable-node `WeakMap` cache so unchanged blocks do zero regex work.
  */
 export declare function detectFormatOpportunities(doc: ProseMirrorNode): FormatOpportunity[];
+/**
+ * Incrementally update `prevOpportunities` across a ProseMirror `transaction` in O(changed blocks)
+ * time while producing the exact same result as `detectFormatOpportunities(transaction.doc)`.
+ */
+export declare function updateFormatOpportunities(prevDoc: ProseMirrorNode, prevOpportunities: readonly FormatOpportunity[], transaction: Transaction): FormatOpportunity[];
+/** Return the short screen-reader excerpt for one block ID without scanning the whole note. */
+export declare function formatOpportunityExcerpt(doc: ProseMirrorNode, blockId: string, hintPos?: number): string | undefined;
 /**
  * Inspect the active ProseMirror selection and identify every formatable text
  * block intersecting `[from, to]`, distinguishing partial intra-block selection

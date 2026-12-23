@@ -1,4 +1,6 @@
 import { type BlockNoteEditor, type Block, type PartialBlock } from "@blocknote/core";
+import type { EditorState, Transaction } from "@tiptap/pm/state";
+import type { EditorView } from "@tiptap/pm/view";
 import { type Ref } from "react";
 import { type NoteFormatSource } from "./auto-format.ts";
 import { type TextJustifyMode } from "./fast-justify.ts";
@@ -112,5 +114,11 @@ export type NoteEditorProps = ({
     voiceHandleRef?: Ref<NoteEditorVoiceHandle | null>;
     /** The live BlockNote editor, for host chrome such as a mobile keyboard formatting accessory. */
     editorRef?: Ref<BlockNoteEditor<any, any, any> | null>;
+    /** Optional collaborative undo/history adapter (for example Yjs yUndoPlugin) overriding local ProseMirror history. */
+    collabHistory?: {
+        isolateBefore?: (tr: Transaction) => Transaction;
+        isolateAfter?: (view: EditorView) => void;
+        undo?: (state: EditorState, dispatch: (tr: Transaction) => void) => boolean;
+    };
 };
 export declare function NoteEditor(props: NoteEditorProps): import("react").JSX.Element;

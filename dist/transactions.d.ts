@@ -10,6 +10,45 @@ export type SelectionRange = {
     from: number;
     to: number;
 };
+export declare const VOICE_HISTORY_META_KEY = "openNoteEditorVoice";
+export type VoiceInsertionAnchor = {
+    /** Stable BlockNote `blockContainer` ID captured when Voice Mode started. */
+    blockId: string;
+    /** Offset inside the block's body content at capture time. */
+    relativeOffset: number;
+    /** Last known ProseMirror position inside the block, mapped across transactions. */
+    pos: number;
+    /** False once the anchored block has been removed from the document. */
+    valid: boolean;
+};
+export type VoiceAnchorResolution = {
+    status: "resolved";
+    blockId: string;
+    blockPos: number;
+    node: ProseMirrorNode;
+    pos: number;
+} | {
+    status: "stale";
+    blockId: string;
+} | {
+    status: "none";
+};
+/** Thrown when committing a voice draft whose captured insertion block was deleted/invalidated. */
+export declare class VoiceAnchorStaleError extends Error {
+    readonly code: "anchor-stale";
+    readonly blockId: string;
+    constructor(blockId: string, message?: string);
+}
+/** Capture a stable block-ID + relative-offset anchor for later voice insertion. */
+export declare function captureVoiceInsertionAnchor(state: EditorState): VoiceInsertionAnchor | null;
+/**
+ * Map a captured `VoiceInsertionAnchor` through any local or remote ProseMirror transaction.
+ * Preserves the exact block identity across peer insertions/deletions before the anchor, and
+ * marks `valid: false` if the anchored block itself was deleted.
+ */
+export declare function mapVoiceInsertionAnchor(anchor: VoiceInsertionAnchor | null, tr: Transaction): VoiceInsertionAnchor | null;
+/** Resolve a stable `VoiceInsertionAnchor` against `doc`, distinguishing valid vs deleted/stale. */
+export declare function resolveVoiceInsertionAnchor(doc: ProseMirrorNode, anchor: VoiceInsertionAnchor | null | undefined): VoiceAnchorResolution;
 export declare function createNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, input: unknown, newId?: typeof defaultBlockId): Transaction | null;
 /**
  * Format ONLY the targeted top-level `blockIds` in one atomic `closeHistory`
@@ -41,13 +80,14 @@ export declare function createVoiceBlocksTransaction(state: EditorState, blocks:
 /** `createVoiceBlocksTransaction` under the name used by earlier drafts of the voice API. */
 export declare const createStructuredVoiceBlocksTransaction: typeof createVoiceBlocksTransaction;
 /**
- * Insert voice blocks near `anchorPos` (captured when Voice Mode opened/started):
- * - When `anchorPos` sits inside an empty paragraph block, replaces that block in place.
- * - When `anchorPos` sits inside a non-empty block (or inside a table), inserts immediately after
- *   the enclosing block at root level.
- * - When no valid `anchorPos` is present, falls back to `createVoiceBlocksTransaction`.
+ * Insert voice blocks near `anchor` (captured when Voice Mode opened/started):
+ * - When `anchor` is a `VoiceInsertionAnchor`, resolves by stable `blockId` across concurrent edits
+ *   and throws `VoiceAnchorStaleError` if that block was deleted (preserving the draft for re-anchoring).
+ * - When `anchor` is a numeric position inside an empty paragraph block, replaces that block in place.
+ * - When inside a non-empty block (or table), inserts immediately after the enclosing block at root level.
+ * - When `anchor` is `null` or `undefined`, falls back to `createVoiceBlocksTransaction`.
  */
-export declare function createVoiceInsertAtAnchorTransaction(state: EditorState, blocks: readonly VoiceFormattedBlock[], anchorPos?: number | null, newId?: () => string): VoiceBlocksTransaction | null;
+export declare function createVoiceInsertAtAnchorTransaction(state: EditorState, blocks: readonly VoiceFormattedBlock[], anchorPos?: number | null | VoiceInsertionAnchor, newId?: () => string): VoiceBlocksTransaction | null;
 /**
  * Swap previously inserted voice blocks (by BlockNote ID) for `replacement` in
  * one history event: Revert to raw (a string becomes literal paragraphs) and

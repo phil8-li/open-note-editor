@@ -1,5 +1,5 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
-import type { EditorState } from "@tiptap/pm/state"
+import type { EditorState, Transaction } from "@tiptap/pm/state"
 
 export type FormatOpportunityReason =
   | "ordinal-steps"
@@ -85,6 +85,111 @@ type BlockEntry = {
   plain: boolean
   isToggleable: boolean
   isRich: boolean
+  visible: boolean
+  hasOrdinal: boolean
+  hasInlineList: boolean
+  dense: boolean
+  headingCandidate: boolean
+  listIntentHeading: boolean
+  sentenceCountAtLeast2: boolean
+  excerpt: string
+}
+
+const blockAnalysisCache = new WeakMap<ProseMirrorNode, BlockEntry>()
+
+function computeExcerpt(text: string): string {
+  const cleaned = text.replace(/\s+/gu, " ").trim().replace(/^["“”‘’'「『]+/u, "")
+  if (!cleaned) return ""
+  if (/[\u3400-\u9fff\u3040-\u30ff]/u.test(cleaned.slice(0, 8))) {
+    return cleaned.length > 14 ? `${cleaned.slice(0, 14)}…` : cleaned
+  }
+  const words = cleaned.split(" ")
+  return words.length > 6 ? `${words.slice(0, 6).join(" ")}…` : cleaned
+}
+
+function analyzeBlockContainer(node: ProseMirrorNode): BlockEntry {
+  const cached = blockAnalysisCache.get(node)
+  if (cached) return cached
+  const body = node.firstChild
+  const id = typeof node.attrs.id === "string" ? node.attrs.id : ""
+  if (!body) {
+    const empty: BlockEntry = {
+      id, kind: "", text: "", plain: false, isToggleable: false, isRich: false, visible: false,
+      hasOrdinal: false, hasInlineList: false, dense: false, headingCandidate: false,
+      listIntentHeading: false, sentenceCountAtLeast2: false, excerpt: "",
+    }
+    blockAnalysisCache.set(node, empty)
+    return empty
+  }
+  const kind = body.type.name
+  const isRich = RICH_OR_OPAQUE_KINDS.has(kind)
+  if (isRich) {
+    const rich: BlockEntry = {
+      id, kind, text: "", plain: false, isToggleable: false, isRich: true, visible: true,
+      hasOrdinal: false, hasInlineList: false, dense: false, headingCandidate: false,
+      listIntentHeading: false, sentenceCountAtLeast2: false, excerpt: "",
+    }
+    blockAnalysisCache.set(node, rich)
+    return rich
+  }
+  const { text, plain } = extractBodyText(body)
+  const visible = text.replaceAll("\uFFFC", "").trim().length > 0
+  const isToggleable = Boolean(body.attrs?.isToggleable)
+  const headingCandidate = visible && isSectionHeadingCandidateText(text)
+  const listIntentHeading = visible
+    && (kind === "heading" || (kind === "paragraph" && headingCandidate))
+    && LIST_INTENT_HEADING_RE.test(text)
+  let hasOrdinal = false
+  let hasInlineList = false
+  let dense = false
+  let sentenceCountAtLeast2 = false
+  if (visible && id && plain && !isToggleable && kind === "paragraph") {
+    hasOrdinal = hasOrdinalSteps(text)
+    if (!hasOrdinal) {
+      const sentences = splitSentences(text)
+      sentenceCountAtLeast2 = sentences.length >= 2
+      hasInlineList = hasInlineListMarkers(text)
+      if (!hasInlineList) dense = isDenseParagraph(text, sentences)
+    }
+  }
+  const entry: BlockEntry = {
+    id,
+    kind,
+    text,
+    plain,
+    isToggleable,
+    isRich: false,
+    visible,
+    hasOrdinal,
+    hasInlineList,
+    dense,
+    headingCandidate,
+    listIntentHeading,
+    sentenceCountAtLeast2,
+    excerpt: visible ? computeExcerpt(text) : "",
+  }
+  blockAnalysisCache.set(node, entry)
+  return entry
+}
+
+function evaluateEntryOpportunity(
+  entry: BlockEntry,
+  prev: BlockEntry | null,
+  next: BlockEntry | null,
+): FormatOpportunity | null {
+  if (!entry.visible || !entry.id || entry.isRich || entry.isToggleable || !entry.plain) return null
+  if (ALREADY_FORMATTED_KINDS.has(entry.kind)) return null
+  if (entry.kind !== "paragraph") return null
+  if (entry.hasOrdinal) return makeOpportunity(entry.id, "ordinal-steps")
+  const prevIsListIntentHeading = Boolean(prev && !prev.isRich && prev.listIntentHeading)
+  if ((prevIsListIntentHeading && entry.sentenceCountAtLeast2) || entry.hasInlineList) {
+    return makeOpportunity(entry.id, "parallel-list")
+  }
+  if (entry.dense) return makeOpportunity(entry.id, "dense-paragraph")
+  if (entry.headingCandidate && next && !next.isRich && TEXT_SIBLING_KINDS.has(next.kind)) {
+    return makeOpportunity(entry.id, "section-heading")
+  }
+  return null
 }
 
 function extractBodyText(body: ProseMirrorNode): { text: string; plain: boolean } {
@@ -227,81 +332,237 @@ function makeOpportunity(blockId: string, reason: FormatOpportunityReason): Form
  * Inspect top-level `blockContainer` nodes in document order and identify
  * unformatted prose blocks that benefit from structural auto-formatting.
  * Rich media/opaque blocks and already-formatted blocks are skipped cleanly.
+ * Uses a per-immutable-node `WeakMap` cache so unchanged blocks do zero regex work.
  */
 export function detectFormatOpportunities(doc: ProseMirrorNode): FormatOpportunity[] {
   const entries: BlockEntry[] = []
 
-  doc.descendants((node) => {
-    if (node.type.name !== "blockContainer") return
-    const body = node.firstChild
-    if (!body) return false
-    const kind = body.type.name
-    const id = typeof node.attrs.id === "string" ? node.attrs.id : ""
-    const isRich = RICH_OR_OPAQUE_KINDS.has(kind)
-    if (isRich) {
-      entries.push({ id, kind, text: "", plain: false, isToggleable: false, isRich: true })
-      return false
+  const group = doc.firstChild
+  if (group && group.type.name === "blockGroup") {
+    for (let i = 0; i < group.childCount; i++) {
+      const node = group.child(i)
+      if (node.type.name !== "blockContainer") continue
+      const entry = analyzeBlockContainer(node)
+      if (entry.visible) entries.push(entry)
     }
-    const { text, plain } = extractBodyText(body)
-    const visible = text.replaceAll("\uFFFC", "").trim()
-    if (!visible) return false
-    entries.push({
-      id,
-      kind,
-      text,
-      plain,
-      isToggleable: Boolean(body.attrs?.isToggleable),
-      isRich: false,
+  } else {
+    doc.descendants((node) => {
+      if (node.type.name !== "blockContainer") return
+      const entry = analyzeBlockContainer(node)
+      if (entry.visible) entries.push(entry)
+      return false
     })
-    return false
-  })
+  }
 
   const opportunities: FormatOpportunity[] = []
-
   for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i]
-    if (!entry.id || entry.isRich || entry.isToggleable || !entry.plain) continue
-    if (ALREADY_FORMATTED_KINDS.has(entry.kind)) continue
-    if (entry.kind !== "paragraph") continue
-
-    const text = entry.text
-    const prev = i > 0 ? entries[i - 1] : null
-    const next = i + 1 < entries.length ? entries[i + 1] : null
-
-    if (hasOrdinalSteps(text)) {
-      opportunities.push(makeOpportunity(entry.id, "ordinal-steps"))
-      continue
-    }
-
-    const sentences = splitSentences(text)
-    const prevIsListIntentHeading = Boolean(
-      prev &&
-      !prev.isRich &&
-      (prev.kind === "heading" || (prev.kind === "paragraph" && isSectionHeadingCandidateText(prev.text))) &&
-      LIST_INTENT_HEADING_RE.test(prev.text),
+    const opp = evaluateEntryOpportunity(
+      entries[i],
+      i > 0 ? entries[i - 1] : null,
+      i + 1 < entries.length ? entries[i + 1] : null,
     )
-
-    if ((prevIsListIntentHeading && sentences.length >= 2) || hasInlineListMarkers(text)) {
-      opportunities.push(makeOpportunity(entry.id, "parallel-list"))
-      continue
-    }
-
-    if (isDenseParagraph(text, sentences)) {
-      opportunities.push(makeOpportunity(entry.id, "dense-paragraph"))
-      continue
-    }
-
-    if (
-      isSectionHeadingCandidateText(text) &&
-      next &&
-      !next.isRich &&
-      TEXT_SIBLING_KINDS.has(next.kind)
-    ) {
-      opportunities.push(makeOpportunity(entry.id, "section-heading"))
-    }
+    if (opp) opportunities.push(opp)
   }
 
   return opportunities
+}
+
+/**
+ * Incrementally update `prevOpportunities` across a ProseMirror `transaction` in O(changed blocks)
+ * time while producing the exact same result as `detectFormatOpportunities(transaction.doc)`.
+ */
+export function updateFormatOpportunities(
+  prevDoc: ProseMirrorNode,
+  prevOpportunities: readonly FormatOpportunity[],
+  transaction: Transaction,
+): FormatOpportunity[] {
+  if (!transaction.docChanged) return [...prevOpportunities]
+  const nextDoc = transaction.doc
+  const oldGroup = prevDoc.firstChild
+  const newGroup = nextDoc.firstChild
+  if (
+    !oldGroup || !newGroup
+    || oldGroup.type.name !== "blockGroup"
+    || newGroup.type.name !== "blockGroup"
+    || oldGroup.childCount === 0
+    || newGroup.childCount === 0
+  ) {
+    return detectFormatOpportunities(nextDoc)
+  }
+
+  const oldCount = oldGroup.childCount
+  const newCount = newGroup.childCount
+  let minOldPos = Infinity
+  let maxOldPos = -1
+  let minNewPos = Infinity
+  let maxNewPos = -1
+
+  // Track the exact old/new ranges touched by the transaction's step maps.
+  let mapped = false
+  for (let i = 0; i < transaction.mapping.maps.length; i++) {
+    const map = transaction.mapping.maps[i]
+    const toOld = transaction.mapping.slice(0, i)
+    const toNew = transaction.mapping.slice(i + 1)
+    map.forEach((oFrom, oTo, nFrom, nTo) => {
+      mapped = true
+      const origFrom = toOld.invert().map(oFrom, -1)
+      const origTo = toOld.invert().map(oTo, 1)
+      const finalFrom = toNew.map(nFrom, -1)
+      const finalTo = toNew.map(nTo, 1)
+      if (origFrom < minOldPos) minOldPos = origFrom
+      if (origTo > maxOldPos) maxOldPos = origTo
+      if (finalFrom < minNewPos) minNewPos = finalFrom
+      if (finalTo > maxNewPos) maxNewPos = finalTo
+    })
+  }
+  if (!mapped) return [...prevOpportunities]
+
+  const childIndexAt = (doc: ProseMirrorNode, pos: number, count: number): number => {
+    const clamped = Math.max(1, Math.min(pos, doc.content.size - 1))
+    const $p = doc.resolve(clamped)
+    if ($p.depth >= 1) return Math.min(count - 1, Math.max(0, $p.index(1)))
+    return 0
+  }
+
+  const rawOldStart = childIndexAt(prevDoc, minOldPos, oldCount)
+  const rawOldEnd = childIndexAt(prevDoc, maxOldPos, oldCount)
+  const rawNewStart = childIndexAt(nextDoc, minNewPos, newCount)
+  const rawNewEnd = childIndexAt(nextDoc, maxNewPos, newCount)
+
+  // Expand both old and new dirty windows symmetrically to cover the nearest visible
+  // neighbor before and after the change (plus its visible neighbor for context).
+  let oldStart = rawOldStart
+  let newStart = rawNewStart
+  // Walk back while both groups have identical children until we include 1 visible block before the edit.
+  let visBefore = 0
+  while (oldStart > 0 && newStart > 0 && visBefore < 2) {
+    oldStart--
+    newStart--
+    const node = newGroup.child(newStart)
+    if (node.type.name === "blockContainer" && analyzeBlockContainer(node).visible) visBefore++
+  }
+
+  let oldEnd = rawOldEnd
+  let newEnd = rawNewEnd
+  let visAfter = 0
+  while (oldEnd < oldCount - 1 && newEnd < newCount - 1 && visAfter < 2) {
+    oldEnd++
+    newEnd++
+    const node = newGroup.child(newEnd)
+    if (node.type.name === "blockContainer" && analyzeBlockContainer(node).visible) visAfter++
+  }
+
+  // Verify boundary alignment: outside [start..end], old and new child counts and boundary nodes must match identically.
+  if (
+    oldStart !== newStart
+    || (oldCount - 1 - oldEnd) !== (newCount - 1 - newEnd)
+    || (oldStart > 0 && oldGroup.child(oldStart - 1) !== newGroup.child(newStart - 1))
+    || (oldEnd < oldCount - 1 && oldGroup.child(oldEnd + 1) !== newGroup.child(newEnd + 1))
+  ) {
+    return detectFormatOpportunities(nextDoc)
+  }
+
+  // Collect IDs of old blocks inside [oldStart..oldEnd] so we can splice prevOpportunities cleanly.
+  const dirtyOldIds = new Set<string>()
+  for (let i = oldStart; i <= oldEnd; i++) {
+    const node = oldGroup.child(i)
+    if (node.type.name === "blockContainer" && typeof node.attrs.id === "string" && node.attrs.id) {
+      dirtyOldIds.add(node.attrs.id)
+    }
+  }
+
+  // Find context visible neighbor just before newStart and just after newEnd (if any).
+  let prevContext: BlockEntry | null = null
+  for (let i = newStart - 1; i >= 0; i--) {
+    const node = newGroup.child(i)
+    if (node.type.name !== "blockContainer") continue
+    const e = analyzeBlockContainer(node)
+    if (e.visible) { prevContext = e; break }
+  }
+  let nextContext: BlockEntry | null = null
+  for (let i = newEnd + 1; i < newCount; i++) {
+    const node = newGroup.child(i)
+    if (node.type.name !== "blockContainer") continue
+    const e = analyzeBlockContainer(node)
+    if (e.visible) { nextContext = e; break }
+  }
+
+  // Analyze visible entries in [newStart..newEnd] and evaluate their opportunities.
+  const windowEntries: BlockEntry[] = []
+  for (let i = newStart; i <= newEnd; i++) {
+    const node = newGroup.child(i)
+    if (node.type.name !== "blockContainer") continue
+    const e = analyzeBlockContainer(node)
+    if (e.visible) windowEntries.push(e)
+  }
+  const windowOpps: FormatOpportunity[] = []
+  for (let i = 0; i < windowEntries.length; i++) {
+    const prevEntry = i > 0 ? windowEntries[i - 1] : prevContext
+    const nextEntry = i + 1 < windowEntries.length ? windowEntries[i + 1] : nextContext
+    const opp = evaluateEntryOpportunity(windowEntries[i], prevEntry, nextEntry)
+    if (opp) windowOpps.push(opp)
+  }
+
+  // Splice: keep untouched prefix opportunities, insert windowOpps, keep untouched suffix opportunities.
+  let firstDirtyOppIdx = -1
+  let lastDirtyOppIdx = -1
+  for (let i = 0; i < prevOpportunities.length; i++) {
+    if (dirtyOldIds.has(prevOpportunities[i].blockId)) {
+      if (firstDirtyOppIdx < 0) firstDirtyOppIdx = i
+      lastDirtyOppIdx = i
+    }
+  }
+
+  if (firstDirtyOppIdx >= 0) {
+    const out = prevOpportunities.slice(0, firstDirtyOppIdx)
+    out.push(...windowOpps)
+    for (let i = lastDirtyOppIdx + 1; i < prevOpportunities.length; i++) out.push(prevOpportunities[i])
+    return out
+  }
+
+  if (windowOpps.length === 0) return [...prevOpportunities]
+
+  // Neither old dirty block had an opportunity, but a newly edited block now has one:
+  // find insertion point by walking backward from oldStart for the nearest preceding opportunity ID.
+  if (prevOpportunities.length === 0) return windowOpps
+  const prevOppIndex = new Map<string, number>()
+  for (let i = 0; i < prevOpportunities.length; i++) prevOppIndex.set(prevOpportunities[i].blockId, i)
+  let insertAt = 0
+  for (let i = oldStart - 1; i >= 0; i--) {
+    const id = oldGroup.child(i).attrs?.id
+    if (typeof id === "string") {
+      const idx = prevOppIndex.get(id)
+      if (idx !== undefined) { insertAt = idx + 1; break }
+    }
+  }
+  const out = prevOpportunities.slice(0, insertAt)
+  out.push(...windowOpps)
+  for (let i = insertAt; i < prevOpportunities.length; i++) out.push(prevOpportunities[i])
+  return out
+}
+
+/** Return the short screen-reader excerpt for one block ID without scanning the whole note. */
+export function formatOpportunityExcerpt(doc: ProseMirrorNode, blockId: string, hintPos?: number): string | undefined {
+  if (!blockId) return undefined
+  if (hintPos !== undefined && hintPos >= 0 && hintPos <= doc.content.size) {
+    const $p = doc.resolve(hintPos)
+    for (let d = $p.depth; d >= 1; d--) {
+      const n = $p.node(d)
+      if (n.type.name === "blockContainer" && String(n.attrs?.id ?? "") === blockId) {
+        return analyzeBlockContainer(n).excerpt || undefined
+      }
+    }
+  }
+  const group = doc.firstChild
+  if (group && group.type.name === "blockGroup") {
+    for (let i = 0; i < group.childCount; i++) {
+      const child = group.child(i)
+      if (child.type.name === "blockContainer" && String(child.attrs?.id ?? "") === blockId) {
+        return analyzeBlockContainer(child).excerpt || undefined
+      }
+    }
+  }
+  return undefined
 }
 
 /**

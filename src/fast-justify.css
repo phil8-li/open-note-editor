@@ -50,3 +50,9 @@
   display: inline;
   white-space: normal;
 }
+
+/* Large-document (>250 top-level blocks) layout/style containment: isolates per-block reflows
+   so 10k-block typing and Enter/split stay well under 50ms p95 without DisplayLock overhead. */
+[data-one-large-doc="true"] > .bn-block-group > .bn-block-outer {
+  contain: layout style;
+}

@@ -169,6 +169,7 @@ function createLocalVoiceProvider(options = {}) {
     const chunks = [];
     let aborted = false;
     let ended = false;
+    let finalizing = false;
     let stopRequested = false;
     let recording = false;
     let startedAt = Date.now();
@@ -279,6 +280,13 @@ function createLocalVoiceProvider(options = {}) {
       return true;
     };
     const transcribeFinal = async () => {
+      if (aborted || ended || finalizing) return;
+      finalizing = true;
+      if (recorder) {
+        recorder.ondataavailable = null;
+        recorder.onstop = null;
+        recorder.onerror = null;
+      }
       const durationMs = Date.now() - startedAt;
       const blob = new Blob(chunks, { type: mimeType || "audio/webm" });
       release();
@@ -490,6 +498,8 @@ function createLocalVoiceProvider(options = {}) {
   const provider = {
     id: "local-voice",
     label: "Local speech",
+    kind: "local-asr",
+    supportsLongAudio: false,
     checkHealth: async (signal) => statusFrom(await readServer(signal)),
     startCapture,
     formatTranscript: (request, signal) => formatVoiceTranscript(request, { serverUrl, fetcher, signal }),

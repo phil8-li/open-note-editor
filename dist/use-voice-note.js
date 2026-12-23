@@ -16,6 +16,7 @@ var EMPTY_DRAFT = {
   formatModel: null,
   inferenceMs: null,
   error: null,
+  longAudioProgress: null,
   engine: "",
   durationMs: 0,
   reviewTab: "formatted",
@@ -75,9 +76,15 @@ function useVoiceNote(options) {
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const [, setRendered] = useState(null);
+  const discardedRef = useRef(null);
+  const deletedRef = useRef(/* @__PURE__ */ new Map());
   const stateRef = useRef(null);
   if (!stateRef.current) stateRef.current = initialState(options);
-  if (stateRef.current.noteId !== options.noteId) stateRef.current = initialState(options, stateRef.current);
+  if (stateRef.current.noteId !== options.noteId) {
+    stateRef.current = initialState(options, stateRef.current);
+    discardedRef.current = null;
+    deletedRef.current.clear();
+  }
   const hotwordsKey = options.hotwords?.join("\n") ?? "";
   const provider = useMemo(() => options.provider ?? createLocalVoiceProvider({
     serverUrl: options.serverUrl,
@@ -97,8 +104,6 @@ function useVoiceNote(options) {
     meter: void 0,
     connect: void 0
   });
-  const discardedRef = useRef(null);
-  const deletedRef = useRef(/* @__PURE__ */ new Map());
   const mountedRef = useRef(true);
   const actions = useMemo(() => {
     const read = () => stateRef.current;
@@ -241,11 +246,16 @@ function useVoiceNote(options) {
     };
     const failTake = (active, error) => {
       if (activeRef.current !== active) return;
-      activeRef.current = null;
+      const resumable = Boolean(error.recoverable && active.session?.resume);
+      if (!resumable) activeRef.current = null;
       stopClock();
       emitLevel(0);
-      const partial = read().interimText.trim();
-      if (partial) {
+      const current = read();
+      const confirmedFromProgress = current.longAudioProgress?.finalText.trim() ?? "";
+      const partial = confirmedFromProgress || current.interimText.trim();
+      if (resumable) {
+        update({ phase: "error", error });
+      } else if (partial) {
         const rawOriginal = joinVoiceTranscripts(active.base, partial);
         update({
           rawOriginal,
@@ -283,7 +293,7 @@ function useVoiceNote(options) {
         startClock();
         announce(`Listening in ${LANGUAGE_LABEL[read().languageMode]}.`);
       };
-      update({ isOpen: true, phase: "connecting", interimText: "", error: null, elapsedMs: 0, isConnectionSlow: false, canUndoDiscard: false });
+      update({ isOpen: true, phase: "connecting", interimText: "", error: null, longAudioProgress: null, elapsedMs: 0, isConnectionSlow: false, canUndoDiscard: false });
       announce("Connecting to microphone.");
       const live = () => isEnabled() && activeRef.current === active && read().noteId === active.noteId;
       try {
@@ -296,6 +306,12 @@ function useVoiceNote(options) {
             if (!live()) return;
             confirmConnected();
             update({ interimText: text });
+          },
+          onProgress: (progress) => {
+            if (!live()) return;
+            confirmConnected();
+            const combined = progress.finalText && progress.partialText ? `${progress.finalText} ${progress.partialText}` : progress.finalText || progress.partialText;
+            update({ longAudioProgress: progress, interimText: combined, elapsedMs: progress.elapsedMs });
           },
           onLevel: (level, bands) => {
             if (!live()) return;
@@ -333,7 +349,15 @@ function useVoiceNote(options) {
             abort: () => {
               clearConnectTimer();
               session.abort();
-            }
+            },
+            ...session.resume ? { resume: () => {
+              clearConnectTimer();
+              session.resume?.();
+            } } : {},
+            ...session.cancel ? { cancel: () => {
+              clearConnectTimer();
+              session.cancel?.();
+            } } : {}
           };
           if (read().phase === "connecting") {
             timers.connect = setTimeout(() => {
@@ -379,6 +403,24 @@ function useVoiceNote(options) {
         failTake(active, { code: "transcription-failed", message: "Recording stopped. Check the transcript." });
       }
     };
+    const resumeRecording = () => {
+      if (!isEnabled()) return;
+      const active = activeRef.current;
+      const current = read();
+      if (!active?.session?.resume || !current.error?.recoverable) return;
+      update({ phase: "recording", error: null });
+      startClock();
+      try {
+        active.session.resume();
+      } catch {
+        failTake(active, { code: "transcription-failed", message: "Could not resume recording.", recoverable: false });
+      }
+    };
+    const reanchor = () => {
+      optionsRef.current.onReanchor?.();
+      update((current) => current.error?.code === "anchor-stale" ? { error: null } : {});
+      announce("Insertion target updated. You can insert your voice note now.");
+    };
     const snapshot = (state2) => ({
       rawOriginal: state2.rawOriginal || state2.interimText,
       rawEdited: state2.rawEdited || state2.interimText,
@@ -391,6 +433,7 @@ function useVoiceNote(options) {
       formatModel: state2.formatModel,
       inferenceMs: state2.inferenceMs,
       error: null,
+      longAudioProgress: null,
       engine: state2.engine,
       durationMs: state2.durationMs,
       reviewTab: state2.reviewTab,
@@ -567,9 +610,18 @@ function useVoiceNote(options) {
       let ids;
       try {
         ids = insert() ?? [];
-      } catch {
-        const message = "Could not add the voice note. Your transcript is kept.";
-        update({ error: { code: "format-failed", message } });
+      } catch (error) {
+        const isStaleAnchor = Boolean(
+          error && typeof error === "object" && error.code === "anchor-stale"
+        );
+        const message = isStaleAnchor ? error instanceof Error && error.message.trim() ? error.message : "The original insertion block was deleted. Select a new place in the note and try again." : "Could not add the voice note. Your transcript is kept.";
+        update({ error: { code: isStaleAnchor ? "anchor-stale" : "format-failed", message } });
+        announce(message, "assertive");
+        return null;
+      }
+      if (!Array.isArray(ids) || ids.length === 0) {
+        const message = "Could not add the voice note. No blocks were inserted; your transcript is kept. Try again.";
+        update({ error: { code: "insert-failed", message } });
         announce(message, "assertive");
         return null;
       }
@@ -670,6 +722,10 @@ function useVoiceNote(options) {
         return "unavailable";
       }
       const nextIds = [...ids ?? []];
+      if (!nextIds.length) {
+        announce("Could not change the voice blocks. The note is unchanged.", "assertive");
+        return "unavailable";
+      }
       const currentKey = current === "raw" ? "rawBlockIds" : "formattedBlockIds";
       const next = [...records];
       next[index] = {
@@ -714,6 +770,8 @@ function useVoiceNote(options) {
       close,
       startRecording,
       stopRecording,
+      resumeRecording,
+      reanchor,
       discardDraft,
       undoDiscard,
       setLanguageMode: (mode) => update({ languageMode: mode }),
@@ -757,7 +815,11 @@ function useVoiceNote(options) {
       mountedRef.current = false;
     };
   }, []);
-  useEffect(() => () => actions.abortAll(), [options.noteId, actions]);
+  useEffect(() => () => {
+    actions.abortAll();
+    discardedRef.current = null;
+    deletedRef.current.clear();
+  }, [options.noteId, actions]);
   useEffect(() => {
     if (options.enabled === false) {
       actions.disableAndCleanup();
@@ -791,6 +853,8 @@ function useVoiceNote(options) {
     formatModel: state.formatModel,
     inferenceMs: state.inferenceMs,
     error: state.error,
+    longAudioProgress: state.longAudioProgress,
+    needsReanchor: state.error?.code === "anchor-stale",
     blueprintRunId: state.blueprintRunId,
     records: state.records,
     canUndoDiscard: state.canUndoDiscard,

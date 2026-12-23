@@ -261,6 +261,7 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
     const chunks: Blob[] = []
     let aborted = false
     let ended = false
+    let finalizing = false
     let stopRequested = false
     let recording = false
     let startedAt = Date.now()
@@ -366,6 +367,15 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
     }
 
     const transcribeFinal = async () => {
+      // Guard synchronously BEFORE any async upload so recorder.stop() throwing
+      // plus a late onstop event can NEVER double-upload or double-fire onFinal.
+      if (aborted || ended || finalizing) return
+      finalizing = true
+      if (recorder) {
+        recorder.ondataavailable = null
+        recorder.onstop = null
+        recorder.onerror = null
+      }
       const durationMs = Date.now() - startedAt
       const blob = new Blob(chunks, { type: mimeType || "audio/webm" })
       release()
@@ -563,6 +573,8 @@ export function createLocalVoiceProvider(options: LocalVoiceProviderOptions = {}
   const provider: VoiceProvider = {
     id: "local-voice",
     label: "Local speech",
+    kind: "local-asr",
+    supportsLongAudio: false,
     checkHealth: async signal => statusFrom(await readServer(signal)),
     startCapture,
     formatTranscript: (request, signal) => formatVoiceTranscript(request, { serverUrl, fetcher, signal }),

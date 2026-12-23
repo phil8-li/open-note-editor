@@ -19,6 +19,8 @@ var voice_runtime_default = memo(function VoiceRuntimeHost({ options, publish, v
     return {
       id: base.id,
       label: base.label,
+      kind: base.kind,
+      supportsLongAudio: base.supportsLongAudio,
       asDictationProvider: base.asDictationProvider,
       formatTranscript: formatVoice,
       startCapture: (callbacks, options2) => base.startCapture({

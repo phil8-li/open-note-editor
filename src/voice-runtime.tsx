@@ -26,7 +26,8 @@ export default memo(function VoiceRuntimeHost({ options, publish, voice, voiceCa
     const strip = ({ formatterMode: _mode, formatterModel: _model, ...status }: VoiceEngineStatus): VoiceEngineStatus => status
     const checkHealth = base.checkHealth
     return {
-      id: base.id, label: base.label, asDictationProvider: base.asDictationProvider, formatTranscript: formatVoice,
+      id: base.id, label: base.label, kind: base.kind, supportsLongAudio: base.supportsLongAudio,
+      asDictationProvider: base.asDictationProvider, formatTranscript: formatVoice,
       startCapture: (callbacks, options) => base.startCapture({
         ...callbacks,
         ...(callbacks.onEngine ? { onEngine: status => callbacks.onEngine?.(strip(status)) } : {}),

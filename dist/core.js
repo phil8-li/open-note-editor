@@ -7,4 +7,5 @@ export * from "./content-transform.js";
 export * from "./siri-wave-transition.js";
 export * from "./voice-format.js";
 export * from "./local-voice-provider.js";
+export * from "./external-voice-provider.js";
 export * from "./fast-justify.js";

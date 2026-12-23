@@ -4,6 +4,7 @@
 export * from "./surface.js";
 import { useDictationDraft } from "./use-dictation-draft.js";
 export * from "./use-voice-note.js";
+export * from "./external-voice-provider.js";
 export * from "./content-transform.js";
 export * from "./format-detector.js";
 export * from "./siri-wave-transition.js";

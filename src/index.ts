@@ -18,6 +18,10 @@ export {
   LocalVoiceServerError, transcribeAudioBlob, type LocalVoiceProviderOptions,
 } from "./local-voice-provider.ts"
 export {
+  createExternalVoiceProvider,
+  type ExternalVoiceConnection, type ExternalVoiceProviderOptions, type ExternalVoiceSessionDriver,
+} from "./external-voice-provider.ts"
+export {
   detectVoiceLanguages, formatVoiceTranscript, formatVoiceTranscriptHeuristic, resolveVoiceRecordLiveState, summarizeVoiceCorrections,
   voiceFormattedBlocksToMarkdown,
 } from "./voice-format.ts"

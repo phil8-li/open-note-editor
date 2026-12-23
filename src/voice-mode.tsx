@@ -52,7 +52,7 @@ const plural = /* @__PURE__ */ new Intl.PluralRules("en")
 const counted = (count: number, one: string, other: string) => `${count} ${plural.select(count) === "one" ? one : other}`
 
 /** "EN + 中文", "English" or "中文" for the detected languages. */
-export function formatVoiceLanguages(languages: readonly VoiceDetectedLanguage[] | undefined) {
+export function formatVoiceLanguages(languages: readonly VoiceDetectedLanguage[] | undefined): "EN + 中文" | "中文" | "English" | "" {
   const english = Boolean(languages?.includes("en"))
   const chinese = Boolean(languages?.includes("zh"))
   return english && chinese ? "EN + 中文" : chinese ? "中文" : english ? "English" : ""
@@ -91,6 +91,8 @@ function engineSummary(status: VoiceEngineStatus | null): { label: string; tone:
       return { label: status.label, tone: "ready", title: "On-device browser speech", body: "Uses your browser's on-device recognizer. Audio stays local." }
     case "browser-managed":
       return { label: status.label, tone: "fallback", title: "Browser speech fallback", body: "The local speech server is not running, so your browser may send audio to its speech service. Start the server with npm run voice:server." }
+    case "external":
+      return { label: status.label, tone: "ready", title: "External speech engine", body: `Connected to ${status.label}${status.model ? ` (${shortVoiceModel(status.model)})` : ""}.${formatter}` }
     case "sample":
       return status.label === "Sample audio"
         ? { label: status.label, tone: "neutral", title: "Sample audio", body: "Plays a prepared transcript. No microphone is used." }
@@ -640,7 +642,11 @@ export function VoiceMode({
     stage = <p className="one-voice-progress"><LoaderCircle size={16} className="one-spin" />Transcribing {pendingClip} with the local speech model.</p>
   } else if (ready) {
     stage = <div className="one-voice-ready">
-      {error ? <p className="one-voice-error"><CircleAlert size={16} />{error.message}</p>
+      {error ? <p className="one-voice-error">
+        <CircleAlert size={16} />
+        <span>{error.message}</span>
+        {voice.error?.recoverable && <Button type="button" variant="ghost" onClick={() => voice.resumeRecording()}>Resume</Button>}
+      </p>
         : <p className="one-voice-hint">Speak in English, 中文, or both.</p>}
       {samples?.length ? <div className="one-voice-samples" role="group" aria-label="Sample transcripts">
         <span>Try a sample</span>
@@ -851,7 +857,11 @@ export function VoiceMode({
       </div>}
       {phase === "review" && <PolishDetails id={polishId} hidden={!polishOpen} corrections={voice.corrections}
         formatMode={voice.formatMode} formatModel={voice.formatModel} inferenceMs={voice.inferenceMs} />}
-      {reviewing && error && <p className="one-voice-error one-voice-inline-error"><CircleAlert size={16} />{error.message}</p>}
+      {reviewing && error && <p className="one-voice-error one-voice-inline-error">
+        <CircleAlert size={16} />
+        <span>{error.message}</span>
+        {voice.needsReanchor && <Button type="button" variant="ghost" onClick={() => voice.reanchor()}>Use current cursor</Button>}
+      </p>}
       <div ref={stageRef} id={stageId} className="one-voice-stage one-bp-stage"
         data-stage-compact={compactErrorStage ? "true" : undefined}
         role={reviewing ? "tabpanel" : undefined}

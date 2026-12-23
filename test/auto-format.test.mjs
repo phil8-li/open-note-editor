@@ -463,7 +463,7 @@ test("ASTRA-F15: detectExecutableSelectionFormat rejects heading/list-only selec
   const nonParaState = EditorState.create({
     schema,
     doc: onlyNonPara,
-    selection: TextSelection.create(onlyNonPara, 2, onlyNonPara.content.size - 2),
+    selection: TextSelection.create(onlyNonPara, 3, onlyNonPara.content.size - 3),
   })
   const nonPara = detectExecutableSelectionFormat(nonParaState)
   assert.equal(nonPara.eligible, false)
@@ -474,7 +474,7 @@ test("ASTRA-F15: detectExecutableSelectionFormat rejects heading/list-only selec
   const mixedState = EditorState.create({
     schema,
     doc: mixed,
-    selection: TextSelection.create(mixed, 2, mixed.content.size - 2),
+    selection: TextSelection.create(mixed, 3, mixed.content.size - 3),
   })
   const ok = detectExecutableSelectionFormat(mixedState)
   assert.equal(ok.eligible, true)

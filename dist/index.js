@@ -27,6 +27,9 @@ import {
   transcribeAudioBlob
 } from "./local-voice-provider.js";
 import {
+  createExternalVoiceProvider
+} from "./external-voice-provider.js";
+import {
   detectVoiceLanguages,
   formatVoiceTranscript,
   formatVoiceTranscriptHeuristic,
@@ -226,6 +229,7 @@ export {
   computeWaveScale,
   countLetterSpaceableGraphemes,
   createDomTextMeasurer,
+  createExternalVoiceProvider,
   createFastJustifyPlugin,
   createLocalVoiceFormatter,
   createLocalVoiceProvider,

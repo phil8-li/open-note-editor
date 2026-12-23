@@ -10,13 +10,164 @@ import {
   readNoteFormatPlan,
   readNoteFormatSources
 } from "./auto-format.js";
+var VOICE_HISTORY_META_KEY = "openNoteEditorVoice";
+var VoiceAnchorStaleError = class extends Error {
+  code = "anchor-stale";
+  blockId;
+  constructor(blockId, message = "The original insertion block was deleted. Select a new place in the note and try again.") {
+    super(message);
+    this.name = "VoiceAnchorStaleError";
+    this.blockId = blockId;
+  }
+};
+function findEnclosingBlockContainer(doc, pos) {
+  if (pos < 0 || pos > doc.content.size) return null;
+  const $pos = doc.resolve(pos);
+  let targetPos = -1;
+  let targetNode = null;
+  for (let d = $pos.depth; d >= 1; d--) {
+    const n = $pos.node(d);
+    if (n.type.name === "blockContainer") {
+      if (targetNode === null || n.firstChild?.type.name === "table") {
+        targetPos = $pos.before(d);
+        targetNode = n;
+      }
+      if (n.firstChild?.type.name === "table") break;
+    }
+  }
+  if (!targetNode || targetPos < 0) return null;
+  const blockId = typeof targetNode.attrs?.id === "string" ? targetNode.attrs.id : "";
+  if (!blockId) return null;
+  return { blockPos: targetPos, node: targetNode, blockId };
+}
+function findBlockContainerById(doc, blockId, hintPos) {
+  if (!blockId) return null;
+  if (hintPos !== void 0 && hintPos >= 0 && hintPos <= doc.content.size) {
+    const hinted = findEnclosingBlockContainer(doc, hintPos);
+    if (hinted && hinted.blockId === blockId) {
+      return { blockPos: hinted.blockPos, node: hinted.node };
+    }
+  }
+  let found = null;
+  doc.descendants((node, pos) => {
+    if (found) return false;
+    if (node.type.name === "blockContainer" && String(node.attrs?.id ?? "") === blockId) {
+      found = { blockPos: pos, node };
+      return false;
+    }
+    return true;
+  });
+  return found;
+}
+function captureVoiceInsertionAnchor(state) {
+  const found = findEnclosingBlockContainer(state.doc, state.selection.$from.pos);
+  if (!found) return null;
+  const relativeOffset = Math.max(0, state.selection.$from.pos - (found.blockPos + 2));
+  return {
+    blockId: found.blockId,
+    relativeOffset,
+    pos: state.selection.$from.pos,
+    valid: true
+  };
+}
+function mapVoiceInsertionAnchor(anchor, tr) {
+  if (!anchor) return null;
+  if (!tr.docChanged) return anchor;
+  const mappedPos = Math.min(Math.max(0, tr.mapping.map(anchor.pos, 1)), tr.doc.content.size);
+  const located = findBlockContainerById(tr.doc, anchor.blockId, mappedPos);
+  if (!located) {
+    return { ...anchor, pos: mappedPos, valid: false };
+  }
+  const body = located.node.firstChild;
+  const maxRel = body ? body.content.size : 0;
+  const clampedRel = Math.min(anchor.relativeOffset, maxRel);
+  const nextPos = Math.min(located.blockPos + 2 + clampedRel, tr.doc.content.size);
+  return {
+    blockId: anchor.blockId,
+    relativeOffset: clampedRel,
+    pos: nextPos,
+    valid: true
+  };
+}
+function resolveVoiceInsertionAnchor(doc, anchor) {
+  if (!anchor) return { status: "none" };
+  const located = findBlockContainerById(doc, anchor.blockId, anchor.pos);
+  if (!located) return { status: "stale", blockId: anchor.blockId };
+  const body = located.node.firstChild;
+  const maxRel = body ? body.content.size : 0;
+  const pos = Math.min(located.blockPos + 2 + Math.min(anchor.relativeOffset, maxRel), located.blockPos + located.node.nodeSize - 1);
+  return { status: "resolved", blockId: anchor.blockId, blockPos: located.blockPos, node: located.node, pos };
+}
+function applyMinimalBlockGroupDiff(transaction, snapshot, result) {
+  const oldGroup = snapshot.firstChild;
+  const newGroup = result.firstChild;
+  if (!oldGroup || !newGroup || oldGroup.type !== newGroup.type || !oldGroup.sameMarkup(newGroup)) {
+    transaction.replaceWith(0, snapshot.content.size, result.content);
+    return;
+  }
+  const oldCount = oldGroup.childCount;
+  const newCount = newGroup.childCount;
+  let prefix = 0;
+  while (prefix < oldCount && prefix < newCount && oldGroup.child(prefix).eq(newGroup.child(prefix))) {
+    prefix++;
+  }
+  let oldEnd = oldCount;
+  let newEnd = newCount;
+  while (oldEnd > prefix && newEnd > prefix && oldGroup.child(oldEnd - 1).eq(newGroup.child(newEnd - 1))) {
+    oldEnd--;
+    newEnd--;
+  }
+  const oldOffsets = new Array(oldCount + 1);
+  let pos = 1;
+  for (let i = 0; i < oldCount; i++) {
+    oldOffsets[i] = pos;
+    pos += oldGroup.child(i).nodeSize;
+  }
+  oldOffsets[oldCount] = pos;
+  const newIndexById = /* @__PURE__ */ new Map();
+  for (let j = prefix; j < newEnd; j++) {
+    const child = newGroup.child(j);
+    const id = child.type.name === "blockContainer" && typeof child.attrs.id === "string" ? child.attrs.id : "";
+    if (id && !newIndexById.has(id)) newIndexById.set(id, j);
+  }
+  const anchors = [];
+  let lastNew = prefix - 1;
+  for (let i = prefix; i < oldEnd; i++) {
+    const oldChild = oldGroup.child(i);
+    const id = oldChild.type.name === "blockContainer" && typeof oldChild.attrs.id === "string" ? oldChild.attrs.id : "";
+    if (!id) continue;
+    const j = newIndexById.get(id);
+    if (j !== void 0 && j > lastNew && oldChild.eq(newGroup.child(j))) {
+      anchors.push({ oldIdx: i, newIdx: j });
+      lastNew = j;
+    }
+  }
+  anchors.push({ oldIdx: oldEnd, newIdx: newEnd });
+  const runs = [];
+  let curOld = prefix;
+  let curNew = prefix;
+  for (const anchor of anchors) {
+    if (curOld < anchor.oldIdx || curNew < anchor.newIdx) {
+      const nodes = [];
+      for (let j = curNew; j < anchor.newIdx; j++) nodes.push(newGroup.child(j));
+      runs.push({ from: oldOffsets[curOld], to: oldOffsets[anchor.oldIdx], nodes });
+    }
+    curOld = anchor.oldIdx + 1;
+    curNew = anchor.newIdx + 1;
+  }
+  for (let r = runs.length - 1; r >= 0; r--) {
+    const run = runs[r];
+    transaction.replaceWith(run.from, run.to, run.nodes);
+  }
+}
 function createNoteFormatTransaction(state, snapshot, input, newId = defaultBlockId) {
   if (!state.doc.eq(snapshot)) throw new Error("The note changed. Request a new format.");
   const plan = readNoteFormatPlan(input, readNoteFormatSources(noteFormatSources(snapshot)));
   const result = formatNoteDocument(snapshot, plan, newId);
   result.check();
   if (result.eq(snapshot)) return null;
-  const transaction = closeHistory(state.tr).replaceWith(0, snapshot.content.size, result.content);
+  const transaction = closeHistory(state.tr);
+  applyMinimalBlockGroupDiff(transaction, snapshot, result);
   const anchor = Math.min(state.selection.from, transaction.doc.content.size);
   return transaction.setSelection(TextSelection.near(transaction.doc.resolve(anchor)));
 }
@@ -219,7 +370,7 @@ function createNoteTranscriptTransaction(state, text, newId = () => crypto.rando
     { id: newId() },
     schema.nodes.paragraph.createChecked(null, line ? schema.text(line) : void 0)
   ));
-  const transaction = closeHistory(state.tr).insert(group.nodeSize - 1, blocks);
+  const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "transcript" }).insert(group.nodeSize - 1, blocks);
   return transaction.setSelection(TextSelection.near(transaction.doc.resolve(group.nodeSize + blocks.reduce((size, block) => size + block.nodeSize, 0) - 1), -1));
 }
 function defaultBlockId() {
@@ -293,31 +444,44 @@ function createVoiceBlocksTransaction(state, blocks, newId = defaultBlockId) {
   if (!nodes.length) return null;
   const end = group.nodeSize - 1;
   const from = isEmptyParagraph(group.lastChild) ? end - group.lastChild.nodeSize : end;
-  const transaction = closeHistory(state.tr).replaceWith(from, end, nodes);
+  const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "insert" }).replaceWith(from, end, nodes);
   transaction.setSelection(TextSelection.near(transaction.doc.resolve(from + totalSize(nodes) - 1), -1));
   return { transaction, insertedBlockIds: nodes.map((node) => String(node.attrs.id)) };
 }
 var createStructuredVoiceBlocksTransaction = createVoiceBlocksTransaction;
 function createVoiceInsertAtAnchorTransaction(state, blocks, anchorPos, newId = defaultBlockId) {
-  if (anchorPos === null || anchorPos === void 0 || anchorPos < 0 || anchorPos > state.doc.content.size) {
-    return createVoiceBlocksTransaction(state, blocks, newId);
-  }
   const { schema, doc } = state;
   const group = doc.firstChild;
   if (group?.type !== schema.nodes.blockGroup) return createVoiceBlocksTransaction(state, blocks, newId);
   const nodes = voiceNodes(schema, blocks, newId);
   if (!nodes.length) return null;
-  const $pos = doc.resolve(anchorPos);
   let targetPos = -1;
   let targetNode = null;
-  for (let d = $pos.depth; d >= 1; d--) {
-    const n = $pos.node(d);
-    if (n.type.name === "blockContainer") {
-      if (targetNode === null || n.firstChild?.type.name === "table") {
-        targetPos = $pos.before(d);
-        targetNode = n;
+  let anchorBlockId;
+  if (anchorPos && typeof anchorPos === "object") {
+    const resolved = resolveVoiceInsertionAnchor(doc, anchorPos);
+    if (resolved.status === "stale") {
+      throw new VoiceAnchorStaleError(resolved.blockId);
+    }
+    if (resolved.status === "resolved") {
+      targetPos = resolved.blockPos;
+      targetNode = resolved.node;
+      anchorBlockId = resolved.blockId;
+    }
+  } else {
+    if (anchorPos === null || anchorPos === void 0 || anchorPos < 0 || anchorPos > doc.content.size) {
+      return createVoiceBlocksTransaction(state, blocks, newId);
+    }
+    const $pos = doc.resolve(anchorPos);
+    for (let d = $pos.depth; d >= 1; d--) {
+      const n = $pos.node(d);
+      if (n.type.name === "blockContainer") {
+        if (targetNode === null || n.firstChild?.type.name === "table") {
+          targetPos = $pos.before(d);
+          targetNode = n;
+        }
+        if (n.firstChild?.type.name === "table") break;
       }
-      if (n.firstChild?.type.name === "table") break;
     }
   }
   if (!targetNode || targetPos < 0) {
@@ -332,7 +496,7 @@ function createVoiceInsertAtAnchorTransaction(state, blocks, anchorPos, newId = 
     from = targetPos + targetNode.nodeSize;
     to = from;
   }
-  const transaction = closeHistory(state.tr).replaceWith(from, to, nodes);
+  const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "insert", ...anchorBlockId ? { anchorBlockId } : {} }).replaceWith(from, to, nodes);
   const endPos = Math.min(from + totalSize(nodes) - 1, transaction.doc.content.size);
   transaction.setSelection(TextSelection.near(transaction.doc.resolve(endPos), -1));
   return { transaction, insertedBlockIds: nodes.map((node) => String(node.attrs.id)) };
@@ -363,7 +527,7 @@ function createVoiceReplaceBlocksTransaction(state, blockIds, replacement, newId
     });
   };
   matches.forEach((match) => keepChildren(match.node));
-  const transaction = closeHistory(state.tr);
+  const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "replace" });
   const at = matches[0].pos;
   transaction.insert(at, [...nodes, ...kept]);
   for (const match of [...matches].reverse()) {
@@ -378,6 +542,9 @@ function createVoiceReplaceBlocksTransaction(state, blockIds, replacement, newId
   return { transaction, insertedBlockIds: nodes.map((node) => String(node.attrs.id)) };
 }
 export {
+  VOICE_HISTORY_META_KEY,
+  VoiceAnchorStaleError,
+  captureVoiceInsertionAnchor,
   createNoteFormatTransaction,
   createNoteTranscriptTransaction,
   createScopedNoteFormatTransaction,
@@ -385,5 +552,7 @@ export {
   createStructuredVoiceBlocksTransaction,
   createVoiceBlocksTransaction,
   createVoiceInsertAtAnchorTransaction,
-  createVoiceReplaceBlocksTransaction
+  createVoiceReplaceBlocksTransaction,
+  mapVoiceInsertionAnchor,
+  resolveVoiceInsertionAnchor
 };

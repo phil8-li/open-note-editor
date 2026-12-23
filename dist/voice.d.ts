@@ -128,7 +128,7 @@ export type VoiceServerHealth = {
     languages: string[];
 };
 export type VoiceEngineStatus = {
-    kind: "local-mlx" | "browser-on-device" | "browser-managed" | "sample" | "offline";
+    kind: "local-mlx" | "browser-on-device" | "browser-managed" | "external" | "sample" | "offline";
     label: string;
     model?: string;
     formatterMode?: "local-llm" | "heuristic";
@@ -139,7 +139,45 @@ export type VoiceEngineStatus = {
 export type VoiceCaptureError = {
     code: "permission-denied" | "no-microphone" | "server-unreachable" | "transcription-failed" | "unsupported";
     message: string;
+    /** Optional long-audio recovery metadata (compatible with external / long-audio runtimes). */
+    recoverable?: boolean;
+    retryHint?: string;
+    retryFromSample?: number;
 };
+/** Half-open sample offsets in a 16 kHz mono stream, excluding decoder overlap. */
+export type VoiceLongAudioRange = {
+    startSample: number;
+    endSample: number;
+};
+export type VoiceLongAudioError = {
+    reason: string;
+    recoverable: boolean;
+    retryHint: string;
+};
+export type VoiceLongAudioGap = VoiceLongAudioRange & VoiceLongAudioError;
+export type VoiceLongAudioState = "recording" | "recoverable" | "failed" | "cancelled" | "completed";
+export type VoiceLongAudioProgress = {
+    recordingId: string;
+    state: VoiceLongAudioState;
+    inputRange: VoiceLongAudioRange;
+    confirmedRange: VoiceLongAudioRange;
+    pendingTail: VoiceLongAudioRange;
+    gaps: VoiceLongAudioGap[];
+    error: VoiceLongAudioError | null;
+    /** Next unconfirmed segment index, initially zero. */
+    segmentIndex: number;
+    elapsedMs: number;
+    retryFromSample: number;
+    partialText: string;
+    finalText: string;
+};
+export type VoiceLongAudioSessionHandle = {
+    state: () => VoiceLongAudioProgress;
+    resume?: () => VoiceLongAudioProgress;
+    finish?: () => VoiceLongAudioProgress;
+    cancel?: () => VoiceLongAudioProgress;
+};
+export type VoiceProviderKind = "local-asr" | "external" | "long-audio";
 export type VoiceCaptureCallbacks = {
     onInterim?: (text: string, result?: Partial<VoiceTranscriptionResult>) => void;
     onFinal: (result: VoiceTranscriptionResult) => void;
@@ -149,25 +187,36 @@ export type VoiceCaptureCallbacks = {
      */
     onLevel?: (rms: number, bands?: readonly number[]) => void;
     onError: (error: VoiceCaptureError) => void;
-    /** Called once when the capture session is over, after `onFinal` or `onError`. */
     /** Called once active audio capture has actually started (after mic permission and setup succeed). */
     onStarted?: () => void;
+    /** Called once when the capture session is over, after `onFinal` or `onError`. */
     onEnd?: () => void;
     /** The engine the session actually uses, e.g. after a fallback to browser speech. */
     onEngine?: (status: VoiceEngineStatus) => void;
+    /** Optional long-audio progress updates (confirmedRange, gaps, retryFromSample, partial/final text). */
+    onProgress?: (progress: VoiceLongAudioProgress) => void;
 };
 export type VoiceCaptureOptions = {
     language?: VoiceLanguageMode;
     hotwords?: readonly string[];
     interimIntervalMs?: number;
+    /** Optional unique recording ID for long-audio / external voice sessions. */
+    recordingId?: string;
 };
 export type VoiceCaptureSession = {
     stop: () => void;
     abort: () => void;
+    /** Optional recovery hook for long-audio sessions paused in a recoverable error state. */
+    resume?: () => void;
+    /** Optional explicit cancel hook distinct from abort. */
+    cancel?: () => void;
 };
 export type VoiceProvider = {
     readonly id: string;
     readonly label: string;
+    /** Distinguishes the built-in local ASR adapter from optional external/long-audio providers. */
+    readonly kind?: VoiceProviderKind;
+    readonly supportsLongAudio?: boolean;
     checkHealth?: (signal?: AbortSignal) => Promise<VoiceEngineStatus>;
     startCapture: (callbacks: VoiceCaptureCallbacks, options?: VoiceCaptureOptions) => VoiceCaptureSession;
     formatTranscript?: (request: VoiceFormatRequest, signal?: AbortSignal) => Promise<VoiceFormatResult>;

@@ -47,18 +47,22 @@ import {
 } from "./fast-justify.js";
 import {
   detectExecutableSelectionFormat,
-  detectFormatOpportunities
+  detectFormatOpportunities,
+  formatOpportunityExcerpt,
+  updateFormatOpportunities
 } from "./format-detector.js";
 import { isSiriWaveStyle, normalizeFormatTransitionStyle } from "./transition-style.js";
 import { buildInertEditorShell, loadTransition, runLoadedTransition, siriWave, transitionReady } from "./transition-loader.js";
 import { DEFAULT_LOCAL_VOICE_SERVER_URL } from "./voice-health.js";
 import {
+  captureVoiceInsertionAnchor as captureVoiceAnchor,
   createNoteFormatTransaction,
   createNoteTranscriptTransaction,
   createScopedNoteFormatTransaction,
   createSelectionNoteFormatTransaction,
   createVoiceInsertAtAnchorTransaction,
-  createVoiceReplaceBlocksTransaction
+  createVoiceReplaceBlocksTransaction,
+  mapVoiceInsertionAnchor
 } from "./transactions.js";
 import { detectVoiceLanguages } from "./voice-languages.js";
 import { MicrophoneIcon } from "./editor-icons.js";
@@ -98,36 +102,43 @@ function originFromElement(el) {
     coordinateSpace: "viewport"
   };
 }
-function extractFormatTransitionBlocks(doc) {
+function blockTransitionType(body) {
+  const name = body.type.name;
+  if (name === "heading") return "heading";
+  if (name === "bulletListItem") return "bulletListItem";
+  if (name === "numberedListItem") return "numberedListItem";
+  if (name === "checkListItem") return "checkListItem";
+  if (name === "quote" || name === "blockquote") return "quote";
+  return "paragraph";
+}
+function hasVisibleBlockText(body) {
+  let visible = false;
+  body.forEach((inline) => {
+    if (visible) return;
+    if (inline.isText && inline.text && inline.text.trim()) visible = true;
+  });
+  return visible;
+}
+function extractFormatTransitionBlocks(doc, filterIds) {
   const blocks = [];
+  let remaining = filterIds ? filterIds.size : Infinity;
+  if (filterIds && remaining === 0) return blocks;
   doc.descendants((node) => {
+    if (remaining === 0) return false;
     if (node.type.name !== "blockContainer") return;
     const body = node.firstChild;
     if (!body) return false;
     const id = typeof node.attrs.id === "string" ? node.attrs.id : `b-${blocks.length}`;
+    if (filterIds && !filterIds.has(id)) return false;
     let text = "";
     body.forEach((inline) => {
       if (inline.isText) text += inline.text;
       else if (inline.type.name === "hardBreak") text += "\n";
     });
     if (!text.trim()) return false;
-    const name = body.type.name;
-    let type = "paragraph";
-    let level;
-    let checked;
-    if (name === "heading") {
-      type = "heading";
-      level = body.attrs.level === 3 ? 3 : 2;
-    } else if (name === "bulletListItem") {
-      type = "bulletListItem";
-    } else if (name === "numberedListItem") {
-      type = "numberedListItem";
-    } else if (name === "checkListItem") {
-      type = "checkListItem";
-      checked = Boolean(body.attrs.checked);
-    } else if (name === "quote" || name === "blockquote") {
-      type = "quote";
-    }
+    const type = blockTransitionType(body);
+    const level = type === "heading" ? body.attrs.level === 3 ? 3 : 2 : void 0;
+    const checked = type === "checkListItem" ? Boolean(body.attrs.checked) : void 0;
     blocks.push({
       id,
       type,
@@ -135,6 +146,7 @@ function extractFormatTransitionBlocks(doc) {
       ...checked !== void 0 ? { checked } : {},
       text
     });
+    if (filterIds) remaining--;
     return false;
   });
   return blocks;
@@ -203,13 +215,42 @@ function captureBlocks(body, ids, theme) {
   }
   return captured;
 }
-function structureSignature(doc) {
-  const parts = [];
-  doc.firstChild?.forEach((child) => {
-    const body = child.firstChild;
-    parts.push(`${String(child.attrs.id ?? "")}:${body?.type.name ?? ""}:${String(body?.attrs.level ?? "")}`);
-  });
-  return parts.join("|");
+function hasStructuralBlockChange(transaction) {
+  const oldGroup = transaction.before.firstChild;
+  const newGroup = transaction.doc.firstChild;
+  if (!oldGroup || !newGroup || oldGroup.childCount !== newGroup.childCount) return true;
+  if (staysInTextblock(transaction)) return false;
+  let structural = false;
+  for (let i = 0; i < transaction.mapping.maps.length && !structural; i++) {
+    const map = transaction.mapping.maps[i];
+    const toOld = transaction.mapping.slice(0, i);
+    const toNew = transaction.mapping.slice(i + 1);
+    map.forEach((oFrom, oTo, nFrom, nTo) => {
+      if (structural) return;
+      const clampOld = (p) => Math.max(1, Math.min(p, Math.max(1, transaction.before.content.size - 1)));
+      const clampNew = (p) => Math.max(1, Math.min(p, Math.max(1, transaction.doc.content.size - 1)));
+      const oStart = transaction.before.resolve(clampOld(toOld.invert().map(oFrom, -1))).index(1);
+      const oEnd = transaction.before.resolve(clampOld(toOld.invert().map(oTo, 1))).index(1);
+      const nStart = transaction.doc.resolve(clampNew(toNew.map(nFrom, -1))).index(1);
+      const nEnd = transaction.doc.resolve(clampNew(toNew.map(nTo, 1))).index(1);
+      if (oStart !== nStart || oEnd !== nEnd) {
+        structural = true;
+        return;
+      }
+      for (let idx = oStart; idx <= oEnd && idx < oldGroup.childCount; idx++) {
+        const a = oldGroup.child(idx);
+        const b = newGroup.child(idx);
+        if (a === b) continue;
+        const ab = a.firstChild;
+        const bb = b.firstChild;
+        if (a.attrs.id !== b.attrs.id || ab?.type.name !== bb?.type.name || ab?.attrs?.level !== bb?.attrs?.level) {
+          structural = true;
+          return;
+        }
+      }
+    });
+  }
+  return structural;
 }
 function staysInTextblock(transaction) {
   if (transaction.before.firstChild?.childCount !== transaction.doc.firstChild?.childCount) return false;
@@ -270,8 +311,74 @@ function refreshJustify(view) {
 }
 function isSnapshotReplayable(snapshot, doc) {
   if (!snapshot || !snapshot.formattedBlocks.length) return false;
-  const current = new Map(extractFormatTransitionBlocks(doc).map((block) => [block.id, block.type]));
-  return snapshot.formattedBlocks.every((block) => current.get(block.id) === block.type);
+  const cache = snapshot.replayCache ?? (snapshot.replayCache = /* @__PURE__ */ new WeakMap());
+  const cached = cache.get(doc);
+  if (cached !== void 0) return cached;
+  const group = doc.firstChild;
+  const wantedBlocks = snapshot.formattedBlocks;
+  if (group && group.type.name === "blockGroup") {
+    const hints = snapshot.hintIndices ?? (snapshot.hintIndices = /* @__PURE__ */ new Map());
+    let allMatchedViaHints = hints.size >= wantedBlocks.length;
+    if (allMatchedViaHints) {
+      for (const expected of wantedBlocks) {
+        const idx = hints.get(expected.id);
+        if (idx === void 0) {
+          allMatchedViaHints = false;
+          break;
+        }
+        let hitIdx = -1;
+        for (const delta of [0, 1, -1, 2, -2]) {
+          const probe = idx + delta;
+          if (probe < 0 || probe >= group.childCount) continue;
+          const child = group.child(probe);
+          if (child.type.name === "blockContainer" && child.attrs.id === expected.id) {
+            hitIdx = probe;
+            break;
+          }
+        }
+        if (hitIdx < 0) {
+          allMatchedViaHints = false;
+          break;
+        }
+        const body = group.child(hitIdx).firstChild;
+        if (!body || blockTransitionType(body) !== expected.type || !hasVisibleBlockText(body)) {
+          cache.set(doc, false);
+          return false;
+        }
+        if (hitIdx !== idx) hints.set(expected.id, hitIdx);
+      }
+      if (allMatchedViaHints) {
+        cache.set(doc, true);
+        return true;
+      }
+    }
+    const wanted = new Map(wantedBlocks.map((block) => [block.id, block.type]));
+    let remaining = wanted.size;
+    for (let i = 0; i < group.childCount && remaining > 0; i++) {
+      const child = group.child(i);
+      if (child.type.name !== "blockContainer") continue;
+      const id = typeof child.attrs.id === "string" ? child.attrs.id : "";
+      if (!id) continue;
+      const expectedType = wanted.get(id);
+      if (expectedType === void 0) continue;
+      const body = child.firstChild;
+      if (!body || blockTransitionType(body) !== expectedType || !hasVisibleBlockText(body)) {
+        cache.set(doc, false);
+        return false;
+      }
+      hints.set(id, i);
+      wanted.delete(id);
+      remaining--;
+    }
+    const ok2 = remaining === 0;
+    cache.set(doc, ok2);
+    return ok2;
+  }
+  const wantedIds = new Set(wantedBlocks.map((block) => block.id));
+  const current = new Map(extractFormatTransitionBlocks(doc, wantedIds).map((block) => [block.id, block.type]));
+  const ok = wantedBlocks.every((block) => current.get(block.id) === block.type);
+  cache.set(doc, ok);
+  return ok;
 }
 function caretBlockIdOf(state) {
   const { $from } = state.selection;
@@ -394,7 +501,8 @@ function EditorSession(props) {
     voiceLanding = true,
     voiceHandleRef,
     editorRootRef,
-    editorRef
+    editorRef,
+    collabHistory
   } = props;
   const transitionStyle = normalizeFormatTransitionStyle(formatTransition);
   const noteSchema = useMemo(() => getNoteBlockSchema(), []);
@@ -469,6 +577,10 @@ function EditorSession(props) {
   const voiceCollapseRef = useRef(null);
   const lastEditorBookmarkRef = useRef(null);
   const voiceAnchorBookmarkRef = useRef(null);
+  const lastEditorAnchorRef = useRef(null);
+  const voiceAnchorRef = useRef(null);
+  const collabHistoryRef = useRef(collabHistory);
+  collabHistoryRef.current = collabHistory;
   const pendingLanding = useRef(null);
   const landingRun = useRef(null);
   const pendingFormatRun = useRef(null);
@@ -569,6 +681,7 @@ function EditorSession(props) {
     settleActiveRuns();
     pendingLanding.current = pendingUndoAnchorRef.current = dialogContextRef.current = null;
     lastEditorBookmarkRef.current = voiceAnchorBookmarkRef.current = null;
+    lastEditorAnchorRef.current = voiceAnchorRef.current = null;
     postFormatDocRef.current = lastFormatSnapshotRef.current = null;
     canReplayRef.current = false;
     setRunActive(false);
@@ -682,18 +795,26 @@ function EditorSession(props) {
   const dispatchVoice = (result) => {
     if (!result) return null;
     const view = editor.prosemirrorView;
-    view.dispatch(result.transaction);
-    view.dispatch(closeHistory(view.state.tr));
+    const collab = collabHistoryRef.current;
+    const tx = collab?.isolateBefore ? collab.isolateBefore(result.transaction) : result.transaction;
+    view.dispatch(tx);
+    if (collab?.isolateAfter) collab.isolateAfter(view);
+    else view.dispatch(closeHistory(view.state.tr));
     return result.insertedBlockIds;
   };
   const rawParagraphs = (raw) => raw.split(/\r?\n/u).map((text) => text.trim()).filter(Boolean).map((text) => ({ id: "", type: "paragraph", text }));
   const insertVoiceBlocks = (blocks) => {
     if (!editable || !editor.isEditable) throw new Error("The note is read-only.");
     const state = editor.prosemirrorView.state;
-    const bookmark = voiceAnchorBookmarkRef.current ?? lastEditorBookmarkRef.current;
-    const resolved = resolveSafeSelectionBookmark(state.doc, bookmark);
-    voiceAnchorBookmarkRef.current = null;
-    return dispatchVoice(createVoiceInsertAtAnchorTransaction(state, blocks, resolved?.$from.pos)) ?? [];
+    const stableAnchor = voiceAnchorRef.current ?? lastEditorAnchorRef.current;
+    const anchorArg = stableAnchor ?? resolveSafeSelectionBookmark(state.doc, voiceAnchorBookmarkRef.current ?? lastEditorBookmarkRef.current)?.$from.pos;
+    const tx = createVoiceInsertAtAnchorTransaction(state, blocks, anchorArg);
+    const ids = dispatchVoice(tx) ?? [];
+    if (ids.length > 0) {
+      voiceAnchorRef.current = null;
+      voiceAnchorBookmarkRef.current = null;
+    }
+    return ids;
   };
   const queueLanding = (landing) => {
     pendingLanding.current = landing;
@@ -705,9 +826,22 @@ function EditorSession(props) {
       if (!focused) return;
       try {
         lastEditorBookmarkRef.current = editor.prosemirrorState.selection.getBookmark();
+        lastEditorAnchorRef.current = captureVoiceAnchor(editor.prosemirrorState);
       } catch {
       }
     });
+  }, [editor]);
+  useEffect(() => {
+    const tiptap = editor._tiptapEditor;
+    const onTransaction = ({ transaction }) => {
+      if (!transaction.docChanged) return;
+      if (voiceAnchorRef.current) voiceAnchorRef.current = mapVoiceInsertionAnchor(voiceAnchorRef.current, transaction);
+      if (lastEditorAnchorRef.current) lastEditorAnchorRef.current = mapVoiceInsertionAnchor(lastEditorAnchorRef.current, transaction);
+    };
+    tiptap.on("transaction", onTransaction);
+    return () => {
+      tiptap.off("transaction", onTransaction);
+    };
   }, [editor]);
   useEffect(() => {
     if (voiceOn) return;
@@ -716,6 +850,15 @@ function EditorSession(props) {
     setPendingClip(null);
   }, [voiceOn]);
   const captureVoiceInsertionAnchor = () => {
+    if (lastEditorAnchorRef.current) {
+      voiceAnchorRef.current = lastEditorAnchorRef.current;
+    } else {
+      try {
+        voiceAnchorRef.current = captureVoiceAnchor(editor.prosemirrorState);
+      } catch {
+        voiceAnchorRef.current = null;
+      }
+    }
     if (lastEditorBookmarkRef.current) {
       voiceAnchorBookmarkRef.current = lastEditorBookmarkRef.current;
       return;
@@ -723,6 +866,18 @@ function EditorSession(props) {
     try {
       voiceAnchorBookmarkRef.current = editor.prosemirrorState.selection.getBookmark();
     } catch {
+      voiceAnchorBookmarkRef.current = null;
+    }
+  };
+  const reanchorVoiceInsertion = () => {
+    try {
+      const fresh = captureVoiceAnchor(editor.prosemirrorState);
+      voiceAnchorRef.current = fresh;
+      lastEditorAnchorRef.current = fresh;
+      voiceAnchorBookmarkRef.current = editor.prosemirrorState.selection.getBookmark();
+      lastEditorBookmarkRef.current = voiceAnchorBookmarkRef.current;
+    } catch {
+      voiceAnchorRef.current = null;
       voiceAnchorBookmarkRef.current = null;
     }
   };
@@ -736,6 +891,7 @@ function EditorSession(props) {
     hotwords: voiceOptions.hotwords,
     existingNoteContext: () => editor.blocksToMarkdownLossy().slice(-1500),
     onBeforeCaptureStart: captureVoiceInsertionAnchor,
+    onReanchor: reanchorVoiceInsertion,
     onInsertFormatted: (blocks, record) => {
       const ids = insertVoiceBlocks(blocks);
       queueLanding({
@@ -1208,7 +1364,7 @@ function EditorSession(props) {
     lastDocument.current = view.state.doc;
     postFormatDocRef.current = view.state.doc;
     const resultIds = new Set(result.resultBlockIds);
-    const formattedBlocks = extractFormatTransitionBlocks(view.state.doc).filter((block) => resultIds.has(block.id));
+    const formattedBlocks = extractFormatTransitionBlocks(view.state.doc, resultIds);
     const rawTranscript = sources.map((source) => source.text).join("\n");
     const nextSnapshot = {
       rawContainerTemplate: null,
@@ -1475,7 +1631,8 @@ function EditorSession(props) {
     const view = getEditorView(editor);
     if (!view || !isFormatUndoEligible(postFormatDocRef.current, view.state.doc)) return false;
     settleActiveRuns();
-    const undone = undo(view.state, view.dispatch);
+    const collab = collabHistoryRef.current;
+    const undone = collab?.undo ? collab.undo(view.state, view.dispatch) : undo(view.state, view.dispatch);
     if (!undone) return false;
     postFormatDocRef.current = null;
     closeFormatChip();
@@ -1498,8 +1655,8 @@ function EditorSession(props) {
       });
       return true;
     }
-    const resultIds = snap.scope ? new Set(snap.scope.resultBlockIds) : null;
-    const formattedBlocks = extractFormatTransitionBlocks(doc).filter((block) => !resultIds || resultIds.has(block.id));
+    const resultIds = snap.scope ? new Set(snap.scope.resultBlockIds) : void 0;
+    const formattedBlocks = extractFormatTransitionBlocks(doc, resultIds);
     const nextSnapshot = {
       ...snap,
       formattedBlocks: formattedBlocks.length ? formattedBlocks : snap.formattedBlocks
@@ -2627,22 +2784,6 @@ function sameSlot(a, b) {
   if (!a || !b) return false;
   return a.opportunity === b.opportunity && a.placement === b.placement && a.left === b.left && a.right === b.right && a.top === b.top && a.compact === b.compact;
 }
-function opportunityExcerpts(doc, opportunities) {
-  const wanted = new Set(opportunities.map((opportunity) => opportunity.blockId));
-  const excerpts = /* @__PURE__ */ new Map();
-  doc.firstChild?.forEach((child) => {
-    const id = typeof child.attrs.id === "string" ? child.attrs.id : "";
-    if (!wanted.has(id)) return;
-    const text = plainBlockText(child.firstChild).replace(/\s+/gu, " ").trim().replace(/^["“”‘’'「『]+/u, "");
-    if (/[\u3400-\u9fff\u3040-\u30ff]/u.test(text.slice(0, 8))) {
-      excerpts.set(id, text.length > 14 ? `${text.slice(0, 14)}\u2026` : text);
-    } else {
-      const words = text.split(" ");
-      excerpts.set(id, words.length > 6 ? `${words.slice(0, 6).join(" ")}\u2026` : text);
-    }
-  });
-  return excerpts;
-}
 function pillAccessibleName(opportunity, excerpt) {
   const detail = opportunity.tooltip ? `${opportunity.tooltip.charAt(0).toLowerCase()}${opportunity.tooltip.slice(1)}` : opportunity.ariaLabel;
   return excerpt ? `${opportunity.label}: ${detail}, \u201C${excerpt}\u201D` : `${opportunity.label}: ${detail}`;
@@ -2665,7 +2806,8 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, 
   const [renderedSlot, setRenderedSlot] = useState(null);
   const [visible, setVisible] = useState(false);
   const [layoutVersion, setLayoutVersion] = useState(0);
-  const excerptsRef = useRef(/* @__PURE__ */ new Map());
+  const opportunitiesRef = useRef(NO_OPPORTUNITIES);
+  const detectedDocRef = useRef(null);
   const pillRef = useRef(null);
   const hasMountedPillRef = useRef(false);
   const typingHiddenRef = useRef(false);
@@ -2674,12 +2816,25 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, 
   const suppressedPointerPosRef = useRef(null);
   const surfaceState = useEditorSurfaceState(editor);
   const surfaceBlocked = isSurfaceBlockingAiForEditor(surfaceState);
+  const applyOpportunities = useCallback((doc, next) => {
+    detectedDocRef.current = doc;
+    opportunitiesRef.current = next;
+    setOpportunities((previous) => sameOpportunities(previous, next) ? previous : next);
+  }, []);
   const detect = useCallback(() => {
     const doc = editor.prosemirrorState.doc;
     const next = getCachedFormatOpportunities(doc, () => detectFormatOpportunities(doc));
-    excerptsRef.current = opportunityExcerpts(doc, next);
-    setOpportunities((previous) => sameOpportunities(previous, next) ? previous : next);
-  }, [editor]);
+    applyOpportunities(doc, next);
+  }, [editor, applyOpportunities]);
+  const detectIncremental = useCallback((transaction) => {
+    const prevDoc = detectedDocRef.current;
+    if (prevDoc && prevDoc === transaction.before) {
+      const next = updateFormatOpportunities(prevDoc, opportunitiesRef.current, transaction);
+      applyOpportunities(transaction.doc, next);
+      return;
+    }
+    detect();
+  }, [applyOpportunities, detect]);
   useEffect(() => {
     detect();
   }, [detect]);
@@ -2695,7 +2850,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, 
     let pendingPointer = null;
     let detectTimer;
     let caretTimer;
-    let signature = structureSignature(editor.prosemirrorState.doc);
+    let pendingTx = null;
     const relayout = (source) => {
       if (source) geometry.current = null;
       if (frame || typingHiddenRef.current && !renderedSlotRef.current && !busyRef.current) return;
@@ -2750,11 +2905,22 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, 
         clearTimeout(detectTimer);
         const isComposing = Boolean(getEditorView(editor)?.composing || composingRef.current);
         if (!isComposing) {
-          const next = staysInTextblock(transaction) ? signature : structureSignature(transaction.doc);
-          const immediate = next !== signature || Boolean(transaction.getMeta("history$"));
-          signature = next;
-          if (immediate) detect();
-          else detectTimer = setTimeout(detect, PILL_DETECT_DEBOUNCE_MS);
+          const immediate = hasStructuralBlockChange(transaction) || Boolean(transaction.getMeta("history$"));
+          if (immediate) {
+            pendingTx = null;
+            detectIncremental(transaction);
+          } else {
+            pendingTx = pendingTx === null && detectedDocRef.current === transaction.before ? transaction : void 0;
+            detectTimer = setTimeout(() => {
+              const single = pendingTx;
+              pendingTx = null;
+              if (single && detectedDocRef.current === single.before && editor.prosemirrorState.doc === single.doc) {
+                detectIncremental(single);
+              } else {
+                detect();
+              }
+            }, PILL_DETECT_DEBOUNCE_MS);
+          }
         }
         suppressOnTyping();
       } else if (transaction.selectionSet) {
@@ -2781,7 +2947,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, 
       composingRef.current = false;
       setComposing(false);
       clearTimeout(detectTimer);
-      signature = structureSignature(editor.prosemirrorState.doc);
+      pendingTx = null;
       detectTimer = setTimeout(detect, PILL_DETECT_DEBOUNCE_MS);
       scheduleCaretIdle();
     };
@@ -2887,7 +3053,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, 
       if (frame) cancelAnimationFrame(frame);
       if (pointerFrame) cancelAnimationFrame(pointerFrame);
     };
-  }, [editor, detect, bodyRef]);
+  }, [editor, detect, detectIncremental, bodyRef]);
   const activeOpportunity = useMemo(() => {
     if (hidden || composing || !selectionEmpty || overlayOpen || surfaceBlocked || dragging) return null;
     if (busyBlockId) return opportunities.find((entry) => entry.blockId === busyBlockId) ?? null;
@@ -2994,7 +3160,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, 
       tabIndex: shown ? 0 : -1,
       "aria-hidden": shown ? void 0 : true,
       title: slot.compact ? `${opportunity.label} (${shortcutHint})` : void 0,
-      "aria-label": pillAccessibleName(opportunity, excerptsRef.current.get(opportunity.blockId)),
+      "aria-label": pillAccessibleName(opportunity, formatOpportunityExcerpt(editor.prosemirrorState.doc, opportunity.blockId, editor.prosemirrorState.selection.from)),
       "aria-description": `${opportunity.tooltip} \xB7 ${shortcutHint}`,
       "aria-keyshortcuts": ariaKeyshortcuts(NOTE_SHORTCUTS.formatSelection),
       "aria-busy": busy || void 0,

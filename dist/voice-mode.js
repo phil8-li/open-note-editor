@@ -80,6 +80,8 @@ function engineSummary(status) {
       return { label: status.label, tone: "ready", title: "On-device browser speech", body: "Uses your browser's on-device recognizer. Audio stays local." };
     case "browser-managed":
       return { label: status.label, tone: "fallback", title: "Browser speech fallback", body: "The local speech server is not running, so your browser may send audio to its speech service. Start the server with npm run voice:server." };
+    case "external":
+      return { label: status.label, tone: "ready", title: "External speech engine", body: `Connected to ${status.label}${status.model ? ` (${shortVoiceModel(status.model)})` : ""}.${formatter}` };
     case "sample":
       return status.label === "Sample audio" ? { label: status.label, tone: "neutral", title: "Sample audio", body: "Plays a prepared transcript. No microphone is used." } : { label: status.label, tone: "ready", title: "Local speech engine", body: `${status.label} was transcribed on this device.` };
     default:
@@ -611,7 +613,8 @@ function VoiceMode({
     stage = /* @__PURE__ */ jsxs("div", { className: "one-voice-ready", children: [
       error ? /* @__PURE__ */ jsxs("p", { className: "one-voice-error", children: [
         /* @__PURE__ */ jsx(CircleAlert, { size: 16 }),
-        error.message
+        /* @__PURE__ */ jsx("span", { children: error.message }),
+        voice.error?.recoverable && /* @__PURE__ */ jsx(Button, { type: "button", variant: "ghost", onClick: () => voice.resumeRecording(), children: "Resume" })
       ] }) : /* @__PURE__ */ jsx("p", { className: "one-voice-hint", children: "Speak in English, \u4E2D\u6587, or both." }),
       samples?.length ? /* @__PURE__ */ jsxs("div", { className: "one-voice-samples", role: "group", "aria-label": "Sample transcripts", children: [
         /* @__PURE__ */ jsx("span", { children: "Try a sample" }),
@@ -997,7 +1000,8 @@ function VoiceMode({
         ),
         reviewing && error && /* @__PURE__ */ jsxs("p", { className: "one-voice-error one-voice-inline-error", children: [
           /* @__PURE__ */ jsx(CircleAlert, { size: 16 }),
-          error.message
+          /* @__PURE__ */ jsx("span", { children: error.message }),
+          voice.needsReanchor && /* @__PURE__ */ jsx(Button, { type: "button", variant: "ghost", onClick: () => voice.reanchor(), children: "Use current cursor" })
         ] }),
         /* @__PURE__ */ jsx(
           "div",

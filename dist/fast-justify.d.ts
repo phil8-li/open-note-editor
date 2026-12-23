@@ -148,6 +148,10 @@ export type FastJustifyPluginOptions = {
     options?: JustifyOptions;
     minBlockChars?: number;
     activeDebounceMs?: number;
+    /** Above this many top-level blocks, justify only the visible viewport + caret window. Default 250. */
+    largeDocBlockThreshold?: number;
+    /** Vertical overscan in CSS pixels above/below the viewport when windowed. Default 1200. */
+    viewportOverscanPx?: number;
 };
 export type FastJustifyPluginState = {
     mode: TextJustifyMode;

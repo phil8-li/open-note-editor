@@ -1,9 +1,12 @@
-import type { DictationProvider, VoiceCaptureError, VoiceCorrection, VoiceCorrectionBreakdown, VoiceDetectedLanguage, VoiceEngineStatus, VoiceFormattedBlock, VoiceLanguageMode, VoiceNoteRecord, VoiceProvider, VoiceRecordLiveState, VoiceTranscriptMeta } from "./voice.ts";
+import type { DictationProvider, VoiceCaptureError, VoiceCorrection, VoiceCorrectionBreakdown, VoiceDetectedLanguage, VoiceEngineStatus, VoiceFormattedBlock, VoiceLanguageMode, VoiceLongAudioProgress, VoiceNoteRecord, VoiceProvider, VoiceRecordLiveState, VoiceTranscriptMeta } from "./voice.ts";
 export type VoicePhase = "idle" | "connecting" | "recording" | "finishing" | "transforming" | "review" | "error";
 export type VoiceReviewTab = "formatted" | "raw" | "split";
 export type VoiceNoteError = {
-    code: VoiceCaptureError["code"] | "format-failed";
+    code: VoiceCaptureError["code"] | "format-failed" | "anchor-stale" | "insert-failed";
     message: string;
+    recoverable?: boolean;
+    retryHint?: string;
+    retryFromSample?: number;
 };
 export type VoiceLevelListener = (level: number, bands?: readonly number[]) => void;
 export type VoiceSampleOptions = {
@@ -29,6 +32,8 @@ export type UseVoiceNoteOptions = {
     hotwords?: readonly string[];
     existingNoteContext?: () => string;
     onBeforeCaptureStart?: () => void;
+    /** Optional host callback invoked when the user explicitly re-anchors after a stale-anchor error. */
+    onReanchor?: () => void;
     /** Insert formatted blocks into the note in one undoable step. Return the new block IDs. */
     onInsertFormatted: (blocks: VoiceFormattedBlock[], record: VoiceNoteRecord) => string[];
     /** Insert the raw transcript as literal paragraphs. Return the new block IDs. */
@@ -78,6 +83,10 @@ export type UseVoiceNoteController = {
     formatModel: string | null;
     inferenceMs: number | null;
     error: VoiceNoteError | null;
+    /** Live long-audio session progress when backed by a long-audio / external voice provider. */
+    longAudioProgress: VoiceLongAudioProgress | null;
+    /** True when the last insert failed because the original insertion anchor was deleted. */
+    needsReanchor: boolean;
     /** Increments whenever a new formatted result should play the Blueprint transformation. */
     blueprintRunId: number;
     records: VoiceNoteRecord[];
@@ -88,6 +97,10 @@ export type UseVoiceNoteController = {
     close: () => void;
     startRecording: () => void;
     stopRecording: () => void;
+    /** Resume a paused long-audio capture session after a recoverable error. */
+    resumeRecording: () => void;
+    /** Clear a stale-anchor error and re-capture a fresh insertion target from the host. */
+    reanchor: () => void;
     discardDraft: () => void;
     undoDiscard: () => void;
     setLanguageMode: (mode: VoiceLanguageMode) => void;

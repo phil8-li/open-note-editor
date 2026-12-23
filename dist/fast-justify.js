@@ -2130,9 +2130,77 @@ function extractBlockSegments(body, bodyPos, view, codeEdgePx) {
   flush();
   return segments;
 }
-function collectEligibleBlocks(doc) {
+var internalJustifyMeta = /* @__PURE__ */ new WeakMap();
+function mergeDirtyRanges(ranges) {
+  if (ranges.length <= 1) return ranges;
+  ranges.sort((a, b) => a.from - b.from);
+  const merged = [ranges[0]];
+  for (let i = 1; i < ranges.length; i++) {
+    const cur = ranges[i];
+    const last = merged[merged.length - 1];
+    if (cur.from <= last.to + 2) {
+      if (cur.to > last.to) last.to = cur.to;
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
+}
+function collectDirtyRangesFromTx(tr, prevRanges) {
+  const maxPos = tr.doc.content.size;
+  const ranges = [];
+  for (let i = 0; i < prevRanges.length; i++) {
+    const r = prevRanges[i];
+    const from = Math.max(0, Math.min(maxPos, tr.mapping.map(r.from, -1)));
+    const to = Math.max(from, Math.min(maxPos, tr.mapping.map(r.to, 1)));
+    ranges.push({ from, to });
+  }
+  for (let i = 0; i < tr.mapping.maps.length; i++) {
+    const map = tr.mapping.maps[i];
+    const toFinal = tr.mapping.slice(i + 1);
+    map.forEach((_oFrom, _oTo, nFrom, nTo) => {
+      const from = Math.max(0, Math.min(maxPos, toFinal.map(nFrom, -1)));
+      const to = Math.max(from, Math.min(maxPos, toFinal.map(nTo, 1)));
+      ranges.push({ from, to });
+    });
+  }
+  return mergeDirtyRanges(ranges);
+}
+function isSingleActiveBlockTransaction(tr) {
+  if (tr.before.firstChild?.childCount !== tr.doc.firstChild?.childCount) return false;
+  const { $from } = tr.selection;
+  if (!$from.depth || !$from.parent.isTextblock || !ELIGIBLE_BODY_TYPES.has($from.parent.type.name)) return false;
+  const activeStart = $from.start();
+  const activeEnd = $from.end();
+  let hasRange = false;
+  for (let i = 0; i < tr.mapping.maps.length; i++) {
+    const map = tr.mapping.maps[i];
+    const toFinal = tr.mapping.slice(i + 1);
+    let ok = true;
+    map.forEach((oFrom, oTo, nFrom, nTo) => {
+      if (!ok) return;
+      hasRange = true;
+      const finalFrom = toFinal.map(nFrom, -1);
+      const finalTo = toFinal.map(nTo, 1);
+      if (finalFrom < activeStart || finalTo > activeEnd) {
+        ok = false;
+        return;
+      }
+      const beforeResolved = tr.docs[i].resolve(oFrom);
+      const afterResolved = (tr.docs[i + 1] ?? tr.doc).resolve(nFrom);
+      if (!beforeResolved.parent.isTextblock || oTo > beforeResolved.end() || nTo > afterResolved.end() || !beforeResolved.parent.sameMarkup(afterResolved.parent)) {
+        ok = false;
+      }
+    });
+    if (!ok) return false;
+  }
+  return hasRange;
+}
+function collectEligibleBlocksInRange(doc, rangeFrom, rangeTo) {
   const blocks = [];
-  doc.descendants((node, pos, parent) => {
+  const clampedFrom = Math.max(0, Math.min(rangeFrom, doc.content.size));
+  const clampedTo = Math.max(clampedFrom, Math.min(rangeTo, doc.content.size));
+  doc.nodesBetween(clampedFrom, clampedTo, (node, pos, parent) => {
     const name = node.type.name;
     if (name === "blockContainer") {
       const body = node.firstChild;
@@ -2167,19 +2235,33 @@ function collectEligibleBlocks(doc) {
   });
   return blocks;
 }
-function onlyActiveBlockChanged(state, previous) {
-  const { $from } = state.selection;
-  if (!$from.depth || !$from.parent.isTextblock || !ELIGIBLE_BODY_TYPES.has($from.parent.type.name)) return false;
-  for (let depth = 0; depth < $from.depth; depth++) {
-    const node = $from.node(depth);
-    if (node.childCount !== previous.childCount || !node.sameMarkup(previous)) return false;
-    const index = $from.index(depth);
-    for (let i = 0; i < node.childCount; i++) {
-      if (i !== index && node.child(i) !== previous.child(i)) return false;
+function expandRangeToEnclosingBlocks(doc, range) {
+  const maxPos = doc.content.size;
+  if (maxPos === 0) return { from: 0, to: 0 };
+  const startPos = Math.max(0, Math.min(range.from, maxPos));
+  const endPos = Math.max(startPos, Math.min(range.to, maxPos));
+  const $start = doc.resolve(startPos);
+  const $end = doc.resolve(endPos);
+  let from = startPos;
+  let to = endPos;
+  for (let d = $start.depth; d >= 1; d--) {
+    const n = $start.node(d);
+    if (n.type.name === "blockContainer" || d === 1 && n.isBlock && n.type.name !== "blockGroup") {
+      from = $start.before(d);
+      if (n.type.name === "blockContainer" && d <= 2) break;
     }
-    previous = previous.child(index);
   }
-  return $from.parent.sameMarkup(previous);
+  for (let d = $end.depth; d >= 1; d--) {
+    const n = $end.node(d);
+    if (n.type.name === "blockContainer" || d === 1 && n.isBlock && n.type.name !== "blockGroup") {
+      to = $end.after(d);
+      if (n.type.name === "blockContainer" && d <= 2) break;
+    }
+  }
+  return { from: Math.max(0, from), to: Math.min(maxPos, Math.max(from, to)) };
+}
+function collectEligibleBlocks(doc) {
+  return collectEligibleBlocksInRange(doc, 0, doc.content.size);
 }
 function resolveBlockWidth(view, bodyPos, fallbackWidth) {
   try {
@@ -2277,50 +2359,66 @@ function createFastJustifyPlugin(config) {
   const justifyOpts = { ...config?.options, hyphenate: false };
   const minBlockChars = config?.minBlockChars ?? 60;
   const activeDebounceMs = config?.activeDebounceMs ?? 300;
+  const largeDocBlockThreshold = config?.largeDocBlockThreshold ?? 250;
+  const viewportOverscanPx = config?.viewportOverscanPx ?? 1200;
   return new Plugin({
     key: FAST_JUSTIFY_PLUGIN_KEY,
     state: {
       init() {
-        return {
+        const state = {
           mode: initialMode,
           decorations: DecorationSet.empty,
           version: 0
         };
+        internalJustifyMeta.set(state, { dirtyRanges: [], singleActiveBlockEdit: false });
+        return state;
       },
       apply(tr, prev) {
         const meta = tr.getMeta(FAST_JUSTIFY_PLUGIN_KEY);
         if (meta) {
           if (meta.type === "set-mode") {
-            return {
+            const next = {
               mode: meta.mode,
               decorations: meta.mode === "left" ? DecorationSet.empty : prev.decorations.map(tr.mapping, tr.doc),
               version: prev.version + 1
             };
+            internalJustifyMeta.set(next, { dirtyRanges: [], singleActiveBlockEdit: false });
+            return next;
           }
           if (meta.type === "set-decorations") {
-            return {
+            const next = {
               mode: meta.mode ?? prev.mode,
               decorations: meta.decorations,
               version: prev.version
             };
+            internalJustifyMeta.set(next, { dirtyRanges: [], singleActiveBlockEdit: false });
+            return next;
           }
           if (meta.type === "refresh") {
-            return {
+            const next = {
               mode: prev.mode,
               decorations: prev.decorations.map(tr.mapping, tr.doc),
               version: prev.version + 1
             };
+            internalJustifyMeta.set(next, { dirtyRanges: [], singleActiveBlockEdit: false });
+            return next;
           }
         }
         if (prev.mode === "left") {
           return prev.decorations === DecorationSet.empty ? prev : { mode: "left", decorations: DecorationSet.empty, version: prev.version };
         }
         if (tr.docChanged) {
-          return {
+          const prevMeta = internalJustifyMeta.get(prev);
+          const next = {
             mode: prev.mode,
             decorations: prev.decorations.map(tr.mapping, tr.doc),
             version: prev.version
           };
+          internalJustifyMeta.set(next, {
+            dirtyRanges: collectDirtyRangesFromTx(tr, prevMeta?.dirtyRanges ?? []),
+            singleActiveBlockEdit: isSingleActiveBlockTransaction(tr)
+          });
+          return next;
         }
         return prev;
       }
@@ -2334,11 +2432,24 @@ function createFastJustifyPlugin(config) {
       let destroyed = false;
       let isDispatching = false;
       let rafId = null;
+      let scrollRafId = null;
       let debounceTimer = null;
       let deferredBlockPos = null;
       let lastEditorWidth = -1;
+      let lastTopLevelBlockWidth = -1;
+      let lastBaseFont = null;
       let lastFontSig = "";
       let fontVersion = 0;
+      let hasSolvedInitial = false;
+      let solvedWindow = null;
+      let largeDocAttrActive = false;
+      const syncLargeDocAttr = (doc2) => {
+        const nextLarge = isLargeDoc(doc2);
+        if (nextLarge === largeDocAttrActive) return;
+        largeDocAttrActive = nextLarge;
+        if (nextLarge) editorView.dom?.setAttribute?.("data-one-large-doc", "true");
+        else editorView.dom?.removeAttribute?.("data-one-large-doc");
+      };
       const preparedCache = /* @__PURE__ */ new WeakMap();
       const measurer = makeTextMeasurer(editorView.dom);
       const dispatchDecorations = (decorations, mode) => {
@@ -2369,32 +2480,68 @@ function createFastJustifyPlugin(config) {
         }
         deferredBlockPos = null;
       };
-      const recompute = (reuseWidths = false) => {
-        if (destroyed || isDispatching || editorView.composing) return;
-        clearDebounce();
-        const pluginState = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state);
-        if (!pluginState) return;
-        const mode = pluginState.mode;
-        if (mode === "left") {
-          if (pluginState.decorations !== DecorationSet.empty) {
-            dispatchDecorations(DecorationSet.empty, "left");
+      const isLargeDoc = (doc2) => {
+        const group = doc2.firstChild;
+        const count = group && group.type.name === "blockGroup" ? group.childCount : doc2.childCount;
+        return count > largeDocBlockThreshold;
+      };
+      const blockRangeAroundIndex = (doc2, centerIdx, beforeBlocks, afterBlocks) => {
+        const group = doc2.firstChild;
+        if (!group || group.type.name !== "blockGroup" || group.childCount === 0) {
+          return { from: 0, to: doc2.content.size };
+        }
+        const startIdx = Math.max(0, centerIdx - beforeBlocks);
+        const endIdx = Math.min(group.childCount - 1, centerIdx + afterBlocks);
+        let pos = 1;
+        let from = 1;
+        let to = doc2.content.size;
+        for (let i = 0; i <= endIdx; i++) {
+          const sz = group.child(i).nodeSize;
+          if (i === startIdx) from = pos;
+          pos += sz;
+          if (i === endIdx) to = pos;
+        }
+        return { from, to };
+      };
+      const computeLargeDocWindow = (view) => {
+        const doc2 = view.state.doc;
+        const selPos = Math.max(0, Math.min(view.state.selection.from, doc2.content.size));
+        let selCenterIdx = 0;
+        try {
+          const $s = doc2.resolve(Math.max(1, Math.min(selPos, Math.max(1, doc2.content.size - 1))));
+          if ($s.depth >= 1) selCenterIdx = $s.index(1);
+        } catch {
+          selCenterIdx = 0;
+        }
+        const caretBand = blockRangeAroundIndex(doc2, selCenterIdx, 40, 60);
+        const domEl = view.dom;
+        const winView = domEl?.ownerDocument?.defaultView;
+        if (domEl?.isConnected && winView && typeof view.posAtCoords === "function") {
+          try {
+            const rect = domEl.getBoundingClientRect();
+            const vh = winView.innerHeight || 900;
+            if (rect.width > 20 && rect.height > 20) {
+              const probeX = rect.left + Math.min(rect.width * 0.5, 180);
+              const topY = Math.max(rect.top + 4, -viewportOverscanPx);
+              const bottomY = Math.min(rect.bottom - 4, vh + viewportOverscanPx);
+              const startHit = view.posAtCoords({ left: probeX, top: topY });
+              const endHit = view.posAtCoords({ left: probeX, top: bottomY });
+              if (startHit && endHit) {
+                const rawFrom = Math.min(startHit.pos, endHit.pos);
+                const rawTo = Math.max(startHit.pos, endHit.pos);
+                const expanded = expandRangeToEnclosingBlocks(doc2, { from: rawFrom, to: rawTo });
+                return {
+                  from: Math.min(expanded.from, caretBand.from),
+                  to: Math.max(expanded.to, caretBand.to)
+                };
+              }
+            }
+          } catch {
           }
-          return;
         }
-        const doc2 = editorView.state.doc;
-        const blocks = collectEligibleBlocks(doc2);
-        const width = getElementContentWidth(editorView.dom);
-        const editorW = width || 560;
-        reuseWidths &&= width === lastEditorWidth;
-        lastEditorWidth = width;
-        const baseFont = readHostBaseFont(editorView.dom);
-        const connected = editorView.dom.isConnected && width > 0;
-        const fontSig = `${baseFont.signature}#${fontVersion}#${connected}`;
-        if (fontSig !== lastFontSig) {
-          codeMetricsCache.delete(editorView.dom);
-          lastFontSig = fontSig;
-        }
-        measurer.reset(baseFont);
+        return caretBand;
+      };
+      const solveBlocks = (blocks, mode, reuseWidths, editorW, baseFont, fontSig) => {
         const codeMetrics = lazyCodeMetrics(editorView.dom, baseFont);
         const decos = [];
         if (mode === "native-justify") {
@@ -2415,140 +2562,217 @@ function createFastJustifyPlugin(config) {
               })
             );
           }
-        } else {
-          const pending = [];
-          const primePieces = [];
-          for (const b of blocks) {
-            if (preparedCache.get(b.body)?.fontSig === fontSig) continue;
-            const text = b.body.textContent.trim();
-            const { tier } = classifyParagraphScript(text);
-            const entry = { fontSig, tier, text, preparedSegments: [] };
-            preparedCache.set(b.body, entry);
-            if (!text) continue;
-            if (tier === "cjk") {
-              if (text.length < (b.isListItem ? Math.max(90, minBlockChars) : minBlockChars)) primePieces.push({ text });
-              continue;
-            }
-            for (const seg of extractBlockSegments(b.body, b.bodyPos, editorView, codeMetrics.edgePx)) {
-              const tokens = tokenizeParagraph(seg.runs);
-              queueTokenWidths(tokens, primePieces);
-              pending.push({ entry, seg, tokens });
-            }
+          return decos;
+        }
+        const pending = [];
+        const primePieces = [];
+        for (const b of blocks) {
+          if (preparedCache.get(b.body)?.fontSig === fontSig) continue;
+          const text = b.body.textContent.trim();
+          const { tier } = classifyParagraphScript(text);
+          const entry = { fontSig, tier, text, preparedSegments: [] };
+          preparedCache.set(b.body, entry);
+          if (!text) continue;
+          if (tier === "cjk") {
+            if (text.length < (b.isListItem ? Math.max(90, minBlockChars) : minBlockChars)) primePieces.push({ text });
+            continue;
           }
-          if (primePieces.length) measurer.prime(primePieces, codeMetrics.font);
-          for (const { entry, seg, tokens } of pending) {
-            entry.preparedSegments.push({ seg, prepared: prepareTokens(tokens, measureWithAtoms, justifyOpts) });
+          for (const seg of extractBlockSegments(b.body, b.bodyPos, editorView, codeMetrics.edgePx)) {
+            const tokens = tokenizeParagraph(seg.runs);
+            queueTokenWidths(tokens, primePieces);
+            pending.push({ entry, seg, tokens });
           }
-          for (let i = 0; i < blocks.length; i++) {
-            const b = blocks[i];
-            const entry = preparedCache.get(b.body);
-            const { tier, text } = entry;
-            if (!text) continue;
-            const blockW = reuseWidths && entry.width !== void 0 ? entry.width : resolveBlockWidth(editorView, b.bodyPos, editorW);
-            const append = (d) => {
-              const make = d.from === 0 ? Decoration.node : Decoration.inline;
-              decos.push(make(b.bodyPos + d.from, b.bodyPos + d.to, d.attrs));
-            };
-            if (entry.width === blockW && entry.relDecorations) {
-              entry.relDecorations.forEach(append);
+        }
+        if (primePieces.length) measurer.prime(primePieces, codeMetrics.font);
+        for (const { entry, seg, tokens } of pending) {
+          entry.preparedSegments.push({ seg, prepared: prepareTokens(tokens, measureWithAtoms, justifyOpts) });
+        }
+        for (let i = 0; i < blocks.length; i++) {
+          const b = blocks[i];
+          const entry = preparedCache.get(b.body);
+          const { tier, text } = entry;
+          if (!text) continue;
+          const fastCachedW = reuseWidths && !b.isListItem && lastTopLevelBlockWidth > 20 ? lastTopLevelBlockWidth : void 0;
+          const blockW = reuseWidths && entry.width !== void 0 ? entry.width : fastCachedW ?? resolveBlockWidth(editorView, b.bodyPos, editorW);
+          if (!b.isListItem && blockW > 20 && lastTopLevelBlockWidth <= 0) lastTopLevelBlockWidth = blockW;
+          const append = (d) => {
+            const make = d.from === 0 ? Decoration.node : Decoration.inline;
+            decos.push(make(b.bodyPos + d.from, b.bodyPos + d.to, d.attrs));
+          };
+          if (entry.width === blockW && entry.relDecorations) {
+            entry.relDecorations.forEach(append);
+            continue;
+          }
+          entry.width = blockW;
+          entry.relDecorations = [];
+          const threshold = b.isListItem ? Math.max(90, minBlockChars) : minBlockChars;
+          const targetW = Math.max(40, blockW - LIVE_WIDTH_CUSHION);
+          if (tier === "cjk") {
+            if (text.length < threshold && measureWithAtoms(text, "") <= blockW) continue;
+            entry.relDecorations.push(relative(0, b.body.nodeSize, {
+              class: "one-fj-cjk",
+              "data-fj-tier": "cjk",
+              "data-fj-mode": "fast-justify"
+            }));
+            entry.relDecorations.forEach(append);
+            continue;
+          }
+          let anyMultiLine = false;
+          let firstLineStartHang = 0;
+          let blockTier = tier;
+          const blockInlineDecos = [];
+          for (let sIdx = 0; sIdx < entry.preparedSegments.length; sIdx++) {
+            const { seg, prepared } = entry.preparedSegments[sIdx];
+            const wCount = prepared.words.length;
+            const fullNaturalW = wCount > 0 ? prepared.prefixWordWidth[wCount] + prepared.prefixGapWidth[wCount - 1] : 0;
+            if (seg.text.length < threshold && fullNaturalW <= targetW) {
               continue;
             }
-            entry.width = blockW;
-            entry.relDecorations = [];
-            const threshold = b.isListItem ? Math.max(90, minBlockChars) : minBlockChars;
-            const targetW = Math.max(40, blockW - LIVE_WIDTH_CUSHION);
-            if (tier === "cjk") {
-              if (text.length < threshold && measureWithAtoms(text, "") <= blockW) continue;
-              entry.relDecorations.push(relative(0, b.body.nodeSize, {
-                class: "one-fj-cjk",
-                "data-fj-tier": "cjk",
-                "data-fj-mode": "fast-justify"
-              }));
-              entry.relDecorations.forEach(append);
-              continue;
+            const layout = breakLines(prepared, targetW, justifyOpts);
+            if (layout.lines.length < 2) continue;
+            anyMultiLine = true;
+            blockTier = layout.tier;
+            if (sIdx === 0 && layout.lines[0].startHang > 0.05) {
+              firstLineStartHang = layout.lines[0].startHang;
             }
-            let anyMultiLine = false;
-            let firstLineStartHang = 0;
-            let blockTier = tier;
-            const blockInlineDecos = [];
-            for (let sIdx = 0; sIdx < entry.preparedSegments.length; sIdx++) {
-              const { seg, prepared } = entry.preparedSegments[sIdx];
-              const wCount = prepared.words.length;
-              const fullNaturalW = wCount > 0 ? prepared.prefixWordWidth[wCount] + prepared.prefixGapWidth[wCount - 1] : 0;
-              if (seg.text.length < threshold && fullNaturalW <= targetW) {
-                continue;
+            for (let k = 0; k < layout.lines.length; k++) {
+              const line = layout.lines[k];
+              const pmFrom = charOffsetToPmPos(seg.posMap, line.startOffset, "start");
+              const pmTo = charOffsetToPmPos(seg.posMap, line.endOffset, "end");
+              if (pmFrom === null || pmTo === null || pmFrom >= pmTo) continue;
+              const styleParts = [];
+              if (!line.isLast || Math.abs(line.wordSpacing) > 5e-3 || Math.abs(line.letterSpacing) > 5e-3) {
+                styleParts.push(`word-spacing:${fmtPx(line.wordSpacing)}px`);
+                styleParts.push(`letter-spacing:${fmtPx(line.letterSpacing)}px`);
               }
-              const layout = breakLines(prepared, targetW, justifyOpts);
-              if (layout.lines.length < 2) continue;
-              anyMultiLine = true;
-              blockTier = layout.tier;
-              if (sIdx === 0 && layout.lines[0].startHang > 0.05) {
-                firstLineStartHang = layout.lines[0].startHang;
+              if (!line.isLast && line.spaces === 0 && line.residual > 0.5) {
+                styleParts.push(`margin-inline-end:${fmtPx(line.residual)}px`);
               }
-              for (let k = 0; k < layout.lines.length; k++) {
-                const line = layout.lines[k];
-                const pmFrom = charOffsetToPmPos(seg.posMap, line.startOffset, "start");
-                const pmTo = charOffsetToPmPos(seg.posMap, line.endOffset, "end");
-                if (pmFrom === null || pmTo === null || pmFrom >= pmTo) continue;
-                const styleParts = [];
-                if (!line.isLast || Math.abs(line.wordSpacing) > 5e-3 || Math.abs(line.letterSpacing) > 5e-3) {
-                  styleParts.push(`word-spacing:${fmtPx(line.wordSpacing)}px`);
-                  styleParts.push(`letter-spacing:${fmtPx(line.letterSpacing)}px`);
-                }
-                if (!line.isLast && line.spaces === 0 && line.residual > 0.5) {
-                  styleParts.push(`margin-inline-end:${fmtPx(line.residual)}px`);
-                }
-                if (styleParts.length > 0) {
+              if (styleParts.length > 0) {
+                blockInlineDecos.push(
+                  relative(pmFrom, pmTo, {
+                    class: "one-fj-line",
+                    "data-fj-line": String(k),
+                    style: styleParts.join(";")
+                  })
+                );
+              }
+              if (line.endHang > 0.05 && line.endHangRange) {
+                const hFrom = charOffsetToPmPos(seg.posMap, line.endHangRange.start, "start");
+                const hTo = charOffsetToPmPos(seg.posMap, line.endHangRange.end, "end");
+                if (hFrom !== null && hTo !== null && hFrom < hTo) {
                   blockInlineDecos.push(
-                    relative(pmFrom, pmTo, {
-                      class: "one-fj-line",
-                      "data-fj-line": String(k),
-                      style: styleParts.join(";")
+                    relative(hFrom, hTo, {
+                      class: "one-fj-hang-end",
+                      style: `margin-inline-end:-${fmtPx(line.endHang)}px`
                     })
                   );
                 }
-                if (line.endHang > 0.05 && line.endHangRange) {
-                  const hFrom = charOffsetToPmPos(seg.posMap, line.endHangRange.start, "start");
-                  const hTo = charOffsetToPmPos(seg.posMap, line.endHangRange.end, "end");
-                  if (hFrom !== null && hTo !== null && hFrom < hTo) {
-                    blockInlineDecos.push(
-                      relative(hFrom, hTo, {
-                        class: "one-fj-hang-end",
-                        style: `margin-inline-end:-${fmtPx(line.endHang)}px`
-                      })
-                    );
-                  }
-                }
-                if (k > 0 && line.startHang > 0.05 && line.startHangRange) {
-                  const hFrom = charOffsetToPmPos(seg.posMap, line.startHangRange.start, "start");
-                  const hTo = charOffsetToPmPos(seg.posMap, line.startHangRange.end, "end");
-                  if (hFrom !== null && hTo !== null && hFrom < hTo) {
-                    blockInlineDecos.push(
-                      relative(hFrom, hTo, {
-                        class: "one-fj-hang-start",
-                        style: `margin-inline-start:-${fmtPx(line.startHang)}px`
-                      })
-                    );
-                  }
+              }
+              if (k > 0 && line.startHang > 0.05 && line.startHangRange) {
+                const hFrom = charOffsetToPmPos(seg.posMap, line.startHangRange.start, "start");
+                const hTo = charOffsetToPmPos(seg.posMap, line.startHangRange.end, "end");
+                if (hFrom !== null && hTo !== null && hFrom < hTo) {
+                  blockInlineDecos.push(
+                    relative(hFrom, hTo, {
+                      class: "one-fj-hang-start",
+                      style: `margin-inline-start:-${fmtPx(line.startHang)}px`
+                    })
+                  );
                 }
               }
-            }
-            if (anyMultiLine) {
-              const nodeAttrs = {
-                class: "one-fj-block",
-                "data-fj-tier": blockTier,
-                "data-fj-mode": "fast-justify"
-              };
-              if (firstLineStartHang > 0.05) {
-                nodeAttrs.style = `text-indent:-${fmtPx(firstLineStartHang)}px`;
-              }
-              blockInlineDecos.unshift(relative(0, b.body.nodeSize, nodeAttrs));
-              entry.relDecorations = blockInlineDecos;
-              entry.relDecorations.forEach(append);
             }
           }
+          if (anyMultiLine) {
+            const nodeAttrs = {
+              class: "one-fj-block",
+              "data-fj-tier": blockTier,
+              "data-fj-mode": "fast-justify"
+            };
+            if (firstLineStartHang > 0.05) {
+              nodeAttrs.style = `text-indent:-${fmtPx(firstLineStartHang)}px`;
+            }
+            blockInlineDecos.unshift(relative(0, b.body.nodeSize, nodeAttrs));
+            entry.relDecorations = blockInlineDecos;
+            entry.relDecorations.forEach(append);
+          }
         }
+        return decos;
+      };
+      const recomputeDirty = (dirtyRanges, reuseWidths = true) => {
+        if (destroyed || isDispatching || editorView.composing) return true;
+        if (!hasSolvedInitial || !dirtyRanges.length) return false;
+        const pluginState = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state);
+        if (!pluginState || pluginState.mode === "left") return true;
+        const doc2 = editorView.state.doc;
+        const large = isLargeDoc(doc2);
+        const width = large && lastEditorWidth > 0 ? lastEditorWidth : getElementContentWidth(editorView.dom);
+        const baseFont = large && lastBaseFont ? lastBaseFont : readHostBaseFont(editorView.dom);
+        const connected = editorView.dom.isConnected && width > 0;
+        const fontSig = `${baseFont.signature}#${fontVersion}#${connected}`;
+        if (width !== lastEditorWidth || fontSig !== lastFontSig) return false;
+        clearDebounce();
+        const editorW = width || 560;
+        measurer.reset(baseFont);
+        const expandedRanges = mergeDirtyRanges(dirtyRanges.map((r) => expandRangeToEnclosingBlocks(doc2, r)));
+        let nextSet = pluginState.decorations;
+        const newDecos = [];
+        for (const r of expandedRanges) {
+          const stale = nextSet.find(r.from, r.to);
+          if (stale.length) nextSet = nextSet.remove(stale);
+          const blocks = collectEligibleBlocksInRange(doc2, r.from, r.to);
+          if (blocks.length) {
+            newDecos.push(...solveBlocks(blocks, pluginState.mode, reuseWidths && large, editorW, baseFont, fontSig));
+          }
+        }
+        if (newDecos.length) nextSet = nextSet.add(doc2, newDecos);
+        dispatchDecorations(nextSet, pluginState.mode);
+        const state = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state);
+        if (connected && state && state.decorations === nextSet) {
+          solvedViews.set(editorView, { state, width, font: baseFont.signature });
+        }
+        return true;
+      };
+      const recompute = (reuseWidths = false) => {
+        if (destroyed || isDispatching || editorView.composing) return;
+        clearDebounce();
+        const pluginState = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state);
+        if (!pluginState) return;
+        const mode = pluginState.mode;
+        if (mode === "left") {
+          hasSolvedInitial = false;
+          solvedWindow = null;
+          if (pluginState.decorations !== DecorationSet.empty) {
+            dispatchDecorations(DecorationSet.empty, "left");
+          }
+          return;
+        }
+        const doc2 = editorView.state.doc;
+        const width = getElementContentWidth(editorView.dom);
+        const editorW = width || 560;
+        reuseWidths &&= width === lastEditorWidth;
+        if (width !== lastEditorWidth) lastTopLevelBlockWidth = -1;
+        lastEditorWidth = width;
+        const baseFont = readHostBaseFont(editorView.dom);
+        lastBaseFont = baseFont;
+        const connected = editorView.dom.isConnected && width > 0;
+        const fontSig = `${baseFont.signature}#${fontVersion}#${connected}`;
+        if (fontSig !== lastFontSig) {
+          codeMetricsCache.delete(editorView.dom);
+          lastFontSig = fontSig;
+        }
+        measurer.reset(baseFont);
+        let blocks;
+        if (isLargeDoc(doc2)) {
+          solvedWindow = computeLargeDocWindow(editorView);
+          blocks = collectEligibleBlocksInRange(doc2, solvedWindow.from, solvedWindow.to);
+        } else {
+          solvedWindow = null;
+          blocks = collectEligibleBlocks(doc2);
+        }
+        const decos = solveBlocks(blocks, mode, reuseWidths, editorW, baseFont, fontSig);
         const nextSet = decos.length > 0 ? DecorationSet.create(doc2, decos) : DecorationSet.empty;
+        hasSolvedInitial = true;
         dispatchDecorations(nextSet, mode);
         const state = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state);
         if (connected && state && state.decorations === nextSet) {
@@ -2569,10 +2793,40 @@ function createFastJustifyPlugin(config) {
           recompute();
         }
       };
+      const scheduleScrollWindowCheck = () => {
+        if (destroyed || editorView.composing || !hasSolvedInitial) return;
+        const pluginState = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state);
+        if (!pluginState || pluginState.mode === "left" || !isLargeDoc(editorView.state.doc)) return;
+        const win2 = editorView.dom?.ownerDocument?.defaultView;
+        const raf = win2?.requestAnimationFrame?.bind(win2) ?? (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null);
+        const run = () => {
+          scrollRafId = null;
+          if (destroyed || editorView.composing) return;
+          const nextWin = computeLargeDocWindow(editorView);
+          if (!solvedWindow || nextWin.from < solvedWindow.from || nextWin.to > solvedWindow.to) {
+            recompute(true);
+          }
+        };
+        if (raf) {
+          if (scrollRafId !== null) return;
+          scrollRafId = raf(run);
+        } else {
+          run();
+        }
+      };
+      const flushDirtyOrFull = (reuseWidths = true) => {
+        const st = FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state);
+        const meta = st ? internalJustifyMeta.get(st) : void 0;
+        if (meta && meta.dirtyRanges.length > 0 && recomputeDirty(meta.dirtyRanges, reuseWidths)) return;
+        recompute(reuseWidths);
+      };
       const defer = (pos) => {
         clearDebounce();
         deferredBlockPos = pos;
-        debounceTimer = setTimeout(() => recompute(pos !== null), activeDebounceMs);
+        debounceTimer = setTimeout(() => {
+          if (pos !== null) flushDirtyOrFull(true);
+          else recompute(false);
+        }, activeDebounceMs);
       };
       const onCompositionEnd = () => {
         if (!destroyed) defer(null);
@@ -2590,6 +2844,7 @@ function createFastJustifyPlugin(config) {
       const win = doc?.defaultView;
       dom?.addEventListener?.("compositionend", onCompositionEnd);
       doc?.fonts?.addEventListener?.("loadingdone", onFontsLoaded);
+      win?.addEventListener?.("scroll", scheduleScrollWindowCheck, { passive: true, capture: true });
       const ResizeObs = win?.ResizeObserver ?? (typeof ResizeObserver !== "undefined" ? ResizeObserver : null);
       let resizeObserver = null;
       if (ResizeObs && dom) {
@@ -2599,10 +2854,12 @@ function createFastJustifyPlugin(config) {
         });
         resizeObserver.observe(dom);
       }
+      syncLargeDocAttr(editorView.state.doc);
       if (FAST_JUSTIFY_PLUGIN_KEY.getState(editorView.state)?.mode !== "left") recompute();
       return {
         update(view, prevState) {
           if (destroyed || isDispatching || view.composing) return;
+          if (view.state.doc !== prevState.doc) syncLargeDocAttr(view.state.doc);
           const curr = FAST_JUSTIFY_PLUGIN_KEY.getState(view.state);
           const prev = FAST_JUSTIFY_PLUGIN_KEY.getState(prevState);
           if (!curr || !prev) return;
@@ -2616,23 +2873,30 @@ function createFastJustifyPlugin(config) {
           if (!docChanged && deferredBlockPos === null) return;
           const { $from } = view.state.selection;
           const activePos = $from.depth ? $from.before() : null;
+          const meta = internalJustifyMeta.get(curr);
           if (deferredBlockPos !== null && activePos !== deferredBlockPos) {
-            recompute(!docChanged);
+            flushDirtyOrFull(!docChanged);
           } else if (docChanged) {
-            if (activeDebounceMs > 0 && rafId === null && onlyActiveBlockChanged(view.state, prevState.doc)) {
+            if (activeDebounceMs > 0 && rafId === null && (meta?.singleActiveBlockEdit ?? false)) {
               defer(activePos);
+            } else if (meta && meta.dirtyRanges.length > 0 && recomputeDirty(meta.dirtyRanges, true)) {
+              return;
             } else {
-              recompute();
+              recompute(true);
             }
           }
         },
         destroy() {
           destroyed = true;
           clearDebounce();
+          const caf = win?.cancelAnimationFrame?.bind(win) ?? (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : null);
           if (rafId !== null) {
-            const caf = win?.cancelAnimationFrame?.bind(win) ?? (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : null);
             if (caf) caf(rafId);
             rafId = null;
+          }
+          if (scrollRafId !== null) {
+            if (caf) caf(scrollRafId);
+            scrollRafId = null;
           }
           if (resizeObserver) {
             resizeObserver.disconnect();
@@ -2640,6 +2904,11 @@ function createFastJustifyPlugin(config) {
           }
           dom?.removeEventListener?.("compositionend", onCompositionEnd);
           doc?.fonts?.removeEventListener?.("loadingdone", onFontsLoaded);
+          win?.removeEventListener?.("scroll", scheduleScrollWindowCheck, true);
+          if (largeDocAttrActive) {
+            editorView.dom?.removeAttribute?.("data-one-large-doc");
+            largeDocAttrActive = false;
+          }
           solvedViews.delete(editorView);
           measurer.reset();
         }

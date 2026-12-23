@@ -15,6 +15,7 @@ import type {
   VoiceFormatResult,
   VoiceFormattedBlock,
   VoiceLanguageMode,
+  VoiceLongAudioProgress,
   VoiceNoteRecord,
   VoiceProvider,
   VoiceRecordLiveState,
@@ -23,7 +24,13 @@ import type {
 
 export type VoicePhase = "idle" | "connecting" | "recording" | "finishing" | "transforming" | "review" | "error"
 export type VoiceReviewTab = "formatted" | "raw" | "split"
-export type VoiceNoteError = { code: VoiceCaptureError["code"] | "format-failed"; message: string }
+export type VoiceNoteError = {
+  code: VoiceCaptureError["code"] | "format-failed" | "anchor-stale" | "insert-failed"
+  message: string
+  recoverable?: boolean
+  retryHint?: string
+  retryFromSample?: number
+}
 export type VoiceLevelListener = (level: number, bands?: readonly number[]) => void
 export type VoiceSampleOptions = {
   /** "stream" plays the text word by word with a voice-like meter; "instant" fills it at once. Default "stream". */
@@ -49,6 +56,8 @@ export type UseVoiceNoteOptions = {
   hotwords?: readonly string[]
   existingNoteContext?: () => string
   onBeforeCaptureStart?: () => void
+  /** Optional host callback invoked when the user explicitly re-anchors after a stale-anchor error. */
+  onReanchor?: () => void
   /** Insert formatted blocks into the note in one undoable step. Return the new block IDs. */
   onInsertFormatted: (blocks: VoiceFormattedBlock[], record: VoiceNoteRecord) => string[]
   /** Insert the raw transcript as literal paragraphs. Return the new block IDs. */
@@ -99,6 +108,10 @@ export type UseVoiceNoteController = {
   formatModel: string | null
   inferenceMs: number | null
   error: VoiceNoteError | null
+  /** Live long-audio session progress when backed by a long-audio / external voice provider. */
+  longAudioProgress: VoiceLongAudioProgress | null
+  /** True when the last insert failed because the original insertion anchor was deleted. */
+  needsReanchor: boolean
   /** Increments whenever a new formatted result should play the Blueprint transformation. */
   blueprintRunId: number
   records: VoiceNoteRecord[]
@@ -110,6 +123,10 @@ export type UseVoiceNoteController = {
   close: () => void
   startRecording: () => void
   stopRecording: () => void
+  /** Resume a paused long-audio capture session after a recoverable error. */
+  resumeRecording: () => void
+  /** Clear a stale-anchor error and re-capture a fresh insertion target from the host. */
+  reanchor: () => void
   discardDraft: () => void
   undoDiscard: () => void
   setLanguageMode: (mode: VoiceLanguageMode) => void
@@ -165,6 +182,7 @@ type State = {
   formatModel: string | null
   inferenceMs: number | null
   error: VoiceNoteError | null
+  longAudioProgress: VoiceLongAudioProgress | null
   blueprintRunId: number
   records: VoiceNoteRecord[]
   canUndoDiscard: boolean
@@ -174,11 +192,11 @@ type State = {
 }
 
 type Draft = Pick<State, "rawOriginal" | "rawEdited" | "interimText" | "formattedFrom" | "formattedBlocks" | "corrections" |
-  "detectedLanguages" | "formatMode" | "formatModel" | "inferenceMs" | "error" | "engine" | "durationMs" | "reviewTab" | "checkOverrides">
+  "detectedLanguages" | "formatMode" | "formatModel" | "inferenceMs" | "error" | "longAudioProgress" | "engine" | "durationMs" | "reviewTab" | "checkOverrides">
 
 const EMPTY_DRAFT: Draft = {
   rawOriginal: "", rawEdited: "", interimText: "", formattedFrom: "", formattedBlocks: [], corrections: [], detectedLanguages: [],
-  formatMode: null, formatModel: null, inferenceMs: null, error: null, engine: "", durationMs: 0, reviewTab: "formatted",
+  formatMode: null, formatModel: null, inferenceMs: null, error: null, longAudioProgress: null, engine: "", durationMs: 0, reviewTab: "formatted",
   checkOverrides: {},
 }
 
@@ -257,9 +275,15 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
   const optionsRef = useRef(options)
   optionsRef.current = options
   const [, setRendered] = useState<State | null>(null)
+  const discardedRef = useRef<Draft | null>(null)
+  const deletedRef = useRef(new Map<string, { record: VoiceNoteRecord; index: number }>())
   const stateRef = useRef<State | null>(null)
   if (!stateRef.current) stateRef.current = initialState(options)
-  if (stateRef.current.noteId !== options.noteId) stateRef.current = initialState(options, stateRef.current)
+  if (stateRef.current.noteId !== options.noteId) {
+    stateRef.current = initialState(options, stateRef.current)
+    discardedRef.current = null
+    deletedRef.current.clear()
+  }
 
   const hotwordsKey = options.hotwords?.join("\n") ?? ""
   const provider = useMemo(() => options.provider ?? createLocalVoiceProvider({
@@ -279,8 +303,6 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
     meter: undefined as ReturnType<typeof setInterval> | undefined,
     connect: undefined as ReturnType<typeof setTimeout> | undefined,
   })
-  const discardedRef = useRef<Draft | null>(null)
-  const deletedRef = useRef(new Map<string, { record: VoiceNoteRecord; index: number }>())
   const mountedRef = useRef(true)
 
   const actions = useMemo(() => {
@@ -425,11 +447,16 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
 
     const failTake = (active: Active, error: VoiceCaptureError) => {
       if (activeRef.current !== active) return
-      activeRef.current = null
+      const resumable = Boolean(error.recoverable && active.session?.resume)
+      if (!resumable) activeRef.current = null
       stopClock()
       emitLevel(0)
-      const partial = read().interimText.trim()
-      if (partial) {
+      const current = read()
+      const confirmedFromProgress = current.longAudioProgress?.finalText.trim() ?? ""
+      const partial = (confirmedFromProgress || current.interimText.trim())
+      if (resumable) {
+        update({ phase: "error", error })
+      } else if (partial) {
         const rawOriginal = joinVoiceTranscripts(active.base, partial)
         update({ rawOriginal, rawEdited: active.baseEdited !== active.base ? joinVoiceTranscripts(active.baseEdited, partial) : rawOriginal,
           detectedLanguages: languagesOf(rawOriginal), interimText: "", phase: "review", reviewTab: "raw", error })
@@ -461,7 +488,7 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
         startClock()
         announce(`Listening in ${LANGUAGE_LABEL[read().languageMode]}.`)
       }
-      update({ isOpen: true, phase: "connecting", interimText: "", error: null, elapsedMs: 0, isConnectionSlow: false, canUndoDiscard: false })
+      update({ isOpen: true, phase: "connecting", interimText: "", error: null, longAudioProgress: null, elapsedMs: 0, isConnectionSlow: false, canUndoDiscard: false })
       announce("Connecting to microphone.")
       const live = () => isEnabled() && activeRef.current === active && read().noteId === active.noteId
       try {
@@ -474,6 +501,14 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
             if (!live()) return
             confirmConnected()
             update({ interimText: text })
+          },
+          onProgress: progress => {
+            if (!live()) return
+            confirmConnected()
+            const combined = progress.finalText && progress.partialText
+              ? `${progress.finalText} ${progress.partialText}`
+              : (progress.finalText || progress.partialText)
+            update({ longAudioProgress: progress, interimText: combined, elapsedMs: progress.elapsedMs })
           },
           onLevel: (level, bands) => {
             if (!live()) return
@@ -503,6 +538,8 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
           active.session = {
             stop: () => { clearConnectTimer(); session.stop() },
             abort: () => { clearConnectTimer(); session.abort() },
+            ...(session.resume ? { resume: () => { clearConnectTimer(); session.resume?.() } } : {}),
+            ...(session.cancel ? { cancel: () => { clearConnectTimer(); session.cancel?.() } } : {}),
           }
           // After a grace delay, explain slow microphone setup instead of asserting recording has begun.
           if (read().phase === "connecting") {
@@ -543,11 +580,31 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
       }
     }
 
+    const resumeRecording = () => {
+      if (!isEnabled()) return
+      const active = activeRef.current
+      const current = read()
+      if (!active?.session?.resume || !current.error?.recoverable) return
+      update({ phase: "recording", error: null })
+      startClock()
+      try {
+        active.session.resume()
+      } catch {
+        failTake(active, { code: "transcription-failed", message: "Could not resume recording.", recoverable: false })
+      }
+    }
+
+    const reanchor = () => {
+      optionsRef.current.onReanchor?.()
+      update(current => (current.error?.code === "anchor-stale" ? { error: null } : {}))
+      announce("Insertion target updated. You can insert your voice note now.")
+    }
+
     const snapshot = (state: State): Draft => ({
       rawOriginal: state.rawOriginal || state.interimText, rawEdited: state.rawEdited || state.interimText, interimText: "",
       formattedFrom: state.formattedFrom, formattedBlocks: state.formattedBlocks, corrections: state.corrections,
       detectedLanguages: state.detectedLanguages, formatMode: state.formatMode, formatModel: state.formatModel,
-      inferenceMs: state.inferenceMs, error: null, engine: state.engine, durationMs: state.durationMs, reviewTab: state.reviewTab,
+      inferenceMs: state.inferenceMs, error: null, longAudioProgress: null, engine: state.engine, durationMs: state.durationMs, reviewTab: state.reviewTab,
       checkOverrides: { ...state.checkOverrides },
     })
 
@@ -710,9 +767,22 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
 
     const commit = (record: VoiceNoteRecord, insert: () => string[]) => {
       let ids: string[]
-      try { ids = insert() ?? [] } catch {
-        const message = "Could not add the voice note. Your transcript is kept."
-        update({ error: { code: "format-failed", message } })
+      try { ids = insert() ?? [] } catch (error) {
+        const isStaleAnchor = Boolean(
+          error && typeof error === "object" && (error as { code?: unknown }).code === "anchor-stale",
+        )
+        const message = isStaleAnchor
+          ? (error instanceof Error && error.message.trim()
+            ? error.message
+            : "The original insertion block was deleted. Select a new place in the note and try again.")
+          : "Could not add the voice note. Your transcript is kept."
+        update({ error: { code: isStaleAnchor ? "anchor-stale" : "format-failed", message } })
+        announce(message, "assertive")
+        return null
+      }
+      if (!Array.isArray(ids) || ids.length === 0) {
+        const message = "Could not add the voice note. No blocks were inserted; your transcript is kept. Try again."
+        update({ error: { code: "insert-failed", message } })
         announce(message, "assertive")
         return null
       }
@@ -832,6 +902,10 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
         return "unavailable"
       }
       const nextIds = [...(ids ?? [])]
+      if (!nextIds.length) {
+        announce("Could not change the voice blocks. The note is unchanged.", "assertive")
+        return "unavailable"
+      }
       const currentKey = current === "raw" ? "rawBlockIds" : "formattedBlockIds"
       const next = [...records]
       // Keep the replaced set too, so an Undo that restores it is recognized.
@@ -883,6 +957,8 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
       close,
       startRecording,
       stopRecording,
+      resumeRecording,
+      reanchor,
       discardDraft,
       undoDiscard,
       setLanguageMode: (mode: VoiceLanguageMode) => update({ languageMode: mode }),
@@ -925,8 +1001,12 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
-  // A different note (or unmount) ends every capture, request and timer of the previous one.
-  useEffect(() => () => actions.abortAll(), [options.noteId, actions])
+  // A different note (or unmount) ends every capture, request, timer, and per-note undo memory of the previous one.
+  useEffect(() => () => {
+    actions.abortAll()
+    discardedRef.current = null
+    deletedRef.current.clear()
+  }, [options.noteId, actions])
 
   // Revoking voice/editing availability terminates live mic/requests while preserving any recoverable draft.
   useEffect(() => {
@@ -963,6 +1043,8 @@ export function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteControll
     formatModel: state.formatModel,
     inferenceMs: state.inferenceMs,
     error: state.error,
+    longAudioProgress: state.longAudioProgress,
+    needsReanchor: state.error?.code === "anchor-stale",
     blueprintRunId: state.blueprintRunId,
     records: state.records,
     canUndoDiscard: state.canUndoDiscard,
