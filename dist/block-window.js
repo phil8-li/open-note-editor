@@ -87,7 +87,11 @@ function createBlockWindowPlugin(options = {}) {
   const { threshold = 2e3, overscan = 1.5, caretMargin = 8, printLimit = 1e4 } = options;
   const shared = { elements: /* @__PURE__ */ new WeakMap(), enter: null };
   const build = (doc, selection, on, viewport, focus, all, prev) => {
-    if (!on) return { on, viewport, ranges: wholeNote(doc), decorations: DecorationSet.empty, focus: null, all };
+    const mark = (ranges2) => DecorationSet.create(doc, ranges2.map(({ from, to }) => Decoration.inline(from, to, {}, MOUNTED)));
+    if (!on) {
+      const ranges2 = wholeNote(doc);
+      return { on, viewport, ranges: ranges2, decorations: mark(ranges2), focus: null, all };
+    }
     const group = doc.firstChild;
     const around = (pos, margin) => {
       const index = indexAt(group, pos);
@@ -102,8 +106,7 @@ function createBlockWindowPlugin(options = {}) {
     if (prev?.on && prev.ranges.length === ranges.length && ranges.every((range, i) => range.from === prev.ranges[i].from && range.to === prev.ranges[i].to && range.firstIndex === prev.ranges[i].firstIndex)) {
       return { on, viewport, ranges: prev.ranges, decorations: prev.decorations, focus, all };
     }
-    const decorations = DecorationSet.create(doc, ranges.map(({ from, to }) => Decoration.inline(from, to, {}, MOUNTED)));
-    return { on, viewport, ranges, decorations, focus, all };
+    return { on, viewport, ranges, decorations: mark(ranges), focus, all };
   };
   return new Plugin({
     key: BLOCK_WINDOW_KEY,

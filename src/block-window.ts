@@ -35,7 +35,11 @@ export type BlockWindowState = {
 type MountedRange = BlockWindowState["ranges"][number]
 
 type WindowState = BlockWindowState & {
-  /** One inline decoration for each range. Node views read it to learn whether they are mounted. */
+  /**
+   * One inline decoration for each range. Node views read it to learn whether they are mounted. ProseMirror
+   * redraws a block only when its node or its decorations change, so the whole note has one when off too:
+   * without it, no block would notice that the window starts or ends.
+   */
   decorations: DecorationSet
   /** A position in the block that holds the focused element, or null when the note text has focus. */
   focus: number | null
@@ -161,7 +165,12 @@ export function createBlockWindowPlugin(options: BlockWindowOptions = {}): Plugi
   const shared: Shared = { elements: new WeakMap(), enter: null }
 
   const build = (doc: ProseMirrorNode, selection: Selection, on: boolean, viewport: [number, number], focus: number | null, all: boolean, prev?: WindowState): WindowState => {
-    if (!on) return { on, viewport, ranges: wholeNote(doc), decorations: DecorationSet.empty, focus: null, all }
+    const mark = (ranges: MountedRange[]) =>
+      DecorationSet.create(doc, ranges.map(({ from, to }) => Decoration.inline(from, to, {}, MOUNTED)))
+    if (!on) {
+      const ranges = wholeNote(doc)
+      return { on, viewport, ranges, decorations: mark(ranges), focus: null, all }
+    }
     const group = doc.firstChild!
     const around = (pos: number, margin: number): [number, number] => {
       const index = indexAt(group, pos)
@@ -178,8 +187,7 @@ export function createBlockWindowPlugin(options: BlockWindowOptions = {}): Plugi
       range.from === prev.ranges[i].from && range.to === prev.ranges[i].to && range.firstIndex === prev.ranges[i].firstIndex)) {
       return { on, viewport, ranges: prev.ranges, decorations: prev.decorations, focus, all }
     }
-    const decorations = DecorationSet.create(doc, ranges.map(({ from, to }) => Decoration.inline(from, to, {}, MOUNTED)))
-    return { on, viewport, ranges, decorations, focus, all }
+    return { on, viewport, ranges, decorations: mark(ranges), focus, all }
   }
 
   return new Plugin<BlockWindowState>({

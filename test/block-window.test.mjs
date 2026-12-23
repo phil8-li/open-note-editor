@@ -65,6 +65,27 @@ test("the window starts above the threshold and ends below 90% of it", () => {
   assert.deepEqual(spans(state), [[0, 88]])
 })
 
+test("every block that changes between hidden and mounted gets different decorations", () => {
+  // ProseMirror redraws a block only when its node or its decorations change. A block without a difference
+  // would stay hidden after the window ends, or stay mounted after it starts.
+  const inner = (state, index) => {
+    const pos = Array.from({ length: index }, (_, i) => group(state).child(i).nodeSize).reduce((a, b) => a + b, 0)
+    return windowOf(state).decorations.forChild(0, group(state)).forChild(pos, group(state).child(index))
+  }
+  const off = start(100, { threshold: 100 })
+  const on = off.apply(off.tr.insert(off.doc.content.size - 1, block("new")))
+  const ended = on.apply(on.tr.delete(positionOf(on, "b80"), positionOf(on, "new")))
+  assert.deepEqual([windowOf(off).on, windowOf(on).on, windowOf(ended).on], [false, true, false])
+  let hidden = 0
+  for (let index = 0; index < 80; index++) {
+    const mounted = isMounted(on, `b${index}`)
+    assert.equal(inner(off, index).eq(inner(on, index)), mounted, `start, block ${index}`)
+    assert.equal(inner(on, index).eq(inner(ended, index)), mounted, `end, block ${index}`)
+    if (!mounted) hidden++
+  }
+  assert.ok(hidden > 20, `${hidden} hidden blocks`)
+})
+
 test("mountedRanges covers the whole note without the plugin", () => {
   const state = EditorState.create({ schema, doc: note(many(5)) })
   assert.deepEqual(mountedRanges(state), [{ from: 1, to: state.doc.content.size - 1, firstIndex: 0, lastIndex: 4 }])
