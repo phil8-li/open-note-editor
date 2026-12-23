@@ -161,6 +161,14 @@ function blocksBetween(doc, from, to, skip) {
   });
   return blocks;
 }
+function hasContent(block) {
+  let found = false;
+  block.descendants((node) => {
+    found ||= node.isLeaf;
+    return !found;
+  });
+  return found;
+}
 var textOf = (blocks) => blocks.map((block) => block.textBetween(0, block.content.size, "\n").trim()).join("\n");
 function conflictList(prefix) {
   const found = /* @__PURE__ */ new Map(), outlines = /* @__PURE__ */ new Map();
@@ -373,7 +381,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
   }
   const repairs = [...moved.values()].filter(({ id, was }) => findBlock(tr.doc, id)?.node.eq(was)).sort((a, b) => b.was.nodeSize - a.was.nodeSize), repaired = new Set(repairs.map((repair) => repair.id));
   for (const { doc, from, to } of swallowed) {
-    const blocks = blocksBetween(doc, from, to, repaired).filter((block) => block.textContent);
+    const blocks = blocksBetween(doc, from, to, repaired).filter(hasContent);
     if (blocks.length) conflicts.add("unseen-removed", doc, from, blocks);
   }
   const { selection, storedMarks } = state;

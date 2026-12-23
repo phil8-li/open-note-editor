@@ -296,6 +296,13 @@ function blocksBetween(doc: ProseMirrorNode, from: number, to: number, skip?: Re
   return blocks
 }
 
+/** Text, an image or another leaf. An empty paragraph has none. */
+function hasContent(block: ProseMirrorNode): boolean {
+  let found = false
+  block.descendants(node => { found ||= node.isLeaf; return !found })
+  return found
+}
+
 const textOf = (blocks: readonly ProseMirrorNode[]) => blocks.map(block => block.textBetween(0, block.content.size, "\n").trim()).join("\n")
 
 /** Collects lost content and joins it into one conflict for each block and reason. */
@@ -501,7 +508,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   // A parent comes before a block that was moved into it: the repair of the child changes the parent.
   const repairs = [...moved.values()].filter(({ id, was }) => findBlock(tr.doc, id)?.node.eq(was)).sort((a, b) => b.was.nodeSize - a.was.nodeSize), repaired = new Set(repairs.map(repair => repair.id))
   for (const { doc, from, to } of swallowed) {
-    const blocks = blocksBetween(doc, from, to, repaired).filter(block => block.textContent)
+    const blocks = blocksBetween(doc, from, to, repaired).filter(hasContent)
     if (blocks.length) conflicts.add("unseen-removed", doc, from, blocks)
   }
 

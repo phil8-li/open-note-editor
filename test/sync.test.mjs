@@ -228,6 +228,22 @@ test("a delete that also removes unseen text of another person reports that text
   await sync.close()
 })
 
+test("a delete that also removes an unseen image reports the image", async () => {
+  const { view, sync, other, push } = pair(), { pos, node } = placeOf(other.state.doc, "b"), { nodes } = schema
+  sync.setOnline(false)
+  removeBlock(view, "b")
+  const image = nodes.blockContainer.create({ id: "photo" }, nodes.image.create({ url: "photo.png" }))
+  other.dispatch(other.state.tr.insert(pos + node.nodeSize - 1, nodes.blockGroup.create(null, image)))
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  const [conflict, ...rest] = sync.conflicts()
+  assert.deepEqual([conflict.reason, conflict.text, conflict.content[0].content[0].type, rest.length], ["unseen-removed", "", "image", 0])
+  assert.equal(sync.resolve(conflict.id, "restore"), true)
+  assert.equal(placeOf(view.state.doc, "photo").node.firstChild.attrs.url, "photo.png")
+  await sync.close()
+})
+
 test("a delete whose two ends drift apart does not remove text that nobody selected", async () => {
   // The local user splits the first block and moves its first half. The other person moves the whole block.
   const { authority, view, sync, other, push } = pair(), { nodes } = schema
