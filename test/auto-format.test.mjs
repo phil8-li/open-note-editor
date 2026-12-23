@@ -545,3 +545,111 @@ test("ASTRA-F12: multi-block partial selection preserves unselected boundary pre
   assert.equal(undo(state, dispatch), true)
   assert.ok(state.doc.eq(original))
 })
+
+test("format preserves block color, highlight, alignment and textAlignOverride across kind pairs, partial selections, custom schemas, and undo", () => {
+  const richSchema = new Schema({
+    nodes: {
+      doc: { content: "blockGroup" }, blockGroup: { content: "blockContainer+" },
+      blockContainer: { content: "body blockGroup?", attrs: { id: { default: "" } } },
+      ...Object.fromEntries(["paragraph", "heading", "bulletListItem", "numberedListItem"].map(name => [name, {
+        group: "body", content: "inline*", attrs: {
+          ...(name === "heading" ? { level: { default: 2 }, isToggleable: { default: false } } : {}),
+          textAlignment: { default: "left" },
+          textColor: { default: "default" },
+          backgroundColor: { default: "default" },
+          textAlignOverride: { default: null },
+        },
+      }])),
+      text: { group: "inline" },
+    },
+  })
+  const style = { textAlignment: "center", textColor: "red", backgroundColor: "yellow", textAlignOverride: "left" }
+  const kinds = ["paragraph", "heading", "bulletListItem", "numberedListItem"]
+  const targets = [
+    { kind: "paragraph" },
+    { kind: "heading", level: 2 },
+    { kind: "bulletListItem" },
+    { kind: "numberedListItem" },
+  ]
+  for (const fromKind of kinds) {
+    for (const target of targets) {
+      if (fromKind.endsWith("ListItem") && target.kind !== fromKind) continue
+      const sourceBody = richSchema.nodes[fromKind].create(
+        { ...style, ...(fromKind === "heading" ? { level: 2 } : {}) },
+        richSchema.text("One. Two."),
+      )
+      const before = richSchema.nodes.doc.create(null, richSchema.nodes.blockGroup.create(null, [
+        richSchema.nodes.blockContainer.create({ id: "k" }, sourceBody),
+      ]))
+      const segments = fromKind.endsWith("ListItem")
+        ? [{ text: "One. Two.", kind: target.kind, headingBefore: "Section" }]
+        : [
+            { text: "One. ", kind: target.kind, ...(target.level ? { level: target.level } : {}), headingBefore: "Section" },
+            { text: "Two.", kind: target.kind, ...(target.level ? { level: target.level } : {}) },
+          ]
+      let seq = 0
+      const formatted = formatNoteDocument(before, { blocks: [{ id: "k", segments }] }, () => `id-${++seq}`)
+      formatted.check()
+      const group = formatted.firstChild
+      // headingBefore keeps default style attributes.
+      const addedHeading = group.child(0).firstChild
+      assert.equal(addedHeading.type.name, "heading")
+      assert.equal(addedHeading.attrs.textColor, "default")
+      assert.equal(addedHeading.attrs.backgroundColor, "default")
+      assert.equal(addedHeading.attrs.textAlignment, "left")
+      assert.equal(addedHeading.attrs.textAlignOverride, null)
+      for (let i = 1; i < group.childCount; i++) {
+        const body = group.child(i).firstChild
+        assert.equal(body.attrs.textAlignment, style.textAlignment, `${fromKind}->${target.kind}`)
+        assert.equal(body.attrs.textColor, style.textColor, `${fromKind}->${target.kind}`)
+        assert.equal(body.attrs.backgroundColor, style.backgroundColor, `${fromKind}->${target.kind}`)
+        assert.equal(body.attrs.textAlignOverride, style.textAlignOverride, `${fromKind}->${target.kind}`)
+      }
+    }
+  }
+
+  // Partial selection keeps style on formatted slice and supports 1-step Undo.
+  const partialDoc = richSchema.nodes.doc.create(null, richSchema.nodes.blockGroup.create(null, [
+    richSchema.nodes.blockContainer.create({ id: "p1" }, richSchema.nodes.paragraph.create(style, richSchema.text("Keep. Format me. Tail."))),
+  ]))
+  let state = EditorState.create({ schema: richSchema, doc: partialDoc, plugins: [history()] })
+  const dispatch = tr => { state = state.apply(tr) }
+  const start = 3 + "Keep. ".length
+  const end = start + "Format me.".length
+  const res = createSelectionNoteFormatTransaction(state, state.doc, start, end, {
+    blocks: [{ id: "p1", segments: [{ text: "Format me.", kind: "bulletListItem", headingBefore: "Picked" }] }],
+  }, () => "part-id")
+  assert.ok(res)
+  dispatch(res.transaction)
+  const g = state.doc.firstChild
+  assert.equal(g.child(1).firstChild.type.name, "heading")
+  assert.equal(g.child(1).firstChild.attrs.textColor, "default")
+  assert.equal(g.child(2).firstChild.attrs.textColor, "red")
+  assert.equal(g.child(2).firstChild.attrs.backgroundColor, "yellow")
+  assert.equal(g.child(2).firstChild.attrs.textAlignment, "center")
+  assert.equal(g.child(2).firstChild.attrs.textAlignOverride, "left")
+  assert.equal(undo(state, dispatch), true)
+  assert.ok(state.doc.eq(partialDoc))
+
+  // Custom host schema without color/highlight/alignment attributes formats cleanly.
+  const minimalSchema = new Schema({
+    nodes: {
+      doc: { content: "blockGroup" }, blockGroup: { content: "blockContainer+" },
+      blockContainer: { content: "body blockGroup?", attrs: { id: { default: "" } } },
+      paragraph: { group: "body", content: "inline*" },
+      heading: { group: "body", content: "inline*", attrs: { level: { default: 2 }, isToggleable: { default: false } } },
+      bulletListItem: { group: "body", content: "inline*" },
+      numberedListItem: { group: "body", content: "inline*" },
+      text: { group: "inline" },
+    },
+  })
+  const minimalDoc = minimalSchema.nodes.doc.create(null, minimalSchema.nodes.blockGroup.create(null, [
+    minimalSchema.nodes.blockContainer.create({ id: "m" }, minimalSchema.nodes.paragraph.create(null, minimalSchema.text("One. Two."))),
+  ]))
+  const minimalFormatted = formatNoteDocument(minimalDoc, {
+    blocks: [{ id: "m", segments: [{ text: "One. ", kind: "bulletListItem" }, { text: "Two.", kind: "bulletListItem" }] }],
+  }, () => "min-1")
+  minimalFormatted.check()
+  assert.equal(minimalFormatted.firstChild.childCount, 2)
+  assert.deepEqual(Object.keys(minimalFormatted.firstChild.child(0).firstChild.attrs), [])
+})

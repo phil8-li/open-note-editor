@@ -162,32 +162,90 @@ function createLocalVoiceProvider(options = {}) {
   const startCapture = (callbacks, captureOptions = {}) => {
     const language = captureOptions.language ?? options.language ?? "auto";
     const hotwords = captureOptions.hotwords ?? options.hotwords;
-    const interval = Math.max(600, captureOptions.interimIntervalMs ?? options.interimIntervalMs ?? 1600);
-    const micTimeoutMs = Math.max(1, options.micTimeoutMs ?? 3e4);
+    const MAX_TIMEOUT_MS = 2147483647;
+    const rawInterval = captureOptions.interimIntervalMs ?? options.interimIntervalMs;
+    const interval = Math.min(
+      MAX_TIMEOUT_MS,
+      Math.max(600, typeof rawInterval === "number" && Number.isFinite(rawInterval) ? rawInterval : 1600)
+    );
+    const rawWindowMs = options.interimWindowMs;
+    const windowMs = Math.min(
+      MAX_TIMEOUT_MS,
+      Math.max(5e3, typeof rawWindowMs === "number" && Number.isFinite(rawWindowMs) ? rawWindowMs : 2e4)
+    );
+    const rawMicTimeout = options.micTimeoutMs;
+    const micTimeoutMs = Math.min(
+      MAX_TIMEOUT_MS,
+      Math.max(1, typeof rawMicTimeout === "number" && Number.isFinite(rawMicTimeout) ? rawMicTimeout : 3e4)
+    );
+    const MAX_PENDING_CLOSED_WINDOWS = 2;
+    const LIVE_STOP_TIMEOUT_MS = 1e3;
     const controllers = /* @__PURE__ */ new Set();
     const timers = /* @__PURE__ */ new Set();
     const chunks = [];
     let aborted = false;
     let ended = false;
     let finalizing = false;
+    let uploadingFinal = false;
     let stopRequested = false;
     let recording = false;
+    let liveDisabled = false;
     let startedAt = Date.now();
     let stream;
     let audioContext;
     let meter;
     let recorder;
     let fallback;
+    let pendingAudio;
     let mimeType = "";
+    let windowSeq = 0;
+    let activeWindow = { id: 0, chunks: [], seen: 0, text: "", sequence: 0, delivered: 0 };
+    const closedSlots = [];
+    const liveStopping = /* @__PURE__ */ new Set();
+    let interimTimer;
+    let windowTimer;
     const later = (run, ms) => {
       const timer = setTimeout(() => {
         timers.delete(timer);
         run();
       }, ms);
       timers.add(timer);
+      return timer;
+    };
+    const clearTimer = (timer) => {
+      if (timer === void 0) return;
+      clearTimeout(timer);
+      timers.delete(timer);
+    };
+    const teardownRecorder = (target) => {
+      if (!target) return;
+      target.ondataavailable = null;
+      target.onstop = null;
+      target.onerror = null;
+      if (target.state !== "inactive") {
+        try {
+          target.stop();
+        } catch {
+        }
+      }
+    };
+    const stopAllLiveRecorders = () => {
+      clearTimer(interimTimer);
+      interimTimer = void 0;
+      clearTimer(windowTimer);
+      windowTimer = void 0;
+      teardownRecorder(activeWindow.recorder);
+      activeWindow.recorder = void 0;
+      liveStopping.forEach((live) => teardownRecorder(live));
+      liveStopping.clear();
+      closedSlots.forEach((slot) => {
+        slot.chunks = void 0;
+        slot.controller = void 0;
+      });
     };
     const release = () => {
       recording = false;
+      stopAllLiveRecorders();
       if (meter) clearInterval(meter);
       meter = void 0;
       timers.forEach((timer) => clearTimeout(timer));
@@ -202,13 +260,33 @@ function createLocalVoiceProvider(options = {}) {
     const finish = () => {
       if (ended) return;
       ended = true;
+      pendingAudio = void 0;
       release();
       callbacks.onEnd?.();
     };
     const fail = (error) => {
       if (aborted || ended) return;
+      stopAllLiveRecorders();
+      controllers.forEach((controller) => controller.abort());
+      controllers.clear();
+      teardownRecorder(recorder);
       callbacks.onError(error);
       finish();
+    };
+    const composeLiveTranscript = () => {
+      const parts = [];
+      for (const slot of closedSlots) {
+        if (slot.status === "gap") parts.push("\u2026");
+        else if (slot.text) parts.push(slot.text);
+      }
+      if (activeWindow.text) parts.push(activeWindow.text);
+      return parts.join(" ");
+    };
+    const emitInterim = (result) => {
+      if (aborted || ended || !recording) return;
+      const spoken = composeLiveTranscript();
+      if (!spoken) return;
+      callbacks.onInterim?.(spoken, result);
     };
     const startMeter = (source) => {
       const Context = globalThis.AudioContext ?? globalThis.webkitAudioContext;
@@ -279,6 +357,63 @@ function createLocalVoiceProvider(options = {}) {
       }
       return true;
     };
+    const uploadFinal = async (blob, durationMs) => {
+      if (aborted || ended || uploadingFinal) return;
+      uploadingFinal = true;
+      const until = Date.now() + 9e4;
+      for (; ; ) {
+        const controller = new AbortController();
+        controllers.add(controller);
+        try {
+          const result = await transcribeAudioBlob(blob, { serverUrl, language, interim: false, hotwords, fetcher, signal: controller.signal });
+          if (aborted || ended) {
+            uploadingFinal = false;
+            return;
+          }
+          uploadingFinal = false;
+          pendingAudio = void 0;
+          callbacks.onFinal({ ...result, durationMs: result.durationMs || durationMs });
+          finish();
+          return;
+        } catch (error) {
+          if (aborted || ended) {
+            uploadingFinal = false;
+            return;
+          }
+          if (error instanceof LocalVoiceServerError && error.loading && Date.now() < until) {
+            await new Promise((resolve) => {
+              later(resolve, 1500);
+            });
+            if (aborted || ended) {
+              uploadingFinal = false;
+              return;
+            }
+            continue;
+          }
+          uploadingFinal = false;
+          pendingAudio = { blob, durationMs };
+          const unreachable = error instanceof LocalVoiceServerError && error.code === "server-unreachable";
+          callbacks.onError(unreachable ? {
+            code: "server-unreachable",
+            message: "The local voice server stopped answering. Your recording is kept. Start the server, then try again.",
+            recoverable: true,
+            retry: "upload",
+            retryHint: "Start the local voice server, then try again.",
+            audio: blob
+          } : {
+            code: "transcription-failed",
+            message: error instanceof Error ? error.message : "Could not transcribe the recording.",
+            recoverable: true,
+            retry: "upload",
+            retryHint: "Try transcribing your recording again.",
+            audio: blob
+          });
+          return;
+        } finally {
+          controllers.delete(controller);
+        }
+      }
+    };
     const transcribeFinal = async () => {
       if (aborted || ended || finalizing) return;
       finalizing = true;
@@ -289,6 +424,7 @@ function createLocalVoiceProvider(options = {}) {
       }
       const durationMs = Date.now() - startedAt;
       const blob = new Blob(chunks, { type: mimeType || "audio/webm" });
+      chunks.length = 0;
       release();
       if (aborted || ended) return;
       if (!blob.size) {
@@ -296,60 +432,191 @@ function createLocalVoiceProvider(options = {}) {
         finish();
         return;
       }
-      const until = Date.now() + 9e4;
-      for (; ; ) {
-        const controller = new AbortController();
-        controllers.add(controller);
-        try {
-          const result = await transcribeAudioBlob(blob, { serverUrl, language, interim: false, hotwords, fetcher, signal: controller.signal });
-          if (aborted || ended) return;
-          callbacks.onFinal({ ...result, durationMs: result.durationMs || durationMs });
-          finish();
-          return;
-        } catch (error) {
-          if (aborted || ended) return;
-          if (error instanceof LocalVoiceServerError && error.loading && Date.now() < until) {
-            await new Promise((resolve) => later(resolve, 1500));
-            continue;
-          }
-          const unreachable = error instanceof LocalVoiceServerError && error.code === "server-unreachable";
-          fail(unreachable ? { code: "server-unreachable", message: "The local voice server stopped answering. Your recording was not transcribed." } : { code: "transcription-failed", message: error instanceof Error ? error.message : "Could not transcribe the recording." });
-          return;
-        } finally {
-          controllers.delete(controller);
+      await uploadFinal(blob, durationMs);
+    };
+    const reserveClosedSlot = (closed) => {
+      const slot = {
+        id: closed.id,
+        status: "pending",
+        text: closed.text
+      };
+      closedSlots.push(slot);
+      const pending = closedSlots.filter((entry) => entry.status === "pending");
+      let evicted = false;
+      while (pending.length > MAX_PENDING_CLOSED_WINDOWS) {
+        const oldest = pending.shift();
+        oldest.status = "gap";
+        oldest.text = "\u2026";
+        oldest.chunks = void 0;
+        if (oldest.controller) {
+          oldest.controller.abort();
+          controllers.delete(oldest.controller);
+          oldest.controller = void 0;
         }
+        evicted = true;
       }
+      if (evicted) emitInterim();
+      return slot;
+    };
+    const uploadClosedSlot = (slot, closed) => {
+      const audioChunks = closed.chunks;
+      closed.chunks = [];
+      if (aborted || ended || !recording || liveDisabled || slot.status !== "pending") return;
+      if (!audioChunks.length) {
+        slot.status = "done";
+        return;
+      }
+      const controller = new AbortController();
+      slot.controller = controller;
+      controllers.add(controller);
+      const blob = new Blob(audioChunks, { type: mimeType || "audio/webm" });
+      void transcribeAudioBlob(blob, { serverUrl, language, interim: true, hotwords, fetcher, signal: controller.signal }).then((result) => {
+        if (aborted || ended || !recording || slot.status !== "pending") return;
+        slot.status = "done";
+        slot.text = (result.rawText || result.text).trim();
+        emitInterim(result);
+      }, () => {
+        if (slot.status === "pending") slot.status = "done";
+      }).finally(() => {
+        controllers.delete(controller);
+        if (slot.controller === controller) slot.controller = void 0;
+      });
     };
     let interimBusy = false;
-    let interimSeen = 0;
-    let interimSequence = 0;
-    let interimDelivered = 0;
-    const scheduleInterim = (delay) => later(() => {
-      void runInterim();
-    }, delay);
+    const scheduleInterim = (delay) => {
+      clearTimer(interimTimer);
+      interimTimer = void 0;
+      if (aborted || ended || !recording || liveDisabled) return;
+      interimTimer = later(() => {
+        interimTimer = void 0;
+        void runInterim();
+      }, delay);
+    };
     const runInterim = async () => {
-      if (aborted || ended || !recording) return;
-      if (interimBusy || !chunks.length || chunks.length === interimSeen) {
+      if (aborted || ended || !recording || liveDisabled) return;
+      const win = activeWindow;
+      if (interimBusy || !win.chunks.length || win.chunks.length === win.seen) {
         scheduleInterim(interval);
         return;
       }
       interimBusy = true;
-      interimSeen = chunks.length;
-      const sequence = ++interimSequence;
+      win.seen = win.chunks.length;
+      const sequence = ++win.sequence;
       const controller = new AbortController();
+      win.activeController = controller;
       controllers.add(controller);
       const started = Date.now();
       try {
-        const result = await transcribeAudioBlob(new Blob(chunks, { type: mimeType || "audio/webm" }), { serverUrl, language, interim: true, hotwords, fetcher, signal: controller.signal });
-        if (!aborted && !ended && recording && sequence > interimDelivered) {
-          interimDelivered = sequence;
-          callbacks.onInterim?.(result.rawText || result.text, result);
+        const result = await transcribeAudioBlob(new Blob(win.chunks, { type: mimeType || "audio/webm" }), { serverUrl, language, interim: true, hotwords, fetcher, signal: controller.signal });
+        if (!aborted && !ended && recording && activeWindow === win && sequence > win.delivered) {
+          win.delivered = sequence;
+          win.text = (result.rawText || result.text).trim();
+          emitInterim(result);
         }
       } catch {
       } finally {
         controllers.delete(controller);
+        if (win.activeController === controller) win.activeController = void 0;
         interimBusy = false;
-        if (recording) scheduleInterim(Math.max(interval, (Date.now() - started) * 1.25));
+        if (recording && !liveDisabled) scheduleInterim(Math.max(interval, (Date.now() - started) * 1.25));
+      }
+    };
+    const scheduleWindowRotation = () => {
+      clearTimer(windowTimer);
+      windowTimer = void 0;
+      if (aborted || ended || !recording || liveDisabled) return;
+      windowTimer = later(() => {
+        windowTimer = void 0;
+        rotateWindow();
+      }, windowMs);
+    };
+    const rotateWindow = () => {
+      if (aborted || ended || !recording || liveDisabled || !stream) return;
+      const prevWindow = activeWindow;
+      const nextChunks = [];
+      let nextRecorder;
+      try {
+        try {
+          nextRecorder = new MediaRecorder(stream, mimeType ? { mimeType, audioBitsPerSecond: 64e3 } : void 0);
+        } catch {
+          nextRecorder = new MediaRecorder(stream);
+        }
+        nextRecorder.ondataavailable = (event) => {
+          if (event.data?.size) nextChunks.push(event.data);
+        };
+        nextRecorder.onerror = () => {
+        };
+        nextRecorder.start(250);
+      } catch {
+        teardownRecorder(nextRecorder);
+        teardownRecorder(prevWindow.recorder);
+        prevWindow.recorder = void 0;
+        prevWindow.chunks = [];
+        liveDisabled = true;
+        clearTimer(interimTimer);
+        interimTimer = void 0;
+        clearTimer(windowTimer);
+        windowTimer = void 0;
+        return;
+      }
+      if (prevWindow.activeController) {
+        prevWindow.activeController.abort();
+        controllers.delete(prevWindow.activeController);
+        prevWindow.activeController = void 0;
+      }
+      const oldRecorder = prevWindow.recorder;
+      prevWindow.recorder = void 0;
+      if (!oldRecorder && recorder && recorder.state !== "inactive") {
+        try {
+          recorder.requestData();
+        } catch {
+        }
+      }
+      activeWindow = {
+        id: ++windowSeq,
+        chunks: nextChunks,
+        recorder: nextRecorder,
+        seen: 0,
+        text: "",
+        sequence: 0,
+        delivered: 0
+      };
+      scheduleWindowRotation();
+      const slot = prevWindow.chunks.length || oldRecorder || prevWindow.text ? reserveClosedSlot(prevWindow) : null;
+      if (aborted || ended || !recording || liveDisabled) {
+        teardownRecorder(oldRecorder);
+        return;
+      }
+      if (!oldRecorder) {
+        if (slot) uploadClosedSlot(slot, prevWindow);
+        return;
+      }
+      liveStopping.add(oldRecorder);
+      let settled = false;
+      let stopTimer;
+      const finishOld = () => {
+        if (settled) return;
+        settled = true;
+        clearTimer(stopTimer);
+        stopTimer = void 0;
+        liveStopping.delete(oldRecorder);
+        oldRecorder.ondataavailable = null;
+        oldRecorder.onstop = null;
+        oldRecorder.onerror = null;
+        if (slot) uploadClosedSlot(slot, prevWindow);
+      };
+      oldRecorder.onstop = finishOld;
+      oldRecorder.onerror = finishOld;
+      stopTimer = later(finishOld, LIVE_STOP_TIMEOUT_MS);
+      try {
+        oldRecorder.requestData();
+      } catch {
+      }
+      try {
+        if (oldRecorder.state !== "inactive") oldRecorder.stop();
+        else finishOld();
+      } catch {
+        finishOld();
       }
     };
     const startRecorder = async () => {
@@ -368,7 +635,9 @@ function createLocalVoiceProvider(options = {}) {
           late.getTracks().forEach((track) => track.stop());
         }, () => {
         });
-        source = await Promise.race([request, new Promise((_, reject) => later(() => reject(MIC_TIMEOUT), micTimeoutMs))]);
+        source = await Promise.race([request, new Promise((_, reject) => {
+          later(() => reject(MIC_TIMEOUT), micTimeoutMs);
+        })]);
       } catch (error) {
         if (error === MIC_TIMEOUT) {
           fail({ code: "permission-denied", message: "The microphone did not open. Answer the browser's microphone prompt or allow access in settings, then try again." });
@@ -390,8 +659,11 @@ function createLocalVoiceProvider(options = {}) {
           recorder = new MediaRecorder(source);
         }
         mimeType = recorder.mimeType || mimeType;
+        activeWindow = { id: 0, chunks: [], seen: 0, text: "", sequence: 0, delivered: 0 };
         recorder.ondataavailable = (event) => {
-          if (event.data?.size) chunks.push(event.data);
+          if (!event.data?.size) return;
+          chunks.push(event.data);
+          if (activeWindow.id === 0 && !liveDisabled) activeWindow.chunks.push(event.data);
         };
         recorder.onstop = () => {
           void transcribeFinal();
@@ -400,16 +672,8 @@ function createLocalVoiceProvider(options = {}) {
         startedAt = Date.now();
         recorder.start(250);
       } catch {
-        if (recorder) {
-          recorder.ondataavailable = null;
-          recorder.onstop = null;
-          recorder.onerror = null;
-          if (recorder.state !== "inactive") try {
-            recorder.stop();
-          } catch {
-          }
-          recorder = void 0;
-        }
+        teardownRecorder(recorder);
+        recorder = void 0;
         fail({ code: "unsupported", message: "Could not start microphone recording in this browser." });
         return;
       }
@@ -417,11 +681,13 @@ function createLocalVoiceProvider(options = {}) {
       startMeter(source);
       callbacks.onStarted?.();
       scheduleInterim(interval);
+      scheduleWindowRotation();
       if (stopRequested) stopRecorder();
     };
     const stopRecorder = () => {
       if (!recording) return;
       recording = false;
+      stopAllLiveRecorders();
       controllers.forEach((controller) => controller.abort());
       controllers.clear();
       if (!recorder || recorder.state === "inactive") return;
@@ -473,24 +739,22 @@ function createLocalVoiceProvider(options = {}) {
         }
         stopRecorder();
       },
+      resume: () => {
+        if (aborted || ended || uploadingFinal || !pendingAudio) return;
+        void uploadFinal(pendingAudio.blob, pendingAudio.durationMs);
+      },
       abort: () => {
         if (aborted) return;
         aborted = true;
+        pendingAudio = void 0;
+        chunks.length = 0;
         controllers.forEach((controller) => controller.abort());
         controllers.clear();
         try {
           fallback?.abort();
         } catch {
         }
-        if (recorder) {
-          recorder.ondataavailable = null;
-          recorder.onstop = null;
-          recorder.onerror = null;
-          if (recorder.state !== "inactive") try {
-            recorder.stop();
-          } catch {
-          }
-        }
+        teardownRecorder(recorder);
         release();
       }
     };
@@ -505,17 +769,20 @@ function createLocalVoiceProvider(options = {}) {
     formatTranscript: (request, signal) => formatVoiceTranscript(request, { serverUrl, fetcher, signal }),
     asDictationProvider: (captureOptions) => (callbacks) => {
       let failed = false;
-      return provider.startCapture({
+      let session;
+      session = provider.startCapture({
         onInterim: (spoken) => callbacks.onTranscript(spoken),
         onFinal: (result) => callbacks.onTranscript(result.rawText || result.text),
         onError: () => {
           failed = true;
+          session?.abort();
           callbacks.onError();
         },
         onEnd: () => {
           if (!failed) callbacks.onEnd();
         }
       }, captureOptions);
+      return session;
     }
   };
   return provider;

@@ -11,8 +11,14 @@ export type LocalVoiceProviderOptions = {
     fetcher?: typeof fetch;
     /** Used when the local server is not running or its speech model failed to load. */
     fallbackDictation?: DictationProvider;
-    /** How often audio recorded so far is re-transcribed for live text. Default 1600 ms. */
+    /** How often the active live window is transcribed for interim text. Default 1600 ms. */
     interimIntervalMs?: number;
+    /**
+     * Rolling live window duration in ms. Default 20 000 ms, minimum 5 000 ms, capped below 2^31 ms.
+     * Non-finite values fall back to the default. Each `onInterim(text, result)` passes the full
+     * transcript so far as `text`, while `result` covers only the window that just finished transcribing.
+     */
+    interimWindowMs?: number;
     language?: VoiceLanguageMode;
     hotwords?: readonly string[];
     /**

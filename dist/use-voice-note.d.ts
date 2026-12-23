@@ -5,8 +5,11 @@ export type VoiceNoteError = {
     code: VoiceCaptureError["code"] | "format-failed" | "anchor-stale" | "insert-failed";
     message: string;
     recoverable?: boolean;
+    retry?: "capture" | "upload";
     retryHint?: string;
     retryFromSample?: number;
+    /** Retained final audio blob when upload fails, so the host can retry or save it. */
+    audio?: Blob;
 };
 export type VoiceLevelListener = (level: number, bands?: readonly number[]) => void;
 export type VoiceSampleOptions = {
@@ -38,8 +41,13 @@ export type UseVoiceNoteOptions = {
     onInsertFormatted: (blocks: VoiceFormattedBlock[], record: VoiceNoteRecord) => string[];
     /** Insert the raw transcript as literal paragraphs. Return the new block IDs. */
     onInsertRaw: (rawText: string, record: VoiceNoteRecord) => string[];
-    /** Replace inserted blocks in one undoable step. Return the new IDs, or null when none of the blocks remain. */
-    onReplaceBlocks?: (blockIds: string[], next: VoiceFormattedBlock[] | string) => string[] | null;
+    /** Replace inserted blocks in one undoable step. Return the new IDs (or `{ blockIds, keptBlockIds }`), or null when none remain. */
+    onReplaceBlocks?: (blockIds: string[], next: VoiceFormattedBlock[] | string, context?: {
+        expected: VoiceFormattedBlock[] | string;
+    }) => string[] | {
+        blockIds: string[];
+        keptBlockIds: string[];
+    } | null;
     /**
      * Whether a block ID is in the note now. With it, records follow note Undo and Redo:
      * `getRecordLiveState` and `toggleRecordMode` read which block set is live instead of
@@ -97,8 +105,10 @@ export type UseVoiceNoteController = {
     close: () => void;
     startRecording: () => void;
     stopRecording: () => void;
-    /** Resume a paused long-audio capture session after a recoverable error. */
+    /** Resume a paused long-audio capture session or retry a failed final upload. */
     resumeRecording: () => void;
+    /** Drop a waiting upload retry and move any kept draft or live words into review. */
+    reviewKeptText?: () => void;
     /** Clear a stale-anchor error and re-capture a fresh insertion target from the host. */
     reanchor: () => void;
     discardDraft: () => void;
@@ -146,7 +156,9 @@ export declare function syntheticVoiceBands(level: number, timeMs: number, count
  * Formatted / Raw / Split review, commit into the note and the saved records
  * that keep every raw transcript inspectable after insertion and Undo.
  *
- * Everything is keyed to `noteId`: a new note aborts capture, requests and
- * timers and starts with that note's `initialRecords`.
+ * Everything is keyed to `noteId`: a new note or unmount aborts capture, requests,
+ * timers, and any retained retry audio (hosts that want to persist failed audio
+ * across note switches can read `error.audio`), and starts with that note's
+ * `initialRecords`.
  */
 export declare function useVoiceNote(options: UseVoiceNoteOptions): UseVoiceNoteController;
