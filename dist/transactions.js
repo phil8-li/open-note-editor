@@ -477,17 +477,53 @@ function createSelectionNoteFormatTransaction(state, snapshot, fromOrRange, toOr
     resultBlockIds: nodes.map((node) => String(node.attrs.id))
   };
 }
-function createNoteTranscriptTransaction(state, text, newId = () => crypto.randomUUID()) {
+var OPERATION_META_KEY = "openNoteEditorOperation";
+function normalizeOperationId(options) {
+  return typeof options?.operationId === "string" && options.operationId.length > 0 ? options.operationId : void 0;
+}
+function ledgerHasOperation(state, operationId) {
+  const plugin = state.plugins.find((p) => Boolean(p.spec?.noteOperationLedger));
+  if (!plugin) return false;
+  const pluginState = plugin.getState(state);
+  return typeof pluginState?.has === "function" && Boolean(pluginState.has(operationId));
+}
+function findOperationBlockIds(doc, operationId) {
+  const prefix = `${operationId}/`;
+  const ids = [];
+  doc.descendants((node) => {
+    if (node.type.name === "blockContainer") {
+      const id = typeof node.attrs.id === "string" ? node.attrs.id : "";
+      if (id.startsWith(prefix)) ids.push(id);
+    }
+    return true;
+  });
+  return ids;
+}
+function checkDuplicateOperation(state, operationId) {
+  const existingIds = findOperationBlockIds(state.doc, operationId);
+  return { duplicate: existingIds.length > 0 || ledgerHasOperation(state, operationId), existingIds };
+}
+function blockIdGenerator(operationId, newId) {
+  if (!operationId) return newId;
+  let index = 0;
+  return () => `${operationId}/${index++}`;
+}
+function createNoteTranscriptTransaction(state, text, newId = () => crypto.randomUUID(), options) {
   const transcript = text.trim();
   if (!transcript) return null;
   const { schema, doc } = state;
   const group = doc.firstChild;
   if (group?.type !== schema.nodes.blockGroup) throw new Error("Expected a block note document.");
+  const operationId = normalizeOperationId(options);
+  if (operationId && checkDuplicateOperation(state, operationId).duplicate) return null;
+  const nextId = blockIdGenerator(operationId, newId);
   const blocks = transcript.split(/\r?\n/u).map((line) => schema.nodes.blockContainer.createChecked(
-    { id: newId() },
+    { id: nextId() },
     schema.nodes.paragraph.createChecked(null, line ? schema.text(line) : void 0)
   ));
-  const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "transcript" }).insert(group.nodeSize - 1, blocks);
+  const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "transcript" });
+  if (operationId) transaction.setMeta(OPERATION_META_KEY, { operationId });
+  transaction.insert(group.nodeSize - 1, blocks);
   return transaction.setSelection(TextSelection.near(transaction.doc.resolve(group.nodeSize + blocks.reduce((size, block) => size + block.nodeSize, 0) - 1), -1));
 }
 function defaultBlockId() {
@@ -513,6 +549,34 @@ function inlineContent(schema, text) {
     if (line) content.push(schema.text(line));
   });
   return content;
+}
+function cleanVoiceText(schema, text) {
+  const lines = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/gu, "").split(/\r?\n/u);
+  if (!schema.nodes.hardBreak) return lines.join(" ").trim();
+  return lines.join("\n");
+}
+function expectedVoiceTexts(schema, expected) {
+  if (typeof expected === "string") {
+    return expected.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).map((text) => cleanVoiceText(schema, text));
+  }
+  return (expected ?? []).filter((block) => block && typeof block.text === "string" && block.text.trim()).map((block) => cleanVoiceText(schema, block.text));
+}
+function extractBlockContentInfo(node) {
+  const body = node.firstChild;
+  if (!body) return { text: "", hasMarks: false, hasForeignInline: false };
+  let text = "";
+  let hasMarks = body.marks.length > 0;
+  let hasForeignInline = false;
+  body.content.forEach((inline) => {
+    if (inline.marks.length > 0) hasMarks = true;
+    if (inline.isText) text += inline.text;
+    else if (inline.type.name === "hardBreak") text += "\n";
+    else {
+      hasForeignInline = true;
+      if (inline.textContent) text += inline.textContent;
+    }
+  });
+  return { text, hasMarks, hasForeignInline };
 }
 function voiceBlockNode(schema, block, id) {
   const { nodes } = schema;
@@ -553,24 +617,36 @@ function isEmptyParagraph(node) {
   return Boolean(node && node.type.name === "blockContainer" && node.childCount === 1 && node.firstChild?.type.name === "paragraph" && node.firstChild.content.size === 0);
 }
 var totalSize = (nodes) => nodes.reduce((size, node) => size + node.nodeSize, 0);
-function createVoiceBlocksTransaction(state, blocks, newId = defaultBlockId) {
+function createVoiceBlocksTransaction(state, blocks, newId = defaultBlockId, options) {
   const { schema, doc } = state;
   const group = doc.firstChild;
   if (group?.type !== schema.nodes.blockGroup) throw new Error("Expected a block note document.");
-  const nodes = voiceNodes(schema, blocks, newId);
+  const operationId = normalizeOperationId(options);
+  if (operationId) {
+    const { duplicate, existingIds } = checkDuplicateOperation(state, operationId);
+    if (duplicate) return { transaction: state.tr, insertedBlockIds: existingIds, duplicate: true };
+  }
+  const nodes = voiceNodes(schema, blocks, blockIdGenerator(operationId, newId));
   if (!nodes.length) return null;
   const end = group.nodeSize - 1;
   const from = isEmptyParagraph(group.lastChild) ? end - group.lastChild.nodeSize : end;
-  const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "insert" }).replaceWith(from, end, nodes);
+  const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "insert" });
+  if (operationId) transaction.setMeta(OPERATION_META_KEY, { operationId });
+  transaction.replaceWith(from, end, nodes);
   transaction.setSelection(TextSelection.near(transaction.doc.resolve(from + totalSize(nodes) - 1), -1));
   return { transaction, insertedBlockIds: nodes.map((node) => String(node.attrs.id)) };
 }
 var createStructuredVoiceBlocksTransaction = createVoiceBlocksTransaction;
-function createVoiceInsertAtAnchorTransaction(state, blocks, anchorPos, newId = defaultBlockId) {
+function createVoiceInsertAtAnchorTransaction(state, blocks, anchorPos, newId = defaultBlockId, options) {
   const { schema, doc } = state;
   const group = doc.firstChild;
-  if (group?.type !== schema.nodes.blockGroup) return createVoiceBlocksTransaction(state, blocks, newId);
-  const nodes = voiceNodes(schema, blocks, newId);
+  if (group?.type !== schema.nodes.blockGroup) return createVoiceBlocksTransaction(state, blocks, newId, options);
+  const operationId = normalizeOperationId(options);
+  if (operationId) {
+    const { duplicate, existingIds } = checkDuplicateOperation(state, operationId);
+    if (duplicate) return { transaction: state.tr, insertedBlockIds: existingIds, duplicate: true };
+  }
+  const nodes = voiceNodes(schema, blocks, blockIdGenerator(operationId, newId));
   if (!nodes.length) return null;
   let targetPos = -1;
   let targetNode = null;
@@ -587,7 +663,7 @@ function createVoiceInsertAtAnchorTransaction(state, blocks, anchorPos, newId = 
     }
   } else {
     if (anchorPos === null || anchorPos === void 0 || anchorPos < 0 || anchorPos > doc.content.size) {
-      return createVoiceBlocksTransaction(state, blocks, newId);
+      return createVoiceBlocksTransaction(state, blocks, newId, options);
     }
     const $pos = doc.resolve(anchorPos);
     for (let d = $pos.depth; d >= 1; d--) {
@@ -602,7 +678,7 @@ function createVoiceInsertAtAnchorTransaction(state, blocks, anchorPos, newId = 
     }
   }
   if (!targetNode || targetPos < 0) {
-    return createVoiceBlocksTransaction(state, blocks, newId);
+    return createVoiceBlocksTransaction(state, blocks, newId, options);
   }
   let from;
   let to;
@@ -613,16 +689,26 @@ function createVoiceInsertAtAnchorTransaction(state, blocks, anchorPos, newId = 
     from = targetPos + targetNode.nodeSize;
     to = from;
   }
-  const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "insert", ...anchorBlockId ? { anchorBlockId } : {} }).replaceWith(from, to, nodes);
+  const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "insert", ...anchorBlockId ? { anchorBlockId } : {} });
+  if (operationId) transaction.setMeta(OPERATION_META_KEY, { operationId });
+  transaction.replaceWith(from, to, nodes);
   const endPos = Math.min(from + totalSize(nodes) - 1, transaction.doc.content.size);
   transaction.setSelection(TextSelection.near(transaction.doc.resolve(endPos), -1));
   return { transaction, insertedBlockIds: nodes.map((node) => String(node.attrs.id)) };
 }
-function createVoiceReplaceBlocksTransaction(state, blockIds, replacement, newId = defaultBlockId) {
+function createVoiceReplaceBlocksTransaction(state, blockIds, replacement, newId = defaultBlockId, options) {
   const { schema, doc } = state;
   const container = schema.nodes.blockContainer;
+  if (!container) return null;
+  const operationId = normalizeOperationId(options);
+  if (operationId) {
+    const { duplicate, existingIds } = checkDuplicateOperation(state, operationId);
+    if (duplicate) {
+      return { transaction: state.tr, insertedBlockIds: existingIds, duplicate: true, replaced: [], keptBlockIds: [] };
+    }
+  }
   const ids = new Set(blockIds ?? []);
-  if (!container || !ids.size) return null;
+  if (!ids.size) return null;
   const matches = [];
   doc.descendants((node, pos) => {
     if (node.type !== container) return true;
@@ -633,32 +719,82 @@ function createVoiceReplaceBlocksTransaction(state, blockIds, replacement, newId
     return true;
   });
   if (!matches.length) return null;
-  const nodes = voiceNodes(schema, replacement, newId);
+  const nodes = voiceNodes(schema, replacement, blockIdGenerator(operationId, newId));
   if (!nodes.length) return null;
-  const kept = [];
+  const expectedTexts = options?.expected !== void 0 ? expectedVoiceTexts(schema, options.expected) : null;
+  const toRemove = [];
+  const keptMatches = [];
+  if (expectedTexts === null) {
+    for (const match of matches) {
+      toRemove.push({ ...match, text: extractBlockContentInfo(match.node).text });
+    }
+  } else if (blockIds.length === expectedTexts.length) {
+    const expectedById = /* @__PURE__ */ new Map();
+    for (let i = 0; i < blockIds.length; i++) {
+      if (!expectedById.has(blockIds[i])) expectedById.set(blockIds[i], expectedTexts[i]);
+    }
+    for (const match of matches) {
+      const id = String(match.node.attrs.id);
+      const info = extractBlockContentInfo(match.node);
+      const expectedText = expectedById.get(id);
+      const unedited = expectedText !== void 0 && !info.hasMarks && !info.hasForeignInline && info.text === expectedText;
+      if (unedited) toRemove.push({ ...match, text: info.text });
+      else keptMatches.push(match);
+    }
+  } else {
+    let cursor = 0;
+    for (const match of matches) {
+      const info = extractBlockContentInfo(match.node);
+      let matchedIndex = -1;
+      if (!info.hasMarks && !info.hasForeignInline) {
+        for (let j = cursor; j < expectedTexts.length; j++) {
+          if (info.text === expectedTexts[j]) {
+            matchedIndex = j;
+            break;
+          }
+        }
+      }
+      if (matchedIndex >= 0) {
+        cursor = matchedIndex + 1;
+        toRemove.push({ ...match, text: info.text });
+      } else {
+        keptMatches.push(match);
+      }
+    }
+  }
+  const nestedKept = [];
   const keepChildren = (node) => {
     const nested = node.childCount > 1 ? node.child(1) : null;
     nested?.forEach((child) => {
       if (child.type === container && ids.has(String(child.attrs.id))) keepChildren(child);
-      else kept.push(child);
+      else nestedKept.push(child);
     });
   };
-  matches.forEach((match) => keepChildren(match.node));
+  toRemove.forEach((match) => keepChildren(match.node));
   const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "replace" });
-  const at = matches[0].pos;
-  transaction.insert(at, [...nodes, ...kept]);
-  for (const match of [...matches].reverse()) {
+  if (operationId) transaction.setMeta(OPERATION_META_KEY, { operationId });
+  const insertPos = keptMatches.length > 0 ? keptMatches[keptMatches.length - 1].pos + keptMatches[keptMatches.length - 1].node.nodeSize : matches[0].pos;
+  transaction.insert(insertPos, [...nodes, ...nestedKept]);
+  const stepIndexAfterInsert = transaction.steps.length;
+  const nodesEndBeforeDeletes = insertPos + totalSize(nodes) - 1;
+  for (const match of [...toRemove].reverse()) {
     const from = transaction.mapping.map(match.pos);
     const to = transaction.mapping.map(match.pos + match.node.nodeSize);
     const $from = transaction.doc.resolve(from);
     if ($from.depth > 1 && $from.parent.childCount === 1) transaction.delete($from.before(), $from.after());
     else transaction.delete(from, to);
   }
-  const end = at + totalSize(nodes);
-  transaction.setSelection(TextSelection.near(transaction.doc.resolve(Math.min(end - 1, transaction.doc.content.size)), -1));
-  return { transaction, insertedBlockIds: nodes.map((node) => String(node.attrs.id)) };
+  const mappedEnd = transaction.mapping.slice(stepIndexAfterInsert).map(nodesEndBeforeDeletes, -1);
+  transaction.setSelection(TextSelection.near(transaction.doc.resolve(Math.min(mappedEnd, transaction.doc.content.size)), -1));
+  return {
+    transaction,
+    insertedBlockIds: nodes.map((node) => String(node.attrs.id)),
+    replaced: toRemove.map((match) => ({ blockId: String(match.node.attrs.id), text: match.text })),
+    keptBlockIds: keptMatches.map((match) => String(match.node.attrs.id))
+  };
 }
 export {
+  OPERATION_META_KEY,
   VOICE_HISTORY_META_KEY,
   VoiceAnchorStaleError,
   captureVoiceInsertionAnchor,

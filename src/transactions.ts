@@ -708,25 +708,92 @@ export function createSelectionNoteFormatTransaction(
   }
 }
 
-/** Append a confirmed transcript as literal paragraphs in one history event. */
-export function createNoteTranscriptTransaction(state: EditorState, text: string, newId = () => crypto.randomUUID()) {
+export const OPERATION_META_KEY = "openNoteEditorOperation"
+
+export type NoteCommitOptions = { operationId?: string }
+
+type OperationLedgerSpec = { noteOperationLedger?: boolean }
+type OperationLedgerState = { has?: (id: string) => boolean }
+
+function normalizeOperationId(options?: NoteCommitOptions): string | undefined {
+  return typeof options?.operationId === "string" && options.operationId.length > 0
+    ? options.operationId
+    : undefined
+}
+
+function ledgerHasOperation(state: EditorState, operationId: string): boolean {
+  const plugin = state.plugins.find(p => Boolean((p.spec as OperationLedgerSpec | undefined)?.noteOperationLedger))
+  if (!plugin) return false
+  const pluginState = plugin.getState(state) as OperationLedgerState | undefined
+  return typeof pluginState?.has === "function" && Boolean(pluginState.has(operationId))
+}
+
+function findOperationBlockIds(doc: ProseMirrorNode, operationId: string): string[] {
+  const prefix = `${operationId}/`
+  const ids: string[] = []
+  doc.descendants(node => {
+    if (node.type.name === "blockContainer") {
+      const id = typeof node.attrs.id === "string" ? node.attrs.id : ""
+      if (id.startsWith(prefix)) ids.push(id)
+    }
+    return true
+  })
+  return ids
+}
+
+function checkDuplicateOperation(state: EditorState, operationId: string): { duplicate: boolean; existingIds: string[] } {
+  const existingIds = findOperationBlockIds(state.doc, operationId)
+  return { duplicate: existingIds.length > 0 || ledgerHasOperation(state, operationId), existingIds }
+}
+
+function blockIdGenerator(operationId: string | undefined, newId: () => string): () => string {
+  if (!operationId) return newId
+  let index = 0
+  return () => `${operationId}/${index++}`
+}
+
+/**
+ * Append a confirmed transcript as literal paragraphs in one history event.
+ *
+ * When `options.operationId` is given, inserted top-level block `n` gets id
+ * `${operationId}/${n}`, the transaction carries `openNoteEditorOperation` meta,
+ * and retries return `null` if the operation is already in the ledger or document.
+ * Without a ledger plugin (`spec.noteOperationLedger`), a retry after the user
+ * deleted or undid every inserted block inserts again.
+ */
+export function createNoteTranscriptTransaction(
+  state: EditorState,
+  text: string,
+  newId: () => string = () => crypto.randomUUID(),
+  options?: NoteCommitOptions,
+) {
   const transcript = text.trim()
   if (!transcript) return null
   const { schema, doc } = state
   const group = doc.firstChild
   if (group?.type !== schema.nodes.blockGroup) throw new Error("Expected a block note document.")
+  const operationId = normalizeOperationId(options)
+  if (operationId && checkDuplicateOperation(state, operationId).duplicate) return null
+  const nextId = blockIdGenerator(operationId, newId)
   const blocks = transcript.split(/\r?\n/u).map(line =>
-    schema.nodes.blockContainer.createChecked({ id: newId() },
+    schema.nodes.blockContainer.createChecked({ id: nextId() },
       schema.nodes.paragraph.createChecked(null, line ? schema.text(line) : undefined)))
   const transaction = closeHistory(state.tr)
     .setMeta(VOICE_HISTORY_META_KEY, { kind: "transcript" })
-    .insert(group.nodeSize - 1, blocks)
+  if (operationId) transaction.setMeta(OPERATION_META_KEY, { operationId })
+  transaction.insert(group.nodeSize - 1, blocks)
   return transaction.setSelection(TextSelection.near(transaction.doc.resolve(group.nodeSize + blocks.reduce((size, block) => size + block.nodeSize, 0) - 1), -1))
 }
 
 // --- Voice blocks -------------------------------------------------------------
 
-export type VoiceBlocksTransaction = { transaction: Transaction; insertedBlockIds: string[] }
+export type VoiceBlocksTransaction = {
+  transaction: Transaction
+  insertedBlockIds: string[]
+  duplicate?: true
+  replaced?: { blockId: string; text: string }[]
+  keptBlockIds?: string[]
+}
 
 function defaultBlockId() {
   const random = globalThis.crypto
@@ -754,6 +821,43 @@ function inlineContent(schema: Schema, text: string) {
     if (line) content.push(schema.text(line))
   })
   return content
+}
+
+function cleanVoiceText(schema: Schema, text: string): string {
+  const lines = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/gu, "").split(/\r?\n/u)
+  if (!schema.nodes.hardBreak) return lines.join(" ").trim()
+  return lines.join("\n")
+}
+
+function expectedVoiceTexts(schema: Schema, expected: readonly VoiceFormattedBlock[] | string): string[] {
+  if (typeof expected === "string") {
+    return expected
+      .split(/\r?\n/u)
+      .map(line => line.trim())
+      .filter(Boolean)
+      .map(text => cleanVoiceText(schema, text))
+  }
+  return (expected ?? [])
+    .filter(block => block && typeof block.text === "string" && block.text.trim())
+    .map(block => cleanVoiceText(schema, block.text))
+}
+
+function extractBlockContentInfo(node: ProseMirrorNode): { text: string; hasMarks: boolean; hasForeignInline: boolean } {
+  const body = node.firstChild
+  if (!body) return { text: "", hasMarks: false, hasForeignInline: false }
+  let text = ""
+  let hasMarks = body.marks.length > 0
+  let hasForeignInline = false
+  body.content.forEach(inline => {
+    if (inline.marks.length > 0) hasMarks = true
+    if (inline.isText) text += inline.text
+    else if (inline.type.name === "hardBreak") text += "\n"
+    else {
+      hasForeignInline = true
+      if (inline.textContent) text += inline.textContent
+    }
+  })
+  return { text, hasMarks, hasForeignInline }
 }
 
 /**
@@ -807,18 +911,35 @@ const totalSize = (nodes: readonly ProseMirrorNode[]) => nodes.reduce((size, nod
  * trailing block BlockNote keeps after content) is replaced; otherwise the
  * blocks are appended. The selection moves to the end of the last new block.
  * The new BlockNote IDs are returned so the voice record can find them later.
+ *
+ * When `options.operationId` is given, inserted top-level block `n` gets id
+ * `${operationId}/${n}` (overriding `newId`), the transaction carries
+ * `openNoteEditorOperation` meta, and retries return an empty transaction with
+ * `duplicate: true`. Without a ledger plugin (`spec.noteOperationLedger`), a
+ * retry after the user deleted or undid every inserted block inserts again.
  */
-export function createVoiceBlocksTransaction(state: EditorState, blocks: readonly VoiceFormattedBlock[], newId: () => string = defaultBlockId): VoiceBlocksTransaction | null {
+export function createVoiceBlocksTransaction(
+  state: EditorState,
+  blocks: readonly VoiceFormattedBlock[],
+  newId: () => string = defaultBlockId,
+  options?: NoteCommitOptions,
+): VoiceBlocksTransaction | null {
   const { schema, doc } = state
   const group = doc.firstChild
   if (group?.type !== schema.nodes.blockGroup) throw new Error("Expected a block note document.")
-  const nodes = voiceNodes(schema, blocks, newId)
+  const operationId = normalizeOperationId(options)
+  if (operationId) {
+    const { duplicate, existingIds } = checkDuplicateOperation(state, operationId)
+    if (duplicate) return { transaction: state.tr, insertedBlockIds: existingIds, duplicate: true }
+  }
+  const nodes = voiceNodes(schema, blocks, blockIdGenerator(operationId, newId))
   if (!nodes.length) return null
   const end = group.nodeSize - 1
   const from = isEmptyParagraph(group.lastChild) ? end - group.lastChild!.nodeSize : end
   const transaction = closeHistory(state.tr)
     .setMeta(VOICE_HISTORY_META_KEY, { kind: "insert" })
-    .replaceWith(from, end, nodes)
+  if (operationId) transaction.setMeta(OPERATION_META_KEY, { operationId })
+  transaction.replaceWith(from, end, nodes)
   transaction.setSelection(TextSelection.near(transaction.doc.resolve(from + totalSize(nodes) - 1), -1))
   return { transaction, insertedBlockIds: nodes.map(node => String(node.attrs.id)) }
 }
@@ -828,6 +949,10 @@ export const createStructuredVoiceBlocksTransaction = createVoiceBlocksTransacti
 
 /**
  * Insert voice blocks near `anchor` (captured when Voice Mode opened/started):
+ * - When `options.operationId` is given, checks for a duplicate before the stale-anchor check
+ *   so a retry never fails because the anchor was deleted after the first commit landed.
+ *   Without a ledger plugin (`spec.noteOperationLedger`), a retry after the user deleted or
+ *   undid every inserted block inserts again.
  * - When `anchor` is a `VoiceInsertionAnchor`, resolves by stable `blockId` across concurrent edits
  *   and throws `VoiceAnchorStaleError` if that block was deleted (preserving the draft for re-anchoring).
  * - When `anchor` is a numeric position inside an empty paragraph block, replaces that block in place.
@@ -839,12 +964,19 @@ export function createVoiceInsertAtAnchorTransaction(
   blocks: readonly VoiceFormattedBlock[],
   anchorPos?: number | null | VoiceInsertionAnchor,
   newId: () => string = defaultBlockId,
+  options?: NoteCommitOptions,
 ): VoiceBlocksTransaction | null {
   const { schema, doc } = state
   const group = doc.firstChild
-  if (group?.type !== schema.nodes.blockGroup) return createVoiceBlocksTransaction(state, blocks, newId)
+  if (group?.type !== schema.nodes.blockGroup) return createVoiceBlocksTransaction(state, blocks, newId, options)
 
-  const nodes = voiceNodes(schema, blocks, newId)
+  const operationId = normalizeOperationId(options)
+  if (operationId) {
+    const { duplicate, existingIds } = checkDuplicateOperation(state, operationId)
+    if (duplicate) return { transaction: state.tr, insertedBlockIds: existingIds, duplicate: true }
+  }
+
+  const nodes = voiceNodes(schema, blocks, blockIdGenerator(operationId, newId))
   if (!nodes.length) return null
 
   let targetPos = -1
@@ -863,7 +995,7 @@ export function createVoiceInsertAtAnchorTransaction(
     }
   } else {
     if (anchorPos === null || anchorPos === undefined || anchorPos < 0 || anchorPos > doc.content.size) {
-      return createVoiceBlocksTransaction(state, blocks, newId)
+      return createVoiceBlocksTransaction(state, blocks, newId, options)
     }
     const $pos = doc.resolve(anchorPos)
     // Find the top-level or deepest enclosing blockContainer (table insertion lands outside table container).
@@ -880,7 +1012,7 @@ export function createVoiceInsertAtAnchorTransaction(
   }
 
   if (!targetNode || targetPos < 0) {
-    return createVoiceBlocksTransaction(state, blocks, newId)
+    return createVoiceBlocksTransaction(state, blocks, newId, options)
   }
 
   let from: number
@@ -894,7 +1026,8 @@ export function createVoiceInsertAtAnchorTransaction(
   }
   const transaction = closeHistory(state.tr)
     .setMeta(VOICE_HISTORY_META_KEY, { kind: "insert", ...(anchorBlockId ? { anchorBlockId } : {}) })
-    .replaceWith(from, to, nodes)
+  if (operationId) transaction.setMeta(OPERATION_META_KEY, { operationId })
+  transaction.replaceWith(from, to, nodes)
   const endPos = Math.min(from + totalSize(nodes) - 1, transaction.doc.content.size)
   transaction.setSelection(TextSelection.near(transaction.doc.resolve(endPos), -1))
   return { transaction, insertedBlockIds: nodes.map(node => String(node.attrs.id)) }
@@ -903,20 +1036,46 @@ export function createVoiceInsertAtAnchorTransaction(
 /**
  * Swap previously inserted voice blocks (by BlockNote ID) for `replacement` in
  * one history event: Revert to raw (a string becomes literal paragraphs) and
- * Restore formatted (voice blocks). The replacement lands where the first
- * surviving block is. Blocks the user nested under a voice block are kept and
- * follow the replacement. Returns null when none of the IDs remain.
+ * Restore formatted (voice blocks). Always reports `replaced`: the id and full
+ * text of each removed block.
+ *
+ * When `options.expected` is supplied, each matched block is compared against
+ * the inserted text after the same text cleaning as the insert:
+ * - Edit detection rule: a block counts as edited when its plain text differs
+ *   from the expected text, when it carries any inline or body marks (inserted
+ *   voice blocks have no marks), or when it contains non-text inline atoms.
+ *   Changes only to block type, checklist checked state, nested children, or
+ *   added sibling blocks do not count as edits of that block's text.
+ * - Edited blocks stay in place and are listed in `keptBlockIds`. Unedited
+ *   blocks are removed. When any block is kept, the replacement is inserted
+ *   immediately after the last kept block; when all blocks are kept, the
+ *   transaction is a pure insert.
+ * - Blocks the user nested under a removed voice block are kept and follow the
+ *   replacement. Returns null when none of the IDs remain.
+ * - When `options.operationId` is given, duplicate deliveries return an empty
+ *   transaction with `duplicate: true`. Without a ledger plugin
+ *   (`spec.noteOperationLedger`), a retry after deleting or undoing every
+ *   inserted block applies again.
  */
 export function createVoiceReplaceBlocksTransaction(
   state: EditorState,
   blockIds: readonly string[],
   replacement: readonly VoiceFormattedBlock[] | string,
   newId: () => string = defaultBlockId,
+  options?: NoteCommitOptions & { expected?: readonly VoiceFormattedBlock[] | string },
 ): VoiceBlocksTransaction | null {
   const { schema, doc } = state
   const container = schema.nodes.blockContainer
+  if (!container) return null
+  const operationId = normalizeOperationId(options)
+  if (operationId) {
+    const { duplicate, existingIds } = checkDuplicateOperation(state, operationId)
+    if (duplicate) {
+      return { transaction: state.tr, insertedBlockIds: existingIds, duplicate: true, replaced: [], keptBlockIds: [] }
+    }
+  }
   const ids = new Set(blockIds ?? [])
-  if (!container || !ids.size) return null
+  if (!ids.size) return null
   const matches: { pos: number; node: ProseMirrorNode }[] = []
   doc.descendants((node, pos) => {
     if (node.type !== container) return true
@@ -927,21 +1086,71 @@ export function createVoiceReplaceBlocksTransaction(
     return true
   })
   if (!matches.length) return null
-  const nodes = voiceNodes(schema, replacement, newId)
+  const nodes = voiceNodes(schema, replacement, blockIdGenerator(operationId, newId))
   if (!nodes.length) return null
-  const kept: ProseMirrorNode[] = []
+
+  const expectedTexts = options?.expected !== undefined ? expectedVoiceTexts(schema, options.expected) : null
+  const toRemove: { pos: number; node: ProseMirrorNode; text: string }[] = []
+  const keptMatches: { pos: number; node: ProseMirrorNode }[] = []
+
+  if (expectedTexts === null) {
+    for (const match of matches) {
+      toRemove.push({ ...match, text: extractBlockContentInfo(match.node).text })
+    }
+  } else if (blockIds.length === expectedTexts.length) {
+    const expectedById = new Map<string, string>()
+    for (let i = 0; i < blockIds.length; i++) {
+      if (!expectedById.has(blockIds[i])) expectedById.set(blockIds[i], expectedTexts[i])
+    }
+    for (const match of matches) {
+      const id = String(match.node.attrs.id)
+      const info = extractBlockContentInfo(match.node)
+      const expectedText = expectedById.get(id)
+      const unedited = expectedText !== undefined && !info.hasMarks && !info.hasForeignInline && info.text === expectedText
+      if (unedited) toRemove.push({ ...match, text: info.text })
+      else keptMatches.push(match)
+    }
+  } else {
+    let cursor = 0
+    for (const match of matches) {
+      const info = extractBlockContentInfo(match.node)
+      let matchedIndex = -1
+      if (!info.hasMarks && !info.hasForeignInline) {
+        for (let j = cursor; j < expectedTexts.length; j++) {
+          if (info.text === expectedTexts[j]) {
+            matchedIndex = j
+            break
+          }
+        }
+      }
+      if (matchedIndex >= 0) {
+        cursor = matchedIndex + 1
+        toRemove.push({ ...match, text: info.text })
+      } else {
+        keptMatches.push(match)
+      }
+    }
+  }
+
+  const nestedKept: ProseMirrorNode[] = []
   const keepChildren = (node: ProseMirrorNode) => {
     const nested = node.childCount > 1 ? node.child(1) : null
     nested?.forEach(child => {
       if (child.type === container && ids.has(String(child.attrs.id))) keepChildren(child)
-      else kept.push(child)
+      else nestedKept.push(child)
     })
   }
-  matches.forEach(match => keepChildren(match.node))
+  toRemove.forEach(match => keepChildren(match.node))
+
   const transaction = closeHistory(state.tr).setMeta(VOICE_HISTORY_META_KEY, { kind: "replace" })
-  const at = matches[0].pos
-  transaction.insert(at, [...nodes, ...kept])
-  for (const match of [...matches].reverse()) {
+  if (operationId) transaction.setMeta(OPERATION_META_KEY, { operationId })
+  const insertPos = keptMatches.length > 0
+    ? keptMatches[keptMatches.length - 1].pos + keptMatches[keptMatches.length - 1].node.nodeSize
+    : matches[0].pos
+  transaction.insert(insertPos, [...nodes, ...nestedKept])
+  const stepIndexAfterInsert = transaction.steps.length
+  const nodesEndBeforeDeletes = insertPos + totalSize(nodes) - 1
+  for (const match of [...toRemove].reverse()) {
     const from = transaction.mapping.map(match.pos)
     const to = transaction.mapping.map(match.pos + match.node.nodeSize)
     const $from = transaction.doc.resolve(from)
@@ -949,7 +1158,12 @@ export function createVoiceReplaceBlocksTransaction(
     if ($from.depth > 1 && $from.parent.childCount === 1) transaction.delete($from.before(), $from.after())
     else transaction.delete(from, to)
   }
-  const end = at + totalSize(nodes)
-  transaction.setSelection(TextSelection.near(transaction.doc.resolve(Math.min(end - 1, transaction.doc.content.size)), -1))
-  return { transaction, insertedBlockIds: nodes.map(node => String(node.attrs.id)) }
+  const mappedEnd = transaction.mapping.slice(stepIndexAfterInsert).map(nodesEndBeforeDeletes, -1)
+  transaction.setSelection(TextSelection.near(transaction.doc.resolve(Math.min(mappedEnd, transaction.doc.content.size)), -1))
+  return {
+    transaction,
+    insertedBlockIds: nodes.map(node => String(node.attrs.id)),
+    replaced: toRemove.map(match => ({ blockId: String(match.node.attrs.id), text: match.text })),
+    keptBlockIds: keptMatches.map(match => String(match.node.attrs.id)),
+  }
 }

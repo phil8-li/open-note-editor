@@ -97,11 +97,29 @@ export declare function createScopedNoteFormatTransaction(state: EditorState, sn
  */
 export declare function createSelectionNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, from: number, to: number, input: unknown, newId?: () => string): ScopedNoteFormatResult | null;
 export declare function createSelectionNoteFormatTransaction(state: EditorState, snapshot: ProseMirrorNode, range: SelectionRange, input: unknown, newId?: () => string): ScopedNoteFormatResult | null;
-/** Append a confirmed transcript as literal paragraphs in one history event. */
-export declare function createNoteTranscriptTransaction(state: EditorState, text: string, newId?: () => `${string}-${string}-${string}-${string}-${string}`): Transaction | null;
+export declare const OPERATION_META_KEY = "openNoteEditorOperation";
+export type NoteCommitOptions = {
+    operationId?: string;
+};
+/**
+ * Append a confirmed transcript as literal paragraphs in one history event.
+ *
+ * When `options.operationId` is given, inserted top-level block `n` gets id
+ * `${operationId}/${n}`, the transaction carries `openNoteEditorOperation` meta,
+ * and retries return `null` if the operation is already in the ledger or document.
+ * Without a ledger plugin (`spec.noteOperationLedger`), a retry after the user
+ * deleted or undid every inserted block inserts again.
+ */
+export declare function createNoteTranscriptTransaction(state: EditorState, text: string, newId?: () => string, options?: NoteCommitOptions): Transaction | null;
 export type VoiceBlocksTransaction = {
     transaction: Transaction;
     insertedBlockIds: string[];
+    duplicate?: true;
+    replaced?: {
+        blockId: string;
+        text: string;
+    }[];
+    keptBlockIds?: string[];
 };
 declare function defaultBlockId(): string;
 /**
@@ -110,25 +128,54 @@ declare function defaultBlockId(): string;
  * trailing block BlockNote keeps after content) is replaced; otherwise the
  * blocks are appended. The selection moves to the end of the last new block.
  * The new BlockNote IDs are returned so the voice record can find them later.
+ *
+ * When `options.operationId` is given, inserted top-level block `n` gets id
+ * `${operationId}/${n}` (overriding `newId`), the transaction carries
+ * `openNoteEditorOperation` meta, and retries return an empty transaction with
+ * `duplicate: true`. Without a ledger plugin (`spec.noteOperationLedger`), a
+ * retry after the user deleted or undid every inserted block inserts again.
  */
-export declare function createVoiceBlocksTransaction(state: EditorState, blocks: readonly VoiceFormattedBlock[], newId?: () => string): VoiceBlocksTransaction | null;
+export declare function createVoiceBlocksTransaction(state: EditorState, blocks: readonly VoiceFormattedBlock[], newId?: () => string, options?: NoteCommitOptions): VoiceBlocksTransaction | null;
 /** `createVoiceBlocksTransaction` under the name used by earlier drafts of the voice API. */
 export declare const createStructuredVoiceBlocksTransaction: typeof createVoiceBlocksTransaction;
 /**
  * Insert voice blocks near `anchor` (captured when Voice Mode opened/started):
+ * - When `options.operationId` is given, checks for a duplicate before the stale-anchor check
+ *   so a retry never fails because the anchor was deleted after the first commit landed.
+ *   Without a ledger plugin (`spec.noteOperationLedger`), a retry after the user deleted or
+ *   undid every inserted block inserts again.
  * - When `anchor` is a `VoiceInsertionAnchor`, resolves by stable `blockId` across concurrent edits
  *   and throws `VoiceAnchorStaleError` if that block was deleted (preserving the draft for re-anchoring).
  * - When `anchor` is a numeric position inside an empty paragraph block, replaces that block in place.
  * - When inside a non-empty block (or table), inserts immediately after the enclosing block at root level.
  * - When `anchor` is `null` or `undefined`, falls back to `createVoiceBlocksTransaction`.
  */
-export declare function createVoiceInsertAtAnchorTransaction(state: EditorState, blocks: readonly VoiceFormattedBlock[], anchorPos?: number | null | VoiceInsertionAnchor, newId?: () => string): VoiceBlocksTransaction | null;
+export declare function createVoiceInsertAtAnchorTransaction(state: EditorState, blocks: readonly VoiceFormattedBlock[], anchorPos?: number | null | VoiceInsertionAnchor, newId?: () => string, options?: NoteCommitOptions): VoiceBlocksTransaction | null;
 /**
  * Swap previously inserted voice blocks (by BlockNote ID) for `replacement` in
  * one history event: Revert to raw (a string becomes literal paragraphs) and
- * Restore formatted (voice blocks). The replacement lands where the first
- * surviving block is. Blocks the user nested under a voice block are kept and
- * follow the replacement. Returns null when none of the IDs remain.
+ * Restore formatted (voice blocks). Always reports `replaced`: the id and full
+ * text of each removed block.
+ *
+ * When `options.expected` is supplied, each matched block is compared against
+ * the inserted text after the same text cleaning as the insert:
+ * - Edit detection rule: a block counts as edited when its plain text differs
+ *   from the expected text, when it carries any inline or body marks (inserted
+ *   voice blocks have no marks), or when it contains non-text inline atoms.
+ *   Changes only to block type, checklist checked state, nested children, or
+ *   added sibling blocks do not count as edits of that block's text.
+ * - Edited blocks stay in place and are listed in `keptBlockIds`. Unedited
+ *   blocks are removed. When any block is kept, the replacement is inserted
+ *   immediately after the last kept block; when all blocks are kept, the
+ *   transaction is a pure insert.
+ * - Blocks the user nested under a removed voice block are kept and follow the
+ *   replacement. Returns null when none of the IDs remain.
+ * - When `options.operationId` is given, duplicate deliveries return an empty
+ *   transaction with `duplicate: true`. Without a ledger plugin
+ *   (`spec.noteOperationLedger`), a retry after deleting or undoing every
+ *   inserted block applies again.
  */
-export declare function createVoiceReplaceBlocksTransaction(state: EditorState, blockIds: readonly string[], replacement: readonly VoiceFormattedBlock[] | string, newId?: () => string): VoiceBlocksTransaction | null;
+export declare function createVoiceReplaceBlocksTransaction(state: EditorState, blockIds: readonly string[], replacement: readonly VoiceFormattedBlock[] | string, newId?: () => string, options?: NoteCommitOptions & {
+    expected?: readonly VoiceFormattedBlock[] | string;
+}): VoiceBlocksTransaction | null;
 export {};
