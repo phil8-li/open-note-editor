@@ -696,10 +696,12 @@ test("ASTRA-125-1: createExternalVoiceProvider pins expected or first-seen recor
   await startedA
 
   driver.emitProgress(makeProgress({ recordingId: "", state: "completed", finalText: "blank" }))
+  driver.emitProgress(makeProgress({ recordingId: "   ", state: "completed", finalText: "whitespace" }))
+  driver.emitProgress(makeProgress({ recordingId: " A ", state: "completed", finalText: "padded A must not match A" }))
   driver.emitProgress(makeProgress({ recordingId: "B", state: "recording", finalText: "wrong recording" }))
   driver.emitProgress(makeProgress({ recordingId: "B", state: "completed", finalText: "wrong completed" }))
   driver.emitProgress(makeProgress({ recordingId: "B", state: "failed", finalText: "wrong failed" }))
-  assert.deepEqual(eventsA, [], "Mismatched or blank recordingId must be completely ignored")
+  assert.deepEqual(eventsA, [], "Mismatched, padded, or blank recordingId must be completely ignored")
 
   driver.emitProgress(makeProgress({ recordingId: "A", state: "completed", finalText: "Accepted A." }))
   assert.deepEqual(eventsA, [
@@ -708,7 +710,23 @@ test("ASTRA-125-1: createExternalVoiceProvider pins expected or first-seen recor
     ["end"],
   ])
 
-  // Case 2: omitted captureOptions.recordingId pins the first seen recordingId.
+  // Case 2: explicitly invalid captureOptions.recordingId ("" or "   ") rejects ALL progress instead of switching to first seen.
+  for (const badId of ["", "   "]) {
+    const eventsBad = []
+    let badStartedResolve
+    const badStarted = new Promise(r => { badStartedResolve = r })
+    provider.startCapture({
+      onStarted: () => badStartedResolve(),
+      onProgress: p => eventsBad.push(["progress", p.recordingId, p.state]),
+      onFinal: r => eventsBad.push(["final", r.text]),
+      onEnd: () => eventsBad.push(["end"]),
+    }, { recordingId: badId })
+    await badStarted
+    driver.emitProgress(makeProgress({ recordingId: "valid-id", state: "completed", finalText: "must not fire" }))
+    assert.deepEqual(eventsBad, [], `Explicitly invalid recordingId=${JSON.stringify(badId)} must reject all progress`)
+  }
+
+  // Case 3: omitted captureOptions.recordingId pins exact original bytes (including padding) of the first valid recordingId.
   const eventsPin = []
   let startedPinResolve
   const startedPin = new Promise(r => { startedPinResolve = r })
@@ -722,13 +740,14 @@ test("ASTRA-125-1: createExternalVoiceProvider pins expected or first-seen recor
   })
   await startedPin
 
-  driver.emitProgress(makeProgress({ recordingId: "first-1", state: "recording", finalText: "Hello", partialText: "world" }))
+  driver.emitProgress(makeProgress({ recordingId: " first-1 ", state: "recording", finalText: "Hello", partialText: "world" }))
+  driver.emitProgress(makeProgress({ recordingId: "first-1", state: "completed", finalText: "Trimmed mismatch must not hijack" }))
   driver.emitProgress(makeProgress({ recordingId: "other-2", state: "completed", finalText: "Hijacked" }))
-  driver.emitProgress(makeProgress({ recordingId: "first-1", state: "completed", finalText: "Hello world." }))
+  driver.emitProgress(makeProgress({ recordingId: " first-1 ", state: "completed", finalText: "Hello world." }))
   assert.deepEqual(eventsPin, [
-    ["progress", "first-1", "recording"],
+    ["progress", " first-1 ", "recording"],
     ["interim", "Hello world"],
-    ["progress", "first-1", "completed"],
+    ["progress", " first-1 ", "completed"],
     ["final", "Hello world."],
     ["end"],
   ])

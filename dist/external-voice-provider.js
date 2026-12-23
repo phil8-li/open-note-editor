@@ -24,7 +24,10 @@ function createExternalVoiceProvider(options) {
     let stopRequested = false;
     let stopDispatched = false;
     let connection = null;
-    let expectedRecordingId = captureOptions.recordingId?.trim() || void 0;
+    const hasExplicitRecordingId = captureOptions.recordingId !== void 0;
+    const explicitRecordingIdValid = typeof captureOptions.recordingId === "string" && captureOptions.recordingId.trim().length > 0;
+    const invalidExplicitRecordingId = hasExplicitRecordingId && !explicitRecordingIdValid;
+    let expectedRecordingId = hasExplicitRecordingId && explicitRecordingIdValid ? captureOptions.recordingId : void 0;
     const finishOnce = () => {
       if (ended || aborted) return;
       ended = true;
@@ -67,8 +70,9 @@ function createExternalVoiceProvider(options) {
       },
       emitProgress: (progress) => {
         if (aborted || terminal || ended) return;
-        const incomingId = typeof progress.recordingId === "string" ? progress.recordingId.trim() : "";
-        if (!incomingId) return;
+        if (invalidExplicitRecordingId) return;
+        const incomingId = typeof progress.recordingId === "string" ? progress.recordingId : "";
+        if (!incomingId.trim()) return;
         if (expectedRecordingId !== void 0 && incomingId !== expectedRecordingId) return;
         if (expectedRecordingId === void 0) expectedRecordingId = incomingId;
         const isTerminal = progress.state === "failed" || progress.state === "cancelled" || progress.state === "completed";

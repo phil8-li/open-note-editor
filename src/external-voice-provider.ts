@@ -109,7 +109,12 @@ export function createExternalVoiceProvider(options: ExternalVoiceProviderOption
     let stopRequested = false
     let stopDispatched = false
     let connection: ExternalVoiceConnection | null = null
-    let expectedRecordingId: string | undefined = captureOptions.recordingId?.trim() || undefined
+    const hasExplicitRecordingId = captureOptions.recordingId !== undefined
+    const explicitRecordingIdValid =
+      typeof captureOptions.recordingId === "string" && captureOptions.recordingId.trim().length > 0
+    const invalidExplicitRecordingId = hasExplicitRecordingId && !explicitRecordingIdValid
+    let expectedRecordingId: string | undefined =
+      hasExplicitRecordingId && explicitRecordingIdValid ? captureOptions.recordingId : undefined
 
     const finishOnce = () => {
       if (ended || aborted) return
@@ -154,8 +159,9 @@ export function createExternalVoiceProvider(options: ExternalVoiceProviderOption
       },
       emitProgress: progress => {
         if (aborted || terminal || ended) return
-        const incomingId = typeof progress.recordingId === "string" ? progress.recordingId.trim() : ""
-        if (!incomingId) return
+        if (invalidExplicitRecordingId) return
+        const incomingId = typeof progress.recordingId === "string" ? progress.recordingId : ""
+        if (!incomingId.trim()) return
         if (expectedRecordingId !== undefined && incomingId !== expectedRecordingId) return
         if (expectedRecordingId === undefined) expectedRecordingId = incomingId
 
