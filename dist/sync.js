@@ -342,7 +342,8 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
   const conflicts = conflictList(`${own.clientId}:${version}`);
   const lost = [];
   for (const { index, reason } of dropped) {
-    const rest = later.slice(index + 1), { step } = pending[index];
+    const rest = later.slice(index + 1), { step, run } = pending[index];
+    if (run && !run.size) continue;
     let inserts = false, removes = false;
     step.getMap().forEach((from, to, start, end) => {
       removes ||= to > from;

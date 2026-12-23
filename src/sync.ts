@@ -469,7 +469,9 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   const conflicts = conflictList(`${own.clientId}:${version}`)
   const lost: { from: number; to: number; reason: "target-removed" | "step-failed" }[] = []
   for (const { index, reason } of dropped) {
-    const rest = later.slice(index + 1), { step } = pending[index]
+    const rest = later.slice(index + 1), { step, run } = pending[index]
+    // The user typed something and removed it again.
+    if (run && !run.size) continue
     let inserts = false, removes = false
     step.getMap().forEach((from, to, start, end) => {
       removes ||= to > from

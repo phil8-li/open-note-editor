@@ -201,6 +201,20 @@ test("a lost edit becomes one conflict with its text, and restore brings it back
   await sync.close()
 })
 
+test("text that the user removed again is no conflict when its place disappears", async () => {
+  const { view, sync, other, push, found } = pair()
+  sync.setOnline(false)
+  const at = endOf(view.state.doc, "b")
+  view.dispatch(view.state.tr.insertText("typo", at))
+  view.dispatch(view.state.tr.delete(at, at + 4))
+  removeBlock(other, "b")
+  await push()
+  sync.setOnline(true)
+  assert.equal((await sync.flush()).phase, "synced")
+  assert.deepEqual(found, [])
+  await sync.close()
+})
+
 test("a delete that also removes unseen text of another person reports that text", async () => {
   const { view, sync, other, push, found } = pair()
   sync.setOnline(false)
