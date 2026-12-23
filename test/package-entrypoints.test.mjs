@@ -242,3 +242,14 @@ test("the ./engine entry stays free of React, Mantine and UI peers and ships the
   })
   assert.match(stdout, /Headless engine OK/)
 })
+
+test("the ./sync entry ships with its example and does not load the editor", async () => {
+  assert.deepEqual(manifest.exports["./sync"], { types: "./dist/sync.d.ts", default: "./dist/sync.js" })
+  assert.ok(manifest.files.includes("examples/offline-note.mjs"))
+  assert.ok((await externalImports("./sync")).every(path => path.startsWith("@tiptap/pm/")))
+  assert.deepEqual([...await exportedNames("./sync")].sort(), [
+    "NoteSyncError", "createNoteAuthority", "createNoteSync", "loadNoteSync", "nextNoteBatch", "noteSyncPlugin", "receiveNoteBatches", "unsentNoteSteps",
+  ])
+  const stdout = execFileSync(process.execPath, [resolve(root, "examples/offline-note.mjs")], { cwd: root, encoding: "utf8" })
+  assert.match(stdout, /Restored on both devices/)
+})

@@ -1,6 +1,6 @@
 {
   "name": "@phil8-li/open-note-editor",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Open-source React 19 block editor built on BlockNote and ProseMirror with exact-text AI formatting, three content-only transitions, bilingual Fast-justify, voice notes, and a headless core.",
   "homepage": "https://phil8-li.github.io/open-note-editor/",
   "keywords": [
@@ -42,7 +42,8 @@
     "src/mobile-glass.css",
     "INTEGRATION.md",
     "examples/format-handler.mjs",
-    "examples/headless-engine.mjs"
+    "examples/headless-engine.mjs",
+    "examples/offline-note.mjs"
   ],
   "exports": {
     ".": {
@@ -56,6 +57,10 @@
     "./engine": {
       "types": "./dist/engine/index.d.ts",
       "default": "./dist/engine/index.js"
+    },
+    "./sync": {
+      "types": "./dist/sync.d.ts",
+      "default": "./dist/sync.js"
     },
     "./browser-speech": {
       "types": "./dist/browser-speech.d.ts",
@@ -155,6 +160,13 @@
     "typecheck": "tsc --noEmit",
     "test": "node scripts/build-js.mjs --ensure-types && node --test test/*.test.mjs",
     "check": "npm run typecheck && npm test",
+    "test:smoke": "node scripts/build-js.mjs --ensure-types && node --test test/engine-document.test.mjs test/auto-format.test.mjs test/block-window.test.mjs",
+    "test:regression": "npm run check",
+    "test:integration": "node scripts/build-js.mjs --ensure-types && node examples/headless-engine.mjs && node examples/offline-note.mjs && node examples/collab-three-peers.mjs && node --test test/collab-and-long-audio.test.mjs test/sync.test.mjs test/package-entrypoints.test.mjs test/browser/editor.test.mjs",
+    "test:performance": "node scripts/build-js.mjs --ensure-types && node --test test/package-size.test.mjs && node scripts/bench-long-doc.mjs",
+    "test:stress": "node scripts/build-js.mjs --ensure-types && NOTE_TEST_ROUNDS=10000 node --test test/engine-operations.test.mjs test/engine-proposals.test.mjs test/block-actions.test.mjs test/sync.test.mjs",
+    "test:soak": "node scripts/build-js.mjs --ensure-types && NOTE_SOAK_MINUTES=${NOTE_SOAK_MINUTES:-5} node --test --test-name-pattern=\"long session\" test/sync.test.mjs",
+    "test:compatibility": "node scripts/build-js.mjs --ensure-types && node --test test/compatibility.test.mjs test/package-entrypoints.test.mjs",
     "build:demo": "node scripts/build-demo.mjs",
     "build:site": "node scripts/build-site.mjs",
     "check:site": "node scripts/check-site.mjs --only static",
