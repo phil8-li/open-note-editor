@@ -1,13 +1,13 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>Open Note Editor — React 19 block editor for AI formatting</title>
     <meta name="description" content="Open Note Editor by Haoyang (Phil) Li: open-source React 19 block editor with exact-text AI formatting, Fast-justify, bilingual voice notes, and a headless core.">
     <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
-    <meta name="color-scheme" content="dark">
-    <meta name="theme-color" content="#000000">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#FCFBF8">
     <link rel="canonical" href="https://phil8-li.github.io/open-note-editor/">
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="alternate" type="text/markdown" href="./index.md" title="Open Note Editor (Markdown)">
@@ -20,23 +20,22 @@
     <meta property="og:image" content="https://phil8-li.github.io/open-note-editor/assets/og.jpg">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
-    <meta property="og:image:alt" content="Open Note Editor landing page showing the headline and a structured editorial note sheet.">
+    <meta property="og:image:alt" content="Open Note Editor landing page on warm alabaster parchment showing the headline 'Format notes. Keep every word.' above the peeking live NoteEditor sheet with a Format note button and the 0 words altered rejection check.">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Open Note Editor — React 19 block editor for AI formatting">
     <meta name="twitter:description" content="Open Note Editor by Haoyang (Phil) Li: open-source React 19 block editor with exact-text AI formatting, Fast-justify, bilingual voice notes, and a headless core.">
     <meta name="twitter:image" content="https://phil8-li.github.io/open-note-editor/assets/og.jpg">
-    <meta name="twitter:image:alt" content="Open Note Editor landing page showing the headline and a structured editorial note sheet.">
+    <meta name="twitter:image:alt" content="Open Note Editor landing page on warm alabaster parchment showing the headline 'Format notes. Keep every word.' above the peeking live NoteEditor sheet with a Format note button and the 0 words altered rejection check.">
     <link rel="preload" href="./fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="./fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
     <script>
       document.documentElement.classList.add("js-ready");
       if ("scrollRestoration" in history) history.scrollRestoration = "manual";
       if (!location.hash) window.scrollTo(0, 0);
-      setTimeout(function () { document.documentElement.classList.add("hero-ready"); }, 1200);
     </script>
     <link rel="stylesheet" id="site-styles" href="./styles.css">
     <!-- AEO:JSONLD:START -->
-    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Person","@id":"https://phil8-li.github.io/open-note-editor/#author","name":"Haoyang (Phil) Li","alternateName":"phil8-li","url":"https://github.com/phil8-li","sameAs":["https://github.com/phil8-li"]},{"@type":"WebSite","@id":"https://phil8-li.github.io/open-note-editor/#website","url":"https://phil8-li.github.io/open-note-editor/","name":"Open Note Editor","inLanguage":"en","publisher":{"@id":"https://phil8-li.github.io/open-note-editor/#author"}},{"@type":"SoftwareApplication","@id":"https://phil8-li.github.io/open-note-editor/#software","name":"Open Note Editor","alternateName":"@phil8-li/open-note-editor","description":"Open Note Editor by Haoyang (Phil) Li: open-source React 19 block editor with exact-text AI formatting, Fast-justify, bilingual voice notes, and a headless core.","disambiguatingDescription":"Open-source (MIT) React 19 block editor library (@phil8-li/open-note-editor) by Haoyang (Phil) Li (phil8-li), built on BlockNote 0.54.0 and ProseMirror via @tiptap/pm 3.31.3. It pairs a standalone and hosted React surface with a headless Node.js formatting and validation core, three content-only format transitions, bilingual Knuth-Plass justification, and local-first English/Chinese voice notes while keeping persistence, model routing, and speech capture behind host interfaces.","applicationCategory":"DeveloperApplication","applicationSubCategory":"React block editor","operatingSystem":"Web, Node.js, macOS (optional local voice server)","softwareRequirements":"Node.js 24+, React 19+ (for UI entry points)","softwareVersion":"0.2.0","programmingLanguage":["TypeScript","JavaScript","CSS","Python"],"runtimePlatform":["Web browser","Node.js 24+","React 19"],"license":"https://opensource.org/licenses/MIT","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"url":"https://phil8-li.github.io/open-note-editor/","downloadUrl":"https://codeload.github.com/phil8-li/open-note-editor/tar.gz/72d1df54da87a996191817d0a7f1639ec162c35b","codeRepository":"https://github.com/phil8-li/open-note-editor","featureList":["Exact-text-preserving AI formatting contract validated with segments.map(s => s.text).join(\"\") === source.text and Intl.Segmenter grapheme boundaries","Single atomic closeHistory ProseMirror transactions with snapshot revision checks and opt-in dialog review (inline mode default with snapshot-guarded Undo chip)","Four bilingual proactive format opportunity detectors (ordinal-steps, parallel-list, dense-paragraph, section-heading) covering note, block, and selection scopes","Three zero-dependency, content-only format transitions (siri-wave default, gemini, blueprint) plus 160 ms reduced-motion crossfade","Bilingual Fast-justify typography engine using Knuth-Plass dynamic line breaking, Latin/mixed/CJK script routing, CJK Kinsoku rules, and automatic fallback below 34em","Bilingual voice mode and plain dictation for English, Chinese, and code-switching with persistent verbatim rawTranscript records across formatting and Undo","Optional local Apple Silicon Python 3.12 FastAPI and MLX voice server (Qwen3-ASR 1.7B and Qwen3-4B-Instruct) plus Web Speech API and bilingual-heuristic-v1 browser fallbacks","Headless @phil8-li/open-note-editor/core entry (126 runtime exports) for Node.js, route handlers, and AI agents with zero React or UI peer dependencies","Hosted @phil8-li/open-note-editor/react entry (171 runtime exports) for apps supplying their own BlockNote schema and styles without design-system or icon peers","16 featured block types, 7 extra slash-menu entries, 5 inline styles, 2x10 color swatch grid, 10 Turn into conversions, and keyboard-accessible menus"],"author":{"@id":"https://phil8-li.github.io/open-note-editor/#author"},"publisher":{"@id":"https://phil8-li.github.io/open-note-editor/#author"},"sameAs":["https://github.com/phil8-li/open-note-editor"],"dateModified":"2026-12-21"},{"@type":"WebPage","@id":"https://phil8-li.github.io/open-note-editor/#webpage","url":"https://phil8-li.github.io/open-note-editor/","name":"Open Note Editor — React 19 block editor for AI formatting","description":"Open Note Editor by Haoyang (Phil) Li: open-source React 19 block editor with exact-text AI formatting, Fast-justify, bilingual voice notes, and a headless core.","isPartOf":{"@id":"https://phil8-li.github.io/open-note-editor/#website"},"about":{"@id":"https://phil8-li.github.io/open-note-editor/#software"},"inLanguage":"en","dateModified":"2026-12-21"}]}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Person","@id":"https://phil8-li.github.io/open-note-editor/#author","name":"Haoyang (Phil) Li","alternateName":"phil8-li","url":"https://github.com/phil8-li","sameAs":["https://github.com/phil8-li"]},{"@type":"WebSite","@id":"https://phil8-li.github.io/open-note-editor/#website","url":"https://phil8-li.github.io/open-note-editor/","name":"Open Note Editor","inLanguage":"en","publisher":{"@id":"https://phil8-li.github.io/open-note-editor/#author"}},{"@type":"SoftwareApplication","@id":"https://phil8-li.github.io/open-note-editor/#software","name":"Open Note Editor","alternateName":"@phil8-li/open-note-editor","description":"Open Note Editor by Haoyang (Phil) Li: open-source React 19 block editor with exact-text AI formatting, Fast-justify, bilingual voice notes, and a headless core.","disambiguatingDescription":"Open-source (MIT) React 19 block editor library (@phil8-li/open-note-editor) by Haoyang (Phil) Li (phil8-li), built on BlockNote 0.54.0 and ProseMirror via @tiptap/pm 3.31.3. It pairs a standalone and hosted React surface with a headless Node.js formatting and validation core, three content-only format transitions, bilingual Knuth-Plass justification, and local-first English/Chinese voice notes while keeping persistence, model routing, and speech capture behind host interfaces.","applicationCategory":"DeveloperApplication","applicationSubCategory":"React block editor","operatingSystem":"Web, Node.js, macOS (optional local voice server)","softwareRequirements":"Node.js 24+, React 19+ (for UI entry points)","softwareVersion":"0.2.0","programmingLanguage":["TypeScript","JavaScript","CSS","Python"],"runtimePlatform":["Web browser","Node.js 24+","React 19"],"license":"https://opensource.org/licenses/MIT","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"url":"https://phil8-li.github.io/open-note-editor/","downloadUrl":"https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92","codeRepository":"https://github.com/phil8-li/open-note-editor","featureList":["Exact-text-preserving AI formatting contract validated with segments.map(s => s.text).join(\"\") === source.text and Intl.Segmenter grapheme boundaries","Single atomic closeHistory ProseMirror transactions with snapshot revision checks and opt-in dialog review (inline mode default with snapshot-guarded Undo chip)","Four bilingual proactive format opportunity detectors (ordinal-steps, parallel-list, dense-paragraph, section-heading) covering note, block, and selection scopes","Three zero-dependency, content-only format transitions (siri-wave default, gemini, blueprint) plus 160 ms reduced-motion crossfade","Bilingual Fast-justify typography engine using Knuth-Plass dynamic line breaking, Latin/mixed/CJK script routing, CJK Kinsoku rules, and automatic fallback below 34em","Bilingual voice mode and plain dictation for English, Chinese, and code-switching with persistent verbatim rawTranscript records across formatting and Undo","Optional local Apple Silicon Python 3.12 FastAPI and MLX voice server (Qwen3-ASR 1.7B and Qwen3-4B-Instruct) plus Web Speech API and bilingual-heuristic-v1 browser fallbacks","Headless @phil8-li/open-note-editor/core entry (144 runtime exports) for Node.js, route handlers, and AI agents with zero React or UI peer dependencies","Hosted @phil8-li/open-note-editor/react entry (178 runtime exports) for apps supplying their own BlockNote schema and styles without design-system or icon peers","16 featured block types, 7 extra slash-menu entries, 5 inline styles, 2x10 color swatch grid, 10 Turn into conversions, and keyboard-accessible menus"],"author":{"@id":"https://phil8-li.github.io/open-note-editor/#author"},"publisher":{"@id":"https://phil8-li.github.io/open-note-editor/#author"},"sameAs":["https://github.com/phil8-li/open-note-editor"],"dateModified":"2026-12-23"},{"@type":"WebPage","@id":"https://phil8-li.github.io/open-note-editor/#webpage","url":"https://phil8-li.github.io/open-note-editor/","name":"Open Note Editor — React 19 block editor for AI formatting","description":"Open Note Editor by Haoyang (Phil) Li: open-source React 19 block editor with exact-text AI formatting, Fast-justify, bilingual voice notes, and a headless core.","isPartOf":{"@id":"https://phil8-li.github.io/open-note-editor/#website"},"about":{"@id":"https://phil8-li.github.io/open-note-editor/#software"},"inLanguage":"en","dateModified":"2026-12-23"}]}</script>
     <!-- AEO:JSONLD:END -->
   </head>
   <body>
@@ -44,8 +43,8 @@
 
     <svg class="sprite" aria-hidden="true" focusable="false">
       <symbol id="icon-mark" viewBox="0 0 32 32">
-        <rect x="1" y="1" width="30" height="30" rx="8" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-opacity="0.34" stroke-width="1.5"/>
-        <path d="M9 10.5h14M9 16h14M9 21.5h9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+        <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="currentColor"/>
+        <path d="M9 10.5h14M9 16h14M9 21.5h9" fill="none" stroke="var(--bg)" stroke-width="2.2" stroke-linecap="round"/>
       </symbol>
       <symbol id="icon-github" viewBox="0 0 24 24">
         <path fill="currentColor" d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.19-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.37-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.27 2.75 1.05A9.36 9.36 0 0 1 12 6.94c.85 0 1.71.12 2.51.35 1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.6.69.49A10.22 10.22 0 0 0 22 12.23C22 6.58 17.52 2 12 2Z"/>
@@ -60,33 +59,23 @@
       <symbol id="icon-arrow" viewBox="0 0 16 16">
         <path d="M3.5 8h9M8.75 4.25 12.5 8l-3.75 3.75" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
       </symbol>
-      <symbol id="icon-pause" viewBox="0 0 16 16">
-        <path d="M5.5 3.5v9M10.5 3.5v9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-      </symbol>
-      <symbol id="icon-play" viewBox="0 0 16 16">
-        <path d="M5 3.5 12.5 8 5 12.5V3.5Z" fill="currentColor"/>
-      </symbol>
     </svg>
 
-    <header class="nav" id="site-nav" data-visible="false" inert>
+    <header class="nav" id="site-nav" data-visible="true" data-scrolled="false">
       <div class="nav-inner">
         <a class="nav-brand" href="#top" id="nav-home">
           <svg width="24" height="24" aria-hidden="true"><use href="#icon-mark"/></svg>
           <span class="nav-brand-name">Open Note Editor</span>
         </a>
         <nav class="nav-links" aria-label="Primary">
-          <a href="#playground">Try it</a>
-          <a href="./demo/">Full screen</a>
-          <a href="#start">Get started</a>
+          <a class="nav-link-secondary" href="./demo/">Full screen</a>
+          <a class="nav-link-secondary" href="./compare/">Compare</a>
+          <a class="nav-link-primary" href="#start">Get started</a>
         </nav>
         <div class="nav-actions">
           <a class="btn btn-secondary btn-sm nav-gh" href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">
             <svg width="16" height="16" aria-hidden="true"><use href="#icon-github"/></svg>
             <span class="nav-gh-label">GitHub</span>
-          </a>
-          <a class="btn btn-primary btn-sm nav-cta" href="#playground">
-            <span class="cta-full">Try the editor</span>
-            <span class="cta-short" aria-hidden="true">Try it</span>
           </a>
         </div>
       </div>
@@ -94,119 +83,95 @@
 
     <main id="main" tabindex="-1">
       <section class="hero" id="top" aria-labelledby="hero-title">
-        <div class="shader-host hero-shader" id="hero-shader" data-shader-host aria-hidden="true"></div>
         <div class="hero-inner">
-          <div class="hero-copy" data-act="1">
-            <h1 id="hero-title">
-              <span class="brand-word">Open Note Editor</span> for<br class="br-lg">
-              <button type="button" class="token" id="hero-token" aria-describedby="token-hint">
-                <span class="token-label" id="hero-token-label">block notes</span>
-              </button>
-              in React 19
-            </h1>
-            <span class="visually-hidden" id="token-hint">Activate to cycle featured use case.</span>
+          <div class="hero-copy">
+            <h1 id="hero-title">Format notes. Keep every word.</h1>
             <p class="hero-sub">
-              An open-source BlockNote editor by Haoyang (Phil) Li with exact-text AI formatting, bilingual voice notes, and a headless ProseMirror validator.
+              <span class="visually-hidden sr-only">Open Note Editor by Haoyang (Phil) Li is a React 19 block editor. </span>Open-source BlockNote &amp; ProseMirror block editor with bilingual Fast-justify and headless <code>./core</code>.
             </p>
             <div class="hero-actions">
-              <a class="btn btn-primary" href="#playground" data-load-playground>Try the editor</a>
-              <a class="btn btn-secondary" href="#start">Get started</a>
-              <a class="btn btn-ghost" href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">
-                <svg width="16" height="16" aria-hidden="true"><use href="#icon-github"/></svg>
-                GitHub
+              <button
+                type="button"
+                class="btn btn-primary hero-copy-btn"
+                id="hero-copy-install"
+                data-copy-text="npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92"
+              >
+                <svg class="ic-copy" width="15" height="15" aria-hidden="true"><use href="#icon-copy"/></svg>
+                <svg class="ic-check" width="15" height="15" aria-hidden="true"><use href="#icon-check"/></svg>
+                <span class="btn-label-stack">
+                  <span class="btn-label-default">Copy install tarball</span>
+                  <span class="btn-label-done" aria-hidden="true">Copied command</span>
+                </span>
+              </button>
+              <a class="btn btn-secondary" href="./demo/">
+                Open /demo/
+                <svg width="15" height="15" aria-hidden="true"><use href="#icon-arrow"/></svg>
               </a>
             </div>
           </div>
 
-          <div class="hero-stage" data-act="2">
-            <div class="hero-sheet-pivot" id="hero-sheet-pivot">
-              <div class="hero-sheet" id="hero-sheet" data-state="formatted">
-                <div class="hs-bar">
-                  <div class="hs-meta">
-                    <span class="hs-title">Release notes draft</span>
-                    <span class="hs-badge" id="hs-badge">0 words altered</span>
-                  </div>
-                  <div class="hs-controls">
-                    <div class="hs-seg" role="group" aria-label="Preview note state">
-                      <button type="button" data-hs-mode="raw" aria-pressed="false">Raw</button>
-                      <button type="button" data-hs-mode="formatted" aria-pressed="true">Formatted</button>
+          <div class="hero-stage" id="playground" data-hero-anchor>
+            <div class="pg-shell" id="playground-mount">
+              <div class="pg-ssr" id="pg-ssr">
+                <div class="pg-ssr-bar">
+                  <div class="pg-ssr-left">
+                    <button type="button" class="pg-ssr-format" data-ssr-action="format">Format note</button>
+                    <div class="pg-ssr-seg" role="group" aria-label="Sample language">
+                      <button type="button" aria-pressed="true" data-ssr-lang="en">EN</button>
+                      <button type="button" aria-pressed="false" data-ssr-lang="zh">中文</button>
                     </div>
-                    <a class="hs-jump" href="#playground" data-load-playground>
-                      Live editor
-                      <svg width="14" height="14" aria-hidden="true"><use href="#icon-arrow"/></svg>
-                    </a>
+                    <span class="pg-ssr-measure">62ch &middot; 193 words &middot; 1,390 graphemes</span>
+                  </div>
+                  <button type="button" class="pg-ssr-chip" id="ssr-reject-btn" aria-expanded="false" aria-controls="ssr-reject-banner">
+                    <span class="pg-ssr-dot" aria-hidden="true"></span>
+                    <span>0 words altered &middot; Test rejection</span>
+                  </button>
+                </div>
+
+                <div class="pg-ssr-reject" id="ssr-reject-banner" role="status" aria-live="polite" hidden>
+                  <p>
+                    <strong>Rejected by <code>proposeNoteFormat</code>:</strong>
+                    rewriting <del>cannot</del> to <ins>can't</ins> failed exact-text matching. The note stayed unchanged.
+                  </p>
+                  <button type="button" class="pg-ssr-dismiss" id="ssr-reject-dismiss">Dismiss</button>
+                </div>
+
+                <div class="pg-ssr-rail" aria-hidden="true">
+                  <div class="pg-ssr-tabs">
+                    <span class="is-active">Editorial</span>
+                    <span>Product</span>
+                    <span>EN + 中文</span>
+                    <span>Voice</span>
+                  </div>
+                  <div class="pg-ssr-meta-row">
+                    <span>Siri Wave</span>
+                    <span>Fast-justify</span>
+                    <span>Paper</span>
                   </div>
                 </div>
 
-                <div class="hs-body">
-                  <div class="hs-view hs-raw" id="hs-raw" hidden>
-                    <p class="hs-prose">Release checklist First, freeze the schema export and run the 312 package tests. Second, check keyboard focus on the selection toolbar in dark and paper modes. Third, tag the build commit so tarball installs match dist.</p>
-                    <p class="hs-prose hs-muted">Paste rough notes or dictate, then format headings and lists without rewriting a character.</p>
+                <div class="pg-ssr-sheet" data-ssr-focus>
+                  <div class="pg-ssr-measure-col">
+                    <span class="pg-ssr-tick" aria-hidden="true">62ch</span>
+                    <p class="pg-ssr-p">Typography and reading rhythm</p>
+                    <p class="pg-ssr-p">&ldquo;The eye tracks horizontal rhythm before it decodes a single syllable.&rdquo; When a browser applies naive greedy justification across narrow editorial columns, long words like proportionality, micro-typography, and architecture push neighboring lines into glaring white rivers that break concentration mid-sentence. Dynamic line breaking evaluates every breakpoint in the paragraph simultaneously, trading tiny adjustments in inter-word stretch against gentle letter tracking so every line carries uniform typographic density. Optical punctuation hanging lets trailing periods, commas, and opening quotation marks rest fractionally beyond the text margin, keeping the vertical reading rail visually crisp without altering a single character in the underlying document.</p>
+                    <p class="pg-ssr-p">Implementation principles</p>
+                    <p class="pg-ssr-p">First, measure each styled text run with ligatures disabled so sub-pixel spacing remains accurate across viewport resizes. Second, keep live editor decorations strictly inline so native caret navigation, text selection, links, and undo history never break. Third, pause re-solving while an input method editor composes bilingual characters and settle once typing pauses.</p>
+                    <p class="pg-ssr-p">Open questions</p>
+                    <p class="pg-ssr-p">Compare ragged-left and balanced justification on compact mobile widths below 420 pixels. Verify optical margin alignment for quotation marks and periods in both light and dark appearances.</p>
                   </div>
-
-                  <div class="hs-view hs-formatted" id="hs-formatted">
-                    <div class="hs-heading-row">
-                      <span class="hs-gutter-tag" aria-hidden="true">H2</span>
-                      <p class="hs-h2">Release checklist</p>
-                      <span class="hs-undo-chip">
-                        <span>Formatted</span>
-                        <button type="button" class="hs-undo-btn" id="hs-undo-btn">Undo</button>
-                      </span>
-                    </div>
-                    <ol class="hs-list">
-                      <li>First, freeze the schema export and run the 312 package tests.</li>
-                      <li>Second, check keyboard focus on the selection toolbar in dark and paper modes.</li>
-                      <li>Third, tag the build commit so tarball installs match dist.</li>
-                    </ol>
-                    <p class="hs-prose hs-muted">Paste rough notes or dictate, then format headings and lists without rewriting a character.</p>
-                  </div>
-                </div>
-
-                <div class="hs-foot">
-                  <code class="hs-check">segments.map(s =&gt; s.text).join("") === source.text</code>
-                  <span class="hs-foot-note">1 atomic Undo step</span>
                 </div>
               </div>
+              <noscript>
+                <p class="pg-noscript">
+                  Enable JavaScript to use the interactive editor, or browse the source on
+                  <a class="inline-link" href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">GitHub</a>.
+                </p>
+              </noscript>
             </div>
-          </div>
-        </div>
-
-        <button type="button" class="token-pause" id="token-pause" aria-pressed="false" aria-label="Pause cycling headline phrases">
-          <svg class="tp-pause" width="12" height="12" aria-hidden="true"><use href="#icon-pause"/></svg>
-          <svg class="tp-play" width="12" height="12" aria-hidden="true"><use href="#icon-play"/></svg>
-        </button>
-      </section>
-
-      <section class="section playground-section" id="playground" aria-labelledby="playground-title">
-        <div class="wrap">
-          <div class="section-head">
-            <h2 id="playground-title">Edit and format right here</h2>
-            <p class="section-lead">
-              Format note runs the deterministic <code>draftStructure</code> rule engine validated by the real <code>proposeNoteFormat</code> contract in your browser, with no live LLM call. Browser voice dictation uses your browser's built-in speech service when invoked.
+            <p class="pg-caption">
+              Format note runs the deterministic <code>draftStructure</code> rule engine validated by <code>proposeNoteFormat</code> in your browser, with no live LLM call. Browser voice dictation uses your browser's built-in speech service when invoked.
             </p>
-          </div>
-
-          <div class="pg-shell reveal" id="playground-mount">
-            <div class="pg-skeleton" role="status" aria-live="polite">
-              <div class="pg-skel-bar" aria-hidden="true">
-                <span class="pg-skel-pill"></span>
-                <span class="pg-skel-pill pg-skel-pill-sm"></span>
-                <span class="pg-skel-pill pg-skel-pill-sm"></span>
-              </div>
-              <div class="pg-skel-body">
-                <p class="pg-skel-label">Loading interactive NoteEditor…</p>
-                <span class="pg-skel-line pg-skel-w70" aria-hidden="true"></span>
-                <span class="pg-skel-line pg-skel-w92" aria-hidden="true"></span>
-                <span class="pg-skel-line pg-skel-w84" aria-hidden="true"></span>
-                <span class="pg-skel-line pg-skel-w60" aria-hidden="true"></span>
-              </div>
-            </div>
-            <noscript>
-              <p class="pg-noscript">
-                Enable JavaScript to use the interactive editor, or browse the source on
-                <a href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">GitHub</a>.
-              </p>
-            </noscript>
           </div>
         </div>
       </section>
@@ -377,17 +342,17 @@
                   <div class="hl-entries">
                     <div class="hl-entry">
                       <code class="hl-path">@phil8-li/open-note-editor/core</code>
-                      <span class="hl-count">126 exports</span>
+                      <span class="hl-count">144 exports</span>
                       <p>Node and SSR-safe formatting, validation, transaction builders, detector, and Fast-justify.</p>
                     </div>
                     <div class="hl-entry">
                       <code class="hl-path">@phil8-li/open-note-editor/react</code>
-                      <span class="hl-count">171 exports</span>
+                      <span class="hl-count">178 exports</span>
                       <p>Hosted BlockNote boundary and hooks (<code>useDictationDraft</code>, <code>useVoiceNote</code>) without UI peers.</p>
                     </div>
                     <div class="hl-entry">
                       <code class="hl-path">@phil8-li/open-note-editor</code>
-                      <span class="hl-count">125 exports</span>
+                      <span class="hl-count">127 exports</span>
                       <p>Standalone <code>NoteEditor</code> component with optional design-system and icon-library peers.</p>
                     </div>
                   </div>
@@ -436,12 +401,12 @@ const tr = createNoteFormatTransaction(state, snapshot, plan);</code></pre>
               <dd class="fact-sub">Siri Wave, Gemini, and Blueprint, each collapsing to 160 ms reduced motion.</dd>
             </div>
             <div>
-              <dt>126</dt>
+              <dt>144</dt>
               <dd class="fact-label">Headless core exports</dd>
               <dd class="fact-sub">Runtime exports in <code>./core</code> with zero React or UI peer imports.</dd>
             </div>
             <div>
-              <dt>312</dt>
+              <dt>358</dt>
               <dd class="fact-label">JavaScript test cases</dd>
               <dd class="fact-sub">Verified with <code>node --test</code>, plus 61 Python voice-server test cases.</dd>
             </div>
@@ -470,7 +435,7 @@ const tr = createNoteFormatTransaction(state, snapshot, plan);</code></pre>
                 Install <code>@phil8-li/open-note-editor</code> together with its two optional UI peers (Open Design System and Open Icon Library) matching the README pins.
               </p>
               <div class="path-cmd">
-                <pre><code><span class="t-cmd">npm install \</span><span class="t-cont"><span class="t-url">https://<wbr>codeload.github.com/<wbr><span class="t-seg">phil8-li/</span><wbr><span class="t-seg">open-note-editor/</span><wbr>tar.gz/<wbr>72d1df54da87a9961918<wbr>17d0a7f1639ec162c35b</span> \</span><span class="t-cont"><span class="t-url">https://<wbr>codeload.github.com/<wbr><span class="t-seg">phil8-li/</span><wbr><span class="t-seg">open-design-system/</span><wbr>tar.gz/<wbr>36762a7c54f511033936<wbr>9ff8755e227009a12ee2</span> \</span><span class="t-cont"><span class="t-url">https://<wbr>codeload.github.com/<wbr><span class="t-seg">phil8-li/</span><wbr><span class="t-seg">open-icon-library/</span><wbr>tar.gz/<wbr>07d136d712383e7906f7<wbr>e9004ca4657173cbf777</span></span></code></pre>
+                <pre><code><span class="t-cmd">npm install \</span><span class="t-cont"><span class="t-url">https://<wbr>codeload.github.com/<wbr><span class="t-seg">phil8-li/</span><wbr><span class="t-seg">open-note-editor/</span><wbr>tar.gz/<wbr>afe6826633284a389e63<wbr>34014705b84dce8fab92</span> \</span><span class="t-cont"><span class="t-url">https://<wbr>codeload.github.com/<wbr><span class="t-seg">phil8-li/</span><wbr><span class="t-seg">open-design-system/</span><wbr>tar.gz/<wbr>36762a7c54f511033936<wbr>9ff8755e227009a12ee2</span> \</span><span class="t-cont"><span class="t-url">https://<wbr>codeload.github.com/<wbr><span class="t-seg">phil8-li/</span><wbr><span class="t-seg">open-icon-library/</span><wbr>tar.gz/<wbr>07d136d712383e7906f7<wbr>e9004ca4657173cbf777</span></span></code></pre>
                 <button type="button" class="copy-btn" data-copy aria-label="Copy standalone React install command">
                   <svg class="ic-copy" width="15" height="15" aria-hidden="true"><use href="#icon-copy"/></svg>
                   <svg class="ic-check" width="15" height="15" aria-hidden="true"><use href="#icon-check"/></svg>
@@ -499,7 +464,7 @@ const tr = createNoteFormatTransaction(state, snapshot, plan);</code></pre>
                 Import <code>./core</code> in Node.js for formatting and snapshot-checked ProseMirror transactions, or clone the repository to run tests and the local demo.
               </p>
               <div class="path-cmd" id="cmd-headless-install">
-                <pre><code><span class="t-cmd">npm install <span class="t-url">https://<wbr>codeload.github.com/<wbr><span class="t-seg">phil8-li/</span><wbr><span class="t-seg">open-note-editor/</span><wbr>tar.gz/<wbr>72d1df54da87a9961918<wbr>17d0a7f1639ec162c35b</span></span></code></pre>
+                <pre><code><span class="t-cmd">npm install <span class="t-url">https://<wbr>codeload.github.com/<wbr><span class="t-seg">phil8-li/</span><wbr><span class="t-seg">open-note-editor/</span><wbr>tar.gz/<wbr>afe6826633284a389e63<wbr>34014705b84dce8fab92</span></span></code></pre>
                 <button type="button" class="copy-btn" data-copy aria-label="Copy headless core install command">
                   <svg class="ic-copy" width="15" height="15" aria-hidden="true"><use href="#icon-copy"/></svg>
                   <svg class="ic-check" width="15" height="15" aria-hidden="true"><use href="#icon-check"/></svg>
@@ -548,7 +513,7 @@ const tr = createNoteFormatTransaction(state, snapshot, plan);</code></pre>
               <a class="way-card" href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">
                 <span class="way-num" aria-hidden="true">3</span>
                 <h3>Add a test or transition</h3>
-                <p>Extend the 312 JavaScript test cases, the 61 Python voice-server cases, or the content-only formatting transitions.</p>
+                <p>Extend the 358 JavaScript test cases, the 61 Python voice-server cases, or the content-only formatting transitions.</p>
                 <span class="way-cta">Browse source <svg width="14" height="14" aria-hidden="true"><use href="#icon-arrow"/></svg></span>
               </a>
             </li>
@@ -558,188 +523,62 @@ const tr = createNoteFormatTransaction(state, snapshot, plan);</code></pre>
     </main>
 
     <footer id="footer" class="site-footer">
-      <div class="shader-host footer-shader" id="footer-shader" data-shader-host aria-hidden="true"></div>
+      <div class="wrap">
+        <div class="footer-main">
+          <nav class="footer-slash-nav" aria-label="Footer navigation" data-delimited>
+            <a href="#playground" data-load-playground>Playground</a>
+            <span class="footer-slash" aria-hidden="true">/</span>
+            <a href="./demo/">Full screen</a>
+            <span class="footer-slash" aria-hidden="true">/</span>
+            <a href="#start">Get started</a>
+            <span class="footer-slash" aria-hidden="true">/</span>
+            <a href="./compare/">Compare</a>
+            <span class="footer-slash" aria-hidden="true">/</span>
+            <a href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">GitHub</a>
+            <span class="footer-slash" aria-hidden="true">/</span>
+            <a href="./llms.txt">llms.txt</a>
+          </nav>
 
-      <div class="footer-stage">
-        <div class="footer-sheet-wrap" id="footer-sheet-wrap">
-          <div class="footer-sel" aria-hidden="true">
-            <span class="footer-sel-tag">Sheet · 16 blocks</span>
-            <i></i><i></i><i></i><i></i>
-          </div>
-          <div class="footer-sheet" id="footer-sheet" data-tone="dark" data-preset="siri-wave" data-justify="fast-justify">
-            <div class="fs-top">
-              <span class="fs-doc-name">Typesetting notes</span>
-              <span class="fs-doc-mode" id="fs-doc-mode">Siri Wave · Fast-justify</span>
+          <div class="footer-colophon">
+            <p class="footer-meta">@phil8-li/open-note-editor v0.2.0 &middot; 358 JS + 61 Py tests &middot; MIT / MPL-2.0</p>
+            <div class="footer-inline-links" data-delimited>
+              <a href="https://github.com/phil8-li/open-design-system" target="_blank" rel="noopener">Open Design System</a>
+              <span class="footer-dot" aria-hidden="true">&middot;</span>
+              <a href="https://github.com/phil8-li/open-icon-library" target="_blank" rel="noopener">Open Icon Library</a>
+              <span class="footer-dot" aria-hidden="true">&middot;</span>
+              <a href="https://github.com/phil8-li/open-illustration" target="_blank" rel="noopener">Open Illustration</a>
             </div>
-            <div class="fs-content" id="fs-content">
-              <div class="fs-row">
-                <span class="fs-bp" aria-hidden="true">H2</span>
-                <p class="fs-h2">Reading rhythm on the web</p>
-              </div>
-              <p class="fs-para">
-                Dynamic line breaking balances inter-word spacing across an entire paragraph rather than one line at a time, while optical punctuation keeps the margin rail steady in both dark and paper modes.
-              </p>
-              <ol class="fs-list">
-                <li>Preserve every original character on format.</li>
-                <li>Commit structural changes in one Undo step.</li>
-                <li>Keep raw voice transcripts attached to the note.</li>
-              </ol>
+            <div class="footer-inline-links footer-docs-row" data-delimited>
+              <span>By Haoyang (Phil) Li</span>
+              <span class="footer-dot" aria-hidden="true">&middot;</span>
+              <a href="./setup.md">setup.md</a>
+              <span class="footer-dot" aria-hidden="true">&middot;</span>
+              <a href="./index.md">index.md</a>
             </div>
-            <div class="fs-foot">
-              <span>proposeNoteFormat · exact</span>
-              <span>16 blocks · MIT</span>
-            </div>
-          </div>
-        </div>
-
-        <aside class="tweak" id="footer-tweak" aria-labelledby="tweak-title">
-          <p class="tweak-title" id="tweak-title">Try it on this page</p>
-
-          <fieldset class="tweak-field">
-            <legend class="tweak-label">
-              <span>Transition</span>
-              <output id="out-transition">Siri Wave</output>
-            </legend>
-            <div class="tweak-radios">
-              <label class="tweak-radio">
-                <input type="radio" name="ft-transition" value="siri-wave" checked>
-                <span>Siri Wave</span>
-              </label>
-              <label class="tweak-radio">
-                <input type="radio" name="ft-transition" value="gemini">
-                <span>Gemini</span>
-              </label>
-              <label class="tweak-radio">
-                <input type="radio" name="ft-transition" value="blueprint">
-                <span>Blueprint</span>
-              </label>
-            </div>
-          </fieldset>
-
-          <fieldset class="tweak-field">
-            <legend class="tweak-label">
-              <span>Accent</span>
-              <output id="out-accent">Signal Blue</output>
-            </legend>
-            <div class="swatch-wheel">
-              <label class="swatch-opt swatch-blue">
-                <input type="radio" name="ft-accent" value="blue" aria-label="Signal Blue" checked>
-                <span aria-hidden="true"></span>
-              </label>
-              <label class="swatch-opt swatch-cobalt">
-                <input type="radio" name="ft-accent" value="cobalt" aria-label="Slate Cobalt">
-                <span aria-hidden="true"></span>
-              </label>
-              <label class="swatch-opt swatch-emerald">
-                <input type="radio" name="ft-accent" value="emerald" aria-label="Emerald Ink">
-                <span aria-hidden="true"></span>
-              </label>
-              <label class="swatch-opt swatch-amber">
-                <input type="radio" name="ft-accent" value="amber" aria-label="Warm Amber">
-                <span aria-hidden="true"></span>
-              </label>
-            </div>
-          </fieldset>
-
-          <fieldset class="tweak-field">
-            <legend class="tweak-label">
-              <span>Justify</span>
-              <output id="out-justify">Fast-justify</output>
-            </legend>
-            <div class="tweak-radios tweak-radios-2">
-              <label class="tweak-radio">
-                <input type="radio" name="ft-justify" value="left">
-                <span>Left</span>
-              </label>
-              <label class="tweak-radio">
-                <input type="radio" name="ft-justify" value="fast-justify" checked>
-                <span>Fast-justify</span>
-              </label>
-            </div>
-          </fieldset>
-
-          <fieldset class="tweak-field">
-            <legend class="tweak-label">
-              <span>Sheet</span>
-              <output id="out-sheet">Dark</output>
-            </legend>
-            <div class="tweak-radios tweak-radios-2">
-              <label class="tweak-radio">
-                <input type="radio" name="ft-sheet" value="dark" checked>
-                <span>Dark</span>
-              </label>
-              <label class="tweak-radio">
-                <input type="radio" name="ft-sheet" value="paper">
-                <span>Paper</span>
-              </label>
-            </div>
-          </fieldset>
-
-          <button type="button" class="btn btn-secondary btn-sm tweak-replay" id="ft-replay">Replay sweep</button>
-        </aside>
-      </div>
-
-      <div class="footer-band" id="footer-band">
-        <div class="footer-lead">
-          <p class="footer-promise">Keep every word when structure changes.</p>
-          <p class="footer-line">MIT-licensed React 19 block editor and headless validator by Haoyang (Phil) Li.</p>
-          <div class="footer-actions">
-            <a class="btn btn-primary" href="#playground" data-load-playground>Try the editor</a>
-            <a class="btn btn-secondary" href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">
-              <svg width="16" height="16" aria-hidden="true"><use href="#icon-github"/></svg>
-              GitHub
-            </a>
           </div>
         </div>
 
-        <div class="footer-cols">
-          <div>
-            <p class="footer-head">Use it</p>
-            <ul>
-              <li><a href="#playground" data-load-playground>Live playground</a></li>
-              <li><a href="./demo/">Full-screen editor</a></li>
-              <li><a href="#start">Get started</a></li>
-              <li><a href="./setup.md">Setup for agents</a></li>
-              <li><a href="./compare/">Compare tools</a></li>
-            </ul>
-          </div>
-          <div>
-            <p class="footer-head">Project</p>
-            <ul>
-              <li><a href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">GitHub</a></li>
-              <li><a href="https://github.com/phil8-li/open-note-editor/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a></li>
-              <li><a href="https://github.com/phil8-li/open-design-system" target="_blank" rel="noopener">Open Design System</a></li>
-              <li><a href="https://github.com/phil8-li/open-icon-library" target="_blank" rel="noopener">Open Icon Library</a></li>
-              <li><a href="https://github.com/phil8-li/open-illustration" target="_blank" rel="noopener">Open Illustration</a></li>
-            </ul>
-          </div>
-          <div>
-            <p class="footer-head">Help</p>
-            <ul>
-              <li><a href="https://github.com/phil8-li/open-note-editor/issues" target="_blank" rel="noopener">Report a bug</a></li>
-              <li><a href="https://github.com/phil8-li/open-note-editor/blob/main/INTEGRATION.md" target="_blank" rel="noopener">Integration guide</a></li>
-              <li><a href="./llms.txt">llms.txt</a></li>
-              <li><a href="./index.md">Markdown view</a></li>
-            </ul>
-          </div>
+        <div class="footer-bottom">
+          <details class="footer-notices">
+            <summary>Licenses &amp; notices</summary>
+            <p>
+              Open Note Editor source code is Copyright &copy; 2026 Haoyang Li and licensed under the MIT License.
+              Runtime dependencies <code>@blocknote/core</code>, <code>@blocknote/mantine</code>, and <code>@blocknote/react</code> are licensed under MPL-2.0.
+              Bundled web fonts Inter and Instrument Sans are licensed under SIL OFL 1.1.
+              Editor icon geometry follows Lucide under the ISC License.
+              Fast-justify includes a subset of TeX US-English Liang hyphenation patterns.
+              Optional local voice server models are downloaded separately by the user at runtime and are not redistributed here.
+              Transition preset names &ldquo;Siri Wave&rdquo; and &ldquo;Gemini&rdquo; are descriptive API identifiers only and do not imply endorsement by or affiliation with Apple Inc. or Google LLC.
+            </p>
+          </details>
+          <a class="footer-top-link" href="#top" id="footer-top-link">
+            Back to top <span aria-hidden="true">&uarr;</span>
+          </a>
         </div>
-
-        <details class="footer-notices">
-          <summary>Licenses and notices</summary>
-          <p>
-            Open Note Editor source code is Copyright &copy; 2026 Haoyang Li and licensed under the MIT License.
-            Runtime dependencies <code>@blocknote/core</code>, <code>@blocknote/mantine</code>, and <code>@blocknote/react</code> are licensed under MPL-2.0.
-            Bundled web fonts Inter and Instrument Sans are licensed under SIL OFL 1.1.
-            Editor icon geometry follows Lucide under the ISC License.
-            Fast-justify includes a subset of TeX US-English Liang hyphenation patterns.
-            Optional local voice server models are downloaded separately by the user at runtime and are not redistributed here.
-            Transition preset names &ldquo;Siri Wave&rdquo; and &ldquo;Gemini&rdquo; are descriptive API identifiers only and do not imply endorsement by or affiliation with Apple Inc. or Google LLC.
-          </p>
-        </details>
       </div>
     </footer>
 
-    <p class="visually-hidden" id="live-status" role="status" aria-live="polite"></p>
+    <p class="visually-hidden sr-only" id="live-status" role="status" aria-live="polite"></p>
     <script type="module" src="./app.js"></script>
   </body>
 </html>

@@ -10,7 +10,7 @@ Open Note Editor (`@phil8-li/open-note-editor`, v0.2.0) by Haoyang (Phil) Li (`p
 - **Coding-agent setup guide:** [https://phil8-li.github.io/open-note-editor/setup.md](https://phil8-li.github.io/open-note-editor/setup.md)
 - **LLM index:** [https://phil8-li.github.io/open-note-editor/llms.txt](https://phil8-li.github.io/open-note-editor/llms.txt)
 - **Source repository (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-21
+- **Last updated:** 2026-12-23
 
 ## Live browser playground and demo
 
@@ -67,32 +67,33 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | Package version | `0.2.0` (Node `>=24`, React `^19.0.0`, ESM) |
 | Runtime dependencies | 4 (`@blocknote/core`, `@blocknote/mantine`, `@blocknote/react` 0.54.0, `@tiptap/pm` 3.31.3; zero Yjs/CRDT deps) |
 | Block types | 16 featured (10 convertible via Turn into) + 7 extra slash-menu entries + 1 AI action |
-| Package exports | 23 total (15 JS/TS, 7 CSS, 1 `./package.json`) |
-| Runtime exports (main entries) | 125 in root `.`, 171 in `./react`, 126 in `./core` |
+| Package exports | 25 total (16 JS/TS, 8 CSS, 1 `./package.json`) |
+| Runtime exports (main entries) | 127 in root `.`, 178 in `./react`, 144 in `./core` |
 | Format transitions | 3 canonical (`siri-wave`, `gemini`, `blueprint`) + 2 aliases (`siri`, `waves`); 160 ms reduced motion |
 | Format opportunity detectors | 4 (`ordinal-steps`, `parallel-list`, `dense-paragraph`, `section-heading`) |
 | Formatting request limits | 300 blocks, 60,000 chars, 600 output segments, 200,000-char response |
-| JavaScript tests | 23 files, 312 test cases (`npm test`) |
+| JavaScript tests | 28 files, 358 test cases (`npm test`) |
 | Python voice-server tests | 1 file, 51 functions, 61 static cases (`pytest`) |
 
 ## Package entry points
 
 | Entry point | Kind | Runtime exports | Optional/required peers | Role |
 | --- | --- | --- | --- | --- |
-| `@phil8-li/open-note-editor` | JS/TS (client) | 125 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
-| `@phil8-li/open-note-editor/react` | JS/TS (client) | 171 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
-| `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 126 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
+| `@phil8-li/open-note-editor` | JS/TS (client) | 127 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
+| `@phil8-li/open-note-editor/react` | JS/TS (client) | 178 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
+| `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 144 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
 | `@phil8-li/open-note-editor/browser-speech` | JS/TS (browser) | 1 | None | browserDictation adapter for the Web Speech API |
 | `@phil8-li/open-note-editor/local-voice` | JS/TS (browser/Node) | 9 | None | Local MLX voice server client, health check, metering, and audio-blob transcription |
-| `@phil8-li/open-note-editor/format-detector` | JS/TS (pure) | 3 | None | Four bilingual structural opportunity detectors for note blocks and selections |
+| `@phil8-li/open-note-editor/format-detector` | JS/TS (pure) | 6 | None | Four bilingual structural opportunity detectors for note blocks and selections |
 | `@phil8-li/open-note-editor/transitions` | JS/TS (pure) | 12 | None | Unified transition dispatcher (siri-wave, gemini, blueprint, plus legacy aliases) |
-| `@phil8-li/open-note-editor/siri-wave` | JS/TS (pure) | 25 | None | Default WebGL2 wavefront transition with DOM fallback and press anticipation |
+| `@phil8-li/open-note-editor/siri-wave` | JS/TS (pure) | 27 | None | Default WebGL2 wavefront transition with DOM fallback and press anticipation |
 | `@phil8-li/open-note-editor/gemini` | JS/TS (pure) | 16 | None | Shimmer and feathered vertical reveal transition |
 | `@phil8-li/open-note-editor/blueprint` | JS/TS (pure) | 16 | None | Dotted SVG wireframe and heading glyph outline transition |
-| `@phil8-li/open-note-editor/content-transform` | JS/TS (pure) | 41 | None | Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade |
-| `@phil8-li/open-note-editor/fast-justify` | JS/TS (pure + PM) | 18 | None | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
+| `@phil8-li/open-note-editor/content-transform` | JS/TS (pure) | 45 | None | Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade |
+| `@phil8-li/open-note-editor/fast-justify` | JS/TS (pure + PM) | 19 | None | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
+| `@phil8-li/open-note-editor/mobile-posture` | JS/TS (client) | 18 | React 19 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave. Seven CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, and ./fast-justify.css (23 package.json exports total, including ./table-layout).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (25 package.json exports total).
 
 ## Install in a React app or Node
 
@@ -102,7 +103,7 @@ Requires Node.js 24 or later (and React 19 for UI entry points). `@phil8-li/open
 
 ```sh
 npm install \
-  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/72d1df54da87a996191817d0a7f1639ec162c35b \
+  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92 \
   https://codeload.github.com/phil8-li/open-design-system/tar.gz/36762a7c54f5110339369ff8755e227009a12ee2 \
   https://codeload.github.com/phil8-li/open-icon-library/tar.gz/07d136d712383e7906f7e9004ca4657173cbf777
 ```
@@ -110,7 +111,7 @@ npm install \
 ### Headless core or hosted React entry (without UI peers)
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/72d1df54da87a996191817d0a7f1639ec162c35b
+npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92
 ```
 
 ### Clone and verify locally

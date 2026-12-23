@@ -13,7 +13,7 @@ Created by [Haoyang (Phil) Li](https://github.com/phil8-li). Package `@phil8-li/
 - **Animate content only.** Three zero-dependency, SSR-safe transition engines animate text pixels without container washes or background glow: `siri-wave` (default, 980 ms forward / 680 ms reverse, WebGL2 refractive wavefront with DOM fallback), `gemini` (920 ms / 640 ms), and `blueprint` (900 ms / 640 ms). Legacy aliases `siri` and `waves` delegate to `siri-wave`. Every style collapses to a 160 ms crossfade under `prefers-reduced-motion`.
 - **Justify bilingual prose.** `@phil8-li/open-note-editor/fast-justify` runs Knuth-Plass dynamic line breaking with `latin`, `mixed`, and `cjk` script routing, optical hanging punctuation, strict CJK Kinsoku rules, and a subset of TeX US-English Liang hyphenation patterns (off in live editing). Modes are `left`, `fast-justify` (default), and `native-justify`, with automatic fallback to `left` below `34em`.
 - **Dictate and record voice notes.** Use plain dictation (`dictation` prop) or full Voice Mode (`voice` prop) for English, Chinese, and code-switching. Verbatim `rawTranscript` records stay attached to the note across formatting and Undo. Ships `browserDictation` (Web Speech API, explicit `on-device` or `browser-managed` processing), the in-browser `bilingual-heuristic-v1` formatter, and an optional local Apple Silicon MLX voice server in `server/`.
-- **Run the same checks from an agent.** `@phil8-li/open-note-editor/core` (126 runtime exports, zero React or UI peer imports) validates sources and model output in Node.js and returns a ProseMirror transaction only for the original document snapshot.
+- **Run the same checks from an agent.** `@phil8-li/open-note-editor/core` (144 runtime exports, zero React or UI peer imports) validates sources and model output in Node.js and returns a ProseMirror transaction only for the original document snapshot.
 
 ## Who it is for
 
@@ -31,7 +31,7 @@ For the standalone editor in a React 19 app, install the editor and its two pinn
 
 ```sh
 npm install \
-  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/72d1df54da87a996191817d0a7f1639ec162c35b \
+  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92 \
   https://codeload.github.com/phil8-li/open-design-system/tar.gz/36762a7c54f5110339369ff8755e227009a12ee2 \
   https://codeload.github.com/phil8-li/open-icon-library/tar.gz/07d136d712383e7906f7e9004ca4657173cbf777
 ```
@@ -39,7 +39,7 @@ npm install \
 For headless formatting (`@phil8-li/open-note-editor/core`) or hosted React (`@phil8-li/open-note-editor/react`) without the UI peers, install only the editor:
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/72d1df54da87a996191817d0a7f1639ec162c35b
+npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92
 ```
 
 In the standalone editor, import the compiled design system CSS and the editor stylesheet once. If you bundle with esbuild, include `"style"` in its `conditions` option so it can resolve BlockNote’s stylesheet.
@@ -80,22 +80,23 @@ Use `onChange` to receive `{ blocks, markdown }` (plus `voiceRecords` when voice
 
 ## Entry points and adapters
 
-`package.json` exposes 23 exports: 15 JS/TS entry points (including `./table-layout`), 7 CSS stylesheets (`./style.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./siri.css`, `./waves.css`, `./fast-justify.css`), and `./package.json`.
+`package.json` exposes 25 exports: 16 JS/TS entry points (including `./table-layout` and `./mobile-posture`), 8 CSS stylesheets (`./style.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./siri.css`, `./waves.css`, `./fast-justify.css`, `./mobile-glass.css`), and `./package.json`.
 
 | Export or prop | Runtime exports | Contract |
 | --- | ---: | --- |
-| `@phil8-li/open-note-editor` | 125 | Standalone `NoteEditor`, voice UI, hooks, transitions, detector, and Fast-justify (requires optional ODS and OIL peers). |
-| `@phil8-li/open-note-editor/react` | 171 | Hosted BlockNote surface (`NoteEditorSurface`, `NoteEditorBody`, `useCreateNoteEditor`) plus `useDictationDraft` and `useVoiceNote` without UI peers. |
-| `@phil8-li/open-note-editor/core` | 126 | Node and SSR-safe `noteFormatSources`, `proposeNoteFormat`, `readNoteFormatPlan`, `createNoteFormatTransaction`, scoped/selection builders, detector, voice formatter, and Fast-justify. |
+| `@phil8-li/open-note-editor` | 127 | Standalone `NoteEditor`, voice UI, hooks, transitions, detector, and Fast-justify (requires optional ODS and OIL peers). |
+| `@phil8-li/open-note-editor/react` | 178 | Hosted BlockNote surface (`NoteEditorSurface`, `NoteEditorBody`, `useCreateNoteEditor`) plus `useDictationDraft` and `useVoiceNote` without UI peers. |
+| `@phil8-li/open-note-editor/core` | 144 | Node and SSR-safe `noteFormatSources`, `proposeNoteFormat`, `readNoteFormatPlan`, `createNoteFormatTransaction`, scoped/selection builders, detector, voice formatter, and Fast-justify. |
 | `@phil8-li/open-note-editor/browser-speech` | 1 | `browserDictation({ language: "zh-CN", processing: "on-device" })`. Unsupported browsers return no provider; on-device mode may require an installed language pack. |
 | `@phil8-li/open-note-editor/local-voice` | 9 | `createLocalVoiceProvider({ serverUrl, fallbackDictation })`, `checkLocalVoiceServerHealth()`, metering helpers, and `transcribeAudioBlob(file)`. |
-| `@phil8-li/open-note-editor/format-detector` | 3 | `detectFormatOpportunities` (`ordinal-steps`, `parallel-list`, `dense-paragraph`, `section-heading`), `detectSelectionFormatOpportunity`, and `detectExecutableSelectionFormat`. |
+| `@phil8-li/open-note-editor/format-detector` | 6 | `detectFormatOpportunities` (`ordinal-steps`, `parallel-list`, `dense-paragraph`, `section-heading`), `detectSelectionFormatOpportunity`, and `detectExecutableSelectionFormat`. |
 | `@phil8-li/open-note-editor/transitions` | 12 | `runFormatTransition`, `normalizeFormatTransitionStyle`, and `FORMAT_TRANSITION_DURATIONS`. |
-| `@phil8-li/open-note-editor/siri-wave` | 25 | Default WebGL2 refractive wavefront transition with DOM fallback and `startSiriWaveAnticipation`. Legacy aliases `./siri` (11) and `./waves` (21) delegate here. |
+| `@phil8-li/open-note-editor/siri-wave` | 27 | Default WebGL2 refractive wavefront transition with DOM fallback and `startSiriWaveAnticipation`. Legacy aliases `./siri` (11) and `./waves` (21) delegate here. |
 | `@phil8-li/open-note-editor/gemini` | 16 | Shimmer lines and feathered vertical reveal transition (zero runtime dependencies). |
 | `@phil8-li/open-note-editor/blueprint` | 16 | `runBlueprintTransform({ stageEl, rawEl, formattedEl, rawTranscript, formattedBlocks })` (zero runtime dependencies; import `./blueprint.css` without `style.css`). |
-| `@phil8-li/open-note-editor/content-transform` | 41 | Shared content-unit extraction, matching, `StyleLedger`, and `runReducedMotionCrossfade`. |
-| `@phil8-li/open-note-editor/fast-justify` | 18 | Bilingual Knuth-Plass justification engine and ProseMirror plugin (import `./fast-justify.css` without `style.css`). |
+| `@phil8-li/open-note-editor/content-transform` | 45 | Shared content-unit extraction, matching, `StyleLedger`, and `runReducedMotionCrossfade`. |
+| `@phil8-li/open-note-editor/fast-justify` | 19 | Bilingual Knuth-Plass justification engine and ProseMirror plugin (import `./fast-justify.css` without `style.css`). |
+| `@phil8-li/open-note-editor/mobile-posture` | 18 | React-only phone and foldable posture hooks (`useDevicePosture`, `useVisualKeyboard`, `useScrollMinimize`, `hydratePostureFromQuery`). |
 | [Server example](examples/format-handler.mjs) | — | Connect an OpenAI model server-side via `formatNoteWithOpenAI`. Pass the model name explicitly and keep the API key in the host server. |
 | `dictation` prop | — | Supply a provider emitting the transcript so far with stop and abort. Without voice mode it adds plain dictation; with voice mode it acts as the offline fallback. |
 | `voice` prop | — | Pass `true`, local server options, or any `VoiceProvider`. Adjust with `voiceServerUrl`, `formatVoice`, `voiceCapture`, `voiceSamples`, `initialVoiceRecords`, and `onVoiceRecordSave`. |
@@ -137,7 +138,7 @@ The demo's phone shell loads in its own chunk on phone postures only, so desktop
 
 ## Run locally
 
-Use Node.js 24 or later. Run `npm ci`, then `npm run check` (TypeScript check + 27 JavaScript test files) and `npm run demo`. Open `http://127.0.0.1:8094`. `Format note` (tooltip: `Format with AI`) uses a deterministic formatter (`draftStructure`) validated through `proposeNoteFormat` with no live LLM call.
+Use Node.js 24 or later. Run `npm ci`, then `npm run check` (TypeScript check + 28 JavaScript test files, 358 test cases) and `npm run demo`. Open `http://127.0.0.1:8094`. `Format note` (tooltip: `Format with AI`) uses a deterministic formatter (`draftStructure`) validated through `proposeNoteFormat` with no live LLM call.
 
 For the local voice server on Apple Silicon (Python 3.12 + `uv`), run `npm run voice:server` in a second terminal (the first start installs packages and downloads models into `~/.cache/huggingface`), or run `npm run demo:voice` to build the demo and serve both `127.0.0.1:8094` and `127.0.0.1:8765`. The demo shows whether the local server is connected, ships four sample notes (`Editorial essay`, `Product review`, `EN + 中文 sync`, `Voice mode sync`) and three bilingual voice transcript samples (`EN + 中文 mixed`, `English product review`, `中文项目复盘`) in `Stream` or `Instant` playback, supports `Test audio clip` for local WAV/MP3/M4A/WebM uploads (up to 200 MB on the local server), and includes a `Local model | Bilingual rules` formatter switch.
 

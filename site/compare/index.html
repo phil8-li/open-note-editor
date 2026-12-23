@@ -20,12 +20,12 @@
   <meta property="og:image" content="https://phil8-li.github.io/open-note-editor/assets/og.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Open Note Editor landing page showing the headline 'Open Note Editor for block notes in React 19' above a formatted release notes sheet with a Formatted Undo chip and the exact-text check segments.map(s =&gt; s.text).join(&quot;&quot;) === source.text.">
+  <meta property="og:image:alt" content="Open Note Editor landing page on warm alabaster parchment showing the headline 'Format notes. Keep every word.' above the peeking live NoteEditor sheet with a Format note button and the 0 words altered rejection check.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Compare Open Note Editor with other React block editors">
   <meta name="twitter:description" content="Compare Open Note Editor with BlockNote, Tiptap, Plate, Lexical, Editor.js, and hosted note apps on AI formatting, runtime, entry points, voice, and licensing.">
   <meta name="twitter:image" content="https://phil8-li.github.io/open-note-editor/assets/og.jpg">
-  <meta name="twitter:image:alt" content="Open Note Editor landing page showing the headline 'Open Note Editor for block notes in React 19' above a formatted release notes sheet with a Formatted Undo chip and the exact-text check segments.map(s =&gt; s.text).join(&quot;&quot;) === source.text.">
+  <meta name="twitter:image:alt" content="Open Note Editor landing page on warm alabaster parchment showing the headline 'Format notes. Keep every word.' above the peeking live NoteEditor sheet with a Format note button and the 0 words altered rejection check.">
   <link rel="preload" href="../fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
   <script type="application/ld+json">
@@ -83,7 +83,7 @@
         "priceCurrency": "USD"
       },
       "url": "https://phil8-li.github.io/open-note-editor/",
-      "downloadUrl": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/72d1df54da87a996191817d0a7f1639ec162c35b",
+      "downloadUrl": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92",
       "codeRepository": "https://github.com/phil8-li/open-note-editor",
       "featureList": [
         "Exact-text-preserving AI formatting contract validated with segments.map(s => s.text).join(\"\") === source.text and Intl.Segmenter grapheme boundaries",
@@ -93,8 +93,8 @@
         "Bilingual Fast-justify typography engine using Knuth-Plass dynamic line breaking, Latin/mixed/CJK script routing, CJK Kinsoku rules, and automatic fallback below 34em",
         "Bilingual voice mode and plain dictation for English, Chinese, and code-switching with persistent verbatim rawTranscript records across formatting and Undo",
         "Optional local Apple Silicon Python 3.12 FastAPI and MLX voice server (Qwen3-ASR 1.7B and Qwen3-4B-Instruct) plus Web Speech API and bilingual-heuristic-v1 browser fallbacks",
-        "Headless @phil8-li/open-note-editor/core entry (126 runtime exports) for Node.js, route handlers, and AI agents with zero React or UI peer dependencies",
-        "Hosted @phil8-li/open-note-editor/react entry (171 runtime exports) for apps supplying their own BlockNote schema and styles without design-system or icon peers",
+        "Headless @phil8-li/open-note-editor/core entry (144 runtime exports) for Node.js, route handlers, and AI agents with zero React or UI peer dependencies",
+        "Hosted @phil8-li/open-note-editor/react entry (178 runtime exports) for apps supplying their own BlockNote schema and styles without design-system or icon peers",
         "16 featured block types, 7 extra slash-menu entries, 5 inline styles, 2x10 color swatch grid, 10 Turn into conversions, and keyboard-accessible menus"
       ],
       "author": {
@@ -106,7 +106,7 @@
       "sameAs": [
         "https://github.com/phil8-li/open-note-editor"
       ],
-      "dateModified": "2026-12-21"
+      "dateModified": "2026-12-23"
     },
     {
       "@type": "WebPage",
@@ -121,7 +121,7 @@
         "@id": "https://phil8-li.github.io/open-note-editor/#software"
       },
       "inLanguage": "en",
-      "dateModified": "2026-12-21"
+      "dateModified": "2026-12-23"
     },
     {
       "@type": "BreadcrumbList",
@@ -185,7 +185,7 @@
           "name": "Which entry point should I import: root, ./react, or ./core?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (171 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./core (126 runtime exports) in Node.js, route handlers, or AI agents with zero React or UI peer dependencies."
+            "text": "Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./core (144 runtime exports) in Node.js, route handlers, or AI agents with zero React or UI peer dependencies."
           }
         },
         {
@@ -241,7 +241,7 @@
           "name": "How can I verify changes or contribute to the repository?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Clone the repository with Node.js 24 or later and run npm ci followed by npm test, which compiles TypeScript to dist/ and runs all 23 JavaScript test files (312 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
+            "text": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 28 JavaScript test files / 358 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
           }
         }
       ]
@@ -686,8 +686,8 @@
           <a class="btn btn-secondary" href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">GitHub</a>
         </div>
         <div class="meta-strip">
-          <span>Updated <time datetime="2026-12-21">December 21, 2026</time></span>
-          <span>v0.2.0 · MIT repo (BlockNote deps MPL-2.0) · 312 JS tests</span>
+          <span>Updated <time datetime="2026-12-23">December 23, 2026</time></span>
+          <span>v0.2.0 · MIT repo (BlockNote deps MPL-2.0) · 358 JS tests</span>
           <a href="./index.md">Read as Markdown</a>
           <a href="../llms.txt">llms.txt</a>
         </div>
@@ -918,21 +918,21 @@
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor</code></th>
               <td>JS/TS (client)</td>
-              <td class="num">125</td>
+              <td class="num">127</td>
               <td>React 19, ODS, OIL</td>
               <td>Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify</td>
             </tr>
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/react</code></th>
               <td>JS/TS (client)</td>
-              <td class="num">171</td>
+              <td class="num">178</td>
               <td>React 19</td>
               <td>Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL</td>
             </tr>
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/core</code></th>
               <td>JS/TS (Node/SSR)</td>
-              <td class="num">126</td>
+              <td class="num">144</td>
               <td>None</td>
               <td>Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify</td>
             </tr>
@@ -953,7 +953,7 @@
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/format-detector</code></th>
               <td>JS/TS (pure)</td>
-              <td class="num">3</td>
+              <td class="num">6</td>
               <td>None</td>
               <td>Four bilingual structural opportunity detectors for note blocks and selections</td>
             </tr>
@@ -967,7 +967,7 @@
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/siri-wave</code></th>
               <td>JS/TS (pure)</td>
-              <td class="num">25</td>
+              <td class="num">27</td>
               <td>None</td>
               <td>Default WebGL2 wavefront transition with DOM fallback and press anticipation</td>
             </tr>
@@ -988,21 +988,28 @@
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/content-transform</code></th>
               <td>JS/TS (pure)</td>
-              <td class="num">41</td>
+              <td class="num">45</td>
               <td>None</td>
               <td>Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade</td>
             </tr>
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/fast-justify</code></th>
               <td>JS/TS (pure + PM)</td>
-              <td class="num">18</td>
+              <td class="num">19</td>
               <td>None</td>
               <td>Bilingual Knuth-Plass justification engine and ProseMirror plugin</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/mobile-posture</code></th>
+              <td>JS/TS (client)</td>
+              <td class="num">18</td>
+              <td>React 19</td>
+              <td>React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize)</td>
             </tr>
             </tbody>
           </table>
         </div>
-        <p class="table-note">Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave. Seven CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, and ./fast-justify.css (23 package.json exports total, including ./table-layout).</p>
+        <p class="table-note">Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (25 package.json exports total).</p>
 
         <h3 class="sub-heading">Supported runtimes and environments</h3>
         <div class="table-scroll" tabindex="0" role="region" aria-label="Supported runtimes table">
@@ -1078,7 +1085,7 @@
         </article>
         <article class="qa-item">
           <h3>Which entry point should I import: root, ./react, or ./core?</h3>
-          <p class="qa-a">Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (171 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./core (126 runtime exports) in Node.js, route handlers, or AI agents with zero React or UI peer dependencies.</p>
+          <p class="qa-a">Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./core (144 runtime exports) in Node.js, route handlers, or AI agents with zero React or UI peer dependencies.</p>
         </article>
         <article class="qa-item">
           <h3>What license does Open Note Editor use?</h3>
@@ -1106,7 +1113,7 @@
         </article>
         <article class="qa-item">
           <h3>How can I verify changes or contribute to the repository?</h3>
-          <p class="qa-a">Clone the repository with Node.js 24 or later and run npm ci followed by npm test, which compiles TypeScript to dist/ and runs all 23 JavaScript test files (312 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server &amp;&amp; uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.</p>
+          <p class="qa-a">Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 28 JavaScript test files / 358 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server &amp;&amp; uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.</p>
         </article>
         </div>
       </div>
@@ -1129,8 +1136,8 @@
         </ul>
       </div>
       <div class="footer-meta">
-        <span>Open Note Editor by Haoyang (Phil) Li · MIT License (BlockNote deps MPL-2.0) · 312 JS tests</span>
-        <span>Updated <time datetime="2026-12-21">December 21, 2026</time></span>
+        <span>Open Note Editor by Haoyang (Phil) Li · MIT License (BlockNote deps MPL-2.0) · 358 JS tests</span>
+        <span>Updated <time datetime="2026-12-23">December 23, 2026</time></span>
       </div>
     </div>
   </footer>

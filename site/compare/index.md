@@ -8,7 +8,7 @@
 - **Coding-agent setup:** https://phil8-li.github.io/open-note-editor/setup.md
 - **LLM index:** https://phil8-li.github.io/open-note-editor/llms.txt
 - **GitHub (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-21
+- **Last updated:** 2026-12-23
 
 ## Side-by-side comparison
 
@@ -50,20 +50,21 @@
 
 | Entry point | Kind | Exports | Peers | Role |
 | --- | --- | --- | --- | --- |
-| `@phil8-li/open-note-editor` | JS/TS (client) | 125 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
-| `@phil8-li/open-note-editor/react` | JS/TS (client) | 171 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
-| `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 126 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
+| `@phil8-li/open-note-editor` | JS/TS (client) | 127 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
+| `@phil8-li/open-note-editor/react` | JS/TS (client) | 178 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
+| `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 144 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
 | `@phil8-li/open-note-editor/browser-speech` | JS/TS (browser) | 1 | None | browserDictation adapter for the Web Speech API |
 | `@phil8-li/open-note-editor/local-voice` | JS/TS (browser/Node) | 9 | None | Local MLX voice server client, health check, metering, and audio-blob transcription |
-| `@phil8-li/open-note-editor/format-detector` | JS/TS (pure) | 3 | None | Four bilingual structural opportunity detectors for note blocks and selections |
+| `@phil8-li/open-note-editor/format-detector` | JS/TS (pure) | 6 | None | Four bilingual structural opportunity detectors for note blocks and selections |
 | `@phil8-li/open-note-editor/transitions` | JS/TS (pure) | 12 | None | Unified transition dispatcher (siri-wave, gemini, blueprint, plus legacy aliases) |
-| `@phil8-li/open-note-editor/siri-wave` | JS/TS (pure) | 25 | None | Default WebGL2 wavefront transition with DOM fallback and press anticipation |
+| `@phil8-li/open-note-editor/siri-wave` | JS/TS (pure) | 27 | None | Default WebGL2 wavefront transition with DOM fallback and press anticipation |
 | `@phil8-li/open-note-editor/gemini` | JS/TS (pure) | 16 | None | Shimmer and feathered vertical reveal transition |
 | `@phil8-li/open-note-editor/blueprint` | JS/TS (pure) | 16 | None | Dotted SVG wireframe and heading glyph outline transition |
-| `@phil8-li/open-note-editor/content-transform` | JS/TS (pure) | 41 | None | Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade |
-| `@phil8-li/open-note-editor/fast-justify` | JS/TS (pure + PM) | 18 | None | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
+| `@phil8-li/open-note-editor/content-transform` | JS/TS (pure) | 45 | None | Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade |
+| `@phil8-li/open-note-editor/fast-justify` | JS/TS (pure + PM) | 19 | None | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
+| `@phil8-li/open-note-editor/mobile-posture` | JS/TS (client) | 18 | React 19 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave. Seven CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, and ./fast-justify.css (23 package.json exports total, including ./table-layout).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (25 package.json exports total).
 
 ## Supported runtimes and environments
 
@@ -95,7 +96,7 @@ Install it directly from its pinned GitHub codeload tarball URL with Node.js 24 
 
 ### Which entry point should I import: root, ./react, or ./core?
 
-Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (171 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./core (126 runtime exports) in Node.js, route handlers, or AI agents with zero React or UI peer dependencies.
+Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./core (144 runtime exports) in Node.js, route handlers, or AI agents with zero React or UI peer dependencies.
 
 ### What license does Open Note Editor use?
 
@@ -123,4 +124,4 @@ No. It bundles zero Yjs or CRDT dependencies and runs no hosted backend. The hos
 
 ### How can I verify changes or contribute to the repository?
 
-Clone the repository with Node.js 24 or later and run npm ci followed by npm test, which compiles TypeScript to dist/ and runs all 23 JavaScript test files (312 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.
+Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 28 JavaScript test files / 358 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.

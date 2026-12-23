@@ -57,7 +57,7 @@ async function main() {
   fs.rmSync(OUT_DIR, { recursive: true, force: true })
   fs.mkdirSync(OUT_DIR, { recursive: true })
 
-  // Pass 1: Lean hero runtime (app.js + shader.js + family-shader.js), zero React/BlockNote.
+  // Pass 1: Lean hero runtime (app.js only), zero React/BlockNote/shaders.
   const heroResult = await build({
     absWorkingDir: ROOT,
     entryPoints: ["site/app.js"],

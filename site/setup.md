@@ -8,8 +8,8 @@ For AI coding agents and developers. Execute the steps in order and show each co
 - Interactive demo: https://phil8-li.github.io/open-note-editor/demo/
 - Repository (MIT): https://github.com/phil8-li/open-note-editor
 - Version: 0.2.0
-- Pinned `open-note-editor` commit: `72d1df54da87a996191817d0a7f1639ec162c35b`
-- Last updated: 2026-12-21
+- Pinned `open-note-editor` commit: `afe6826633284a389e6334014705b84dce8fab92`
+- Last updated: 2026-12-23
 
 ## 1. Check prerequisites
 
@@ -34,7 +34,7 @@ Install the editor together with its two pinned optional UI peers (`open-design-
 
 ```sh
 npm install \
-  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/72d1df54da87a996191817d0a7f1639ec162c35b \
+  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92 \
   https://codeload.github.com/phil8-li/open-design-system/tar.gz/36762a7c54f5110339369ff8755e227009a12ee2 \
   https://codeload.github.com/phil8-li/open-icon-library/tar.gz/07d136d712383e7906f7e9004ca4657173cbf777
 ```
@@ -76,7 +76,7 @@ For dark mode, add the `dark` class on `document.documentElement` and pass `them
 Neither `./core` nor `./react` imports the optional UI peers. Install only the editor package:
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/72d1df54da87a996191817d0a7f1639ec162c35b
+npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92
 ```
 
 Minimal headless validation pattern (strict TypeScript `NodeNext` compatible):
@@ -114,7 +114,7 @@ node --input-type=module -e 'import * as core from "@phil8-li/open-note-editor/c
 
 Expected output: `function function`.
 
-- **In a cloned repository (Option C):** run the build and all JavaScript tests (`23` files, `312` test cases):
+- **In a cloned repository (Option C):** run the build and all JavaScript tests (`28` files, `358` test cases):
 
 ```sh
 npm test
@@ -148,20 +148,21 @@ cd server && uv run pytest test_server.py -q
 
 | Entry point | Runtime exports | Purpose |
 | --- | --- | --- |
-| `@phil8-li/open-note-editor` | 125 | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
-| `@phil8-li/open-note-editor/react` | 171 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
-| `@phil8-li/open-note-editor/core` | 126 | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
+| `@phil8-li/open-note-editor` | 127 | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
+| `@phil8-li/open-note-editor/react` | 178 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
+| `@phil8-li/open-note-editor/core` | 144 | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
 | `@phil8-li/open-note-editor/browser-speech` | 1 | browserDictation adapter for the Web Speech API |
 | `@phil8-li/open-note-editor/local-voice` | 9 | Local MLX voice server client, health check, metering, and audio-blob transcription |
-| `@phil8-li/open-note-editor/format-detector` | 3 | Four bilingual structural opportunity detectors for note blocks and selections |
+| `@phil8-li/open-note-editor/format-detector` | 6 | Four bilingual structural opportunity detectors for note blocks and selections |
 | `@phil8-li/open-note-editor/transitions` | 12 | Unified transition dispatcher (siri-wave, gemini, blueprint, plus legacy aliases) |
-| `@phil8-li/open-note-editor/siri-wave` | 25 | Default WebGL2 wavefront transition with DOM fallback and press anticipation |
+| `@phil8-li/open-note-editor/siri-wave` | 27 | Default WebGL2 wavefront transition with DOM fallback and press anticipation |
 | `@phil8-li/open-note-editor/gemini` | 16 | Shimmer and feathered vertical reveal transition |
 | `@phil8-li/open-note-editor/blueprint` | 16 | Dotted SVG wireframe and heading glyph outline transition |
-| `@phil8-li/open-note-editor/content-transform` | 41 | Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade |
-| `@phil8-li/open-note-editor/fast-justify` | 18 | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
+| `@phil8-li/open-note-editor/content-transform` | 45 | Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade |
+| `@phil8-li/open-note-editor/fast-justify` | 19 | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
+| `@phil8-li/open-note-editor/mobile-posture` | 18 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave. Seven CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, and ./fast-justify.css (23 package.json exports total, including ./table-layout).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (25 package.json exports total).
 
 ## 6. If a step fails
 

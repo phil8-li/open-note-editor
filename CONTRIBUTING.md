@@ -9,14 +9,14 @@ Thank you for your interest in contributing to **Open Note Editor** (`@phil8-li/
 
 ## Setup and verification
 
-Install dependencies and run the build and JavaScript test suite (312 test cases):
+Install dependencies and run the build and JavaScript test suite (28 files, 358 test cases):
 
 ```sh
 npm ci
 npm test
 ```
 
-`npm test` runs `npm run build` (`tsc`) followed by `node --test test/*.test.mjs`.
+`npm test` builds JS via `node scripts/build-js.mjs --ensure-types` and runs `node --test test/*.test.mjs`. Run `npm run check` to include `tsc --noEmit`.
 
 ### Keep `dist/` synchronized
 
@@ -53,7 +53,7 @@ npm run check:site
 npm run serve:site
 ```
 
-See `DESIGN.md` for token parity, accessibility, shader, and static-hosting rules before editing `site/`.
+See `DESIGN.md` for token parity, accessibility, and static-hosting rules before editing `site/`.
 
 ## Pull requests and issues
 

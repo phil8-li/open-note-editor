@@ -14,13 +14,13 @@ Created and maintained by Haoyang (Phil) Li (`phil8-li`). Package `@phil8-li/ope
 ## Core verified facts
 
 - **Stack:** React 19, TypeScript, Node.js >=24, ESM, BlockNote 0.54.0, ProseMirror via `@tiptap/pm` 3.31.3 (4 runtime deps, zero Yjs/CRDT deps).
-- **Distribution:** Pinned GitHub codeload tarballs (not published to npm yet). Pinned commit: `72d1df54da87a996191817d0a7f1639ec162c35b`.
+- **Distribution:** Pinned GitHub codeload tarballs (not published to npm yet). Pinned commit: `afe6826633284a389e6334014705b84dce8fab92`.
 - **Exact-text formatting:** Validates `segments.map(s => s.text).join("") === source.text` and `Intl.Segmenter` grapheme boundaries; up to 300 blocks / 60,000 chars / 600 output segments / 200,000-char response; single atomic `closeHistory` transaction; inline default with opt-in dialog mode.
 - **Transitions:** 3 canonical pure-TS content-only engines (`siri-wave` 980/680 ms, `gemini` 920/640 ms, `blueprint` 900/640 ms; 160 ms reduced motion) plus `siri` and `waves` aliases.
 - **Typography (`./fast-justify`):** Knuth-Plass dynamic line breaking, `latin`/`mixed`/`cjk` script routing, CJK Kinsoku rules, and automatic fallback to `left` below `34em`.
 - **Voice notes:** English, Chinese, and code-switching; verbatim `rawTranscript` persisted across formatting and Undo; Web Speech API + `bilingual-heuristic-v1` fallback; optional Apple Silicon Python 3.12 FastAPI/MLX server (`Qwen3-ASR 1.7B` + `Qwen3-4B-Instruct`, `127.0.0.1:8765`, ~4.4 GB download).
-- **Entry points:** 23 total exports (15 JS/TS, 7 CSS, 1 `./package.json`). Root `.` (125 exports), hosted `./react` (171 exports, no UI peers), headless `./core` (126 exports, no React or UI peers).
-- **Blocks and tests:** 16 featured block types (+7 extra slash-menu entries, 10 Turn into), 4 format detectors, 312 JS test cases (23 files), 61 Python static test cases.
+- **Entry points:** 25 total exports (16 JS/TS, 8 CSS, 1 `./package.json`). Root `.` (127 exports), hosted `./react` (178 exports, no UI peers), headless `./core` (144 exports, no React or UI peers).
+- **Blocks and tests:** 16 featured block types (+7 extra slash-menu entries, 10 Turn into), 4 format detectors, 358 JS test cases (28 files), 61 Python static test cases.
 
 ## Repository documentation
 
