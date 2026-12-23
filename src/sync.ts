@@ -364,12 +364,18 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     let failed: unknown
     try { failed = tr.maybeStep(step).failed } catch { failed = true }
     if (failed) throw new NoteSyncError("invalid-batch", "A received edit does not fit this document. Load the note again from the server.")
+    if (!pending.length) continue
     const map = step.getMap()
     places.appendMap(map)
     foreign = mapRanges(foreign, map)
     map.forEach((_from, _to, from, to) => { if (to > from) foreign = joinRange(foreign, from, to) })
   }
-  const base = tr.doc, foreignIds = new Set(received.flatMap(sliceIds))
+  const base = tr.doc
+  if (!pending.length) {
+    keepSelection(tr, state, tr.mapping)
+    return { tr, base, pending: [], repairs: [], conflicts: [] }
+  }
+  const foreignIds = new Set(received.flatMap(sliceIds))
   let foreignAt = tr.steps.length
 
   /** Text that the received steps inserted. It includes text that someone moved or joined to another block. */
@@ -512,14 +518,17 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     if (blocks.length) conflicts.add("unseen-removed", doc, from, blocks)
   }
 
-  const { selection, storedMarks } = state
+  keepSelection(tr, state, places)
+  return { tr: tr.setMeta("rebased", undone), base, pending: kept, repairs, conflicts: conflicts.list() }
+}
+
+/** A caret stays before text that arrives at the same place, as it does while the user types. */
+function keepSelection(tr: Transaction, { selection, storedMarks }: EditorState, places: Mapping) {
   if (selection instanceof TextSelection) {
-    // A caret stays before text that arrives at the same place, as it does while the user types.
-    tr.setSelection(TextSelection.between(tr.doc.resolve(places.map(selection.anchor, -1)), tr.doc.resolve(places.map(selection.head, -1)), -1))
+    const anchor = places.map(selection.anchor, -1), head = places.map(selection.head, -1)
+    if (tr.selection.anchor !== anchor || tr.selection.head !== head) tr.setSelection(TextSelection.between(tr.doc.resolve(anchor), tr.doc.resolve(head), -1))
   } else tr.setSelection(selection.map(tr.doc, places))
   if (storedMarks) tr.setStoredMarks(storedMarks)
-  tr.setMeta("rebased", undone)
-  return { tr, base, pending: kept, repairs, conflicts: conflicts.list() }
 }
 
 function mirror(tr: Transaction, undoIndex: number) {
