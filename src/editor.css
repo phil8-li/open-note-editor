@@ -2790,6 +2790,10 @@
   .one-actions {
     display: contents;
   }
+  /* The review dialog keeps its footer box: without it the buttons touch the edges. */
+  .one-review .one-actions {
+    display: flex;
+  }
   .one-undo-chip[data-anchor="note"] {
     position: static;
     inset: auto;

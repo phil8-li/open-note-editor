@@ -1,0 +1,173 @@
+// The mounted editor in a real browser: the wiring between the engine, the window, voice, formats and sync.
+import assert from "node:assert/strict"
+import { after, afterEach, before, test } from "node:test"
+import { openHost } from "./page.mjs"
+
+let page
+before(async () => { page = await openHost() })
+after(() => page?.close())
+afterEach(async () => assert.deepEqual(await page.run(() => host.errors.splice(0)), [], "the page reported an error"))
+
+const known = { id: "a", type: "paragraph", content: "Keep me" }
+const unknown = { id: "b", type: "chart", props: { series: [1, 2, 3] }, content: "Sales", dueDate: "2030-01-01" }
+
+test("a note with a block that this build does not know opens at once and after a switch, and is saved as it was", async () => {
+  await page.run(blocks => host.mount({ initialBlocks: blocks }), [known, unknown])
+  for (const noteId of ["note", "other"]) {
+    if (noteId === "other") await page.run((noteId, initialBlocks) => host.render({ noteId, initialBlocks }), noteId, [known, unknown])
+    assert.match(await page.run(() => document.getElementById("root").innerText), /Keep me[^]*Unsupported block: chart/)
+    await page.run(() => host.caret("a"))
+    await page.type("!")
+    const saved = await page.run(async () => { await host.pause(50); return { blocks: host.last.blocks, markdown: host.last.markdown } })
+    assert.equal(saved.blocks[0].content[0].text, "Keep me!", noteId)
+    assert.deepEqual(saved.blocks[1], { ...unknown, children: [] }, noteId)
+    assert.match(saved.markdown, /Keep me!/)
+  }
+})
+
+test("the switch to the raw transcript keeps a voice block that the user edited", async () => {
+  const formattedBlocks = [{ id: "v1", type: "paragraph", text: "Ship on Friday." }, { id: "v2", type: "paragraph", text: "Tell the team." }]
+  await page.run((formattedBlocks, record) => host.mount({
+    initialBlocks: [{ id: "intro", type: "paragraph", content: "Intro" }, ...formattedBlocks.map(({ id, type, text }) => ({ id, type, content: text }))],
+    initialVoiceRecords: [record],
+    voice: { id: "test", label: "Test", startCapture: () => ({ stop() {}, abort() {} }), checkHealth: async () => ({ kind: "local-mlx", label: "Test" }) },
+  }), formattedBlocks, {
+    id: "record", createdAt: 1_700_000_000_000, rawTranscript: "um ship on friday tell the team", detectedLanguages: ["en"], isMixedLanguage: false,
+    formattedBlocks, corrections: [], engine: "test", insertedBlockIds: ["v1", "v2"], formattedBlockIds: ["v1", "v2"], activeMode: "formatted",
+  })
+  await page.run(() => host.caret("v1"))
+  await page.type(" Budget is approved.")
+  const texts = () => page.run(() => host.blocks().map(block => block.text).filter(Boolean))
+  const result = await page.run(async () => {
+    for (let i = 0; i < 100 && !document.querySelector(".one-view-switch"); i++) await host.pause(50)
+    host.press("Raw transcript"); await host.pause(300)
+    host.press("Revert to raw"); await host.pause(300)
+    return document.querySelector(".one-editor").innerText
+  })
+  assert.match(result, /You edited this text, so your version stays/)
+  assert.deepEqual(await texts(), ["Intro", "Ship on Friday. Budget is approved.", "um ship on friday tell the team"])
+  await page.run(() => host.undo())
+  assert.deepEqual(await texts(), ["Intro", "Ship on Friday. Budget is approved.", "Tell the team."])
+})
+
+test("a reviewed format waits for the end of a composed word and keeps its plan", async () => {
+  const busy = await page.run(async () => {
+    await host.mount({ initialBlocks: [{ id: "a", type: "paragraph", content: "One." }], formatReviewMode: "dialog", requestFormat: host.bullets })
+    await host.format.format(); await host.pause(300)
+    host.view().dom.dispatchEvent(new CompositionEvent("compositionstart", { data: "n", bubbles: true }))
+    const focus = document.activeElement
+    host.press("Apply format", document.querySelector("dialog")); await host.pause(500)
+    const dialog = document.querySelector("dialog[open]")
+    return { composing: host.view().composing, kind: host.blocks()[0].type, focus: document.activeElement === focus, message: dialog?.querySelector("[role=alert]")?.textContent }
+  })
+  assert.deepEqual(busy, { composing: true, kind: "paragraph", focus: true, message: "Finish the current word, then format." })
+  const applied = await page.run(async () => {
+    host.view().dom.dispatchEvent(new CompositionEvent("compositionend", { data: "", bubbles: true })); await host.pause(100)
+    host.press("Apply format", document.querySelector("dialog")); await host.pause(700)
+    return { kind: host.blocks()[0].type, open: Boolean(document.querySelector("dialog[open]")), status: document.querySelector(".one-status").textContent }
+  })
+  assert.deepEqual(applied, { kind: "bulletListItem", open: false, status: "" })
+})
+
+test("the review dialog keeps space around its buttons on a phone", async () => {
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
+  try {
+    const gap = await page.run(async () => {
+      await host.mount({ initialBlocks: [{ id: "a", type: "paragraph", content: "One." }], formatReviewMode: "dialog", requestFormat: host.bullets })
+      await host.format.format(); await host.pause(500)
+      const box = document.querySelector("dialog[open]").getBoundingClientRect()
+      const buttons = [...document.querySelectorAll("dialog button")].map(button => button.getBoundingClientRect())
+      return Math.min(...buttons.flatMap(button => [button.left - box.left, box.right - button.right, box.bottom - button.bottom]))
+    })
+    assert.ok(gap >= 8, `the smallest space is ${gap}px`)
+  } finally {
+    await page.send("Emulation.clearDeviceMetricsOverride")
+  }
+})
+
+test("an edit in one block during a whole-note format keeps that block and formats the others", async () => {
+  const result = await page.run(async () => {
+    let answer
+    await host.mount({
+      initialBlocks: [{ id: "a", type: "paragraph", content: "One." }, { id: "b", type: "paragraph", content: "Two." }],
+      requestFormat: async sources => { await new Promise(done => { answer = done }); return host.bullets(sources) },
+    })
+    const done = host.format.format(); await host.pause(100)
+    const view = host.view(); view.dispatch(view.state.tr.insertText("!", host.at("b") + 6))
+    answer()
+    const ok = await done; await host.pause(100)
+    return { ok, blocks: host.blocks().filter(block => block.text) }
+  })
+  assert.deepEqual(result, { ok: true, blocks: [{ id: "a", type: "bulletListItem", text: "One." }, { id: "b", type: "paragraph", text: "Two.!" }] })
+})
+
+const long = (count, type = "paragraph") => Array.from({ length: count }, (_, i) => ({ id: `p${i}`, type, ...(type === "paragraph" ? { content: `Line ${i} alpha beta gamma.` } : {}) }))
+
+test("a long note mounts only the blocks near the view and the caret, and the engine finds the hidden text", async () => {
+  const look = () => {
+    const outer = [...document.querySelectorAll(".one-note-live .bn-block-group > .bn-block-outer")]
+    return { all: host.blocks().length, mounted: outer.filter(block => block.textContent).length, windowed: host.view().dom.dataset.oneWindowed === "true" }
+  }
+  await page.run(blocks => host.mount({ initialBlocks: blocks }), long(5000))
+  const auto = await page.run(look)
+  assert.equal(auto.all, 5000)
+  assert.ok(auto.windowed && auto.mounted > 5 && auto.mounted < 400, JSON.stringify(auto))
+  const hit = await page.run(() => host.engine.findNoteText(host.view().state.doc, "Line 4321 ")[0].blockId)
+  assert.equal(hit, "p4321")
+  await page.run(id => host.caret(id), hit)
+  await page.type(" Typed far away.")
+  const typed = await page.run(async () => {
+    await host.pause(300)
+    const box = document.querySelector('.one-note-live [data-id="p4321"]').getBoundingClientRect()
+    return { text: host.blocks()[4321].text, seen: box.top > -40 && box.top < innerHeight }
+  })
+  assert.deepEqual(typed, { text: "Line 4321 alpha beta gamma. Typed far away.", seen: true })
+  await page.run(blocks => host.mount({ initialBlocks: blocks, windowing: "off" }), long(2500))
+  assert.deepEqual(await page.run(look), { all: 2500, mounted: 2500, windowed: false })
+})
+
+test("a whole-note format that starts the window plays no transition and offers one undo", async () => {
+  const result = await page.run(async dividers => {
+    const replay = []
+    await host.mount({
+      initialBlocks: [...Array.from({ length: 50 }, (_, i) => ({ id: `t${i}`, type: "paragraph", content: `Step 1 alpha ${i}. Step 2 beta ${i}. Step 3 gamma ${i}.` })), ...dividers],
+      onCanReplayChange: value => replay.push(value),
+      requestFormat: async sources => ({ blocks: sources.map(source => ({ id: source.id, segments: source.text.split(/(?=Step \d)/u).map(text => ({ text, kind: "bulletListItem" })) })) }),
+    })
+    let stage = false
+    const watch = new MutationObserver(() => { stage ||= Boolean(document.querySelector(".one-format-stage")) })
+    watch.observe(document.querySelector(".one-body"), { childList: true, subtree: true })
+    const windowed = () => host.view().dom.dataset.oneWindowed === "true", first = windowed(), ok = await host.format.format()
+    await host.pause(400); watch.disconnect()
+    const second = windowed()
+    document.querySelector(".one-undo-chip-action").click(); await host.pause(100)
+    return { ok, windowed: [first, second], stage, replay: replay.at(-1), undone: host.blocks().length }
+  }, long(1910, "divider"))
+  assert.deepEqual(result, { ok: true, windowed: [false, true], stage: false, replay: false, undone: 1960 })
+})
+
+test("an editor with the sync plugin was offline: its words and those of a peer are both in the note", async () => {
+  const result = await page.run(async initialBlocks => {
+    const { createNoteAuthority, createNoteSync, nextNoteBatch, noteSyncPlugin } = host.sync
+    const { doc } = host.engine.openNote(initialBlocks), server = createNoteAuthority({ doc })
+    // The peer has no page: the same two parts drive a plain editor state.
+    let peer = host.engine.createNoteSession(initialBlocks).state
+    peer = peer.reconfigure({ plugins: [...peer.plugins, noteSyncPlugin({ clientId: "peer", version: 0 })] })
+    await host.mount({ initialBlocks, extensions: [{ key: "noteSync", prosemirrorPlugins: [noteSyncPlugin({ clientId: "page", version: 0 })] }] })
+    const sync = createNoteSync({ view: host.view(), transport: server })
+    sync.setOnline(false)
+    const view = host.view()
+    for (const letter of " mine") view.dispatch(view.state.tr.insertText(letter, host.at("p3000") + 2 + view.state.doc.nodeAt(host.at("p3000")).firstChild.content.size))
+    peer = peer.apply(peer.tr.insertText("theirs ", 3))
+    const pushed = await server.push(nextNoteBatch(peer), new AbortController().signal)
+    sync.setOnline(true)
+    const status = await sync.flush()
+    const texts = host.blocks().map(block => block.text)
+    const same = JSON.stringify(server.doc) === JSON.stringify(view.state.doc)
+    await sync.close()
+    return { pushed: pushed.status, phase: status.phase, pending: status.pendingSteps, conflicts: sync.conflicts().length, first: texts[0], own: texts[3000], same }
+  }, long(3500))
+  assert.deepEqual(result, {
+    pushed: "accepted", phase: "synced", pending: 0, conflicts: 0, first: "theirs Line 0 alpha beta gamma.", own: "Line 3000 alpha beta gamma. mine", same: true,
+  })
+})

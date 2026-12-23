@@ -1117,10 +1117,11 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     hasBlock: id => {
       try { return Boolean(editor.getBlock(id)) } catch { return false }
     },
-    onReplaceBlocks: (ids, next) => {
+    onReplaceBlocks: (ids, next, context) => {
       if (!editable || !editor.isEditable) return null
-      const applied = dispatchVoice(createVoiceReplaceBlocksTransaction(editor.prosemirrorView.state, ids, next))
-      return applied && applied.length > 0 ? applied : null
+      const change = createVoiceReplaceBlocksTransaction(editor.prosemirrorView.state, ids, next, undefined, { expected: context?.expected })
+      const applied = dispatchVoice(change)
+      return applied && applied.length > 0 ? { blockIds: applied, keptBlockIds: change?.keptBlockIds ?? [] } : null
     },
     onRecordsChange: next => {
       const previous = recordsRef.current
