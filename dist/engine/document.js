@@ -1,5 +1,6 @@
 // src/engine/document.ts
 import { blockToNode, nodeToBlock } from "@blocknote/core";
+import { Fragment } from "@tiptap/pm/model";
 import { defaultBlockId, getNoteBlockSchema } from "../block-actions.js";
 import { hasOnlyKeys, isPlainObject, NoteDocumentError } from "./errors.js";
 import {
@@ -71,7 +72,11 @@ function restoreInlineItem(item) {
       if (k !== PRESERVED_STYLES_KEY) nextStyles[k] = v;
     }
     const parsed = parseJson(item.styles[PRESERVED_STYLES_KEY]);
-    if (isPlainObject(parsed)) Object.assign(nextStyles, parsed);
+    if (isPlainObject(parsed)) {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (!(k in nextStyles)) nextStyles[k] = v;
+      }
+    }
     return { ...item, styles: nextStyles };
   }
   if (item.type === "link" && Array.isArray(item.content)) {
@@ -102,14 +107,17 @@ function decodeNoteBlock(raw) {
     const parsed = parseJson(isPlainObject(raw.props) ? raw.props.payload : "");
     if (parsed === void 0) return { id: typeof raw.id === "string" ? raw.id : void 0, type: "unknown", children: [] };
     if (!isPlainObject(parsed)) return parsed;
-    const decoded = typeof raw.id === "string" && raw.id ? { id: raw.id, ...parsed } : { ...parsed };
-    if (!("children" in parsed)) {
-      decoded.children = Array.isArray(raw.children) ? raw.children.map(decodeNoteBlock) : [];
+    const decoded = "id" in parsed ? { ...parsed } : typeof raw.id === "string" && raw.id ? { id: raw.id, ...parsed } : { ...parsed };
+    const liveChildren = Array.isArray(raw.children) ? raw.children.map(decodeNoteBlock) : [];
+    if (liveChildren.length > 0 || !("children" in parsed)) {
+      decoded.children = liveChildren;
     }
     return decoded;
   }
   let nextProps = raw.props;
   let extraKeys = null;
+  let emptyMeta = null;
+  const spec = typeof raw.type === "string" ? getSchemaMeta(getNoteBlockSchema()).blocks.get(raw.type) : void 0;
   if (isPlainObject(raw.props) && PRESERVED_PROPS_KEY in raw.props) {
     nextProps = {};
     for (const [k, v] of Object.entries(raw.props)) {
@@ -117,8 +125,19 @@ function decodeNoteBlock(raw) {
     }
     const parsed = parseJson(raw.props[PRESERVED_PROPS_KEY]);
     if (isPlainObject(parsed)) {
-      if (isPlainObject(parsed.props)) Object.assign(nextProps, parsed.props);
+      if (isPlainObject(parsed.props)) {
+        for (const [k, v] of Object.entries(parsed.props)) {
+          if (spec && spec.knownProps.has(k)) {
+            const def = spec.propSchema[k]?.default;
+            const unchanged = nextProps[k] === def && (k !== "textAlignment" || nextProps.textAlignOverride !== true);
+            if (unchanged) nextProps[k] = v;
+          } else {
+            nextProps[k] = v;
+          }
+        }
+      }
       if (isPlainObject(parsed.keys)) extraKeys = parsed.keys;
+      if (isPlainObject(parsed.empty)) emptyMeta = parsed.empty;
     }
   }
   let nextContent = raw.content;
@@ -127,12 +146,26 @@ function decodeNoteBlock(raw) {
   } else if (isPlainObject(raw.content) && raw.content.type === "tableContent") {
     nextContent = restoreTableContent(raw.content);
   }
-  const nextChildren = Array.isArray(raw.children) && raw.children.length > 0 ? mapChanged(raw.children, decodeNoteBlock) ?? raw.children : raw.children;
-  if (nextProps === raw.props && !extraKeys && nextContent === raw.content && nextChildren === raw.children) {
+  let nextChildren = Array.isArray(raw.children) && raw.children.length > 0 ? mapChanged(raw.children, decodeNoteBlock) ?? raw.children : raw.children;
+  let restoredProps = nextProps;
+  if (emptyMeta) {
+    if ("props" in emptyMeta && nextProps && spec) {
+      const allDefault = Object.entries(nextProps).every(([k, v]) => spec.knownProps.has(k) && v === spec.propSchema[k]?.default);
+      if (allDefault) restoredProps = emptyMeta.props;
+    }
+    if ("content" in emptyMeta) {
+      const isEmptyLive = spec?.content === "none" || nextContent === void 0 || nextContent === "" || Array.isArray(nextContent) && nextContent.length === 0;
+      if (isEmptyLive) nextContent = emptyMeta.content;
+    }
+    if ("children" in emptyMeta && (!Array.isArray(nextChildren) || nextChildren.length === 0)) {
+      nextChildren = emptyMeta.children;
+    }
+  }
+  if (restoredProps === raw.props && !extraKeys && nextContent === raw.content && nextChildren === raw.children) {
     return raw;
   }
   const out = { ...raw };
-  if (nextProps !== raw.props) out.props = nextProps;
+  if (restoredProps !== raw.props) out.props = restoredProps;
   if (nextContent !== raw.content) out.content = nextContent;
   if (nextChildren !== raw.children) out.children = nextChildren;
   if (extraKeys) Object.assign(out, extraKeys);
@@ -140,6 +173,7 @@ function decodeNoteBlock(raw) {
 }
 function isValidKnownPropValue(spec, value) {
   if (!spec || value === null || typeof value === "object") return false;
+  if (Array.isArray(spec.values)) return spec.values.includes(value);
   if (spec.type === "boolean" || typeof spec.default === "boolean") return typeof value === "boolean";
   if (spec.type === "number" || typeof spec.default === "number") return typeof value === "number" && Number.isFinite(value);
   if (typeof spec.default === "string") return typeof value === "string";
@@ -162,9 +196,11 @@ function encodeTextItem(item, meta, report) {
     return styles && Object.keys(styles).length > 0 ? wrapUnknownInline(item, report) : item;
   }
   if (!styles) return item;
+  const hasCode = styles.code === true;
   let hasExtra = false;
-  for (const k in styles) {
-    if (styles[k] !== void 0 && !isKnownStyleValid(meta, k, styles[k])) {
+  for (const k of Object.keys(styles)) {
+    if (styles[k] === void 0) continue;
+    if (hasCode && k !== "code" || !isKnownStyleValid(meta, k, styles[k])) {
       hasExtra = true;
       break;
     }
@@ -174,7 +210,7 @@ function encodeTextItem(item, meta, report) {
   const extraStyles = {};
   for (const [k, v] of Object.entries(styles)) {
     if (v === void 0) continue;
-    if (isKnownStyleValid(meta, k, v)) knownStyles[k] = v;
+    if ((!hasCode || k === "code") && isKnownStyleValid(meta, k, v)) knownStyles[k] = v;
     else extraStyles[k] = v;
   }
   if (Object.keys(extraStyles).length > 0) knownStyles[PRESERVED_STYLES_KEY] = JSON.stringify(extraStyles);
@@ -196,6 +232,9 @@ function encodeLinkItem(item, meta, report) {
       continue;
     }
     if (!isPlainObject(child) || child.type !== "text" || !hasOnlyKeys(child, TEXT_INLINE_KEYS) || typeof child.text !== "string" || !child.text.length || child.styles !== void 0 && !isPlainObject(child.styles)) {
+      return wrapUnknownInline(item, report);
+    }
+    if (isPlainObject(child.styles) && child.styles.code === true) {
       return wrapUnknownInline(item, report);
     }
     totalText += child.text.length;
@@ -265,20 +304,22 @@ function isPlainCodeContent(content) {
     (item) => typeof item === "string" || isPlainObject(item) && item.type === "text" && typeof item.text === "string" && hasOnlyKeys(item, TEXT_INLINE_KEYS) && (item.styles === void 0 || isPlainObject(item.styles) && Object.keys(item.styles).length === 0)
   );
 }
-function wrapAsUnknownBlock(restored, meta, report, newId) {
+function wrapAsUnknownBlock(restored, meta, report, newId, includeChildren = true) {
   if (!isPlainObject(restored)) {
     const id2 = newId();
     report.unknownBlockIds.push(id2);
     return { id: id2, type: UNKNOWN_BLOCK_TYPE, props: { payload: JSON.stringify(restored === void 0 ? null : restored) } };
   }
-  const id = typeof restored.id === "string" && restored.id.length > 0 ? restored.id : newId();
+  const hasValidId = typeof restored.id === "string" && restored.id.length > 0;
+  const id = hasValidId ? restored.id : newId();
   const hasArrayChildren = Array.isArray(restored.children);
   const payloadObj = {};
   for (const [key, value] of Object.entries(restored)) {
-    if (key === "id" || key === "children" && (hasArrayChildren || value === void 0)) continue;
+    if (key === "id" && (hasValidId || value === void 0)) continue;
+    if (key === "children" && (hasArrayChildren || value === void 0)) continue;
     payloadObj[key] = value;
   }
-  const children = hasArrayChildren && restored.children.length > 0 ? encodeBlockList(restored.children, meta, report, newId) : void 0;
+  const children = includeChildren && hasArrayChildren && restored.children.length > 0 ? encodeBlockList(restored.children, meta, report, newId) : void 0;
   report.unknownBlockIds.push(id);
   return {
     id,
@@ -287,47 +328,81 @@ function wrapAsUnknownBlock(restored, meta, report, newId) {
     ...children ? { children } : {}
   };
 }
-function encodeOneBlock(input, meta, report, newId) {
+function encodeOneBlock(input, meta, report, newId, includeChildren = true) {
   const restored = decodeNoteBlock(input);
   const spec = isPlainObject(restored) && typeof restored.type === "string" ? meta.blocks.get(restored.type) : void 0;
-  if (!isPlainObject(restored) || !spec || restored.props !== void 0 && !isPlainObject(restored.props) || restored.children !== void 0 && !Array.isArray(restored.children)) {
-    return wrapAsUnknownBlock(restored, meta, report, newId);
+  const propsIsNull = isPlainObject(restored) && restored.props === null;
+  const childrenIsNull = isPlainObject(restored) && restored.children === null;
+  if (!isPlainObject(restored) || !spec || restored.props !== void 0 && !propsIsNull && !isPlainObject(restored.props) || restored.children !== void 0 && !childrenIsNull && !Array.isArray(restored.children)) {
+    return wrapAsUnknownBlock(restored, meta, report, newId, includeChildren);
   }
   let nextContent = restored.content;
+  const emptyMeta = {};
+  let hasEmptyMeta = false;
+  if (propsIsNull) {
+    emptyMeta.props = null;
+    hasEmptyMeta = true;
+  }
+  if (childrenIsNull) {
+    emptyMeta.children = null;
+    hasEmptyMeta = true;
+  }
   const inlineBefore = report.unknownInline;
-  if (spec.content === "none" && restored.content !== void 0) return wrapAsUnknownBlock(restored, meta, report, newId);
-  if (spec.content === "plain" && !isPlainCodeContent(restored.content)) return wrapAsUnknownBlock(restored, meta, report, newId);
-  if (spec.content === "inline" && restored.content !== void 0 && typeof restored.content !== "string") {
-    if (!Array.isArray(restored.content)) return wrapAsUnknownBlock(restored, meta, report, newId);
-    nextContent = encodeInlineArray(restored.content, meta, report);
+  if (spec.content === "none") {
+    if (restored.content === null || restored.content === "" || Array.isArray(restored.content) && restored.content.length === 0) {
+      emptyMeta.content = restored.content;
+      hasEmptyMeta = true;
+      nextContent = void 0;
+    } else if (restored.content !== void 0) {
+      return wrapAsUnknownBlock(restored, meta, report, newId, includeChildren);
+    }
+  } else if (spec.content === "plain") {
+    if (restored.content === null) {
+      emptyMeta.content = null;
+      hasEmptyMeta = true;
+      nextContent = void 0;
+    } else if (!isPlainCodeContent(restored.content)) {
+      return wrapAsUnknownBlock(restored, meta, report, newId, includeChildren);
+    }
+  } else if (spec.content === "inline") {
+    if (restored.content === null) {
+      emptyMeta.content = null;
+      hasEmptyMeta = true;
+      nextContent = void 0;
+    } else if (restored.content !== void 0 && typeof restored.content !== "string") {
+      if (!Array.isArray(restored.content)) return wrapAsUnknownBlock(restored, meta, report, newId, includeChildren);
+      nextContent = encodeInlineArray(restored.content, meta, report);
+    }
   } else if (spec.content === "table") {
     const enc = encodeTableContent(restored.content, meta, report);
     if (!enc) {
       report.unknownInline = inlineBefore;
-      return wrapAsUnknownBlock(restored, meta, report, newId);
+      return wrapAsUnknownBlock(restored, meta, report, newId, includeChildren);
     }
     nextContent = enc;
   }
   let hasExtraKeys = false;
-  for (const key in restored) {
-    if (!STANDARD_BLOCK_KEYS.has(key)) {
+  for (const key of Object.keys(restored)) {
+    if (!STANDARD_BLOCK_KEYS.has(key) && restored[key] !== void 0) {
       hasExtraKeys = true;
       break;
     }
   }
   let hasExtraProps = false;
-  const rawProps = restored.props;
+  const rawProps = propsIsNull ? void 0 : restored.props;
   if (rawProps) {
-    for (const key in rawProps) {
+    for (const key of Object.keys(rawProps)) {
       if (rawProps[key] !== void 0 && (!spec.knownProps.has(key) || !isValidKnownPropValue(spec.propSchema[key], rawProps[key]))) {
         hasExtraProps = true;
         break;
       }
     }
   }
-  const nextChildren = Array.isArray(restored.children) && restored.children.length > 0 ? encodeBlockList(restored.children, meta, report, newId) : restored.children;
+  const nextChildren = includeChildren ? Array.isArray(restored.children) && restored.children.length > 0 ? encodeBlockList(restored.children, meta, report, newId) : childrenIsNull ? void 0 : restored.children : void 0;
   const hasId = typeof restored.id === "string" && restored.id.length > 0;
-  if (hasId && !hasExtraKeys && !hasExtraProps && nextContent === restored.content && nextChildren === restored.children && restored === input) {
+  const hasPreservedId = !hasId && "id" in restored && restored.id !== void 0;
+  if (hasPreservedId) hasExtraKeys = true;
+  if (hasId && !hasExtraKeys && !hasExtraProps && !hasEmptyMeta && nextContent === restored.content && (includeChildren ? nextChildren === restored.children : restored.children === void 0) && restored === input) {
     return input;
   }
   const id = hasId ? restored.id : newId();
@@ -345,18 +420,20 @@ function encodeOneBlock(input, meta, report, newId) {
     for (const [k, v] of Object.entries(restored)) {
       if (!STANDARD_BLOCK_KEYS.has(k) && v !== void 0) extraKeys[k] = v;
     }
+    if (hasPreservedId) extraKeys.id = restored.id;
   }
-  if (hasExtraProps || hasExtraKeys) {
+  if (hasExtraProps || hasExtraKeys || hasEmptyMeta) {
     report.preservedPropBlockIds.push(id);
     knownProps[PRESERVED_PROPS_KEY] = JSON.stringify({
       ...hasExtraProps ? { props: extraProps } : {},
-      ...hasExtraKeys ? { keys: extraKeys } : {}
+      ...hasExtraKeys ? { keys: extraKeys } : {},
+      ...hasEmptyMeta ? { empty: emptyMeta } : {}
     });
   }
   return {
     id,
     type: restored.type,
-    ...rawProps || hasExtraProps || hasExtraKeys ? { props: knownProps } : {},
+    ...rawProps || hasExtraProps || hasExtraKeys || hasEmptyMeta ? { props: knownProps } : {},
     ...nextContent !== void 0 ? { content: nextContent } : {},
     ...nextChildren !== void 0 ? { children: nextChildren } : {}
   };
@@ -371,22 +448,34 @@ function encodeNoteBlocks(blocks, blockSchema = getNoteBlockSchema(), newId = de
 function blockToNodeLossless(rawInput, schema, report, newId = defaultBlockId, blockSchema = getNoteBlockSchema()) {
   const meta = getSchemaMeta(blockSchema);
   const localReport = report ?? { unknownBlockIds: [], unknownInline: 0, preservedPropBlockIds: [] };
-  const encoded = encodeOneBlock(rawInput, meta, localReport, newId);
+  let rawChildren = null;
+  let shallowInput = rawInput;
+  if (isPlainObject(rawInput) && Array.isArray(rawInput.children) && rawInput.children.length > 0) {
+    rawChildren = rawInput.children;
+    shallowInput = { ...rawInput, children: void 0 };
+  }
+  const encoded = encodeOneBlock(shallowInput, meta, localReport, newId, false);
+  let container;
   try {
     const node = blockToNode(encoded, schema);
-    if (encoded !== rawInput) node.check();
-    return node;
+    node.check();
+    container = node;
   } catch {
     if (!schema.nodes[UNKNOWN_BLOCK_TYPE]) {
       throw new NoteDocumentError("invalid-note", "Schema rejected block and lacks unknownBlock placeholder. Use getNoteBlockSchema().");
     }
-    const fallback = wrapAsUnknownBlock(decodeNoteBlock(rawInput), meta, localReport, newId);
+    const fallback = wrapAsUnknownBlock(decodeNoteBlock(shallowInput), meta, localReport, newId, false);
     const idx = fallback.id ? localReport.preservedPropBlockIds.indexOf(fallback.id) : -1;
     if (idx >= 0) localReport.preservedPropBlockIds.splice(idx, 1);
-    const fallbackNode = blockToNode(fallback, schema);
-    fallbackNode.check();
-    return fallbackNode;
+    container = blockToNode(fallback, schema);
+    container.check();
   }
+  if (rawChildren) {
+    const childNodes = rawChildren.map((child) => blockToNodeLossless(child, schema, localReport, newId, blockSchema));
+    const childGroup = schema.nodes.blockGroup.createChecked(null, childNodes);
+    return container.copy(container.content.append(Fragment.from(childGroup)));
+  }
+  return container;
 }
 function migrateNote(file, to, migrations) {
   if (!isPlainObject(file) || file.format !== NOTE_FORMAT || !Number.isInteger(file.schemaVersion) || file.schemaVersion < 1 || !Array.isArray(file.blocks)) {
@@ -514,19 +603,28 @@ function findNoteText(doc, query, options) {
       }
       return;
     }
-    const offsets = [];
+    const starts = [];
+    const ends = [];
     let lowered = "";
-    for (let i = 0; i < raw.length; i++) {
-      const folded = raw[i].toLowerCase();
-      for (let k = 0; k < folded.length; k++) offsets.push(i);
+    for (let i = 0; i < raw.length; ) {
+      const cp = raw.codePointAt(i) ?? 0;
+      const step = cp > 65535 ? 2 : 1;
+      const folded = raw.slice(i, i + step).toLowerCase();
+      for (let k = 0; k < folded.length; k++) {
+        starts.push(i);
+        ends.push(i + step);
+      }
       lowered += folded;
+      i += step;
     }
-    offsets.push(raw.length);
     for (let idx = 0; results.length < limit; ) {
       const found = lowered.indexOf(needle, idx);
       if (found === -1) break;
-      const from = offsets[found];
-      results.push({ blockId, from, to: offsets[found + needle.length], pos: contentStart + from });
+      const from = starts[found];
+      const to = ends[found + needle.length - 1];
+      if (to > from) {
+        results.push({ blockId, from, to, pos: contentStart + from });
+      }
       idx = found + needle.length;
     }
   };
@@ -560,6 +658,8 @@ export {
   encodeNoteBlocks,
   extractBlockBodyText,
   findNoteText,
+  getSchemaMeta,
+  isValidKnownPropValue,
   migrateNote,
   noteBlocks,
   openNote

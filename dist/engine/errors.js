@@ -31,7 +31,7 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 function hasOnlyKeys(obj, allowed) {
-  for (const key in obj) {
+  for (const key of Object.keys(obj)) {
     if (!allowed.has(key)) return false;
   }
   return true;

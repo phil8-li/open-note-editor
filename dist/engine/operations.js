@@ -9,7 +9,7 @@ import {
   getNoteBlockSchema,
   locateBlocks
 } from "../block-actions.js";
-import { blockToNodeLossless, extractBlockBodyText } from "./document.js";
+import { blockToNodeLossless, extractBlockBodyText, getSchemaMeta, isValidKnownPropValue } from "./document.js";
 import { hasOnlyKeys, isPlainObject, NoteOperationError } from "./errors.js";
 import { PRESERVED_PROPS_KEY, UNKNOWN_BLOCK_TYPE } from "./placeholders.js";
 var OPERATION_META_KEY = "openNoteEditorOperation";
@@ -17,6 +17,7 @@ var MAX_OPERATIONS = 1e3;
 var MAX_INSERTED_BLOCKS = 2e3;
 var MAX_OPERATION_CHARS = 1e6;
 var MAX_ID_LENGTH = 200;
+var MAX_OPERATION_ID_LENGTH = 180;
 var DEFAULT_LEDGER_LIMIT = 1e4;
 var OP_KEYS = {
   insert: /* @__PURE__ */ new Set(["type", "place", "blocks"]),
@@ -32,6 +33,9 @@ function fail(code, message, index, blockId, cause) {
 }
 function isValidId(value) {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_ID_LENGTH;
+}
+function isValidOperationId(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_OPERATION_ID_LENGTH;
 }
 function isGraphemeBoundary(text, offset) {
   if (offset < 0 || offset > text.length) return false;
@@ -56,36 +60,51 @@ function hasUnpairedSurrogate(text) {
   }
   return false;
 }
-function countBlocksAndChars(blocks, counters) {
-  for (const raw of blocks) {
-    if (++counters.blocks > MAX_INSERTED_BLOCKS) return;
-    if (!isPlainObject(raw)) {
-      counters.chars += String(raw ?? "").length;
-      continue;
-    }
-    const c = raw.content;
-    if (typeof c === "string") counters.chars += c.length;
-    else if (Array.isArray(c)) {
-      for (const item of c) {
-        if (typeof item === "string") counters.chars += item.length;
-        else if (isPlainObject(item)) {
-          if (typeof item.text === "string") counters.chars += item.text.length;
-          else if (typeof item.content === "string") counters.chars += item.content.length;
-          else if (Array.isArray(item.content)) {
-            for (const sub of item.content) {
-              if (typeof sub === "string") counters.chars += sub.length;
-              else if (isPlainObject(sub) && typeof sub.text === "string") counters.chars += sub.text.length;
-            }
-          }
-        }
+function measureJsonChars(root, counters, limit = MAX_OPERATION_CHARS) {
+  const stack = [root];
+  while (stack.length > 0 && counters.chars <= limit) {
+    const val = stack.pop();
+    if (typeof val === "string") {
+      counters.chars += val.length + 2;
+    } else if (val === null || val === void 0) {
+      counters.chars += 4;
+    } else if (typeof val === "boolean") {
+      counters.chars += val ? 4 : 5;
+    } else if (typeof val === "number") {
+      counters.chars += Number.isFinite(val) ? String(val).length : 4;
+    } else if (Array.isArray(val)) {
+      counters.chars += 2 + (val.length > 1 ? val.length - 1 : 0);
+      for (let i = val.length - 1; i >= 0; i--) stack.push(val[i]);
+    } else if (typeof val === "object") {
+      const keys = Object.keys(val);
+      counters.chars += 2;
+      for (let i = keys.length - 1; i >= 0; i--) {
+        const k = keys[i];
+        const v = val[k];
+        if (v === void 0) continue;
+        counters.chars += k.length + 4;
+        stack.push(v);
       }
-    } else if (isPlainObject(c)) counters.chars += JSON.stringify(c).length;
-    if (counters.chars > MAX_OPERATION_CHARS) return;
-    if (Array.isArray(raw.children) && raw.children.length > 0) {
-      countBlocksAndChars(raw.children, counters);
-      if (counters.blocks > MAX_INSERTED_BLOCKS || counters.chars > MAX_OPERATION_CHARS) return;
     }
   }
+}
+function countBlocksAndValidateIds(blocks, counters, index) {
+  const stack = [blocks];
+  while (stack.length > 0) {
+    const list = stack.pop();
+    for (let i = 0; i < list.length; i++) {
+      const raw = list[i];
+      if (++counters.blocks > MAX_INSERTED_BLOCKS) return;
+      if (!isPlainObject(raw)) continue;
+      if (raw.id !== void 0 && !isValidId(raw.id)) {
+        fail("invalid-operation", "Invalid block id: use 1..200 chars.", index);
+      }
+      if (Array.isArray(raw.children) && raw.children.length > 0) {
+        stack.push(raw.children);
+      }
+    }
+  }
+  measureJsonChars(blocks, counters);
 }
 function validatePlace(place, index) {
   if (!isPlainObject(place)) fail("invalid-operation", "Invalid place: pass { before | after | inside | at }.", index);
@@ -109,19 +128,12 @@ function validateAuthor(author) {
   }
   return author;
 }
-function validateBlockIds(blocks, index) {
-  for (const raw of blocks) {
-    if (!isPlainObject(raw)) continue;
-    if (raw.id !== void 0 && !isValidId(raw.id)) fail("invalid-operation", "Invalid block id: use 1..200 chars.", index);
-    if (Array.isArray(raw.children)) validateBlockIds(raw.children, index);
-  }
-}
 function validateOperationsStatic(operations, counters = { blocks: 0, chars: 0 }) {
   if (!Array.isArray(operations)) fail("invalid-operation", "Operations must be an array.");
   if (operations.length > MAX_OPERATIONS) fail("too-large", `Operation count exceeds limit (${MAX_OPERATIONS}). Split the batch.`);
   for (let i = 0; i < operations.length; i++) {
     const op = operations[i];
-    if (!isPlainObject(op) || typeof op.type !== "string" || !(op.type in OP_KEYS)) {
+    if (!isPlainObject(op) || typeof op.type !== "string" || !Object.hasOwn(OP_KEYS, op.type)) {
       fail("invalid-operation", "Unknown or malformed operation.", i);
     }
     if (!hasOnlyKeys(op, OP_KEYS[op.type])) {
@@ -131,46 +143,47 @@ function validateOperationsStatic(operations, counters = { blocks: 0, chars: 0 }
       case "insert":
         validatePlace(op.place, i);
         if (!Array.isArray(op.blocks) || !op.blocks.length) fail("invalid-operation", "Insert needs non-empty blocks.", i);
-        validateBlockIds(op.blocks, i);
-        countBlocksAndChars(op.blocks, counters);
+        countBlocksAndValidateIds(op.blocks, counters, i);
         break;
       case "replace":
         if (!isValidId(op.id)) fail("invalid-operation", "Invalid replace id.", i);
         if (!Array.isArray(op.blocks) || !op.blocks.length) fail("invalid-operation", "Replace needs non-empty blocks.", i, op.id);
-        validateBlockIds(op.blocks, i);
-        countBlocksAndChars(op.blocks, counters);
+        countBlocksAndValidateIds(op.blocks, counters, i);
         break;
       case "update":
         if (!isValidId(op.id)) fail("invalid-operation", "Invalid update id.", i);
         if (op.blockType !== void 0 && (typeof op.blockType !== "string" || !op.blockType) || op.props !== void 0 && !isPlainObject(op.props) || op.blockType === void 0 && op.props === void 0) {
           fail("invalid-operation", "Update requires blockType or props object.", i, op.id);
         }
+        measureJsonChars(op, counters);
         break;
       case "replaceText":
         if (!isValidId(op.id)) fail("invalid-operation", "Invalid replaceText id.", i);
         if (!Number.isInteger(op.from) || !Number.isInteger(op.to) || op.from < 0 || op.to < op.from || typeof op.expect !== "string" || typeof op.text !== "string") {
           fail("invalid-operation", "Invalid replaceText fields: pass integer 0 <= from <= to and string expect/text.", i, op.id);
         }
-        counters.chars += op.text.length;
+        counters.chars += op.text.length + op.expect.length;
         break;
       case "remove":
-        if (!Array.isArray(op.ids) || !op.ids.length || !op.ids.every(isValidId)) fail("invalid-operation", "Remove needs non-empty valid ids.", i);
+        if (!Array.isArray(op.ids) || !op.ids.length || !op.ids.every(isValidId)) fail("invalid-operation", "Remove requires a non-empty array of block ids.", i);
+        measureJsonChars(op.ids, counters);
         break;
       case "move":
-        if (!Array.isArray(op.ids) || !op.ids.length || !op.ids.every(isValidId)) fail("invalid-operation", "Move needs non-empty valid ids.", i);
+        if (!Array.isArray(op.ids) || !op.ids.length || !op.ids.every(isValidId)) fail("invalid-operation", "Move requires a non-empty array of block ids.", i);
         validatePlace(op.place, i);
+        measureJsonChars(op.ids, counters);
         break;
     }
     if (counters.blocks > MAX_INSERTED_BLOCKS) fail("too-large", `Inserted block limit (${MAX_INSERTED_BLOCKS}) exceeded.`, i);
     if (counters.chars > MAX_OPERATION_CHARS) fail("too-large", `Character limit (${MAX_OPERATION_CHARS}) exceeded.`, i);
   }
 }
-function assignIdsAndCollect(blocks, assignId, firstFallbackId) {
+function assignIdsAndCollect(blocks, assignTopLevel, assignNested, firstFallbackId) {
   const allIds = [];
   const topLevelIds = [];
   const walk = (list, isTop) => list.map((raw, idx) => {
     if (!isPlainObject(raw)) {
-      const assigned = assignId();
+      const assigned = isTop ? assignTopLevel(idx) : assignNested();
       allIds.push(assigned);
       if (isTop) topLevelIds.push(assigned);
       return {
@@ -179,7 +192,7 @@ function assignIdsAndCollect(blocks, assignId, firstFallbackId) {
         props: { payload: JSON.stringify(raw === void 0 ? null : raw) }
       };
     }
-    const id = typeof raw.id === "string" && raw.id.length > 0 ? raw.id : isTop && idx === 0 && firstFallbackId ? firstFallbackId : assignId();
+    const id = typeof raw.id === "string" && raw.id.length > 0 ? raw.id : isTop ? idx === 0 && firstFallbackId ? firstFallbackId : assignTopLevel(idx) : assignNested();
     allIds.push(id);
     if (isTop) topLevelIds.push(id);
     const nextChildren = Array.isArray(raw.children) && raw.children.length > 0 ? walk(raw.children, false) : raw.children;
@@ -328,13 +341,18 @@ function applyUpdate(tr, schema, op, index) {
     } catch {
     }
   }
+  const blockMeta = getSchemaMeta(getNoteBlockSchema()).blocks.get(targetType.name);
   let preservedTouched = false;
   if (op.props) {
     for (const [k, v] of Object.entries(op.props)) {
       if (v === void 0 || k === PRESERVED_PROPS_KEY) continue;
-      const defVal = attrSpec[k]?.default;
-      const matches = k in attrSpec && v !== null && typeof v !== "object" && (defVal === void 0 || (typeof defVal === "boolean" ? typeof v === "boolean" : typeof defVal === "number" ? typeof v === "number" && Number.isFinite(v) : typeof v === "string"));
-      if (matches) {
+      if (k in attrSpec) {
+        const propMeta = blockMeta?.propSchema[k];
+        const defVal = attrSpec[k]?.default;
+        const valid = propMeta ? isValidKnownPropValue(propMeta, v) : v !== null && typeof v !== "object" && (defVal === void 0 || (typeof defVal === "boolean" ? typeof v === "boolean" : typeof defVal === "number" ? typeof v === "number" && Number.isFinite(v) : typeof v === "string"));
+        if (!valid) {
+          fail("schema-rejected", `Invalid value for property '${k}' on block '${op.id}'.`, index, op.id);
+        }
         nextAttrs[k] = v;
         if (k in preservedProps) {
           delete preservedProps[k];
@@ -395,7 +413,9 @@ function locateAllOrFail(doc, ids, index) {
   return matches;
 }
 function applyNoteOperations(state, operations, options) {
-  if (options?.operationId !== void 0 && !isValidId(options.operationId)) fail("invalid-operation", "Invalid operationId.");
+  if (options?.operationId !== void 0 && !isValidOperationId(options.operationId)) {
+    fail("invalid-operation", `Invalid operationId: must be a non-empty string of at most ${MAX_OPERATION_ID_LENGTH} characters.`);
+  }
   if (options?.author !== void 0) validateAuthor(options.author);
   validateOperationsStatic(operations);
   if (!operations.length) return { status: "unchanged" };
@@ -404,8 +424,9 @@ function applyNoteOperations(state, operations, options) {
     return { status: "duplicate" };
   }
   const fallbackNewId = options?.newId ?? defaultBlockId;
-  let opSeq = 0;
-  const assignId = () => operationId ? `${operationId}/${opSeq++}` : fallbackNewId();
+  let topBase = 0;
+  let nestedSeq = 0;
+  const assignNested = () => operationId ? `${operationId}/n${nestedSeq++}` : fallbackNewId();
   const { schema } = state;
   const blockSchema = getNoteBlockSchema();
   const tr = closeHistory(state.tr);
@@ -419,7 +440,7 @@ function applyNoteOperations(state, operations, options) {
   };
   const toNodes = (blocks, index) => blocks.map((block) => {
     try {
-      return blockToNodeLossless(block, schema, void 0, assignId, blockSchema);
+      return blockToNodeLossless(block, schema, void 0, assignNested, blockSchema);
     } catch (cause) {
       fail("schema-rejected", "Schema rejected block.", index, typeof block.id === "string" ? block.id : null, cause);
     }
@@ -427,14 +448,18 @@ function applyNoteOperations(state, operations, options) {
   for (let i = 0; i < operations.length; i++) {
     const op = operations[i];
     if (op.type === "insert") {
-      const prep = assignIdsAndCollect(op.blocks, assignId);
+      const base = topBase;
+      topBase += op.blocks.length;
+      const prep = assignIdsAndCollect(op.blocks, (idx) => operationId ? `${operationId}/${base + idx}` : fallbackNewId(), assignNested);
       assertUniqueNewIds(tr.doc, prep.allIds, i);
       insertNodesAtPlace(tr, schema, toNodes(prep.blocks, i), op.place, i);
       prep.topLevelIds.forEach(addTouched);
     } else if (op.type === "replace") {
       const target = locateBlocks(tr.doc, [op.id])[0];
       if (!target) fail("block-missing", `Block '${op.id}' not found.`, i, op.id);
-      const prep = assignIdsAndCollect(op.blocks, assignId, op.id);
+      const base = topBase;
+      topBase += op.blocks.length;
+      const prep = assignIdsAndCollect(op.blocks, (idx) => operationId ? `${operationId}/${base + idx}` : fallbackNewId(), assignNested, op.id);
       assertUniqueNewIds(tr.doc, prep.allIds, i, { from: target.pos, to: target.pos + target.node.nodeSize });
       tr.replaceWith(target.pos, target.pos + target.node.nodeSize, toNodes(prep.blocks, i));
       prep.topLevelIds.forEach(addTouched);
@@ -448,7 +473,8 @@ function applyNoteOperations(state, operations, options) {
       if (!rootGroup || rootGroup.type.name !== "blockGroup") fail("schema-rejected", "Document root lacks blockGroup.", i);
       const topCount = matches.filter((m) => m.parent === rootGroup).length;
       if (rootGroup.childCount > 0 && topCount === rootGroup.childCount) {
-        tr.replaceWith(1, 1 + rootGroup.content.size, schema.nodes.blockContainer.createChecked({ id: assignId() }, schema.nodes.paragraph.createChecked()));
+        const fbId = operationId ? `${operationId}/${topBase++}` : fallbackNewId();
+        tr.replaceWith(1, 1 + rootGroup.content.size, schema.nodes.blockContainer.createChecked({ id: fbId }, schema.nodes.paragraph.createChecked()));
       } else {
         applyBlockDeletions(tr, matches);
       }
@@ -495,6 +521,7 @@ export {
   MAX_INSERTED_BLOCKS,
   MAX_OPERATIONS,
   MAX_OPERATION_CHARS,
+  MAX_OPERATION_ID_LENGTH,
   OPERATION_META_KEY,
   applyNoteOperations,
   assignIdsAndCollect,
@@ -504,6 +531,8 @@ export {
   hasUnpairedSurrogate,
   isGraphemeBoundary,
   isValidId,
+  isValidOperationId,
+  measureJsonChars,
   validateAuthor,
   validateOperationsStatic,
   validatePlace

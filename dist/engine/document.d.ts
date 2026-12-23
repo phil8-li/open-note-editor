@@ -1,4 +1,4 @@
-import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
+import { type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
 import { getNoteBlockSchema } from "../block-actions.ts";
 export declare const NOTE_FORMAT: "open-note-editor/note";
 export declare const NOTE_SCHEMA_VERSION: 1;
@@ -30,12 +30,28 @@ export type NoteOpenReport = {
     unknownInline: number;
     preservedPropBlockIds: string[];
 };
+type PropSpecMeta = {
+    default?: unknown;
+    type?: string;
+    values?: readonly unknown[];
+};
+type BlockSpecMeta = {
+    content: "inline" | "none" | "table" | "plain";
+    knownProps: Set<string>;
+    propSchema: Record<string, PropSpecMeta>;
+};
+type SchemaMeta = {
+    blocks: Map<string, BlockSpecMeta>;
+    styles: Map<string, "boolean" | "string">;
+};
 export type EncodeReport = {
     unknownBlockIds: string[];
     unknownInline: number;
     preservedPropBlockIds: string[];
 };
+export declare function getSchemaMeta(blockSchema: ReturnType<typeof getNoteBlockSchema>): SchemaMeta;
 export declare function decodeNoteBlock(raw: unknown): NoteBlock;
+export declare function isValidKnownPropValue(spec: PropSpecMeta | undefined, value: unknown): boolean;
 export declare function encodeNoteBlocks(blocks: readonly unknown[], blockSchema?: ReturnType<typeof getNoteBlockSchema>, newId?: () => string): {
     blocks: NoteBlock[];
     report: EncodeReport;
@@ -61,3 +77,4 @@ export declare function findNoteText(doc: ProseMirrorNode, query: string, option
     to: number;
     pos: number;
 }[];
+export {};

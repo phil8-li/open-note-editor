@@ -33,7 +33,7 @@ const RESERVED_FILE_KEYS = new Set(["format", "schemaVersion", "blocks", "applie
 
 export function createNoteSession(
   input?: NoteFile | readonly NoteBlock[],
-  options?: { migrations?: readonly NoteMigration[]; schemaVersion?: number },
+  options?: { migrations?: readonly NoteMigration[]; schemaVersion?: number; onListenerError?: (error: unknown) => void },
 ): NoteSession {
   const source = input ?? []
   const extraFileKeys: Record<string, unknown> = {}
@@ -45,7 +45,7 @@ export function createNoteSession(
       initialApplied = file.appliedOperations
     }
     for (const [key, value] of Object.entries(file)) {
-      if (!RESERVED_FILE_KEYS.has(key)) extraFileKeys[key] = value
+      if (!RESERVED_FILE_KEYS.has(key)) extraFileKeys[key] = structuredClone(value)
     }
   }
 
@@ -62,9 +62,16 @@ export function createNoteSession(
   })
 
   const listeners = new Set<() => void>()
+  const onListenerError = options?.onListenerError
   const notify = () => {
     for (const listener of Array.from(listeners)) {
-      listener()
+      try {
+        listener()
+      } catch (error) {
+        if (onListenerError) {
+          try { onListenerError(error) } catch { /* ignore handler errors */ }
+        }
+      }
     }
   }
 
@@ -95,10 +102,10 @@ export function createNoteSession(
       const ledger = findOperationLedgerState(currentState)
       const applied = ledger ? ledger.ids() : []
       return {
-        ...extraFileKeys,
+        ...structuredClone(extraFileKeys),
         format: NOTE_FORMAT,
         schemaVersion: openedVersion,
-        blocks: noteBlocks(currentState.doc),
+        blocks: structuredClone(noteBlocks(currentState.doc)),
         ...(applied.length > 0 ? { appliedOperations: applied } : {}),
       }
     },

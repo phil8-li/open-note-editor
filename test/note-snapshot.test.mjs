@@ -54,10 +54,32 @@ test("blocks getter is lazy, decoded without placeholders, and cached per ProseM
   assert.deepEqual(Object.keys(snap1), ["blocks", "markdown"])
   const blocks1 = snap1.blocks
   const blocks2 = snap2.blocks
-  assert.equal(blocks1, blocks2, "same doc revision reuses cached decoded blocks")
+  assert.notEqual(blocks1, blocks2, "each snapshot gets its own blocks array")
+  assert.deepEqual(blocks1, blocks2)
   assert.equal(blocks1[0].props.customTag, "alpha")
   assert.equal("preservedProps" in blocks1[0].props, false)
   assert.equal(blocks1[1].type, "chart")
   assert.deepEqual(blocks1[1].payloadData, [1, 2])
   assert.equal(snap1.markdown, "p1,u1")
+
+  // Mutating one snapshot's blocks array does not corrupt another snapshot of the same revision.
+  blocks1.pop()
+  assert.equal(snap2.blocks.length, 2)
+  assert.equal(noteSnapshot(editor).blocks.length, 2)
+})
+
+test("snapshot.markdown falls back to noteToMarkdown when blocksToMarkdownLossy rejects unknown content", () => {
+  const { doc } = openNote([
+    { id: "p1", type: "paragraph", content: [{ type: "text", text: "Keep ", styles: { glow: "x" } }, { type: "mention", props: { user: "ada" } }] },
+    { id: "u1", type: "chart", series: [1, 2] },
+  ])
+  const editor = {
+    get document() { throw new Error("should not read editor.document eagerly") },
+    prosemirrorState: { doc },
+    blocksToMarkdownLossy() {
+      throw new Error("node type mention not found in schema")
+    },
+  }
+  const snap = noteSnapshot(editor)
+  assert.equal(snap.markdown, "Keep <!-- unsupported inline: mention -->\n\n<!-- unsupported block: chart -->")
 })

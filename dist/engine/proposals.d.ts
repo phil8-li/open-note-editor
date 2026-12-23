@@ -43,6 +43,10 @@ export declare function previewNoteProposal(state: EditorState, proposal: NotePr
     doc: ProseMirrorNode;
     conflicts: NoteHunkConflict[];
 };
+/**
+ * Accepts the chosen ready hunks as one undo step.
+ * Hosts that want post-undo duplicate protection across restarts should install `createNoteOperationLedger()`.
+ */
 export declare function acceptNoteProposal(state: EditorState, proposal: NoteProposal, hunkIds?: readonly string[]): {
     transaction: Transaction | null;
     proposal: NoteProposal;

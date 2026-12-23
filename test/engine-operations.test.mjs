@@ -383,7 +383,7 @@ test("noteToMarkdown renders rich blocks without DOM, escapes Markdown, extends 
   ])
 
   assert.ok(md.includes("## Title \\*escaped\\*"))
-  assert.ok(md.includes("**Hello **"))
+  assert.ok(md.includes("**Hello** "))
   assert.ok(md.includes("``code`tick``"))
   assert.ok(md.includes("line1  \nline2"))
   assert.ok(md.includes("[site](https://example.com/a%281%29)"))
@@ -395,6 +395,157 @@ test("noteToMarkdown renders rich blocks without DOM, escapes Markdown, extends 
   assert.ok(md.includes("| A \\| B | C |"))
   assert.ok(md.includes("![Pic](https://example.com/a.png)"))
   assert.ok(md.includes("<!-- unsupported block: chart -->"))
+
+  // CommonMark structure and escaping regressions.
+  assert.equal(noteToMarkdown([{ type: "paragraph", content: "# 3 is my seat" }]), "\\# 3 is my seat")
+  assert.equal(noteToMarkdown([{ type: "paragraph", content: "1. is what I wrote" }]), "1\\. is what I wrote")
+  assert.equal(noteToMarkdown([{ type: "paragraph", content: "- not a list" }]), "\\- not a list")
+  assert.equal(noteToMarkdown([{ type: "paragraph", content: "+ not a list" }]), "\\+ not a list")
+  assert.equal(noteToMarkdown([{ type: "paragraph", content: "---" }]), "\\---")
+  assert.equal(noteToMarkdown([{ type: "paragraph", content: "Total\n===" }]), "Total  \n\\===")
+  assert.equal(noteToMarkdown([{ type: "paragraph", content: "    indented" }]), "&#32;   indented")
+  assert.equal(noteToMarkdown([{ type: "paragraph", content: "write &lt; here" }]), "write \\&lt; here")
+  assert.equal(
+    noteToMarkdown([{ type: "paragraph", content: [{ type: "text", text: "Note:", styles: { bold: true } }, { type: "text", text: "text", styles: {} }] }]),
+    "<strong>Note:</strong>text",
+  )
+  assert.equal(noteToMarkdown([{ type: "heading", props: { level: 1 }, content: "One\nTwo" }]), "# One<br>Two")
+  assert.equal(
+    noteToMarkdown([
+      { type: "numberedListItem", content: "One", children: [{ type: "bulletListItem", content: "Inside" }] },
+      { type: "numberedListItem", content: "Two" },
+    ]),
+    "1. One\n   - Inside\n2. Two",
+  )
+  assert.equal(
+    noteToMarkdown([{ type: "paragraph", content: "Parent", children: [{ type: "paragraph", content: "Child" }] }]),
+    "Parent\n\nChild",
+  )
+  assert.equal(
+    noteToMarkdown([{ type: "bulletListItem", content: "Item", children: [{ type: "paragraph", content: "Child" }] }]),
+    "- Item\n\n  Child",
+  )
+  assert.equal(
+    noteToMarkdown([{ type: "quote", content: "Quoted", children: [{ type: "paragraph", content: "Mine" }] }]),
+    "> Quoted\n\nMine",
+  )
+  assert.equal(
+    noteToMarkdown([{ type: "paragraph", content: [{ type: "link", href: "https://e.com/a<b\\", content: [{ type: "text", text: "x", styles: {} }] }] }]),
+    "[x](https://e.com/a%3Cb%5C)",
+  )
+})
+
+test("operations enforce contract IDs, full JSON limits, known-prop validation, children:null inserts, anchor edit+move, hostile types, and session isolation", () => {
+  // 1. Contract IDs (PLAN 6.1): top-level block n gets operationId/n regardless of children or explicit IDs.
+  const base = EditorState.create({ doc: openNote([{ id: "a", type: "paragraph", content: "x" }]).doc })
+  assert.deepEqual(
+    applyNoteOperations(base, [{
+      type: "insert",
+      place: { at: "end" },
+      blocks: [
+        { type: "paragraph", content: "0", children: [{ type: "paragraph", content: "child" }] },
+        { type: "paragraph", content: "1" },
+      ],
+    }], { operationId: "op" }).blockIds,
+    ["op/0", "op/1"],
+  )
+  assert.deepEqual(
+    applyNoteOperations(base, [{
+      type: "insert",
+      place: { at: "end" },
+      blocks: [{ id: "mine", type: "paragraph", content: "0" }, { type: "paragraph", content: "1" }],
+    }], { operationId: "op" }).blockIds,
+    ["mine", "op/1"],
+  )
+
+  // 2. update rejects invalid known prop types without corrupting saved output.
+  const hState = EditorState.create({ doc: openNote([{ id: "h", type: "heading", props: { level: 2 }, content: "Title" }]).doc })
+  assert.throws(
+    () => applyNoteOperations(hState, [{ type: "update", id: "h", props: { level: "3" } }]),
+    err => err instanceof NoteOperationError && err.code === "schema-rejected" && err.blockId === "h",
+  )
+
+  // 3. Full JSON character limit counts unknown block data, props, unknown inline items, link hrefs, and update props.
+  const big = "x".repeat(1_200_000)
+  for (const ops of [
+    [{ type: "insert", place: { at: "end" }, blocks: [{ type: "chart", data: big }] }],
+    [{ type: "insert", place: { at: "end" }, blocks: [{ type: "paragraph", props: { note: big }, content: "x" }] }],
+    [{ type: "insert", place: { at: "end" }, blocks: [{ type: "paragraph", content: [{ type: "mention", props: { x: big } }] }] }],
+    [{ type: "insert", place: { at: "end" }, blocks: [{ type: "paragraph", content: [{ type: "link", href: big, content: "x" }] }] }],
+    [{ type: "update", id: "a", props: { note: big } }],
+  ]) {
+    assert.throws(
+      () => applyNoteOperations(base, ops),
+      err => err instanceof NoteOperationError && err.code === "too-large",
+    )
+  }
+
+  // 4. Prototype property names as operation types throw NoteOperationError (never TypeError), and operationId leaves room for suffixes.
+  for (const badType of ["constructor", "toString", "__proto__"]) {
+    assert.throws(
+      () => applyNoteOperations(base, [{ type: badType }]),
+      err => err instanceof NoteOperationError && err.code === "invalid-operation",
+    )
+  }
+  assert.throws(
+    () => applyNoteOperations(base, [{ type: "insert", place: { at: "end" }, blocks: [{ type: "paragraph", content: "x" }] }], { operationId: "o".repeat(200) }),
+    err => err instanceof NoteOperationError && err.code === "invalid-operation",
+  )
+  const maxOpId = "o".repeat(180)
+  const maxIns = applyNoteOperations(base, [{ type: "insert", place: { at: "end" }, blocks: [{ type: "paragraph", content: "x" }] }], { operationId: maxOpId })
+  const afterMax = base.apply(maxIns.transaction)
+  assert.equal(applyNoteOperations(afterMax, [{ type: "remove", ids: maxIns.blockIds }]).status, "applied")
+
+  // 5. Inserting inside a block saved with children: null keeps the inserted text in noteBlocks().
+  for (const block of [{ id: "u", type: "chart", children: null }, { id: "u", type: "paragraph", content: "body", children: null }]) {
+    const s = EditorState.create({ doc: openNote([block]).doc })
+    const ins = applyNoteOperations(s, [{ type: "insert", place: { inside: "u" }, blocks: [{ id: "n", type: "paragraph", content: "typed text" }] }])
+    const saved = noteBlocks(s.apply(ins.transaction).doc)
+    assert.ok(JSON.stringify(saved).includes("typed text"))
+  }
+
+  // 6. Anchor follows exact letter across edit+move and move+edit in one transaction.
+  const findMark = doc => {
+    let at = -1
+    doc.descendants((n, pos) => { if (n.isText && n.text.includes("§")) at = pos + n.text.indexOf("§") })
+    return at
+  }
+  for (const ops of [
+    [{ type: "replaceText", id: "b", from: 0, to: 2, expect: "ab", text: "longer" }, { type: "move", ids: ["b"], place: { at: "end" } }],
+    [{ type: "move", ids: ["b"], place: { after: "c" } }, { type: "replaceText", id: "b", from: 0, to: 2, expect: "ab", text: "" }],
+  ]) {
+    const s = EditorState.create({
+      doc: openNote([
+        { id: "a", type: "paragraph", content: "first" },
+        { id: "b", type: "paragraph", content: "abcdef§gh" },
+        { id: "c", type: "paragraph", content: "third" },
+      ]).doc,
+    })
+    const anchor = createNoteAnchor(s.doc, findMark(s.doc), 1)
+    const { transaction } = applyNoteOperations(s, ops)
+    assert.equal(resolveNoteAnchor(transaction.doc, mapNoteAnchor(anchor, transaction)), findMark(transaction.doc))
+  }
+
+  // 7. Session toFile() returns an owned copy, and throwing listeners do not fail apply or skip later listeners.
+  const listenerErrors = []
+  const order = []
+  const sess = createNoteSession(
+    [{ id: "a", type: "paragraph", content: "Real text" }, { id: "u", type: "chart", data: [1] }],
+    { onListenerError: err => listenerErrors.push(err) },
+  )
+  const file1 = sess.toFile()
+  file1.blocks[0].content[0].text = "REDACTED"
+  file1.blocks[1].data.push(2)
+  const file2 = sess.toFile()
+  assert.equal(file2.blocks[0].content[0].text, "Real text")
+  assert.deepEqual(file2.blocks[1].data, [1])
+
+  sess.subscribe(() => { order.push("first"); throw new Error("host bug") })
+  sess.subscribe(() => order.push("second"))
+  const applied = sess.apply([{ type: "insert", place: { at: "end" }, blocks: [{ type: "paragraph", content: "y" }] }])
+  assert.equal(applied.status, "applied")
+  assert.deepEqual(order, ["first", "second"])
+  assert.equal(listenerErrors.length, 1)
 })
 
 test("createNoteSession preserves file version, unknown top-level keys, subscriptions, undo/redo, and markdown", () => {

@@ -291,3 +291,118 @@ test("replaceText rebasing, dependent hunks (needs), format proposals, reject, a
   assert.equal(finalBlocks[1].type, "paragraph")
   assert.equal(finalBlocks[2].content[0].text, "Edited block")
 })
+
+test("streaming proposals handle mid-stream accepts/edits, nested needs, hostile stored proposals, limits, and duplicate replaceText without ledger", () => {
+  const agent = { kind: "agent", id: "a" }
+  const makeState = (blocks, withLedger = true) => {
+    const { doc } = openNote(blocks)
+    return EditorState.create({ schema: doc.type.schema, doc, plugins: [history(), ...(withLedger ? [createNoteOperationLedger()] : [])] })
+  }
+
+  // 1. extendNoteProposal succeeds after hunk 1 was accepted, its block was edited, or its block was removed.
+  const baseBlocks = [
+    { id: "a", type: "paragraph", content: "Hello cat" },
+    { id: "b", type: "paragraph", content: "Beta" },
+    { id: "c", type: "paragraph", content: "Gamma" },
+  ]
+  const catToDog = { type: "replaceText", id: "a", from: 6, to: 9, expect: "cat", text: "dog" }
+  const addAfterA = { type: "insert", place: { after: "a" }, blocks: [{ type: "paragraph", content: "new" }] }
+  const nextForC = [{ type: "update", id: "c", blockType: "heading" }]
+
+  for (const op of [addAfterA, catToDog]) {
+    let s = makeState(baseBlocks)
+    const p1 = extendNoteProposal(createNoteProposal({ id: "p", author: agent }), s.doc, [op])
+    const acc = acceptNoteProposal(s, p1)
+    s = s.apply(acc.transaction)
+    const p2 = extendNoteProposal(acc.proposal, s.doc, nextForC)
+    assert.equal(p2.hunks.length, 2)
+  }
+  for (const edit of [
+    { type: "replaceText", id: "a", from: 0, to: 0, expect: "", text: "Oh " },
+    { type: "remove", ids: ["a"] },
+  ]) {
+    let s = makeState(baseBlocks)
+    const p1 = extendNoteProposal(createNoteProposal({ id: "p", author: agent }), s.doc, [catToDog])
+    s = s.apply(applyNoteOperations(s, [edit]).transaction)
+    const p2 = extendNoteProposal(p1, s.doc, nextForC)
+    assert.equal(p2.hunks.length, 2)
+  }
+
+  // 2. needs detects earlier hunks that edit, insert, or remove nested child blocks.
+  for (const childOp of [
+    { type: "replaceText", id: "c", from: 0, to: 5, expect: "child", text: "kid" },
+    { type: "insert", place: { inside: "p" }, blocks: [{ id: "n", type: "paragraph", content: "new" }] },
+    { type: "remove", ids: ["c"] },
+  ]) {
+    const s = makeState([
+      { id: "p", type: "paragraph", content: "Parent", children: [{ id: "c", type: "paragraph", content: "child" }] },
+      { id: "z", type: "paragraph", content: "z" },
+    ])
+    const p = extendNoteProposal(createNoteProposal({ id: "p", author: agent }), s.doc, [childOp, { type: "remove", ids: ["p"] }])
+    assert.deepEqual(p.hunks[1].needs, ["h1"])
+    assert.equal(acceptNoteProposal(s, p, ["h2"]).conflicts[0]?.reason, "needs-hunk")
+  }
+
+  // 3. Stored proposals with malformed/null/unknown operations throw NoteProposalError (never TypeError or block-changed).
+  const sBase = makeState(baseBlocks)
+  const stored = op => ({
+    version: 1,
+    id: "p",
+    author: agent,
+    sources: [],
+    status: "ready",
+    hunks: [{ id: "h1", operation: op, base: {}, needs: [], open: false, status: "pending" }],
+  })
+  for (const badOp of [null, { type: "remove" }, { type: "explode" }]) {
+    assert.throws(() => checkNoteProposal(sBase.doc, stored(badOp)), err => err instanceof NoteProposalError && err.code === "invalid-proposal")
+    assert.throws(() => acceptNoteProposal(sBase, stored(badOp)), err => err instanceof NoteProposalError && err.code === "invalid-proposal")
+    assert.throws(() => finishNoteProposal(stored(badOp)), err => err instanceof NoteProposalError && err.code === "invalid-proposal")
+  }
+
+  // 4. Proposal ID length limit ensures derived block IDs are always valid, and proposal/source character limits are enforced.
+  assert.throws(
+    () => createNoteProposal({ id: "o".repeat(200), author: agent }),
+    err => err instanceof NoteProposalError && err.code === "invalid-proposal",
+  )
+  const maxProp = extendNoteProposal(createNoteProposal({ id: "o".repeat(160), author: agent }), sBase.doc, [
+    { type: "insert", place: { at: "end" }, blocks: [{ type: "paragraph", content: "x" }] },
+  ])
+  assert.equal(maxProp.hunks.length, 1)
+  assert.throws(
+    () => createNoteProposal({ id: "big-src", author: agent, sources: Array.from({ length: 1001 }, (_, i) => ({ id: `s${i}` })) }),
+    err => err instanceof NoteProposalError && err.code === "too-large",
+  )
+  assert.throws(
+    () => createNoteProposal({ id: "big-src-text", author: agent, sources: [{ id: "s1", title: "x".repeat(1_200_000) }] }),
+    err => err instanceof NoteProposalError && err.code === "too-large",
+  )
+  assert.throws(
+    () => extendNoteProposal(createNoteProposal({ id: "big-op", author: agent }), sBase.doc, [
+      { type: "insert", place: { at: "end" }, blocks: [{ type: "chart", data: "x".repeat(1_200_000) }] },
+    ]),
+    err => err instanceof NoteProposalError && err.code === "too-large",
+  )
+
+  // 5. Streaming hunks one-by-one produces identical hunks as a single batched call (and uses simulation cache).
+  const many = makeState(Array.from({ length: 200 }, (_, i) => ({ id: `m${i}`, type: "paragraph", content: `Line ${i}` })))
+  const ops = Array.from({ length: 100 }, (_, i) => ({ type: "replaceText", id: `m${i}`, from: 0, to: 4, expect: "Line", text: "Item" }))
+  let streamed = createNoteProposal({ id: "st", author: agent })
+  for (const op of ops) streamed = extendNoteProposal(streamed, many.doc, [op])
+  const batched = extendNoteProposal(createNoteProposal({ id: "st", author: agent }), many.doc, ops)
+  assert.deepEqual(streamed, batched)
+
+  // 6. Without a ledger, re-accepting a stored replaceText proposal whose replacement contains `expect` never applies twice.
+  let noLedger = makeState([{ id: "a", type: "paragraph", content: "one cat" }], false)
+  const storedTextProp = JSON.stringify(
+    extendNoteProposal(createNoteProposal({ id: "dup-rt", author: agent }), noLedger.doc, [
+      { type: "replaceText", id: "a", from: 4, to: 7, expect: "cat", text: "cat and dog" },
+    ]),
+  )
+  const first = acceptNoteProposal(noLedger, JSON.parse(storedTextProp))
+  assert.ok(first.transaction)
+  noLedger = noLedger.apply(first.transaction)
+  const second = acceptNoteProposal(noLedger, JSON.parse(storedTextProp))
+  assert.equal(second.transaction, null)
+  assert.equal(second.conflicts[0]?.reason, "text-changed")
+  assert.equal(noteBlocks(noLedger.doc)[0].content[0].text, "one cat and dog")
+})

@@ -61,44 +61,64 @@ export function mapNoteAnchor(anchor: NoteAnchor, transaction: Transaction): Not
   if (!afterMatches.length) {
     return { ...anchor, valid: false }
   }
-  const after = afterMatches[0]
-  const afterBodySize = after.node.firstChild ? after.node.firstChild.content.size : 0
+  const finalBodySize = afterMatches[0].node.firstChild ? afterMatches[0].node.firstChild.content.size : 0
 
   const beforeMatches = locateBlocks(transaction.before, [anchor.blockId])
   if (!beforeMatches.length) {
     return {
       blockId: anchor.blockId,
-      offset: Math.max(0, Math.min(afterBodySize, anchor.offset)),
+      offset: Math.max(0, Math.min(finalBodySize, anchor.offset)),
       side: anchor.side,
       valid: true,
     }
   }
 
-  const before = beforeMatches[0]
-  const beforeBodySize = before.node.firstChild ? before.node.firstChild.content.size : 0
-  const clampedBeforeOffset = Math.max(0, Math.min(beforeBodySize, anchor.offset))
-  const oldAbsPos = before.pos + 2 + clampedBeforeOffset
+  let blockPos = beforeMatches[0].pos
+  let bodySize = beforeMatches[0].node.firstChild ? beforeMatches[0].node.firstChild.content.size : 0
+  let offset = Math.max(0, Math.min(bodySize, anchor.offset))
 
-  // Check if the block moved (its container position no longer maps cleanly to `after.pos`).
-  const mappedContainer = transaction.mapping.mapResult(before.pos + 1, 1)
-  if (mappedContainer.deleted) {
-    // Either the block was replaced in place or deleted+re-inserted; if it was replaced in place
-    // with the same ID, clamp offset safely inside the surviving body.
-    return {
-      blockId: anchor.blockId,
-      offset: Math.max(0, Math.min(afterBodySize, anchor.offset)),
-      side: anchor.side,
-      valid: true,
+  const stepCount = transaction.steps.length
+  for (let i = 0; i < stepCount; i++) {
+    const stepMap = transaction.mapping.maps[i]
+    const nextDoc = i + 1 < stepCount ? transaction.docs[i + 1] : transaction.doc
+    if (blockPos >= 0) {
+      const containerRes = stepMap.mapResult(blockPos + 1, 1)
+      if (!containerRes.deleted) {
+        const mappedAbs = stepMap.map(blockPos + 2 + offset, anchor.side)
+        let nextBlockPos = containerRes.pos - 1
+        let nextNode = nextBlockPos >= 0 && nextBlockPos <= nextDoc.content.size ? nextDoc.nodeAt(nextBlockPos) : null
+        if (!nextNode || nextNode.attrs?.id !== anchor.blockId) {
+          const found = locateBlocks(nextDoc, [anchor.blockId])[0]
+          if (!found) { blockPos = -1; continue }
+          nextBlockPos = found.pos
+          nextNode = found.node
+        }
+        bodySize = nextNode.firstChild ? nextNode.firstChild.content.size : 0
+        offset = Math.max(0, Math.min(bodySize, mappedAbs - (nextBlockPos + 2)))
+        blockPos = nextBlockPos
+        continue
+      }
+      const relocated = locateBlocks(nextDoc, [anchor.blockId])[0]
+      if (relocated) {
+        blockPos = relocated.pos
+        bodySize = relocated.node.firstChild ? relocated.node.firstChild.content.size : 0
+        offset = Math.max(0, Math.min(bodySize, offset))
+      } else {
+        blockPos = -1
+      }
+    } else {
+      const relocated = locateBlocks(nextDoc, [anchor.blockId])[0]
+      if (relocated) {
+        blockPos = relocated.pos
+        bodySize = relocated.node.firstChild ? relocated.node.firstChild.content.size : 0
+        offset = Math.max(0, Math.min(bodySize, offset))
+      }
     }
   }
-
-  const mappedAbs = transaction.mapping.map(oldAbsPos, anchor.side)
-  const newBodyStart = after.pos + 2
-  const nextOffset = Math.max(0, Math.min(afterBodySize, mappedAbs - newBodyStart))
 
   return {
     blockId: anchor.blockId,
-    offset: nextOffset,
+    offset: Math.max(0, Math.min(finalBodySize, offset)),
     side: anchor.side,
     valid: true,
   }

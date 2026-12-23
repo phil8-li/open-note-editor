@@ -8,7 +8,7 @@ import {
   readNoteFormatPlan,
   readNoteFormatSources,
 } from "../auto-format.ts"
-import { checkChangedRanges, locateBlocks } from "../block-actions.ts"
+import { checkChangedRanges, locateBlocks, type LocatedBlockPosition } from "../block-actions.ts"
 import { decodeNoteBlock, extractBlockBodyText, type NoteBlock } from "./document.ts"
 import { hasOnlyKeys, isPlainObject, NoteOperationError, NoteProposalError } from "./errors.ts"
 import {
@@ -22,6 +22,7 @@ import {
   MAX_INSERTED_BLOCKS,
   MAX_OPERATION_CHARS,
   MAX_OPERATIONS,
+  measureJsonChars,
   OPERATION_META_KEY,
   validateAuthor,
   validateOperationsStatic,
@@ -57,9 +58,29 @@ export type NoteHunkConflict = {
   reason: "block-missing" | "block-changed" | "text-changed" | "needs-hunk"
 }
 
+const MAX_PROPOSAL_ID_LENGTH = 160
+const MAX_PROPOSAL_SOURCES = 1_000
+
 const SOURCE_KEYS = new Set(["id", "title", "url", "blockId"])
 const PROPOSAL_KEYS = new Set(["version", "id", "author", "sources", "status", "hunks"])
 const HUNK_KEYS = new Set(["id", "operation", "base", "needs", "open", "status"])
+
+type SimCacheEntry = {
+  doc: ProseMirrorNode
+  simState: EditorState
+  touchedBy: Map<string, string>
+  subtreeTouchedBy: Map<string, Set<string>>
+  existingIds: Set<string>
+  hunkCount: number
+  counters: { blocks: number; chars: number }
+  consumed: boolean
+}
+
+const proposalSimCache = new WeakMap<NoteProposal, SimCacheEntry>()
+
+function isValidProposalId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_PROPOSAL_ID_LENGTH
+}
 
 function hash53(input: string): string {
   let h1 = 0xdeadbeef
@@ -116,10 +137,13 @@ function referencedIds(op: NoteOperation): { readIds: string[]; anchorIds: strin
   return { readIds: [op.id], anchorIds: [] }
 }
 
-function validateSources(sources: readonly NoteSource[] | undefined): NoteSource[] {
+function validateSources(sources: readonly NoteSource[] | undefined, counters?: { chars: number }): NoteSource[] {
   if (sources === undefined) return []
   if (!Array.isArray(sources)) throw new NoteProposalError("invalid-proposal", "Proposal sources must be an array.")
-  return sources.map((s, i) => {
+  if (sources.length > MAX_PROPOSAL_SOURCES) {
+    throw new NoteProposalError("too-large", `Proposal exceeds ${MAX_PROPOSAL_SOURCES} sources.`)
+  }
+  const out = sources.map((s, i) => {
     if (!isPlainObject(s) || !hasOnlyKeys(s, SOURCE_KEYS) || !isValidId(s.id)
       || (s.title !== undefined && typeof s.title !== "string")
       || (s.url !== undefined && typeof s.url !== "string")
@@ -128,34 +152,21 @@ function validateSources(sources: readonly NoteSource[] | undefined): NoteSource
     }
     return { id: s.id, ...(s.title !== undefined ? { title: s.title } : {}), ...(s.url !== undefined ? { url: s.url } : {}), ...(s.blockId !== undefined ? { blockId: s.blockId } : {}) }
   })
+  const c = counters ?? { chars: 0 }
+  measureJsonChars(out, c)
+  if (c.chars > MAX_OPERATION_CHARS) {
+    throw new NoteProposalError("too-large", `Proposal exceeds character limit (${MAX_OPERATION_CHARS}).`)
+  }
+  return out
 }
 
-function validateProposal(proposal: unknown): NoteProposal {
-  if (!isPlainObject(proposal) || !hasOnlyKeys(proposal, PROPOSAL_KEYS) || proposal.version !== 1 || !isValidId(proposal.id)
-    || (proposal.status !== "streaming" && proposal.status !== "ready" && proposal.status !== "cancelled")
-    || !Array.isArray(proposal.hunks)) {
-    throw new NoteProposalError("invalid-proposal", "Invalid NoteProposal object.")
-  }
-  try { validateAuthor(proposal.author) } catch (cause) { throw new NoteProposalError("invalid-proposal", "Invalid proposal author.", { cause }) }
-  validateSources(proposal.sources as NoteSource[])
-  if (proposal.hunks.length > MAX_OPERATIONS) throw new NoteProposalError("too-large", `Proposal exceeds ${MAX_OPERATIONS} hunks.`)
-  for (let i = 0; i < proposal.hunks.length; i++) {
-    const h = proposal.hunks[i]
-    if (!isPlainObject(h) || !hasOnlyKeys(h, HUNK_KEYS) || !isValidId(h.id) || !isPlainObject(h.base)
-      || !Array.isArray(h.needs) || !h.needs.every(isValidId) || typeof h.open !== "boolean"
-      || (h.status !== "pending" && h.status !== "accepted" && h.status !== "rejected")) {
-      throw new NoteProposalError("invalid-proposal", `Invalid hunk at index ${i}.`)
-    }
-  }
-  return proposal as NoteProposal
-}
-
-function checkLimits(hunks: readonly NoteHunk[], extra: readonly NoteOperation[] = []): void {
-  const counters = { blocks: 0, chars: 0 }
+function validateOpsAsProposal(ops: readonly NoteOperation[], counters: { blocks: number; chars: number }): void {
   try {
-    validateOperationsStatic(hunks.map(h => h.operation).concat(extra), counters)
+    validateOperationsStatic(ops, counters)
   } catch (err) {
-    if (err instanceof NoteOperationError && err.code === "too-large") throw new NoteProposalError("too-large", err.message, { cause: err })
+    if (err instanceof NoteOperationError && err.code === "too-large") {
+      throw new NoteProposalError("too-large", err.message, { cause: err })
+    }
     throw new NoteProposalError("invalid-proposal", err instanceof Error ? err.message : "Invalid operation.", { cause: err })
   }
   if (counters.blocks > MAX_INSERTED_BLOCKS || counters.chars > MAX_OPERATION_CHARS) {
@@ -163,21 +174,98 @@ function checkLimits(hunks: readonly NoteHunk[], extra: readonly NoteOperation[]
   }
 }
 
-function recordTouched(op: NoteOperation, hunkId: string, touchedBy: Map<string, string>): void {
+function validateProposal(proposal: unknown, skipCachedOps = false): { proposal: NoteProposal; counters: { blocks: number; chars: number } } {
+  if (!isPlainObject(proposal) || !hasOnlyKeys(proposal, PROPOSAL_KEYS) || proposal.version !== 1 || !isValidProposalId(proposal.id)
+    || (proposal.status !== "streaming" && proposal.status !== "ready" && proposal.status !== "cancelled")
+    || !Array.isArray(proposal.hunks)) {
+    throw new NoteProposalError("invalid-proposal", "Invalid NoteProposal object.")
+  }
+  try { validateAuthor(proposal.author) } catch (cause) { throw new NoteProposalError("invalid-proposal", "Invalid proposal author.", { cause }) }
+  const counters = { blocks: 0, chars: 0 }
+  validateSources(proposal.sources as NoteSource[], counters)
+  if (proposal.hunks.length > MAX_OPERATIONS) throw new NoteProposalError("too-large", `Proposal exceeds ${MAX_OPERATIONS} hunks.`)
+
+  if (!skipCachedOps) {
+    const ops: NoteOperation[] = new Array(proposal.hunks.length)
+    for (let i = 0; i < proposal.hunks.length; i++) {
+      const h = proposal.hunks[i]
+      if (!isPlainObject(h) || !hasOnlyKeys(h, HUNK_KEYS) || !isValidId(h.id) || !isPlainObject(h.base)
+        || !Object.values(h.base).every(v => typeof v === "string")
+        || !Array.isArray(h.needs) || !h.needs.every(isValidId) || typeof h.open !== "boolean"
+        || (h.status !== "pending" && h.status !== "accepted" && h.status !== "rejected")) {
+        throw new NoteProposalError("invalid-proposal", `Invalid hunk at index ${i}.`)
+      }
+      ops[i] = h.operation as NoteOperation
+    }
+    validateOpsAsProposal(ops, counters)
+  }
+  return { proposal: proposal as NoteProposal, counters }
+}
+
+function addSubtreeTouch(map: Map<string, Set<string>>, ancestorId: string, hunkId: string): void {
+  if (!ancestorId) return
+  let set = map.get(ancestorId)
+  if (!set) { set = new Set(); map.set(ancestorId, set) }
+  set.add(hunkId)
+}
+
+function markAncestors(matches: readonly LocatedBlockPosition[], hunkId: string, subtreeTouchedBy: Map<string, Set<string>>, includeSelf = false): void {
+  for (const m of matches) {
+    if (includeSelf && m.id) addSubtreeTouch(subtreeTouchedBy, m.id, hunkId)
+    let parent = m.parentBlock
+    while (parent) {
+      if (parent.id) addSubtreeTouch(subtreeTouchedBy, parent.id, hunkId)
+      parent = parent.parentBlock
+    }
+  }
+}
+
+function recordTouched(
+  op: NoteOperation,
+  hunkId: string,
+  touchedBy: Map<string, string>,
+  subtreeTouchedBy: Map<string, Set<string>>,
+  beforeMatches: readonly LocatedBlockPosition[],
+  docAfter?: ProseMirrorNode,
+): void {
   const mark = (blocks: readonly NoteBlock[]) => {
     for (const b of blocks) {
       if (isPlainObject(b) && typeof b.id === "string" && b.id) touchedBy.set(b.id, hunkId)
       if (isPlainObject(b) && Array.isArray(b.children)) mark(b.children)
     }
   }
-  if (op.type === "insert") mark(op.blocks)
-  else if (op.type === "replace") { touchedBy.set(op.id, hunkId); mark(op.blocks) }
-  else if (op.type === "update" || op.type === "replaceText") touchedBy.set(op.id, hunkId)
-  else for (const id of op.ids) touchedBy.set(id, hunkId)
+  if (op.type === "insert") {
+    mark(op.blocks)
+    const anchor = placeAnchor(op.place)
+    if (anchor) {
+      const targetMatches = beforeMatches.filter(m => m.id === anchor)
+      markAncestors(targetMatches, hunkId, subtreeTouchedBy, "inside" in op.place)
+    }
+  } else if (op.type === "replace") {
+    touchedBy.set(op.id, hunkId)
+    mark(op.blocks)
+    markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
+  } else if (op.type === "update" || op.type === "replaceText") {
+    touchedBy.set(op.id, hunkId)
+    markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
+  } else if (op.type === "remove") {
+    for (const id of op.ids) touchedBy.set(id, hunkId)
+    markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
+  } else {
+    for (const id of op.ids) touchedBy.set(id, hunkId)
+    markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
+    const anchor = placeAnchor(op.place)
+    if (anchor && docAfter) {
+      const destMatches = locateBlocks(docAfter, [anchor])
+      markAncestors(destMatches, hunkId, subtreeTouchedBy, "inside" in op.place)
+    }
+  }
 }
 
 export function createNoteProposal(input: { id: string; author: NoteAuthor; sources?: readonly NoteSource[] }): NoteProposal {
-  if (!isPlainObject(input) || !isValidId(input.id)) throw new NoteProposalError("invalid-proposal", "Invalid proposal id.")
+  if (!isPlainObject(input) || !isValidProposalId(input.id)) {
+    throw new NoteProposalError("invalid-proposal", `Invalid proposal id: use 1..${MAX_PROPOSAL_ID_LENGTH} characters.`)
+  }
   let author: NoteAuthor
   try { author = validateAuthor(input.author) } catch (cause) { throw new NoteProposalError("invalid-proposal", "Invalid proposal author.", { cause }) }
   return {
@@ -196,22 +284,61 @@ export function extendNoteProposal(
   operations: readonly NoteOperation[],
   options?: { open?: boolean },
 ): NoteProposal {
-  const valid = validateProposal(proposal)
+  const cached = isPlainObject(proposal) ? proposalSimCache.get(proposal as NoteProposal) : undefined
+  const canReuseCache = Boolean(
+    cached
+    && !cached.consumed
+    && cached.doc === doc
+    && Array.isArray((proposal as NoteProposal).hunks)
+    && (proposal as NoteProposal).hunks.length === cached.hunkCount,
+  )
+
+  const { proposal: valid, counters: baseCounters } = validateProposal(proposal, canReuseCache)
   if (valid.status !== "streaming") throw new NoteProposalError("proposal-closed", `Proposal '${valid.id}' is ${valid.status}.`)
   if (!Array.isArray(operations)) throw new NoteProposalError("invalid-proposal", "Operations must be an array.")
   if (!operations.length) return valid
-  checkLimits(valid.hunks, operations)
+  if (valid.hunks.length + operations.length > MAX_OPERATIONS) {
+    throw new NoteProposalError("too-large", `Proposal exceeds ${MAX_OPERATIONS} hunks.`)
+  }
 
-  let simState = EditorState.create({ schema: doc.type.schema, doc })
-  const touchedBy = new Map<string, string>()
-  const existingIds = new Set<string>()
+  const counters = canReuseCache ? { blocks: cached!.counters.blocks, chars: cached!.counters.chars } : baseCounters
+  validateOpsAsProposal(operations, counters)
 
-  for (const h of valid.hunks) {
-    existingIds.add(h.id)
-    if (h.status === "rejected") continue
-    const applied = applyNoteOperations(simState, [h.operation])
-    if (applied.status === "applied") simState = simState.apply(applied.transaction)
-    recordTouched(h.operation, h.id, touchedBy)
+  let simState: EditorState
+  let touchedBy: Map<string, string>
+  let subtreeTouchedBy: Map<string, Set<string>>
+  let existingIds: Set<string>
+
+  if (canReuseCache) {
+    cached!.consumed = true
+    simState = cached!.simState
+    touchedBy = cached!.touchedBy
+    subtreeTouchedBy = cached!.subtreeTouchedBy
+    existingIds = cached!.existingIds
+  } else {
+    simState = EditorState.create({ schema: doc.type.schema, doc })
+    touchedBy = new Map<string, string>()
+    subtreeTouchedBy = new Map<string, Set<string>>()
+    existingIds = new Set<string>()
+
+    for (const h of valid.hunks) {
+      existingIds.add(h.id)
+      // Skip rejected and already-accepted hunks (accepted hunks are already present in `doc`).
+      if (h.status !== "pending") continue
+      const { readIds, anchorIds } = referencedIds(h.operation)
+      const refs = Array.from(new Set([...readIds, ...anchorIds]))
+      const beforeMatches = refs.length ? locateBlocks(simState.doc, refs) : []
+      try {
+        const applied = applyNoteOperations(simState, [h.operation])
+        if (applied.status === "applied") {
+          simState = simState.apply(applied.transaction)
+          recordTouched(h.operation, h.id, touchedBy, subtreeTouchedBy, beforeMatches, simState.doc)
+        }
+      } catch {
+        // Pending hunk no longer applies to the live document (user edited or removed its block);
+        // skip it here so new hunks for untouched blocks can still stream in.
+      }
+    }
   }
 
   const nextHunks = [...valid.hunks]
@@ -226,9 +353,13 @@ export function extendNoteProposal(
     const rawOp = operations[i]
     let preparedOp = rawOp
     if (rawOp.type === "insert" || rawOp.type === "replace") {
-      let blockSeq = 0
-      const assign = () => `${valid.id}/${hunkId}/${blockSeq++}`
-      const prep = assignIdsAndCollect(rawOp.blocks, assign, rawOp.type === "replace" ? rawOp.id : undefined)
+      let nestedSeq = 0
+      const prep = assignIdsAndCollect(
+        rawOp.blocks,
+        idx => `${valid.id}/${hunkId}/${idx}`,
+        () => `${valid.id}/${hunkId}/n${nestedSeq++}`,
+        rawOp.type === "replace" ? rawOp.id : undefined,
+      )
       preparedOp = rawOp.type === "insert"
         ? { type: "insert", place: rawOp.place, blocks: prep.blocks }
         : { type: "replace", id: rawOp.id, blocks: prep.blocks }
@@ -236,7 +367,8 @@ export function extendNoteProposal(
 
     const { readIds, anchorIds } = referencedIds(preparedOp)
     const allRefs = Array.from(new Set([...readIds, ...anchorIds]))
-    const byId = new Map(allRefs.length ? locateBlocks(simState.doc, allRefs).map(m => [m.id, m]) : [])
+    const locatedMatches = allRefs.length ? locateBlocks(simState.doc, allRefs) : []
+    const byId = new Map(locatedMatches.map(m => [m.id, m]))
 
     const base: Record<string, string> = {}
     const withChildren = includesChildren(preparedOp)
@@ -250,15 +382,38 @@ export function extendNoteProposal(
       if (!(id in base)) base[id] = ""
     }
 
-    const needs = Array.from(new Set(allRefs.map(id => touchedBy.get(id)).filter((v): v is string => Boolean(v))))
+    const needsSet = new Set<string>()
+    for (const id of allRefs) {
+      const direct = touchedBy.get(id)
+      if (direct) needsSet.add(direct)
+    }
+    if (withChildren) {
+      for (const id of readIds) {
+        const nested = subtreeTouchedBy.get(id)
+        if (nested) for (const depId of nested) needsSet.add(depId)
+      }
+    }
+    const needs = Array.from(needsSet)
+
     const simResult = applyNoteOperations(simState, [preparedOp])
     if (simResult.status === "applied") simState = simState.apply(simResult.transaction)
-    recordTouched(preparedOp, hunkId, touchedBy)
+    recordTouched(preparedOp, hunkId, touchedBy, subtreeTouchedBy, locatedMatches, simState.doc)
 
     nextHunks.push({ id: hunkId, operation: preparedOp, base, needs, open: openFlag, status: "pending" })
   }
 
-  return { ...valid, hunks: nextHunks }
+  const nextProposal: NoteProposal = { ...valid, hunks: nextHunks }
+  proposalSimCache.set(nextProposal, {
+    doc,
+    simState,
+    touchedBy,
+    subtreeTouchedBy,
+    existingIds,
+    hunkCount: nextHunks.length,
+    counters,
+    consumed: false,
+  })
+  return nextProposal
 }
 
 function appendTextToBlock(block: NoteBlock, chunk: string): NoteBlock {
@@ -277,7 +432,7 @@ function appendTextToBlock(block: NoteBlock, chunk: string): NoteBlock {
 }
 
 export function appendNoteProposalText(proposal: NoteProposal, hunkId: string, text: string): NoteProposal {
-  const valid = validateProposal(proposal)
+  const { proposal: valid, counters } = validateProposal(proposal)
   if (valid.status !== "streaming") throw new NoteProposalError("proposal-closed", `Proposal '${valid.id}' is ${valid.status}.`)
   if (typeof text !== "string") throw new NoteProposalError("invalid-proposal", "Streamed text must be a string.")
   const index = valid.hunks.findIndex(h => h.id === hunkId)
@@ -285,6 +440,9 @@ export function appendNoteProposalText(proposal: NoteProposal, hunkId: string, t
   const hunk = valid.hunks[index]
   if (!hunk.open) throw new NoteProposalError("proposal-closed", `Hunk '${hunkId}' is closed.`)
   if (!text) return valid
+  if (counters.chars + text.length > MAX_OPERATION_CHARS) {
+    throw new NoteProposalError("too-large", `Character limit (${MAX_OPERATION_CHARS}) exceeded.`)
+  }
 
   let nextOp: NoteOperation
   if (hunk.operation.type === "insert") {
@@ -299,7 +457,6 @@ export function appendNoteProposalText(proposal: NoteProposal, hunkId: string, t
 
   const nextHunks = valid.hunks.slice()
   nextHunks[index] = { ...hunk, operation: nextOp }
-  checkLimits(nextHunks)
   return { ...valid, hunks: nextHunks }
 }
 
@@ -320,7 +477,7 @@ function assertCleanSurrogates(blocks: readonly unknown[], hunkId: string): void
 }
 
 export function finishNoteProposal(proposal: NoteProposal, status: "ready" | "cancelled" = "ready"): NoteProposal {
-  const valid = validateProposal(proposal)
+  const { proposal: valid } = validateProposal(proposal)
   if (status !== "ready" && status !== "cancelled") throw new NoteProposalError("invalid-proposal", "Status must be 'ready' or 'cancelled'.")
   if (valid.status === "cancelled" && status === "ready") throw new NoteProposalError("proposal-closed", "Cancelled proposal cannot become ready.")
   if (status === "ready") {
@@ -332,6 +489,17 @@ export function finishNoteProposal(proposal: NoteProposal, status: "ready" | "ca
     }
   }
   return { ...valid, status, hunks: valid.hunks.map(h => (h.open ? { ...h, open: false } : h)) }
+}
+
+function alreadyContainsReplacement(text: string, first: number, expect: string, replacement: string): boolean {
+  if (!replacement || replacement === expect) return false
+  let pos = replacement.indexOf(expect)
+  while (pos !== -1) {
+    const start = first - pos
+    if (start >= 0 && text.slice(start, start + replacement.length) === replacement) return true
+    pos = replacement.indexOf(expect, pos + 1)
+  }
+  return false
 }
 
 function evaluateHunk(
@@ -360,7 +528,13 @@ function evaluateHunk(
         const text = extractBlockBodyText(body)
         const first = text.indexOf(hunk.operation.expect)
         const end = first + hunk.operation.expect.length
-        if (first >= 0 && text.indexOf(hunk.operation.expect, first + 1) === -1 && isGraphemeBoundary(text, first) && isGraphemeBoundary(text, end)) {
+        if (
+          first >= 0
+          && text.indexOf(hunk.operation.expect, first + 1) === -1
+          && isGraphemeBoundary(text, first)
+          && isGraphemeBoundary(text, end)
+          && !alreadyContainsReplacement(text, first, hunk.operation.expect, hunk.operation.text)
+        ) {
           effectiveOp = { ...hunk.operation, from: first, to: end }
           continue
         }
@@ -417,7 +591,7 @@ function simulateHunks(
 }
 
 export function checkNoteProposal(doc: ProseMirrorNode, proposal: NoteProposal): NoteHunkConflict[] {
-  const valid = validateProposal(proposal)
+  const { proposal: valid } = validateProposal(proposal)
   return simulateHunks(EditorState.create({ schema: doc.type.schema, doc }), valid, valid.hunks).conflicts
 }
 
@@ -426,18 +600,22 @@ export function previewNoteProposal(
   proposal: NoteProposal,
   hunkIds?: readonly string[],
 ): { doc: ProseMirrorNode; conflicts: NoteHunkConflict[] } {
-  const valid = validateProposal(proposal)
+  const { proposal: valid } = validateProposal(proposal)
   const targets = selectHunks(valid, hunkIds)
   if (valid.status === "cancelled" || !targets.length) return { doc: state.doc, conflicts: [] }
   return simulateHunks(state, valid, targets)
 }
 
+/**
+ * Accepts the chosen ready hunks as one undo step.
+ * Hosts that want post-undo duplicate protection across restarts should install `createNoteOperationLedger()`.
+ */
 export function acceptNoteProposal(
   state: EditorState,
   proposal: NoteProposal,
   hunkIds?: readonly string[],
 ): { transaction: Transaction | null; proposal: NoteProposal; accepted: string[]; conflicts: NoteHunkConflict[] } {
-  const valid = validateProposal(proposal)
+  const { proposal: valid } = validateProposal(proposal)
   if (valid.status === "cancelled") throw new NoteProposalError("proposal-closed", "Cannot accept a cancelled proposal.")
   const targets = selectHunks(valid, hunkIds)
   for (const h of targets) {
@@ -495,7 +673,7 @@ export function acceptNoteProposal(
 }
 
 export function rejectNoteProposal(proposal: NoteProposal, hunkIds?: readonly string[]): NoteProposal {
-  const valid = validateProposal(proposal)
+  const { proposal: valid } = validateProposal(proposal)
   const rejectSet = new Set(selectHunks(valid, hunkIds).filter(h => h.status === "pending").map(h => h.id))
   if (!rejectSet.size) return valid
   return { ...valid, hunks: valid.hunks.map(h => (rejectSet.has(h.id) ? { ...h, status: "rejected" as const } : h)) }

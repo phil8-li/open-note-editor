@@ -39,7 +39,7 @@ function createNoteBlockSchema() {
     if (key === "table" && raw.implementation?.node?.extend) {
       const preservedAttr = {
         default: "",
-        parseHTML: (element) => element.getAttribute("data-preserved-props") ?? "",
+        parseHTML: (element) => element.getAttribute("data-preserved-props") ?? (element.parentElement?.getAttribute("data-content-type") === "table" ? element.parentElement.getAttribute("data-preserved-props") : null) ?? "",
         renderHTML: (attrs) => attrs[PRESERVED_PROPS_KEY] ? { "data-preserved-props": String(attrs[PRESERVED_PROPS_KEY]) } : {}
       };
       const extendedNode = raw.implementation.node.extend({
@@ -115,6 +115,19 @@ function createNoteBlockSchema() {
       }
     }
   );
+  const styleSpecs = { ...defaultStyleSpecs };
+  const codeSpec = styleSpecs.code;
+  if (codeSpec?.implementation?.mark?.extend) {
+    const excludedMarks = [...Object.keys(defaultStyleSpecs), "link"].join(" ");
+    styleSpecs.code = {
+      ...codeSpec,
+      implementation: {
+        ...codeSpec.implementation,
+        mark: codeSpec.implementation.mark.extend({ excludes: excludedMarks })
+      }
+    };
+  }
+  styleSpecs[PRESERVED_STYLES_KEY] = preservedStylesSpec;
   return BlockNoteSchema.create({
     blockSpecs,
     // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -123,10 +136,7 @@ function createNoteBlockSchema() {
       [UNKNOWN_INLINE_TYPE]: unknownInlineSpec
     },
     // eslint-disable-line @typescript-eslint/no-explicit-any
-    styleSpecs: {
-      ...defaultStyleSpecs,
-      [PRESERVED_STYLES_KEY]: preservedStylesSpec
-    }
+    styleSpecs
     // eslint-disable-line @typescript-eslint/no-explicit-any
   });
 }

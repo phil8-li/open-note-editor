@@ -1,6 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { docToBlocks } from "@blocknote/core"
+import { EditorState } from "@tiptap/pm/state"
+import {
+  createBlockAlignmentTransaction,
+  getNoteBlockSchema,
+  toggleCheckItemsTransaction,
+} from "../dist/block-actions.js"
 import {
   findNoteText,
   migrateNote,
@@ -10,6 +16,8 @@ import {
   openNote,
 } from "../dist/engine/document.js"
 import { NoteDocumentError } from "../dist/engine/errors.js"
+import { applyNoteOperations } from "../dist/engine/operations.js"
+import { freshNoteState } from "../dist/note-state.js"
 
 function rng(seed) {
   let state = seed >>> 0
@@ -96,6 +104,57 @@ function randomBlock(rand, idGen, depth = 0) {
   }
 }
 
+function joinAdjacentInline(list) {
+  const out = []
+  for (const raw of list) {
+    if (raw === "" || (raw && typeof raw === "object" && raw.type === "text" && raw.text === "" && (!raw.styles || Object.keys(raw.styles).length === 0))) {
+      continue
+    }
+    const item = typeof raw === "string" ? { type: "text", text: raw, styles: {} } : raw
+    const last = out[out.length - 1]
+    if (
+      item && last
+      && item.type === "text" && last.type === "text"
+      && Object.keys(item).every(k => k === "type" || k === "text" || k === "styles")
+      && Object.keys(last).every(k => k === "type" || k === "text" || k === "styles")
+      && JSON.stringify(item.styles ?? {}) === JSON.stringify(last.styles ?? {})
+    ) {
+      out[out.length - 1] = { ...last, text: last.text + item.text }
+    } else {
+      out.push(item)
+    }
+  }
+  return out
+}
+
+function assertPreservesInput(input, output, path = "note") {
+  if (input === undefined || Object.is(input, output)) return
+  if (typeof input === "string" && output && typeof output === "object" && output.type === "text" && input === output.text) return
+  if (/(?:columnWidths|headerRows|headerCols)$/.test(path)) return
+  if (typeof input === "string" && Array.isArray(output)) {
+    assert.equal(output.map(i => (i && typeof i.text === "string" ? i.text : "")).join(""), input, `string content lost at ${path}`)
+    return
+  }
+  if (Array.isArray(input) && Array.isArray(output)) {
+    const a = /(?:content|cells\.\d+)$/.test(path) ? joinAdjacentInline(input) : input
+    const b = /(?:content|cells\.\d+)$/.test(path) ? joinAdjacentInline(output) : output
+    assert.equal(b.length, a.length, `array length changed at ${path}`)
+    for (let i = 0; i < a.length; i++) assertPreservesInput(a[i], b[i], `${path}.${i}`)
+    return
+  }
+  if ((Array.isArray(input) || typeof input === "string") && output && typeof output === "object" && output.type === "tableCell") {
+    assertPreservesInput(input, output.content, path)
+    return
+  }
+  if (input && output && typeof input === "object" && typeof output === "object") {
+    for (const k of Object.keys(input)) {
+      assertPreservesInput(input[k], output[k], `${path}.${k}`)
+    }
+    return
+  }
+  assert.deepEqual(output, input, `field lost at ${path}`)
+}
+
 test("property (seeds 1..20): random JSON notes with unknown blocks, items, styles, props, bad content and depth 100 round-trip losslessly and idempotently", () => {
   for (let seed = 1; seed <= 20; seed++) {
     const rand = rng(seed * 7919)
@@ -104,12 +163,25 @@ test("property (seeds 1..20): random JSON notes with unknown blocks, items, styl
     const count = 8 + Math.floor(rand() * 16)
     const blocks = Array.from({ length: count }, () => randomBlock(rand, nextId))
 
-    // Also include a non-object JSON value in some seeds to prove I2 ("any JSON array opens").
+    // Also include tricky edge-case shapes: non-object JSON values, non-string IDs, null fields, and styled inline code.
     if (seed % 4 === 0) blocks.push(42, null)
+    if (seed % 3 === 0) {
+      blocks.push(
+        { id: 5, type: "paragraph", content: "Numeric id", children: null },
+        { id: null, type: "paragraph", props: null, content: null },
+        { id: `code_${seed}`, type: "paragraph", content: "Outer", children: [
+          { id: `code_c_${seed}`, type: "paragraph", content: [{ type: "text", text: "npm test", styles: { code: true, glow: "x" } }] },
+        ] },
+      )
+    }
 
+    const inputCopy = JSON.parse(JSON.stringify(blocks))
     const opened1 = openNote(blocks, { newId: nextId })
     opened1.doc.check()
     const saved1 = noteBlocks(opened1.doc)
+
+    // Compare directly against input in normal form (proving no input field was dropped).
+    assertPreservesInput(inputCopy, JSON.parse(JSON.stringify(saved1)))
 
     // No internal placeholder names ever leak into noteBlocks().
     const serialized1 = JSON.stringify(saved1)
@@ -258,4 +330,109 @@ test("findNoteText returns exact block offsets and ProseMirror positions with ca
   const limited = findNoteText(doc, "alpha", { limit: 2 })
   assert.equal(limited.length, 2)
   assert.deepEqual(findNoteText(doc, ""), [])
+
+  // Expanding lowercase letters (e.g. U+0130 'İ' -> 'i\u0307') must still return non-empty hits.
+  const { doc: turkish } = openNote([{ id: "t", type: "paragraph", content: "İİ i\u0307" }])
+  const hits = findNoteText(turkish, "i")
+  assert.equal(hits.length, 3)
+  assert.deepEqual(hits.map(h => [h.from, h.to]), [[0, 1], [1, 2], [3, 4]])
+  assert.ok(hits.every(h => h.to > h.from))
+})
+
+test("live user edits win over preserved non-matching known props and styles", () => {
+  const { doc: checkDoc } = openNote([{ id: "c", type: "checkListItem", props: { checked: null }, content: "Pay rent" }])
+  let checkState = EditorState.create({ schema: checkDoc.type.schema, doc: checkDoc })
+  assert.equal(noteBlocks(checkState.doc)[0].props.checked, null, "untouched value stays lossless")
+  checkState = checkState.apply(toggleCheckItemsTransaction(checkState, ["c"]))
+  assert.equal(noteBlocks(checkState.doc)[0].props.checked, true, "toggled live value wins on save")
+
+  const { doc: boldDoc } = openNote([{ id: "b", type: "paragraph", content: [{ type: "text", text: "word", styles: { bold: false } }] }])
+  let boldState = EditorState.create({ schema: boldDoc.type.schema, doc: boldDoc })
+  assert.equal(noteBlocks(boldState.doc)[0].content[0].styles.bold, false)
+  boldState = boldState.apply(boldState.tr.addMark(3, 7, boldState.schema.marks.bold.create()))
+  assert.equal(noteBlocks(boldState.doc)[0].content[0].styles.bold, true)
+
+  const { doc: alignDoc } = openNote([{ id: "a", type: "paragraph", props: { textAlignment: null }, content: "x" }])
+  let alignState = EditorState.create({ schema: alignDoc.type.schema, doc: alignDoc })
+  assert.equal(noteBlocks(alignState.doc)[0].props.textAlignment, null)
+  alignState = alignState.apply(createBlockAlignmentTransaction(alignState, ["a"], "center", "left"))
+  assert.equal(noteBlocks(alignState.doc)[0].props.textAlignment, "center")
+})
+
+test("nested inline code with extra or conflicting styles opens as editable content and survives edits", () => {
+  const cases = [
+    [{ id: "a", type: "paragraph", content: "p", children: [{ id: "b", type: "paragraph", content: [{ type: "text", text: "npm test", styles: { code: true, glow: "x" } }] }] }],
+    [{ id: "a", type: "paragraph", content: "p", children: [{ id: "b", type: "paragraph", content: [{ type: "text", text: "npm test", styles: { code: true, bold: false } }] }] }],
+    [{ id: "a", type: "paragraph", content: "p", children: [{ id: "b", type: "paragraph", props: { due: "2027" }, content: [{ type: "text", text: "npm test", styles: { code: true, bold: true } }] }] }],
+    [{ id: "a", type: "paragraph", content: [{ type: "link", href: "https://example.com", content: [{ type: "text", text: "cmd", styles: { code: true, italic: null } }] }] }],
+  ]
+  for (const note of cases) {
+    const { doc } = openNote(note)
+    doc.check()
+    const saved = noteBlocks(doc)
+    assertPreservesInput(JSON.parse(JSON.stringify(note)), JSON.parse(JSON.stringify(saved)))
+  }
+
+  // Inline code with unknown style remains an editable paragraph (not locked unknownBlock).
+  const { doc: codeDoc } = openNote([{ id: "c1", type: "paragraph", content: [{ type: "text", text: "npm test", styles: { code: true, glow: "x" } }] }])
+  assert.equal(codeDoc.firstChild.firstChild.firstChild.type.name, "paragraph")
+
+  // freshNoteState opens nested inline code with bold: false without throwing.
+  const baseState = EditorState.create({ schema: codeDoc.type.schema, doc: codeDoc })
+  const switched = freshNoteState(baseState, cases[1])
+  switched.doc.check()
+
+  // Editing another word in a block with bold inline code succeeds cleanly.
+  const { doc: boldCodeDoc } = openNote([{
+    id: "bc",
+    type: "paragraph",
+    content: [
+      { type: "text", text: "Run ", styles: {} },
+      { type: "text", text: "npm test", styles: { code: true, bold: true } },
+    ],
+  }])
+  const s = EditorState.create({ schema: boldCodeDoc.type.schema, doc: boldCodeDoc })
+  const res = applyNoteOperations(s, [{ type: "replaceText", id: "bc", from: 0, to: 3, expect: "Run", text: "Use" }])
+  assert.equal(res.status, "applied")
+  const updated = noteBlocks(s.apply(res.transaction).doc)
+  assert.equal(updated[0].content[0].text, "Use ")
+  assert.equal(updated[0].content[1].styles.bold, true)
+  assert.equal(updated[0].content[1].styles.code, true)
+})
+
+test("known blocks with null or empty content, props, or children stay editable and preserve non-string IDs", () => {
+  const cases = [
+    ["paragraph", { id: "a", type: "paragraph", content: "Keep me", children: null }],
+    ["paragraph", { id: "a", type: "paragraph", content: null }],
+    ["paragraph", { id: "a", type: "paragraph", content: "Keep me", props: null }],
+    ["image", { id: "a", type: "image", props: { url: "https://example.com/a.png" }, content: [] }],
+    ["image", { id: "a", type: "image", props: { url: "https://example.com/a.png" }, content: null }],
+    ["divider", { id: "a", type: "divider", content: "" }],
+  ]
+  for (const [expectedType, block] of cases) {
+    const { doc } = openNote([block])
+    doc.check()
+    assert.equal(doc.firstChild.firstChild.firstChild.type.name, expectedType)
+    const saved = noteBlocks(doc)
+    assertPreservesInput([block], JSON.parse(JSON.stringify(saved)))
+  }
+
+  // Non-string and empty block IDs survive open -> save -> open losslessly.
+  const oddIds = [
+    { id: 5, type: "paragraph", content: "num" },
+    { id: null, type: "paragraph", content: "nil" },
+    { id: "", type: "paragraph", content: "empty" },
+    { id: true, type: "chart", series: [1] },
+  ]
+  const { doc: oddDoc } = openNote(oddIds)
+  oddDoc.check()
+  const savedOdd = noteBlocks(oddDoc)
+  assert.deepEqual(savedOdd.map(b => b.id), [5, null, "", true])
+  assert.deepEqual(noteBlocks(openNote(savedOdd).doc), savedOdd)
+
+  // Table preservedProps attribute reads from enclosing table blockContent element on paste.
+  const tableAttr = getNoteBlockSchema().blockSpecs.table.implementation.node.config.addAttributes.call({ parent: () => ({}) }).preservedProps
+  const parentStub = { getAttribute: k => (k === "data-content-type" ? "table" : k === "data-preserved-props" ? '{"props":{"tableTag":"yes"}}' : null) }
+  const tableElStub = { getAttribute: () => null, parentElement: parentStub }
+  assert.equal(tableAttr.parseHTML(tableElStub), '{"props":{"tableTag":"yes"}}')
 })

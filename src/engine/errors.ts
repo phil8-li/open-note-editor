@@ -61,7 +61,7 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
 }
 
 export function hasOnlyKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
-  for (const key in obj) {
+  for (const key of Object.keys(obj)) {
     if (!allowed.has(key)) return false
   }
   return true

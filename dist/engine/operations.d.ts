@@ -6,6 +6,7 @@ export declare const MAX_OPERATIONS = 1000;
 export declare const MAX_INSERTED_BLOCKS = 2000;
 export declare const MAX_OPERATION_CHARS = 1000000;
 export declare const MAX_ID_LENGTH = 200;
+export declare const MAX_OPERATION_ID_LENGTH = 180;
 export declare const DEFAULT_LEDGER_LIMIT = 10000;
 export type NotePlace = {
     before: string;
@@ -72,15 +73,19 @@ export type NoteOperationLedgerState = {
     readonly size: number;
 };
 export declare function isValidId(value: unknown): value is string;
+export declare function isValidOperationId(value: unknown): value is string;
 export declare function isGraphemeBoundary(text: string, offset: number): boolean;
 export declare function hasUnpairedSurrogate(text: string): boolean;
+export declare function measureJsonChars(root: unknown, counters: {
+    chars: number;
+}, limit?: number): void;
 export declare function validatePlace(place: unknown, index: number): NotePlace;
 export declare function validateAuthor(author: unknown): NoteAuthor;
 export declare function validateOperationsStatic(operations: readonly NoteOperation[], counters?: {
     blocks: number;
     chars: number;
 }): void;
-export declare function assignIdsAndCollect(blocks: readonly NoteBlock[], assignId: () => string, firstFallbackId?: string): {
+export declare function assignIdsAndCollect(blocks: readonly NoteBlock[], assignTopLevel: (index: number) => string, assignNested: () => string, firstFallbackId?: string): {
     blocks: NoteBlock[];
     allIds: string[];
     topLevelIds: string[];

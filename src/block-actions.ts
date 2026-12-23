@@ -204,67 +204,14 @@ export function createBlockAlignmentTransaction(
   if (!updates.length) return null
 
   const tr = closeHistory(state.tr)
-  if (updates.length <= 100) {
-    for (const { item, nextAttrs } of updates) {
-      tr.setNodeMarkup(item.pos + 1, undefined, nextAttrs)
+  for (const { item, nextAttrs } of updates) {
+    const body = item.node.firstChild!
+    if (body.attrs.textAlignment !== nextAttrs.textAlignment) {
+      tr.setNodeAttribute(item.pos + 1, "textAlignment", nextAttrs.textAlignment)
     }
-    return tr
-  }
-
-  // Group large multi-block alignments by parent group so updating thousands of siblings
-  // avoids O(N^2) fragment copies from thousands of individual ReplaceAroundSteps.
-  const byGroup = new Map<number, { parent: ProseMirrorNode; items: { item: LocatedBlockPosition; nextAttrs: Record<string, unknown> }[] }>()
-  for (const entry of updates) {
-    let bucket = byGroup.get(entry.item.parentPos)
-    if (!bucket) {
-      bucket = { parent: entry.item.parent, items: [] }
-      byGroup.set(entry.item.parentPos, bucket)
+    if ("textAlignOverride" in body.attrs && body.attrs.textAlignOverride !== nextAttrs.textAlignOverride) {
+      tr.setNodeAttribute(item.pos + 1, "textAlignOverride", nextAttrs.textAlignOverride)
     }
-    bucket.items.push(entry)
-  }
-
-  const bulkOps: { from: number; to: number; replacement: Fragment }[] = []
-  const singleOps: { pos: number; nextAttrs: Record<string, unknown> }[] = []
-  for (const { parent, items } of byGroup.values()) {
-    // Only bulk-replace groups whose targets have no nested updates inside the same batch.
-    const hasNestedInBatch = items.some(({ item }) =>
-      item.node.childCount > 1 && updates.some(other => other.item.pos > item.pos && other.item.pos < item.pos + item.node.nodeSize),
-    )
-    if (items.length <= 100 || hasNestedInBatch) {
-      for (const { item, nextAttrs } of items) singleOps.push({ pos: item.pos + 1, nextAttrs })
-      continue
-    }
-    const first = items[0].item
-    const last = items[items.length - 1].item
-    const byIndex = new Map<number, Record<string, unknown>>()
-    for (const { item, nextAttrs } of items) byIndex.set(item.index, nextAttrs)
-    const rebuilt: ProseMirrorNode[] = []
-    for (let i = first.index; i <= last.index; i++) {
-      const child = parent.child(i)
-      const attrs = byIndex.get(i)
-      if (!attrs || !child.firstChild) {
-        rebuilt.push(child)
-      } else {
-        const body = child.firstChild
-        const nextBody = body.type.create(attrs, body.content, body.marks)
-        const rest = child.content.cut(body.nodeSize)
-        rebuilt.push(child.copy(Fragment.from(nextBody).append(rest)))
-      }
-    }
-    bulkOps.push({
-      from: first.pos,
-      to: last.pos + last.node.nodeSize,
-      replacement: Fragment.from(rebuilt),
-    })
-  }
-
-  bulkOps.sort((a, b) => b.from - a.from)
-  for (const op of bulkOps) {
-    tr.replaceWith(op.from, op.to, op.replacement)
-  }
-  singleOps.sort((a, b) => b.pos - a.pos)
-  for (const op of singleOps) {
-    tr.setNodeMarkup(op.pos, undefined, op.nextAttrs)
   }
   return tr
 }
@@ -554,6 +501,13 @@ export function checkChangedRanges(tr: Transaction): void {
           throw new RangeError(`Invalid content for node ${ancestor.type.name}`)
         }
         checkNodeMarks(ancestor)
+        if (d === sharedDepth) {
+          const startIdx = Math.max(0, $from.index(d) - 1)
+          const endIdx = Math.min(ancestor.childCount - 1, $to.indexAfter(d))
+          for (let idx = startIdx; idx <= endIdx; idx++) {
+            checkSubtree(ancestor.child(idx))
+          }
+        }
         checkedNodes.add(ancestor)
         continue
       }
@@ -861,17 +815,13 @@ export function findDeletionFallbackBlockId(
   return findDeletionFallbackFromLocated(doc, matches, deleted)?.id ?? null
 }
 
-type DeleteOp =
-  | { from: number; to: number; replacement?: undefined }
-  | { from: number; to: number; replacement: Fragment }
-
-const BULK_DELETE_RANGE_THRESHOLD = 200
+type DeleteOp = { from: number; to: number }
 
 /**
  * Applies top-most block deletions to `tr`:
  * - removes an emptied nested `blockGroup` completely
  * - merges adjacent ranges into a single deletion step
- * - replaces a group's span once when a group has more than 200 separate deletion ranges.
+ * - never replaces surviving blocks, so concurrent peer edits in untouched blocks map cleanly.
  */
 export function applyBlockDeletions(tr: Transaction, matches: readonly LocatedBlockPosition[]): void {
   const byGroupPos = new Map<number, { groupDepth: number; groupNode: ProseMirrorNode; items: LocatedBlockPosition[] }>()
@@ -891,47 +841,26 @@ export function applyBlockDeletions(tr: Transaction, matches: readonly LocatedBl
       continue
     }
 
-    const merged: { from: number; to: number; startIndex: number; endIndex: number }[] = []
+    const merged: { from: number; to: number }[] = []
     for (const item of items) {
       const from = item.pos
       const to = item.pos + item.node.nodeSize
       const prev = merged[merged.length - 1]
       if (prev && prev.to === from) {
         prev.to = to
-        prev.endIndex = item.index
       } else {
-        merged.push({ from, to, startIndex: item.index, endIndex: item.index })
+        merged.push({ from, to })
       }
     }
 
-    if (merged.length > BULK_DELETE_RANGE_THRESHOLD) {
-      const firstSpan = merged[0]
-      const lastSpan = merged[merged.length - 1]
-      const deletedIndices = new Set<number>()
-      for (const item of items) deletedIndices.add(item.index)
-      const surviving: ProseMirrorNode[] = []
-      for (let i = firstSpan.startIndex; i <= lastSpan.endIndex; i++) {
-        if (!deletedIndices.has(i)) surviving.push(groupNode.child(i))
-      }
-      ops.push({
-        from: firstSpan.from,
-        to: lastSpan.to,
-        replacement: Fragment.from(surviving),
-      })
-    } else {
-      for (const span of merged) {
-        ops.push({ from: span.from, to: span.to })
-      }
+    for (const span of merged) {
+      ops.push({ from: span.from, to: span.to })
     }
   }
 
   ops.sort((a, b) => b.from - a.from)
   for (const op of ops) {
-    if (op.replacement !== undefined) {
-      tr.replaceWith(op.from, op.to, op.replacement)
-    } else {
-      tr.delete(op.from, op.to)
-    }
+    tr.delete(op.from, op.to)
   }
 }
 

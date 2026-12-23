@@ -1,5 +1,6 @@
 // src/note-snapshot.ts
 import { noteBlocks } from "./engine/document.js";
+import { noteToMarkdown } from "./engine/markdown.js";
 var blocksByRevision = /* @__PURE__ */ new WeakMap();
 var markdownByRevision = /* @__PURE__ */ new WeakMap();
 function isProseMirrorDoc(doc) {
@@ -14,9 +15,12 @@ function noteSnapshot(editor, voiceRecords) {
   let markdownResolved = false;
   const readBlocks = () => {
     if (blocksResolved) return blocksValue;
-    const cached = blocksByRevision.get(doc);
-    blocksValue = cached ?? noteBlocks(doc);
-    if (cached === void 0) blocksByRevision.set(doc, blocksValue);
+    let cached = blocksByRevision.get(doc);
+    if (cached === void 0) {
+      cached = noteBlocks(doc);
+      blocksByRevision.set(doc, cached);
+    }
+    blocksValue = cached.slice();
     blocksResolved = true;
     return blocksValue;
   };
@@ -31,8 +35,17 @@ function noteSnapshot(editor, voiceRecords) {
     get markdown() {
       if (markdownResolved) return markdown;
       const cached = markdownByRevision.get(doc);
-      markdown = cached ?? editor.blocksToMarkdownLossy(readBlocks());
-      if (cached === void 0) markdownByRevision.set(doc, markdown);
+      if (cached !== void 0) {
+        markdown = cached;
+      } else {
+        const blocks = readBlocks();
+        try {
+          markdown = editor.blocksToMarkdownLossy(blocks);
+        } catch {
+          markdown = noteToMarkdown(blocks);
+        }
+        markdownByRevision.set(doc, markdown);
+      }
       markdownResolved = true;
       return markdown;
     },

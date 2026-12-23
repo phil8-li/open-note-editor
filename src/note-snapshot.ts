@@ -1,6 +1,7 @@
 import type { Block, BlockNoteEditor } from "@blocknote/core"
 import type { Node } from "@tiptap/pm/model"
-import { noteBlocks } from "./engine/document.ts"
+import { noteBlocks, type NoteBlock } from "./engine/document.ts"
+import { noteToMarkdown } from "./engine/markdown.ts"
 import type { NoteEditorSnapshot } from "./note-editor.tsx"
 import type { VoiceNoteRecord } from "./voice.ts"
 
@@ -25,9 +26,12 @@ export function noteSnapshot(
 
   const readBlocks = (): Block[] => {
     if (blocksResolved) return blocksValue
-    const cached = blocksByRevision.get(doc)
-    blocksValue = cached ?? (noteBlocks(doc) as unknown as Block[])
-    if (cached === undefined) blocksByRevision.set(doc, blocksValue)
+    let cached = blocksByRevision.get(doc)
+    if (cached === undefined) {
+      cached = noteBlocks(doc) as unknown as Block[]
+      blocksByRevision.set(doc, cached)
+    }
+    blocksValue = cached.slice()
     blocksResolved = true
     return blocksValue
   }
@@ -43,8 +47,17 @@ export function noteSnapshot(
     get markdown() {
       if (markdownResolved) return markdown
       const cached = markdownByRevision.get(doc)
-      markdown = cached ?? editor.blocksToMarkdownLossy(readBlocks())
-      if (cached === undefined) markdownByRevision.set(doc, markdown)
+      if (cached !== undefined) {
+        markdown = cached
+      } else {
+        const blocks = readBlocks()
+        try {
+          markdown = editor.blocksToMarkdownLossy(blocks)
+        } catch {
+          markdown = noteToMarkdown(blocks as unknown as NoteBlock[])
+        }
+        markdownByRevision.set(doc, markdown)
+      }
       markdownResolved = true
       return markdown
     },

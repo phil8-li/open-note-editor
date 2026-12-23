@@ -391,7 +391,7 @@ export declare function findDeletionFallbackBlockId(doc: ProseMirrorNode, target
  * Applies top-most block deletions to `tr`:
  * - removes an emptied nested `blockGroup` completely
  * - merges adjacent ranges into a single deletion step
- * - replaces a group's span once when a group has more than 200 separate deletion ranges.
+ * - never replaces surviving blocks, so concurrent peer edits in untouched blocks map cleanly.
  */
 export declare function applyBlockDeletions(tr: Transaction, matches: readonly LocatedBlockPosition[]): void;
 export type SafeDeleteBlocksResult = {

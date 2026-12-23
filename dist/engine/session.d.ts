@@ -14,4 +14,5 @@ export type NoteSession = {
 export declare function createNoteSession(input?: NoteFile | readonly NoteBlock[], options?: {
     migrations?: readonly NoteMigration[];
     schemaVersion?: number;
+    onListenerError?: (error: unknown) => void;
 }): NoteSession;

@@ -23,7 +23,7 @@ function createNoteSession(input, options) {
       initialApplied = file.appliedOperations;
     }
     for (const [key, value] of Object.entries(file)) {
-      if (!RESERVED_FILE_KEYS.has(key)) extraFileKeys[key] = value;
+      if (!RESERVED_FILE_KEYS.has(key)) extraFileKeys[key] = structuredClone(value);
     }
   }
   const { doc, report } = openNote(source, options);
@@ -37,9 +37,19 @@ function createNoteSession(input, options) {
     ]
   });
   const listeners = /* @__PURE__ */ new Set();
+  const onListenerError = options?.onListenerError;
   const notify = () => {
     for (const listener of Array.from(listeners)) {
-      listener();
+      try {
+        listener();
+      } catch (error) {
+        if (onListenerError) {
+          try {
+            onListenerError(error);
+          } catch {
+          }
+        }
+      }
     }
   };
   const dispatch = (transaction) => {
@@ -68,10 +78,10 @@ function createNoteSession(input, options) {
       const ledger = findOperationLedgerState(currentState);
       const applied = ledger ? ledger.ids() : [];
       return {
-        ...extraFileKeys,
+        ...structuredClone(extraFileKeys),
         format: NOTE_FORMAT,
         schemaVersion: openedVersion,
-        blocks: noteBlocks(currentState.doc),
+        blocks: structuredClone(noteBlocks(currentState.doc)),
         ...applied.length > 0 ? { appliedOperations: applied } : {}
       };
     },

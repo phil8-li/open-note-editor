@@ -1,5 +1,5 @@
 import { blockToNode, nodeToBlock } from "@blocknote/core"
-import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model"
+import { Fragment, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model"
 import { defaultBlockId, getNoteBlockSchema } from "../block-actions.ts"
 import { hasOnlyKeys, isPlainObject, NoteDocumentError } from "./errors.ts"
 import {
@@ -45,10 +45,12 @@ export type NoteOpenReport = {
   preservedPropBlockIds: string[]
 }
 
+type PropSpecMeta = { default?: unknown; type?: string; values?: readonly unknown[] }
+
 type BlockSpecMeta = {
   content: "inline" | "none" | "table" | "plain"
   knownProps: Set<string>
-  propSchema: Record<string, { default?: unknown; type?: string }>
+  propSchema: Record<string, PropSpecMeta>
 }
 
 type SchemaMeta = {
@@ -72,7 +74,7 @@ const TABLE_CELL_PROP_KEYS = new Set(["colspan", "rowspan", "backgroundColor", "
 const schemaMetaCache = new WeakMap<object, SchemaMeta>()
 const decodedBlockCache = new WeakMap<ProseMirrorNode, NoteBlock>()
 
-function getSchemaMeta(blockSchema: ReturnType<typeof getNoteBlockSchema>): SchemaMeta {
+export function getSchemaMeta(blockSchema: ReturnType<typeof getNoteBlockSchema>): SchemaMeta {
   const cached = schemaMetaCache.get(blockSchema as object)
   if (cached) return cached
 
@@ -126,7 +128,11 @@ function restoreInlineItem(item: unknown): unknown {
       if (k !== PRESERVED_STYLES_KEY) nextStyles[k] = v
     }
     const parsed = parseJson(item.styles[PRESERVED_STYLES_KEY])
-    if (isPlainObject(parsed)) Object.assign(nextStyles, parsed)
+    if (isPlainObject(parsed)) {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (!(k in nextStyles)) nextStyles[k] = v
+      }
+    }
     return { ...item, styles: nextStyles }
   }
   if (item.type === "link" && Array.isArray(item.content)) {
@@ -160,15 +166,20 @@ export function decodeNoteBlock(raw: unknown): NoteBlock {
     const parsed = parseJson(isPlainObject(raw.props) ? raw.props.payload : "")
     if (parsed === undefined) return { id: typeof raw.id === "string" ? raw.id : undefined, type: "unknown", children: [] }
     if (!isPlainObject(parsed)) return parsed as NoteBlock
-    const decoded: Record<string, unknown> = typeof raw.id === "string" && raw.id ? { id: raw.id, ...parsed } : { ...parsed }
-    if (!("children" in parsed)) {
-      decoded.children = Array.isArray(raw.children) ? raw.children.map(decodeNoteBlock) : []
+    const decoded: Record<string, unknown> = "id" in parsed
+      ? { ...parsed }
+      : (typeof raw.id === "string" && raw.id ? { id: raw.id, ...parsed } : { ...parsed })
+    const liveChildren = Array.isArray(raw.children) ? raw.children.map(decodeNoteBlock) : []
+    if (liveChildren.length > 0 || !("children" in parsed)) {
+      decoded.children = liveChildren
     }
     return decoded as NoteBlock
   }
 
   let nextProps = raw.props as Record<string, unknown> | undefined
   let extraKeys: Record<string, unknown> | null = null
+  let emptyMeta: Record<string, unknown> | null = null
+  const spec = typeof raw.type === "string" ? getSchemaMeta(getNoteBlockSchema()).blocks.get(raw.type) : undefined
   if (isPlainObject(raw.props) && PRESERVED_PROPS_KEY in raw.props) {
     nextProps = {}
     for (const [k, v] of Object.entries(raw.props)) {
@@ -176,8 +187,19 @@ export function decodeNoteBlock(raw: unknown): NoteBlock {
     }
     const parsed = parseJson(raw.props[PRESERVED_PROPS_KEY])
     if (isPlainObject(parsed)) {
-      if (isPlainObject(parsed.props)) Object.assign(nextProps, parsed.props)
+      if (isPlainObject(parsed.props)) {
+        for (const [k, v] of Object.entries(parsed.props)) {
+          if (spec && spec.knownProps.has(k)) {
+            const def = spec.propSchema[k]?.default
+            const unchanged = nextProps[k] === def && (k !== "textAlignment" || nextProps.textAlignOverride !== true)
+            if (unchanged) nextProps[k] = v
+          } else {
+            nextProps[k] = v
+          }
+        }
+      }
       if (isPlainObject(parsed.keys)) extraKeys = parsed.keys
+      if (isPlainObject(parsed.empty)) emptyMeta = parsed.empty
     }
   }
 
@@ -188,23 +210,42 @@ export function decodeNoteBlock(raw: unknown): NoteBlock {
     nextContent = restoreTableContent(raw.content)
   }
 
-  const nextChildren = Array.isArray(raw.children) && raw.children.length > 0
+  let nextChildren: unknown = Array.isArray(raw.children) && raw.children.length > 0
     ? (mapChanged(raw.children, decodeNoteBlock) ?? raw.children)
     : raw.children
 
-  if (nextProps === raw.props && !extraKeys && nextContent === raw.content && nextChildren === raw.children) {
+  let restoredProps: unknown = nextProps
+  if (emptyMeta) {
+    if ("props" in emptyMeta && nextProps && spec) {
+      const allDefault = Object.entries(nextProps).every(([k, v]) => spec.knownProps.has(k) && v === spec.propSchema[k]?.default)
+      if (allDefault) restoredProps = emptyMeta.props
+    }
+    if ("content" in emptyMeta) {
+      const isEmptyLive = spec?.content === "none"
+        || nextContent === undefined
+        || nextContent === ""
+        || (Array.isArray(nextContent) && nextContent.length === 0)
+      if (isEmptyLive) nextContent = emptyMeta.content
+    }
+    if ("children" in emptyMeta && (!Array.isArray(nextChildren) || nextChildren.length === 0)) {
+      nextChildren = emptyMeta.children
+    }
+  }
+
+  if (restoredProps === raw.props && !extraKeys && nextContent === raw.content && nextChildren === raw.children) {
     return raw as NoteBlock
   }
   const out: Record<string, unknown> = { ...raw }
-  if (nextProps !== raw.props) out.props = nextProps
+  if (restoredProps !== raw.props) out.props = restoredProps
   if (nextContent !== raw.content) out.content = nextContent
   if (nextChildren !== raw.children) out.children = nextChildren
   if (extraKeys) Object.assign(out, extraKeys)
   return out as NoteBlock
 }
 
-function isValidKnownPropValue(spec: { default?: unknown; type?: string } | undefined, value: unknown): boolean {
+export function isValidKnownPropValue(spec: PropSpecMeta | undefined, value: unknown): boolean {
   if (!spec || value === null || typeof value === "object") return false
+  if (Array.isArray(spec.values)) return spec.values.includes(value)
   if (spec.type === "boolean" || typeof spec.default === "boolean") return typeof value === "boolean"
   if (spec.type === "number" || typeof spec.default === "number") return typeof value === "number" && Number.isFinite(value)
   if (typeof spec.default === "string") return typeof value === "string"
@@ -231,9 +272,11 @@ function encodeTextItem(item: Record<string, unknown>, meta: SchemaMeta, report:
   }
   if (!styles) return item
 
+  const hasCode = styles.code === true
   let hasExtra = false
-  for (const k in styles) {
-    if (styles[k] !== undefined && !isKnownStyleValid(meta, k, styles[k])) {
+  for (const k of Object.keys(styles)) {
+    if (styles[k] === undefined) continue
+    if ((hasCode && k !== "code") || !isKnownStyleValid(meta, k, styles[k])) {
       hasExtra = true
       break
     }
@@ -244,7 +287,7 @@ function encodeTextItem(item: Record<string, unknown>, meta: SchemaMeta, report:
   const extraStyles: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(styles)) {
     if (v === undefined) continue
-    if (isKnownStyleValid(meta, k, v)) knownStyles[k] = v
+    if ((!hasCode || k === "code") && isKnownStyleValid(meta, k, v)) knownStyles[k] = v
     else extraStyles[k] = v
   }
   if (Object.keys(extraStyles).length > 0) knownStyles[PRESERVED_STYLES_KEY] = JSON.stringify(extraStyles)
@@ -268,6 +311,10 @@ function encodeLinkItem(item: Record<string, unknown>, meta: SchemaMeta, report:
       continue
     }
     if (!isPlainObject(child) || child.type !== "text" || !hasOnlyKeys(child, TEXT_INLINE_KEYS) || typeof child.text !== "string" || !child.text.length || (child.styles !== undefined && !isPlainObject(child.styles))) {
+      return wrapUnknownInline(item, report)
+    }
+    // Inline code excludes the link mark in ProseMirror; keep the link lossless via unknownInline.
+    if (isPlainObject(child.styles) && child.styles.code === true) {
       return wrapUnknownInline(item, report)
     }
     totalText += child.text.length
@@ -344,20 +391,28 @@ function isPlainCodeContent(content: unknown): boolean {
   )
 }
 
-function wrapAsUnknownBlock(restored: unknown, meta: SchemaMeta, report: EncodeReport, newId: () => string): NoteBlock {
+function wrapAsUnknownBlock(
+  restored: unknown,
+  meta: SchemaMeta,
+  report: EncodeReport,
+  newId: () => string,
+  includeChildren = true,
+): NoteBlock {
   if (!isPlainObject(restored)) {
     const id = newId()
     report.unknownBlockIds.push(id)
     return { id, type: UNKNOWN_BLOCK_TYPE, props: { payload: JSON.stringify(restored === undefined ? null : restored) } }
   }
-  const id = typeof restored.id === "string" && restored.id.length > 0 ? restored.id : newId()
+  const hasValidId = typeof restored.id === "string" && restored.id.length > 0
+  const id = hasValidId ? (restored.id as string) : newId()
   const hasArrayChildren = Array.isArray(restored.children)
   const payloadObj: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(restored)) {
-    if (key === "id" || (key === "children" && (hasArrayChildren || value === undefined))) continue
+    if (key === "id" && (hasValidId || value === undefined)) continue
+    if (key === "children" && (hasArrayChildren || value === undefined)) continue
     payloadObj[key] = value
   }
-  const children = hasArrayChildren && (restored.children as unknown[]).length > 0
+  const children = includeChildren && hasArrayChildren && (restored.children as unknown[]).length > 0
     ? encodeBlockList(restored.children as readonly unknown[], meta, report, newId)
     : undefined
   report.unknownBlockIds.push(id)
@@ -369,37 +424,75 @@ function wrapAsUnknownBlock(restored: unknown, meta: SchemaMeta, report: EncodeR
   }
 }
 
-function encodeOneBlock(input: unknown, meta: SchemaMeta, report: EncodeReport, newId: () => string): NoteBlock {
+function encodeOneBlock(
+  input: unknown,
+  meta: SchemaMeta,
+  report: EncodeReport,
+  newId: () => string,
+  includeChildren = true,
+): NoteBlock {
   const restored = decodeNoteBlock(input)
   const spec = isPlainObject(restored) && typeof restored.type === "string" ? meta.blocks.get(restored.type) : undefined
-  if (!isPlainObject(restored) || !spec || (restored.props !== undefined && !isPlainObject(restored.props)) || (restored.children !== undefined && !Array.isArray(restored.children))) {
-    return wrapAsUnknownBlock(restored, meta, report, newId)
+  const propsIsNull = isPlainObject(restored) && restored.props === null
+  const childrenIsNull = isPlainObject(restored) && restored.children === null
+  if (
+    !isPlainObject(restored)
+    || !spec
+    || (restored.props !== undefined && !propsIsNull && !isPlainObject(restored.props))
+    || (restored.children !== undefined && !childrenIsNull && !Array.isArray(restored.children))
+  ) {
+    return wrapAsUnknownBlock(restored, meta, report, newId, includeChildren)
   }
 
   let nextContent = restored.content
+  const emptyMeta: Record<string, unknown> = {}
+  let hasEmptyMeta = false
+  if (propsIsNull) { emptyMeta.props = null; hasEmptyMeta = true }
+  if (childrenIsNull) { emptyMeta.children = null; hasEmptyMeta = true }
+
   const inlineBefore = report.unknownInline
-  if (spec.content === "none" && restored.content !== undefined) return wrapAsUnknownBlock(restored, meta, report, newId)
-  if (spec.content === "plain" && !isPlainCodeContent(restored.content)) return wrapAsUnknownBlock(restored, meta, report, newId)
-  if (spec.content === "inline" && restored.content !== undefined && typeof restored.content !== "string") {
-    if (!Array.isArray(restored.content)) return wrapAsUnknownBlock(restored, meta, report, newId)
-    nextContent = encodeInlineArray(restored.content, meta, report)
+  if (spec.content === "none") {
+    if (restored.content === null || restored.content === "" || (Array.isArray(restored.content) && restored.content.length === 0)) {
+      emptyMeta.content = restored.content
+      hasEmptyMeta = true
+      nextContent = undefined
+    } else if (restored.content !== undefined) {
+      return wrapAsUnknownBlock(restored, meta, report, newId, includeChildren)
+    }
+  } else if (spec.content === "plain") {
+    if (restored.content === null) {
+      emptyMeta.content = null
+      hasEmptyMeta = true
+      nextContent = undefined
+    } else if (!isPlainCodeContent(restored.content)) {
+      return wrapAsUnknownBlock(restored, meta, report, newId, includeChildren)
+    }
+  } else if (spec.content === "inline") {
+    if (restored.content === null) {
+      emptyMeta.content = null
+      hasEmptyMeta = true
+      nextContent = undefined
+    } else if (restored.content !== undefined && typeof restored.content !== "string") {
+      if (!Array.isArray(restored.content)) return wrapAsUnknownBlock(restored, meta, report, newId, includeChildren)
+      nextContent = encodeInlineArray(restored.content, meta, report)
+    }
   } else if (spec.content === "table") {
     const enc = encodeTableContent(restored.content, meta, report)
     if (!enc) {
       report.unknownInline = inlineBefore
-      return wrapAsUnknownBlock(restored, meta, report, newId)
+      return wrapAsUnknownBlock(restored, meta, report, newId, includeChildren)
     }
     nextContent = enc
   }
 
   let hasExtraKeys = false
-  for (const key in restored) {
-    if (!STANDARD_BLOCK_KEYS.has(key)) { hasExtraKeys = true; break }
+  for (const key of Object.keys(restored)) {
+    if (!STANDARD_BLOCK_KEYS.has(key) && restored[key] !== undefined) { hasExtraKeys = true; break }
   }
   let hasExtraProps = false
-  const rawProps = restored.props as Record<string, unknown> | undefined
+  const rawProps = propsIsNull ? undefined : (restored.props as Record<string, unknown> | undefined)
   if (rawProps) {
-    for (const key in rawProps) {
+    for (const key of Object.keys(rawProps)) {
       if (rawProps[key] !== undefined && (!spec.knownProps.has(key) || !isValidKnownPropValue(spec.propSchema[key], rawProps[key]))) {
         hasExtraProps = true
         break
@@ -407,12 +500,25 @@ function encodeOneBlock(input: unknown, meta: SchemaMeta, report: EncodeReport, 
     }
   }
 
-  const nextChildren = Array.isArray(restored.children) && restored.children.length > 0
-    ? encodeBlockList(restored.children, meta, report, newId)
-    : (restored.children as NoteBlock[] | undefined)
+  const nextChildren = includeChildren
+    ? (Array.isArray(restored.children) && restored.children.length > 0
+      ? encodeBlockList(restored.children, meta, report, newId)
+      : (childrenIsNull ? undefined : (restored.children as NoteBlock[] | undefined)))
+    : undefined
 
   const hasId = typeof restored.id === "string" && restored.id.length > 0
-  if (hasId && !hasExtraKeys && !hasExtraProps && nextContent === restored.content && nextChildren === restored.children && restored === input) {
+  const hasPreservedId = !hasId && "id" in restored && restored.id !== undefined
+  if (hasPreservedId) hasExtraKeys = true
+
+  if (
+    hasId
+    && !hasExtraKeys
+    && !hasExtraProps
+    && !hasEmptyMeta
+    && nextContent === restored.content
+    && (includeChildren ? nextChildren === restored.children : restored.children === undefined)
+    && restored === input
+  ) {
     return input as NoteBlock
   }
 
@@ -431,19 +537,21 @@ function encodeOneBlock(input: unknown, meta: SchemaMeta, report: EncodeReport, 
     for (const [k, v] of Object.entries(restored)) {
       if (!STANDARD_BLOCK_KEYS.has(k) && v !== undefined) extraKeys[k] = v
     }
+    if (hasPreservedId) extraKeys.id = restored.id
   }
-  if (hasExtraProps || hasExtraKeys) {
+  if (hasExtraProps || hasExtraKeys || hasEmptyMeta) {
     report.preservedPropBlockIds.push(id)
     knownProps[PRESERVED_PROPS_KEY] = JSON.stringify({
       ...(hasExtraProps ? { props: extraProps } : {}),
       ...(hasExtraKeys ? { keys: extraKeys } : {}),
+      ...(hasEmptyMeta ? { empty: emptyMeta } : {}),
     })
   }
 
   return {
     id,
     type: restored.type as string,
-    ...(rawProps || hasExtraProps || hasExtraKeys ? { props: knownProps } : {}),
+    ...(rawProps || hasExtraProps || hasExtraKeys || hasEmptyMeta ? { props: knownProps } : {}),
     ...(nextContent !== undefined ? { content: nextContent } : {}),
     ...(nextChildren !== undefined ? { children: nextChildren } : {}),
   }
@@ -471,22 +579,38 @@ export function blockToNodeLossless(
 ): ProseMirrorNode {
   const meta = getSchemaMeta(blockSchema)
   const localReport: EncodeReport = report ?? { unknownBlockIds: [], unknownInline: 0, preservedPropBlockIds: [] }
-  const encoded = encodeOneBlock(rawInput, meta, localReport, newId)
+
+  // Build children bottom-up first so any schema failure falls back only on the failing block, never its parent.
+  let rawChildren: readonly unknown[] | null = null
+  let shallowInput: unknown = rawInput
+  if (isPlainObject(rawInput) && Array.isArray(rawInput.children) && rawInput.children.length > 0) {
+    rawChildren = rawInput.children
+    shallowInput = { ...rawInput, children: undefined }
+  }
+
+  const encoded = encodeOneBlock(shallowInput, meta, localReport, newId, false)
+  let container: ProseMirrorNode
   try {
     const node = blockToNode(encoded as any, schema) // eslint-disable-line @typescript-eslint/no-explicit-any
-    if (encoded !== rawInput) node.check()
-    return node
+    node.check()
+    container = node
   } catch {
     if (!schema.nodes[UNKNOWN_BLOCK_TYPE]) {
       throw new NoteDocumentError("invalid-note", "Schema rejected block and lacks unknownBlock placeholder. Use getNoteBlockSchema().")
     }
-    const fallback = wrapAsUnknownBlock(decodeNoteBlock(rawInput), meta, localReport, newId)
+    const fallback = wrapAsUnknownBlock(decodeNoteBlock(shallowInput), meta, localReport, newId, false)
     const idx = fallback.id ? localReport.preservedPropBlockIds.indexOf(fallback.id) : -1
     if (idx >= 0) localReport.preservedPropBlockIds.splice(idx, 1)
-    const fallbackNode = blockToNode(fallback as any, schema) // eslint-disable-line @typescript-eslint/no-explicit-any
-    fallbackNode.check()
-    return fallbackNode
+    container = blockToNode(fallback as any, schema) // eslint-disable-line @typescript-eslint/no-explicit-any
+    container.check()
   }
+
+  if (rawChildren) {
+    const childNodes = rawChildren.map(child => blockToNodeLossless(child, schema, localReport, newId, blockSchema))
+    const childGroup = schema.nodes.blockGroup.createChecked(null, childNodes)
+    return container.copy(container.content.append(Fragment.from(childGroup)))
+  }
+  return container
 }
 
 export function migrateNote(file: NoteFile, to: number, migrations: readonly NoteMigration[]): NoteFile {
@@ -644,19 +768,28 @@ export function findNoteText(
       }
       return
     }
-    const offsets: number[] = []
+    const starts: number[] = []
+    const ends: number[] = []
     let lowered = ""
-    for (let i = 0; i < raw.length; i++) {
-      const folded = raw[i].toLowerCase()
-      for (let k = 0; k < folded.length; k++) offsets.push(i)
+    for (let i = 0; i < raw.length; ) {
+      const cp = raw.codePointAt(i) ?? 0
+      const step = cp > 0xffff ? 2 : 1
+      const folded = raw.slice(i, i + step).toLowerCase()
+      for (let k = 0; k < folded.length; k++) {
+        starts.push(i)
+        ends.push(i + step)
+      }
       lowered += folded
+      i += step
     }
-    offsets.push(raw.length)
     for (let idx = 0; results.length < limit; ) {
       const found = lowered.indexOf(needle, idx)
       if (found === -1) break
-      const from = offsets[found]
-      results.push({ blockId, from, to: offsets[found + needle.length], pos: contentStart + from })
+      const from = starts[found]
+      const to = ends[found + needle.length - 1]
+      if (to > from) {
+        results.push({ blockId, from, to, pos: contentStart + from })
+      }
       idx = found + needle.length
     }
   }
