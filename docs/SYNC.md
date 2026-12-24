@@ -226,7 +226,7 @@ Store three things for each note, and change them in one database transaction: t
 - A version counts batches. An answer always has the current version.
 - Apply steps with `Step.fromJSON(schema, json)` from `@tiptap/pm/transform` and the schema of `openNote([]).doc.type.schema`. `createNoteAuthority` in `src/sync.ts` is 50 lines and shows each check.
 - Keep the batches that a device can still need. When they are gone, answer `pull` with the newer version and no batches: the device then reports `version-gap`.
-- An error with the code `invalid-batch` or `version-gap` stops the sync. Every other error is tried again after 1 to 30 seconds. So send these codes through your transport.
+- An error with the code `invalid-batch` or `version-gap` stops the sync. Every other error is tried again, first after about a second, later after up to 30 seconds. So send these codes through your transport.
 - Limit the size of a request. A batch has up to 500 steps.
 
 ## Show the state

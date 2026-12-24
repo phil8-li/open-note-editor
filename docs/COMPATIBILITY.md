@@ -9,7 +9,7 @@ What was tested for version 0.3.0, how, and what was not.
 | Node.js 22.24, 24.24, 26.8 | The whole test suite, a build, and an install from the archive | Passes |
 | Node.js below 22 | Not tested | |
 | macOS 27.2 on Apple Silicon | All of this page | |
-| Linux | In CI (`.github/workflows/test.yml`). For this version it has not run yet | |
+| Linux | Only by CI, for each push (`.github/workflows/test.yml`). See its last run | |
 | Windows | Not tested | |
 
 `package.json` still asks for Node.js 24 or later, so npm warns on 22.

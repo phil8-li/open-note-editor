@@ -79,7 +79,7 @@ Neither `./core`, `./engine`, `./sync` nor `./react` imports the optional UI pee
 npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92
 ```
 
-Minimal headless validation pattern (strict TypeScript `NodeNext` compatible):
+Minimal headless validation pattern (for TypeScript, use `Bundler` resolution, or `NodeNext` with `skipLibCheck`):
 
 ```ts
 import {
@@ -184,7 +184,7 @@ Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-w
 - **`E404` on `npm install @phil8-li/open-note-editor`:** the package is not published on npm yet; use the `codeload.github.com` tarball URLs in Section 2.
 - **Node version mismatch:** switch to Node.js 24 or later (`package.json#engines` requires `>=24`).
 - **CSS import error in `esbuild`:** add `conditions: ["style"]` to your build options so `@blocknote/mantine/style.css` resolves. Keep `@import url(...)` syntax inside `src/editor.css`.
-- **TypeScript errors with BlockNote declarations in `./react`:** use `moduleResolution: "Bundler"`, or enable `skipLibCheck: true` when using `NodeNext`.
+- **TypeScript errors with BlockNote declarations in `./react`, `./core` or `./engine`:** use `moduleResolution: "Bundler"`, or enable `skipLibCheck: true` when using `NodeNext`.
 - **Voice server `503` or `404` from a remote origin:** `503` means models are still loading; CORS allows `localhost` and `127.0.0.1` only.
 
 ## Related links

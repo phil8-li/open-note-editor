@@ -14,8 +14,8 @@ Open:
 | Size of `./engine` and `./sync` | 21.0 and 11.8 kB. The goals were 15 and 6 |
 | Opening small notes | 3 ms slower at 50 blocks. The check for unknown content is a likely cause; it was not searched |
 | `engines.node` | Says `>=24`, although all tests pass on 22 |
-| Node views inside one block | A very large table is always completely in the page |
-| Checked by hand on a phone, in Safari or with a screen reader | Nothing yet |
+| One very large block | A table with thousands of rows is always completely in the page |
+| Checks by hand on a phone, in Safari or with a screen reader | None yet |
 
 ## Release
 

@@ -10,7 +10,7 @@ All values are from one development machine, not from a server or a phone. Measu
 | After | version 0.3.0. Browser: `c0fdcf9333da3116ed7b612cd7180cedbec6e09c`. Without a browser: `2aaf31f8cc202d62c0a84def43d2a95dae3b873a`; the code that those rows measure is the same in both. Voice: `c510ff73b7b760616225ee0079dbcea21cb74cd7`, also the same code |
 | Machine | Apple M5 Pro, 15 cores, 48 GB, macOS 27.2.1 |
 | Runtimes | Node 24.24.0, Chromium 153 without a window |
-| Load | Other programs ran. The load average was 20 to 75 for the values before, and 30 to 132 for those after. The values marked † are from an earlier run at 165 to 171. So a ratio from this page is only a rough guide. Counts and sizes do not depend on the load. |
+| Load | Other programs ran. The load average was 20 to 75 for the values before, and 29 to 132 for those after. The values marked † are from an earlier run at 165 to 171. So a ratio from this page is only a rough guide. Counts and sizes do not depend on the load. |
 
 `n` is the number of measured values. With fewer than 20 there is no p95. The harness mounts the shipped `NoteEditor` and is not part of this repository. What you can run here:
 

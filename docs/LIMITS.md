@@ -82,7 +82,7 @@ A conflict is no error. It is in the result: [reasons](ENGINE.md#proposals).
 
 | Code | Phase | Cause | Your app |
 | --- | --- | --- | --- |
-| `transport-failed` | `offline` | No network, or an answer that is not in the right form | Nothing for a lost network: it tries again after 1 to 30 seconds. If it stays, check your transport. |
+| `transport-failed` | `offline` | No network, or an answer that is not in the right form | Nothing for a lost network: it tries again, first after about a second, later after up to 30. If it stays, check your transport. |
 | `storage-failed` | any | This device could not save. The next edit tries again. | Tell the person that edits are not saved here. Free some space. |
 | `storage-failed` | `blocked` | The storage has unsent edits that nobody loaded, or a broken record | Open the note with `loadNoteSync` and its `pending` steps. If the record is broken, load the note from the server. Nothing was deleted. |
 | `version-gap` | `blocked` | The server no longer has the edits that this device needs, or another note is in the editor | Copy the unsent text if there is any, load the note again, mount a new editor |
