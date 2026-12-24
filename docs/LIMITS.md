@@ -12,7 +12,10 @@ What the package bounds, what it does not promise, and what your app does for ea
 
 **Sync**
 
-- A sentence can be there twice after one person moves a block and edits it, while another joins or splits it. No word is lost. In random tests with all kinds of edits this happened in 42 of 80,000 rounds, and in 164 of 80,000 with little else than moves, splits and joins.
+- **One person replaces or moves a block, and another one changes the same words in it.** One version stays in the note, and the other one comes back as a conflict. The two are never mixed inside a word.
+- **Two people type in one word** without a move or a replaced block: the letters of both are there, as in other editors with shared typing. Two people who change `1000` to `2000` and to `1500` letter by letter get `2500`. For a value that must stay whole, use `replace` or let your app lock it.
+- **An undo can bring a block back that another person moved meanwhile.** The moved block keeps its id. The block that comes back is a second one, with a new id, so a text can be there twice after an undo.
+- When two people move the same text to different places, for example with a join and a move, one copy stays. A text of five letters or less can stay twice.
 - When two people move blocks into each other, one of the moves is dropped and reported.
 - 10,000 unsent edits in 10,000 different blocks need several seconds and more than 1 GB of memory in one rebase. For phones, set `limits.pendingSteps` lower. Typing in one place is cheap at any length.
 - A full queue does not stop the person from writing. It warns, and new edits are then not saved on the device.
@@ -39,6 +42,7 @@ What the package bounds, what it does not promise, and what your app does for ea
 | Sync: unsent edits / their JSON characters | 10,000 / 8,000,000 (`limits`) | `outbox-full` |
 | Sync: steps in one batch | 500 (`limits.batchSteps`) | The rest goes in the next batch |
 | Sync: open conflicts | 1,000 (`limits.conflicts`) | `outbox-full` |
+| Each value in `limits` | A number of 1 or more. Any other value, also `0` and `Infinity`, keeps the default | |
 | Live speech window | 20 s (`interimWindowMs`) | A new window starts |
 | Wait for the microphone / for the end of a composed word | 30 s | An error, and nothing changed |
 

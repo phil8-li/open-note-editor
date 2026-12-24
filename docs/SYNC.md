@@ -1,6 +1,6 @@
 # Sync
 
-`@phil8-li/open-note-editor/sync` is optional. It keeps one note the same on several devices and people. A person can edit without a network, close the page, and come back. It is about 11 kB of code after gzip, and imports only ProseMirror.
+`@phil8-li/open-note-editor/sync` is optional. It keeps one note the same on several devices and people. A person can edit without a network, close the page, and come back. It is about 14 kB of code after gzip, and imports only ProseMirror.
 
 **How it works.** A server puts all edits in one order. Each device has a queue of its own edits that the server does not have. When edits of others arrive, the device rebases its queue on them. An edit that has no place any more comes back to you as a conflict, with its text.
 
@@ -221,7 +221,7 @@ Store three things for each note, and change them in one database transaction: t
 | | The same `clientId` and `seq` with the same steps: answer `accepted`, change nothing. The first answer was lost. |
 | | The same `seq` with other steps: fail with the code `invalid-batch`. |
 | | `batch.version` is not the current version: answer `behind`. |
-| | Else apply the steps, check the document, store the batch, add 1 to the version, answer `accepted`. |
+| | Else apply the steps, check the document, store the batch, add 1 to the version, answer `accepted`. A document that the schema refuses, or that has one block id twice, fails with `invalid-batch`. |
 
 - A version counts batches. An answer always has the current version.
 - Apply steps with `Step.fromJSON(schema, json)` from `@tiptap/pm/transform` and the schema of `openNote([]).doc.type.schema`. `createNoteAuthority` in `src/sync.ts` is 50 lines and shows each check.
@@ -247,7 +247,7 @@ Store three things for each note, and change them in one database transaction: t
 | --- | --- |
 | `target-removed` | Someone removed the place where this person wrote. `text` is what they wrote. |
 | `step-failed` | The edit does not fit the document any more. |
-| `unseen-removed` | This person removed a range offline, and it also held text of another person that they had never seen. `text` is that text. |
+| `unseen-removed` | This person removed or replaced a range offline, and it also held text of another person that they had never seen. `text` is that text. |
 
 `resolve(id, "restore")` puts the content back as new blocks near its old place, as one undo step. `resolve(id, "discard")` drops it. A lost format, or a lost delete, has an empty `text` and nothing to restore: do it again by hand. Conflicts are saved with the note until you decide.
 

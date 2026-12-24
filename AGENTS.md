@@ -56,7 +56,7 @@ Run the first four before you say that a change is done, and the last one for a 
 | What | Limit | Guard |
 | --- | ---: | --- |
 | `./engine`, everything / the three main functions | 21,650 / 11,270 bytes after gzip | `test/package-size.test.mjs` |
-| `./sync`, everything / the client | 12,170 / 11,430 bytes | the same |
+| `./sync`, everything / the client | 14,850 / 14,070 bytes | the same |
 | Two format functions of `./core` | 3,500 bytes | the same |
 | An edit at 10,000 blocks, without a page, p95 | 8 ms | Measure: [PERFORMANCE.md](docs/PERFORMANCE.md) |
 | Key to screen at 10,000 blocks, p95 | 50 ms | Measure |

@@ -43,7 +43,7 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 - Random tests have a fixed seed. A round that failed becomes a fixed seed in a test.
 - A fix comes with a test that fails without it.
 - Do not raise a limit to make a test pass. The size limits are the measured size plus 3%.
-- In a random run of sync, one lost word fails. A repeated sentence is allowed in at most 2 of 1,000 rounds, and only in runs above 1,000 rounds: it is a [known limit](LIMITS.md#known-limits).
+- In a random run of sync, one lost word, one repeated word, one word that nobody wrote or one block id that is there twice fails, for any number of rounds. Only an undo may repeat a text.
 - Each `js` sample in the documents runs, and must print the block below it. Each `ts` and `tsx` sample must pass the type check.
 
 ## Check an archive

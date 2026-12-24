@@ -5,9 +5,10 @@ import { runInNewContext } from "node:vm"
 import { closeHistory, redo, undo } from "@tiptap/pm/history"
 import { TextSelection } from "@tiptap/pm/state"
 import { createCollabAuthority } from "../examples/collab-three-peers.mjs"
+import { applyNoteOperations } from "../dist/engine/index.js"
 import { NoteSyncError, createNoteAuthority, createNoteSync, loadNoteSync, nextNoteBatch, noteSyncPlugin, receiveNoteBatches, unsentNoteSteps } from "../dist/sync.js"
 import {
-  EDITS, MIXED_EDITS, baseNote, block, blocksOf, clientRound, docWords, faultyTransport, headlessView, mapStorage, mixedNote, noteOf, openClient, partsRound, random, randomEdit, schema, syncedState, table,
+  EDITS, MIXED_EDITS, REWRITE_EDITS, baseNote, block, blocksOf, clientRound, docWords, faultyTransport, headlessView, mapStorage, mixedNote, noteOf, openClient, partsRound, random, randomEdit, schema, syncedState, table,
 } from "./sync-rounds.mjs"
 
 const ROUNDS = Number(process.env.NOTE_TEST_ROUNDS ?? 1000)
@@ -44,19 +45,13 @@ function pair({ doc = short(), ...options } = {}) {
   }
   return { authority, view, sync, other, push, found, statuses }
 }
-// Known limit: a sentence can be there twice when one person joins or splits a block while another moves and edits it.
-// The first 1,000 seeds have no such round. A longer run may have 2 in 1,000, and never a lost word or two different notes.
-const REPEATS = ROUNDS > 1000 ? ROUNDS / 500 : 0
 async function rounds(play) {
   let conflicts = 0
-  const repeated = []
   for (let seed = 1; seed <= ROUNDS; seed++) {
-    const result = await play(seed), other = result.issues.filter(issue => !issue.startsWith("duplicate text"))
-    assert.deepEqual(other, [], `seed ${seed}`)
-    if (other.length < result.issues.length) repeated.push(`seed ${seed}, ${result.issues}`)
+    const result = await play(seed)
+    assert.deepEqual(result.issues, [], `seed ${seed}`)
     conflicts += result.conflicts
   }
-  assert.ok(repeated.length <= REPEATS, `${repeated.length} of ${ROUNDS} rounds repeated a text: ${repeated.slice(0, 5).join("; ")}`)
   return conflicts
 }
 
@@ -73,18 +68,25 @@ test("edits in tables, code and images, and moves of them, leave no unexplained 
   await rounds(seed => partsRound(seed, [...MIXED_EDITS, "undo", "undo", "redo"], mixedNote()))
 })
 
+test("blocks that a program replaces while others edit, move and undo never mix two texts or two ids", async t => {
+  t.diagnostic(`${await rounds(seed => partsRound(seed, REWRITE_EDITS))} conflicts in ${ROUNDS} rounds`)
+  await rounds(seed => partsRound(seed, [...REWRITE_EDITS, "undo", "undo", "redo"]))
+})
+
 test("rounds that lost or repeated a block before stay correct", async () => {
   // Found in runs of 80,000 rounds of each kind, so a normal run does not reach most of them.
   const undo = ["undo", "undo", "redo"], moves = ["type", "type", "move", "nest", "split", "join"]
   for (const [kinds, seeds, base] of [
-    [EDITS, [259, 526, 1020, 1281]], [[...EDITS, ...undo], [88604]], [moves, [305, 437, 617, 887, 922, 3254, 45283, 48123, 74596, 74841]],
+    [EDITS, [259, 526, 1020, 1065, 1281, 5779, 12602]], [[...EDITS, ...undo], [88604]],
+    [moves, [305, 437, 617, 887, 922, 1929, 1979, 2178, 2360, 3254, 3494, 4731, 4956, 5679, 5809, 11739, 14342, 15474, 19923, 20435, 27580, 32265, 45283, 48123, 69805, 74596, 74841]],
+    [REWRITE_EDITS, [2, 62, 223, 2546]], [[...REWRITE_EDITS, ...undo], [62, 233, 362]],
     [MIXED_EDITS, [397, 1690, 2698, 2798, 4055, 58377], mixedNote()], [[...MIXED_EDITS, ...undo], [59158], mixedNote()],
   ]) for (const seed of seeds) assert.deepEqual((await partsRound(seed, kinds, base)).issues, [], `${kinds.length} kinds, seed ${seed}`)
 })
 
 test("the random edits really move, remove and format blocks", () => {
   // A generator that skips an edit in silence would make every round above pass.
-  for (const kind of new Set([...EDITS, ...MIXED_EDITS])) {
+  for (const kind of new Set([...REWRITE_EDITS, ...MIXED_EDITS])) {
     const next = random(5)
     let changed = 0
     for (let i = 0; i < 60; i++) {
@@ -347,6 +349,83 @@ test("a block that the user moved and then edited gets the edits of others too",
   await sync.close()
 })
 
+const operate = (view, ...operations) => view.dispatch(applyNoteOperations(view.state, operations).transaction)
+const put = (id, content) => ({ type: "replace", id, blocks: [{ type: "paragraph", content }] })
+for (const [name, before, theirs, mine, note, reported] of [
+  ["one digit each", "Budget is $1000.", [11, 12, "1", "2"], "Budget is $1500.", "Budget is $1500.", "Budget is $2000."],
+  ["a word in front", "TOK_B_0", [0, 0, "", "TOK_B_8 "], "TOK_C_10", "TOK_C_10", "TOK_B_8 TOK_B_0"],
+]) test(`a replaced block and an edit of another person never become a text that nobody wrote: ${name}`, async () => {
+  const { authority, view, sync, other, push, found } = pair({ doc: noteOf([block("a", before)]) }), [from, to, expect, text] = theirs
+  sync.setOnline(false)
+  operate(other, { type: "replaceText", id: "a", from, to, expect, text })
+  operate(view, put("a", mine))
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  assert.equal(textOf(authority.doc), note)
+  assert.ok(authority.doc.eq(view.state.doc))
+  assert.deepEqual(found.map(({ reason, text }) => [reason, text]), [["unseen-removed", reported]], "the other text is reported as a whole")
+  await sync.close()
+})
+
+test("a moved block merges the edits of two people in different words, and never inside one word", async () => {
+  for (const [theirs, mine, note, reported] of [
+    [["1000", "2000"], ["Budget", "Cost"], "Beta|Cost is 2000", []],
+    [["1000", "2000"], ["1000", "1500"], "Beta|Budget is 1500", ["Budget is 2000"]],
+  ]) {
+    const { authority, view, sync, other, push, found } = pair({ doc: noteOf([block("a", "Budget is 1000"), block("b", "Beta")]) })
+    const change = (editor, [expect, text]) => { const from = "Budget is 1000".indexOf(expect); operate(editor, { type: "replaceText", id: "a", from, to: from + expect.length, expect, text }) }
+    sync.setOnline(false)
+    change(other, theirs)
+    moveBlock(view, "a")
+    change(view, mine)
+    await push()
+    sync.setOnline(true)
+    await sync.flush()
+    assert.equal(textOf(authority.doc), note)
+    assert.deepEqual(found.map(({ text }) => text), reported)
+    await sync.close()
+  }
+})
+
+test("an undo that brings back a block which another person moved gives it a new id", async () => {
+  const { authority, view, sync, other, push } = pair()
+  operate(view, put("a", "Rewritten"))
+  operate(other, { type: "move", ids: ["a"], place: { after: "b" } })
+  await sync.flush()
+  await push()
+  await sync.flush()
+  assert.equal(textOf(view.state.doc), "Beta|Rewritten|Gamma")
+  undo(view.state, view.dispatch.bind(view))
+  assert.equal((await sync.flush()).phase, "synced")
+  await push()
+  for (const doc of [view.state.doc, authority.doc, other.state.doc]) {
+    const blocks = blocksOf(doc)
+    assert.equal(new Set(blocks.map(({ id }) => id)).size, blocks.length, "each id is there once")
+    assert.equal(placeOf(doc, "a").node.textContent, "Rewritten", "the block that the others see keeps its id")
+    assert.ok(textOf(doc).includes("Alpha") && doc.eq(authority.doc))
+  }
+  redo(view.state, view.dispatch.bind(view))
+  await sync.flush()
+  assert.ok(authority.doc.eq(view.state.doc))
+  await sync.close()
+})
+
+test("the server refuses a batch that puts one id into the note twice, and a batch never ends inside a move", async () => {
+  const doc = short(), authority = createNoteAuthority({ doc }), copy = block("a", "Copy").toJSON()
+  await assert.rejects(authority.push({ clientId: "x", seq: 1, version: 0, steps: [{ stepType: "replace", from: 1, to: 1, slice: { content: [copy] } }] }), { code: "invalid-batch" })
+  assert.equal(authority.version, 0)
+  // This move inserts the block first and deletes it afterwards.
+  const view = headlessView(syncedState(doc, "one")), { pos, node } = placeOf(doc, "a")
+  view.dispatch(view.state.tr.insertText("!", endOf(doc, "c")).insert(placeOf(doc, "c").pos, node).delete(pos, pos + node.nodeSize))
+  const batch = nextNoteBatch(view.state, 2)
+  assert.equal(batch.steps.length, 1)
+  assert.equal((await authority.push(batch)).status, "accepted")
+  view.dispatch(receiveNoteBatches(view.state, [batch]).transaction)
+  assert.equal((await authority.push(nextNoteBatch(view.state, 2))).status, "accepted")
+  assert.equal(textOf(authority.doc), "Beta|Alpha|Gamma!")
+})
+
 test("a new block between two blocks that drifted apart replaces nothing", async () => {
   const { authority, view, sync, other, push } = pair(), { nodes } = schema
   sync.setOnline(false)
@@ -499,6 +578,55 @@ test("going online does not write more than the byte limit allows", async () => 
   await until(() => sync.status().phase === "synced")
   assert.ok(authority.doc.eq(view.state.doc))
   assert.ok(Math.max(...sizes) < 6_000, `${Math.max(...sizes)} characters in one record`)
+  await sync.close()
+})
+
+test("a listener that restores the same conflict again during the restore adds nothing", async () => {
+  const { view, sync, other, push, found } = pair()
+  sync.setOnline(false)
+  typeIn(view, "b", " secret")
+  removeBlock(other, "b")
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  const { dispatch } = view, again = []
+  view.dispatch = function (tr) { dispatch.call(this, tr); if (again.length < 2) again.push(sync.resolve(found[0].id, "restore"), sync.conflicts().length) }
+  assert.equal(sync.resolve(found[0].id, "restore"), true)
+  assert.deepEqual(again, [false, 0])
+  assert.equal(textOf(view.state.doc).split("secret").length, 2)
+  view.dispatch = dispatch
+  undo(view.state, view.dispatch.bind(view))
+  await sync.close()
+})
+
+test("a restore that the editor refuses or that throws keeps the conflict", async () => {
+  const { view, sync, other, push, found } = pair()
+  sync.setOnline(false)
+  typeIn(view, "b", " secret")
+  removeBlock(other, "b")
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  const { dispatch } = view, [{ id }] = found
+  view.dispatch = () => {}
+  assert.equal(sync.resolve(id, "restore"), false)
+  view.dispatch = () => { throw new Error("refused by the host") }
+  assert.throws(() => sync.resolve(id, "restore"), /refused by the host/)
+  assert.deepEqual(sync.conflicts().map(conflict => conflict.id), [id])
+  view.dispatch = dispatch
+  assert.equal(sync.resolve(id, "restore"), true)
+  await sync.close()
+})
+
+test("an endless limit and a limit of zero keep the default", async () => {
+  const names = ["pendingSteps", "pendingBytes", "batchSteps", "conflicts"], all = value => Object.fromEntries(names.map(name => [name, value]))
+  const empty = pair({ limits: all(0) })
+  assert.deepEqual([(await empty.sync.flush()).phase, empty.sync.status().error], ["synced", null])
+  await empty.sync.close()
+  const { view, sync } = pair({ limits: all(Infinity) })
+  sync.setOnline(false)
+  view.dispatch(view.state.tr.insertText("x".repeat(8_000_000), 3))
+  assert.deepEqual([sync.status().phase, sync.status().error?.code], ["blocked", "outbox-full"])
   await sync.close()
 })
 

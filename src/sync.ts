@@ -138,7 +138,12 @@ type SyncState = {
   pending: readonly Entry[]
   bytes: number
 }
-type Repair = { id: string; was: ProseMirrorNode; now: ProseMirrorNode }
+/** `now` is null when the block goes away. */
+type Repair = { id: string; was: ProseMirrorNode; now: ProseMirrorNode | null }
+/** Text of the last confirmed document: its start in its block there, and its position now, or the last one before it was deleted. */
+type Piece = { at: number; text: string; pos: number | null; id: string | null; offset: number }
+/** Text that the user typed at `from` and then moved, or that the rebase put into another block. It is at `to` before step `next`. */
+type Strayed = { index: number; text: string; from: number; to: number; next: number }
 type Listeners = Set<(composed: boolean) => void>
 /** `near`: ids of the block and the blocks before it, nearest first. Restore uses the first that still exists. */
 type StoredConflict = NoteSyncConflict & { near: string[] }
@@ -240,10 +245,10 @@ export function noteSyncPlugin(options: { clientId: string; version: number }): 
         return received ? received.state : appendLocal(own, tr)
       },
     },
-    appendTransaction(transactions, _before, state) {
+    appendTransaction(transactions, before, state) {
       const repairs = transactions.flatMap(tr => (tr.getMeta(syncKey) as { repairs: Repair[] } | undefined)?.repairs ?? [])
-      if (!repairs.length) return null
       const { tr } = state
+      if (!repairs.length) return renameCopies(tr, transactions, before.doc) ? tr : null
       for (const repair of repairs) repairMovedBlock(tr, repair)
       return tr.docChanged ? tr.setMeta("addToHistory", false) : null
     },
@@ -286,10 +291,45 @@ function findBlock(doc: ProseMirrorNode, id: string): { node: ProseMirrorNode; p
   return found
 }
 
-function blockPlaces(doc: ProseMirrorNode, ids: ReadonlySet<string>): number[] {
-  const places: number[] = []
-  doc.descendants((node, pos) => { if (isBlock(node) && ids.has(idOf(node))) places.push(pos); return !node.isTextblock })
+function blockPlaces(doc: ProseMirrorNode, ids: ReadonlySet<string>): { id: string; pos: number }[] {
+  const places: { id: string; pos: number }[] = []
+  doc.descendants((node, pos) => { if (isBlock(node) && ids.has(idOf(node))) places.push({ id: idOf(node), pos }); return !node.isTextblock })
   return places
+}
+
+/** Do these steps leave a block id twice that was not there twice before? A note from elsewhere can start with one. */
+function makesCopies(before: ProseMirrorNode, after: ProseMirrorNode, steps: readonly Step[]): boolean {
+  const ids = new Set(steps.flatMap(sliceIds)), count = (doc: ProseMirrorNode) => {
+    const counts = new Map<string, number>()
+    for (const { id } of blockPlaces(doc, ids)) counts.set(id, (counts.get(id) ?? 0) + 1)
+    return counts
+  }
+  const old = ids.size ? count(before) : null
+  return old !== null && [...count(after)].some(([id, found]) => found > Math.max(1, old.get(id) ?? 0))
+}
+
+/**
+ * An undo can put a block back that another person moved meanwhile. Then the note would have its id twice, so the
+ * block that came back gets a new id. When it is equal to the moved one, it goes away again.
+ */
+function renameCopies(tr: Transaction, transactions: readonly Transaction[], before: ProseMirrorNode): boolean {
+  const ids = new Set(transactions.flatMap(one => one.getMeta(syncKey) ? [] : one.steps.flatMap(sliceIds)))
+  const places = ids.size ? blockPlaces(tr.doc, ids) : []
+  if (places.length < 2 || new Set(places.map(({ id }) => id)).size === places.length) return false
+  const kept = new Map<string, number>()
+  for (const { id, pos } of blockPlaces(before, ids)) {
+    let place: number | null = pos
+    for (const { mapping } of transactions) if (place !== null) { const { pos: at, deletedAcross } = mapping.mapResult(place + 1); place = deletedAcross ? null : at - 1 }
+    if (place !== null && !kept.has(id)) kept.set(id, place)
+  }
+  for (const { id, pos } of places) if (!kept.has(id)) kept.set(id, pos)
+  for (const { id, pos } of places.reverse()) {
+    if (kept.get(id) === pos) continue
+    const node = tr.doc.nodeAt(pos)!, original = tr.doc.nodeAt(tr.mapping.map(kept.get(id)!))
+    if (original?.eq(node) && tr.doc.resolve(pos).parent.childCount > 1) tr.delete(pos, pos + node.nodeSize)
+    else tr.setNodeAttribute(pos, "id", randomId())
+  }
+  return tr.docChanged
 }
 
 /** Topmost blocks that lie completely inside a range, by id. */
@@ -398,6 +438,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   }
 
   let foreign: [number, number][] = []
+  const receivedAt = tr.steps.length
   for (const step of received) {
     let failed: unknown
     try { failed = tr.maybeStep(step).failed } catch { failed = true }
@@ -432,10 +473,12 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
 
   const later = new Mapping(pending.map(entry => entry.step.getMap()))
   const kept: Entry[] = [], dropped: { index: number; reason: "target-removed" | "step-failed" }[] = []
-  const swallowed: { doc: ProseMirrorNode; from: number; to: number }[] = [], moved = new Map<string, Repair>(), notRemoved = new Set<string>()
+  const swallowed: { doc: ProseMirrorNode; from: number; to: number }[] = [], moved = new Map<string, Repair & { now: ProseMirrorNode }>(), notRemoved = new Set<string>()
   /** Blocks that hold the text of another block, because the user joined them and the join was dropped. */
   const holdsOther = new Set<string>()
-  const created = pending.map(entry => sliceIds(entry.step))
+  const created = pending.map(entry => sliceIds(entry.step)), lastCreated = new Map(created.flatMap((ids, i) => ids.map((id): [string, number] => [id, i])))
+  /** Blocks that the user replaced with other text. The text of another person does not fit into the new one. */
+  const rewritten = new Set<string>(), strayed: Strayed[] = []
   /** Ids that can already be in the note. The new id of a split is not here, so a split does not search the note. */
   const knownIds = new Set(created.some(ids => ids.length) ? [...blocksIn(own.base).keys(), ...foreignIds] : [])
   for (let i = 0; i < pending.length; i++) {
@@ -459,7 +502,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     for (const id of created[i]) knownIds.add(id)
     if (copies) { drop("step-failed"); continue }
     // What this step takes with it. It counts only when the step runs.
-    const taken: typeof swallowed = [], changed: Repair[] = [], elsewhere: string[] = []
+    const taken: typeof swallowed = [], changed: (Repair & { now: ProseMirrorNode })[] = [], elsewhere: string[] = [], rewrites: string[] = []
     if (!entry.run) {
       const before: [number, number][] = [], after: [number, number][] = []
       entry.step.getMap().forEach((from, to) => { if (to > from) before.push([from, to]) })
@@ -468,7 +511,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
       const covered = new Set(after.flatMap(([from, to]) => [...wholeBlocks(now, from, to).keys()])), missing = [...known.keys()].filter(id => !covered.has(id))
       // A block that the delete no longer reaches stays in the note, so the delete did not work.
       if (missing.length) {
-        if (blockPlaces(now, new Set(missing)).some(pos => !after.some(([from, to]) => pos >= from && pos < to))) { drop("step-failed"); continue }
+        if (blockPlaces(now, new Set(missing)).some(({ pos }) => !after.some(([from, to]) => pos >= from && pos < to))) { drop("step-failed"); continue }
         for (const id of missing) if (textIsElsewhere(id, known.get(id)!, map, now)) elsewhere.push(id)
       }
       // A join is empty now, because the first block is gone. The second one is still there, so the join did not work.
@@ -490,7 +533,21 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
         for (const [from, to] of after) {
           for (const [id, { node, pos }] of wholeBlocks(now, from, to)) {
             const was = known.get(id)
-            if (was && !was.node.eq(node)) changed.push({ id, was: was.node, now: node })
+            if (was && !was.node.eq(node)) {
+              changed.push({ id, was: was.node, now: node })
+              // The block stays in the note with the text of the user. Report a body that cannot be merged as a whole,
+              // because a part of a word says nothing. The end of the rebase leaves out a body that was merged.
+              const old = blocksIn(was.node), after = originals[i + 1] ?? local
+              now.nodesBetween(pos, pos + node.nodeSize, (block, at) => {
+                if (at < pos || !isBlock(block)) return !block.isTextblock
+                const child = idOf(block), body = block.firstChild!, before = old.get(child)?.firstChild
+                if (!before || body.eq(before) || (lastCreated.get(child) ?? -1) < i) return true
+                const isRewrite = created[i].includes(child) && findBlock(after, child)?.node.firstChild!.textContent !== before.textContent
+                if (isRewrite) rewrites.push(child)
+                if (isRewrite || arrived.some(([from, to]) => from > at && to < at + 1 + body.nodeSize)) unseen = joinRange(unseen, at + 1, at + 1 + body.nodeSize)
+                return true
+              })
+            }
             // A block that someone split off holds text that is not new, and so does one that the user had joined to
             // another. Report the block, not only the new part.
             if (!was && (foreignIds.has(id) || ![...known.values()].some(block => blocksIn(block.node).has(id)))) unseen = joinRange(unseen, pos, pos + node.nodeSize)
@@ -509,6 +566,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     swallowed.push(...taken)
     for (const repair of changed) moved.set(repair.id, repair)
     for (const id of elsewhere) notRemoved.add(id)
+    for (const id of rewrites) rewritten.add(id)
     if (single) {
       mirror(tr, first)
       next = entryOf(step, step.invert(now), entry.addToHistory, entry.seq)
@@ -529,6 +587,10 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     }
     places.appendMap(step.getMap(), pending.length - 1 - i)
     kept.push(next)
+    const { slice, from } = entry.step as unknown as { slice?: Slice; from: number }, to = (step as unknown as { from: number }).from
+    if (slice?.size && slice.content.firstChild!.isInline && !slice.openStart && (blockAt(original, from) !== blockAt(now, to) || later.slice(i + 1).mapResult(from, 1).deleted)) {
+      strayed.push({ index: i, text: slice.content.textBetween(0, slice.content.size, "", "\ufffc"), from, to, next: tr.steps.length })
+    }
   }
 
   // Try the repairs here, so that text which they cannot put back is reported. A parent comes before a block that was
@@ -536,7 +598,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   const trial = new Transform(tr.doc), repairs: Repair[] = [], served = moved.size ? blocksIn(base) : undefined
   const removed = served ? [...blocksIn(own.base)].filter(([id]) => !served.has(id)) : []
   const applied = new Map<string, ProseMirrorNode[]>()
-  const plan = ({ id, was, now }: Repair) => {
+  const plan = ({ id, was, now }: Repair & { now: ProseMirrorNode }) => {
     const inside = blocksIn(now), old = blocksIn(was)
     let target = findBlock(trial.doc, id)
     if (!target) return
@@ -558,16 +620,20 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
       return at !== pos && !node.isTextblock
     })
     const around = () => trial.doc.textBetween(0, pos, "\n") + "\n" + trial.doc.textBetween(pos + mine.nodeSize, trial.doc.content.size, "\n")
-    const repair = { id, was: mine, now: mergeMoved(mine, was, now, skip, around, movedOut, applied) }
+    const repair = { id, was: mine, now: mergeMoved(mine, was, now, skip, around, movedOut, applied, rewritten) }
     if (!repair.now.eq(mine) && repairMovedBlock(trial, repair)) repairs.push(repair)
   }
   for (const repair of [...moved.values()].sort((a, b) => b.was.nodeSize - a.was.nodeSize)) plan(repair)
+  if (received.some((step, i) => isStructural(step, tr.docs[receivedAt + i])) && pending.some(({ step }, i) => isStructural(step, originals[i]))) {
+    const steps = pending.map(entry => entry.step), found = { old: originals[0], served: base, local, tr, trial, receivedAt, servedAt: receivedAt + received.length, steps, originals, places, repairs, strayed }
+    for (const repair of repeats(found)) if (repairMovedBlock(trial, repair)) repairs.push(repair)
+  }
   const present = dropped.length || swallowed.length ? blocksIn(trial.doc) : undefined
   const isPresent = (block: ProseMirrorNode) => Boolean(applied.get(idOf(block))?.includes(block.firstChild!)) || Boolean(present!.get(idOf(block))?.firstChild!.eq(block.firstChild!))
   const conflicts = conflictList(`${own.clientId}:${version}`)
   const lost: { from: number; to: number; reason: "target-removed" | "step-failed" }[] = []
   /** Where a range of an earlier local document is now, also when a later edit moved its block. */
-  const follow = (index: number, from: number, to: number): { from: number; to: number } | null => {
+  const trace = (index: number, from: number, to: number): { from: number; to: number } | null => {
     for (let i = index; i < pending.length && to > from; i++) {
       const map = pending[i].step.getMap(), start = map.map(from, 1), end = map.map(to, -1)
       if (end > start) { from = start; to = end; continue }
@@ -599,7 +665,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
         const text = node.isTextblock
         if (!text && !(node.isLeaf && node.isBlock)) return true
         const from = text ? Math.max(start, pos + 1) : pos, to = text ? Math.min(end, pos + 1 + node.content.size) : pos + node.nodeSize
-        const place = rest.map(to, -1) > rest.map(from, 1) ? null : follow(index + 1, from, to)
+        const place = rest.map(to, -1) > rest.map(from, 1) ? null : trace(index + 1, from, to)
         if (place) lost.push({ ...place, reason })
         return false
       })
@@ -622,6 +688,130 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
 
   keepSelection(tr, state, places)
   return { tr: tr.setMeta("rebased", undone), base, pending: kept, repairs, conflicts: conflicts.list() }
+}
+
+/** Does a step split, join, add or remove blocks? */
+const isStructural = (step: Step, before: ProseMirrorNode) => [step, step.invert(before)].some(one => {
+  const { slice } = one as unknown as { slice?: Slice }
+  return Boolean(slice && (slice.openStart || slice.openEnd || slice.content.firstChild?.isBlock))
+})
+
+const LETTER = /[\p{L}\p{N}]/u
+/** Is `piece` at `at`, and not only the letters of a part of a word? A long text needs no such check. */
+const isAt = (text: string, piece: string, at: number) => text.startsWith(piece, at) && (piece.length > 12
+  || !(LETTER.test(text.charAt(at - 1)) && LETTER.test(piece.charAt(0))) && !(LETTER.test(text.charAt(at + piece.length)) && LETTER.test(piece.at(-1)!)))
+
+/**
+ * Find a text in the first of these blocks that has it. A text of a few letters can be there by chance, so it counts
+ * only when it is all that the block has.
+ */
+function findPiece(doc: ProseMirrorNode, piece: Piece, ids: readonly string[]): Piece {
+  for (const id of ids) {
+    const block = findBlock(doc, id), body = block?.node.firstChild
+    if (!body?.isTextblock) continue
+    const text = plain(body), places = id === piece.id ? [piece.offset] : []
+    for (let at = text.indexOf(piece.text); at >= 0; at = text.indexOf(piece.text, at + 1)) places.push(at)
+    const at = text === piece.text ? 0 : piece.text.length > 5 ? places.find(place => isAt(text, piece.text, place)) : undefined
+    if (at !== undefined) return { ...piece, pos: block!.pos + 2 + at }
+  }
+  return piece
+}
+
+/**
+ * Follow pieces of text through a step. An edit inside a piece cuts it in two. A move deletes a piece, and a later
+ * step brings it back in the same block. Without `home` it can also come back in another block that the step makes.
+ */
+function follow(pieces: Piece[], step: Step, before: ProseMirrorNode, after: ProseMirrorNode, home = false): Piece[] {
+  const map = step.getMap(), ids = sliceIds(step)
+  const again = (piece: Piece) => ids.length ? findPiece(after, piece, [piece.id!, ...home ? [] : ids].filter(id => ids.includes(id))) : piece
+  return pieces.flatMap(piece => {
+    const { pos, at, text } = piece
+    if (pos === null) return [again(piece)]
+    const end = pos + text.length, cuts = new Set([pos, end]), gone: [number, number][] = []
+    map.forEach((from, to) => { for (const cut of [from, to]) if (cut > pos && cut < end) cuts.add(cut); gone.push([from, to]) })
+    return [...cuts].sort((a, b) => a - b).slice(0, -1).map((from, i, all) => {
+      const to = all[i + 1] ?? end, part = { ...piece, at: at + from - pos, text: text.slice(from - pos, to - pos), pos: map.map(from, 1) }
+      if (!gone.some(range => range[0] <= from && range[1] >= to)) return part
+      return again({ ...part, pos: null, id: blockAt(before, from), offset: from - before.resolve(from).start() })
+    })
+  })
+}
+
+/**
+ * Two people moved one text to different places, for example with a join and a move, and the note has both copies.
+ * This follows each such text of the last confirmed document on both ways, and removes one copy.
+ */
+function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, originals, places, repairs, strayed }: {
+  old: ProseMirrorNode; served: ProseMirrorNode; local: ProseMirrorNode; tr: Transaction; trial: Transform; receivedAt: number; servedAt: number
+  steps: readonly Step[]; originals: readonly ProseMirrorNode[]; places: Mapping; repairs: readonly Repair[]; strayed: readonly Strayed[]
+}): Repair[] {
+  const mine = blocksIn(local), theirs = blocksIn(served), repaired = new Set(repairs.flatMap(({ was, now }) => [was, now].flatMap(block => block ? [...blocksIn(block).keys()] : [])))
+  const cuts = new Map<string, [number, number][]>()
+  /** The copies that stay, and those that go. A copy that stays is never removed for another text. */
+  const stay: [number, number][] = [], go: [number, number][] = []
+  const meets = (ranges: [number, number][], [from, to]: [number, number]) => ranges.some(([start, end]) => start < to && end > from)
+  const lost = (blocks: Map<string, ProseMirrorNode>, id: string, body: ProseMirrorNode) => {
+    const now = blocks.get(id)?.firstChild
+    return !now || now !== body && diff(body, now).end > diff(body, now).start
+  }
+  /** The parts that are still there, each with its block and its place in it. */
+  const placed = (pieces: Piece[], doc: ProseMirrorNode) => pieces.filter(({ pos }) => pos !== null).map(piece => ({ ...piece, id: blockAt(doc, piece.pos!), offset: piece.pos! - doc.resolve(piece.pos!).start() }))
+  const through = (pieces: Piece[], from: number, to: number, home: boolean) => {
+    for (let i = from; i < to; i++) pieces = follow(pieces, tr.steps[i], tr.docs[i], tr.docs[i + 1] ?? tr.doc, home)
+    return pieces
+  }
+  /** The place in the final document. A repair writes a body again, so the text must be looked for there. */
+  const last = (piece: Piece) => {
+    const [found] = placed([piece], tr.doc)
+    return found && !repaired.has(found.id!) ? trial.mapping.map(found.pos!, 1) : findPiece(trial.doc, { ...found ?? piece, pos: null }, [found?.id ?? piece.id!]).pos
+  }
+  /** The way of one text through the edits of the user from `i` on. */
+  const locally = (pieces: Piece[], i: number) => {
+    for (; i < steps.length; i++) pieces = follow(pieces, steps[i], originals[i], originals[i + 1] ?? local)
+    return placed(pieces, local)
+  }
+  /** `theirs` are the same texts at step `from` of the transaction. `id` is the block that had them first. */
+  const compare = (id: string | null, ours: Piece[], theirs: Piece[], from: number) => {
+    for (const b of theirs) for (const a of ours) {
+      const at = Math.max(a.at, b.at), size = Math.min(a.at + a.text.length, b.at + b.text.length) - at
+      const [first, second] = [a, b].map(piece => ({ ...piece, at, text: piece.text.substr(at - piece.at, size), pos: piece.pos! + at - piece.at, offset: piece.offset + at - piece.at }))
+      if (size <= 0 || !first.text.trim()) continue
+      const { pos: start, deleted } = places.mapResult(first.pos, 1), end = places.mapResult(first.pos + size, -1)
+      const left = last({ ...first, pos: deleted || end.deleted || end.pos - start !== size ? null : start })
+      // A repair can also bring the block of the server back, although the user had moved its text on.
+      for (const part of [...through([second], from, tr.steps.length, true), ...repaired.has(b.id!) ? [{ ...second, pos: null }] : []]) {
+        const right = last(part)
+        if (left === null || right === null || Math.abs(left + part.at - at - right) < part.text.length) continue
+        // The person who took the text out of its block wins over the one who left it there, and the server wins over the user.
+        const size = part.text.length, own = left + part.at - at, [copy, other] = a.id !== id && b.id === id ? [right, own] : [own, right], block = blockAt(trial.doc, copy)!
+        if (meets(stay, [copy, copy + size]) || meets(go, [other, other + size])) continue
+        stay.push([other, other + size])
+        go.push([copy, copy + size])
+        cuts.set(block, joinRange(cuts.get(block) ?? [], copy, copy + size))
+      }
+    }
+  }
+  old.descendants((node, pos) => {
+    if (!isBlock(node)) return !node.isTextblock
+    const id = idOf(node), body = node.firstChild!
+    if (!body.isTextblock || !body.content.size || !lost(mine, id, body) && !lost(theirs, id, body)) return true
+    const start: Piece[] = [{ at: 0, text: plain(body), pos: pos + 2, id, offset: 0 }]
+    // Text that one of the two removed cannot be there twice.
+    const there = placed(through(start, receivedAt, servedAt, false), served)
+    if (there.length) compare(id, locally(start, 0), there, servedAt)
+    return true
+  })
+  for (const { index, text, from, to, next } of strayed) {
+    const start: Piece = { at: 0, text, pos: from, id: null, offset: 0 }
+    compare(null, locally([start], index + 1), placed([{ ...start, pos: to }], tr.docs[next] ?? tr.doc), next)
+  }
+  return [...cuts].map(([id, ranges]) => {
+    const { node, pos } = findBlock(trial.doc, id)!, body = node.firstChild!
+    let { content } = body
+    for (const [from, to] of ranges.sort((a, b) => b[0] - a[0])) content = content.cut(0, from - pos - 2).append(content.cut(to - pos - 2))
+    const isEmpty = !content.size && node.childCount === 1 && trial.doc.resolve(pos).parent.childCount > 1
+    return { id, was: node, now: isEmpty ? null : node.copy(node.content.replaceChild(0, body.copy(content))) }
+  })
 }
 
 /** A caret stays before text that arrives at the same place, as it does while the user types. */
@@ -718,11 +908,28 @@ function diff(was: ProseMirrorNode, now: ProseMirrorNode): { start: number; end:
   return { start, end: end.a + overlap, newEnd: end.b + overlap }
 }
 
+const words = /* @__PURE__ */ new Intl.Segmenter("en", { granularity: "word" })
+/** The text of a body with one character for each position, and the places between its words. */
+const plain = (node: ProseMirrorNode) => node.textBetween(0, node.content.size, "", "\ufffc")
+const edges = (node: ProseMirrorNode) => new Set([node.content.size, ...Array.from(words.segment(plain(node)), ({ index }) => index)])
+
+/** As `diff`, for whole words: letters of two people in one word would make a word that nobody wrote. */
+function wordDiff(was: ProseMirrorNode, now: ProseMirrorNode) {
+  let { start, end, newEnd } = diff(was, now)
+  const old = edges(was), fresh = edges(now)
+  while (!old.has(start) || !fresh.has(start)) start--
+  while (!old.has(end) || !fresh.has(newEnd)) { end++; newEnd++ }
+  return { start, end, newEnd }
+}
+
 /** Text that two people changed: the change from `was` to `now` on top of `mine`, or `mine` when the two changes overlap. */
 function mergeBody(mine: ProseMirrorNode, was: ProseMirrorNode, now: ProseMirrorNode): ProseMirrorNode {
   if (mine.eq(was)) return now
   if (now.eq(was) || ![mine, was, now].every(node => node.isTextblock)) return mine
-  const theirs = diff(was, now), own = diff(was, mine), shift = own.end <= theirs.start ? own.newEnd - own.end : theirs.end <= own.start ? 0 : null
+  const theirs = wordDiff(was, now), own = wordDiff(was, mine)
+  // Both people made the same change, for example they joined the same two blocks.
+  if (theirs.start === own.start && theirs.end === own.end && now.content.cut(theirs.start, theirs.newEnd).eq(mine.content.cut(own.start, own.newEnd))) return was.sameMarkup(mine) ? now : mine
+  const shift = own.end <= theirs.start ? own.newEnd - own.end : theirs.end <= own.start ? 0 : null
   if (shift === null) return mine
   const content = mine.content.cut(0, theirs.start + shift).append(now.content.cut(theirs.start, theirs.newEnd)).append(mine.content.cut(theirs.end + shift))
   const kind = was.sameMarkup(mine) ? now : mine
@@ -733,16 +940,16 @@ function mergeBody(mine: ProseMirrorNode, was: ProseMirrorNode, now: ProseMirror
  * The user moved a block as `was`, the server had it as `now`, and it is `mine` after the later edits of the user.
  * The result has the edits of both. `skip` names blocks that are elsewhere in the note, or that someone removed.
  * `around` gives the text of the rest of the note, and `movedOut` the bodies there that `was` had inside.
- * `applied` gets, by block id, each body of `now` that the result has.
+ * `applied` gets, by block id, each body of `now` that the result has. `rewritten` names blocks that keep the text of the user.
  */
-function mergeMoved(mine: ProseMirrorNode, was: ProseMirrorNode, now: ProseMirrorNode, skip: ReadonlySet<string>, around: () => string, movedOut: readonly ProseMirrorNode[], applied: Map<string, ProseMirrorNode[]>): ProseMirrorNode {
+function mergeMoved(mine: ProseMirrorNode, was: ProseMirrorNode, now: ProseMirrorNode, skip: ReadonlySet<string>, around: () => string, movedOut: readonly ProseMirrorNode[], applied: Map<string, ProseMirrorNode[]>, rewritten: ReadonlySet<string>): ProseMirrorNode {
   const own = blocksIn(mine), old = blocksIn(was), theirs = blocksIn(now), placed = new Set<string>()
   const stays = (block: ProseMirrorNode) => {
     const id = idOf(block), before = old.get(id)
     // A block that `was` had and `mine` does not have was removed by the user after the move.
     return !placed.has(id) && (own.has(id) ? !(skip.has(id) && before?.eq(block)) : !before && !skip.has(id))
   }
-  const bodyOf = (id: string) => mergeBody(own.get(id)!.firstChild!, old.get(id)!.firstChild!, theirs.get(id)!.firstChild!)
+  const bodyOf = (id: string) => rewritten.has(id) ? own.get(id)!.firstChild! : mergeBody(own.get(id)!.firstChild!, old.get(id)!.firstChild!, theirs.get(id)!.firstChild!)
   /** Did a block keep the text of the user, although another person changed it? */
   const kept = (id: string) => own.has(id) && old.has(id) && theirs.has(id) && !old.get(id)!.firstChild!.eq(theirs.get(id)!.firstChild!) && bodyOf(id).eq(own.get(id)!.firstChild!)
   const merge = (block: ProseMirrorNode): ProseMirrorNode => {
@@ -787,7 +994,8 @@ function mergeMoved(mine: ProseMirrorNode, was: ProseMirrorNode, now: ProseMirro
 function repairMovedBlock(tr: Transform, { id, was, now }: Repair): boolean {
   const target = findBlock(tr.doc, id)
   if (!target?.node.eq(was)) return false
-  putBack(tr, target.pos, was, now)
+  if (now) putBack(tr, target.pos, was, now)
+  else tr.delete(target.pos, target.pos + was.nodeSize)
   return true
 }
 
@@ -853,16 +1061,18 @@ function receiveBatches(state: EditorState, batches: readonly NoteSyncBatch[]): 
  * steps or `maxBytes` are passed, but it always has one step.
  */
 export function nextNoteBatch(state: EditorState, limit = MAX_BATCH_STEPS, maxBytes = Infinity): NoteSyncBatch | null {
-  const { clientId, version, seq, pending } = syncState(state)
+  const { clientId, version, seq, pending, base } = syncState(state)
   if (!pending.length) return null
   if (pending[0].seq === null) {
-    let bytes = 0
-    for (const [i, entry] of pending.entries()) {
+    let bytes = 0, end = pending.findIndex((entry, i) => {
       bytes += entry.bytes
       // A limit that is not a number must not stop the sync, so each comparison is false for it.
-      if (i && (i >= MAX_BATCH_STEPS || i >= limit || bytes > maxBytes)) break
-      entry.seq = seq + 1
-    }
+      return i > 0 && (i >= MAX_BATCH_STEPS || i >= limit || bytes > maxBytes)
+    })
+    // A move can insert its copy before it deletes the block. The server refuses a batch that ends between the two.
+    const steps = pending.slice(0, end < 0 ? 0 : end).map(entry => entry.step)
+    while (end > 1 && makesCopies(base, steps.slice(0, end).reduce((doc, step) => step.apply(doc).doc!, base), steps)) end--
+    for (const entry of end < 0 ? pending : pending.slice(0, end)) entry.seq = seq + 1
   }
   const sent = pending.filter(entry => entry.seq === pending[0].seq)
   return { clientId, seq: pending[0].seq!, version, steps: sent.map(entry => entry.step.toJSON() as unknown) }
@@ -905,14 +1115,16 @@ export function createNoteAuthority(options: { doc: ProseMirrorNode; version?: n
         return { status: "accepted", version: version() }
       }
       if (batch.version !== version()) return { status: "behind", version: version() }
+      const steps = parseSteps(doc.type.schema, JSON.parse(json) as unknown[])
       let next = doc, changed: [number, number][] = []
-      for (const step of parseSteps(doc.type.schema, JSON.parse(json) as unknown[])) {
+      for (const step of steps) {
         try { next = step.apply(next).doc! } catch { next = null! }
         if (!next) throw invalid("A step does not fit the document. Pull, rebase and send the batch again.")
         const map = step.getMap(), range = touched(step)
         changed = changed.map(([from, to]) => [map.map(from, -1), map.map(to, 1)])
         if (range) changed.push([map.map(range[0], -1), map.map(range[1], 1)])
       }
+      if (makesCopies(doc, next, steps)) throw invalid("The batch puts one block id into the note twice. Give the new block its own id.")
       try {
         // `replace` checks the nodes along its path. Blocks that arrived in a step still need a full check.
         const group = next.childCount === 1 ? next.firstChild! : next, inside = group === next ? 0 : 1
@@ -1034,8 +1246,8 @@ export function createNoteSync(options: {
   limits?: Partial<NoteSyncLimits>
 }): NoteSync {
   const { view, transport, storage, key = "open-note-editor" } = options, limits = { ...DEFAULT_LIMITS }
-  // A limit that is missing or not a number keeps its default. Without this check it would switch the bound off.
-  for (const name of Object.keys(limits) as (keyof NoteSyncLimits)[]) { const value = options.limits?.[name]; if (typeof value === "number" && value >= 0) limits[name] = value }
+  // A limit that is missing, not a number, endless or below 1 keeps its default. It would switch the bound off, or stop an empty note.
+  for (const name of Object.keys(limits) as (keyof NoteSyncLimits)[]) { const value = options.limits?.[name]; if (Number.isFinite(value) && value! >= 1) limits[name] = value! }
   const { session } = syncState(view.state), listeners = (syncKey.get(view.state)!.spec.noteSyncListeners as Listeners)
   let online = true, closed = false, ended: Promise<void> | null = null
   let conflicts: readonly StoredConflict[] = []
@@ -1301,7 +1513,12 @@ export function createNoteSync(options: {
       if (action === "restore") {
         const before = view.state, transaction = view.composing ? null : restoreConflict(before, conflict)
         if (!transaction) return false
-        view.dispatch(transaction)
+        // A listener of the editor can call `resolve` again before `dispatch` returns, so the conflict leaves the list first.
+        const index = conflicts.indexOf(conflict)
+        conflicts = conflicts.filter(entry => entry !== conflict)
+        try { view.dispatch(transaction) } finally {
+          if (view.state.doc === before.doc) conflicts = [...conflicts.slice(0, index), conflict, ...conflicts.slice(index)]
+        }
         if (view.state.doc === before.doc) return false
       }
       conflicts = conflicts.filter(entry => entry !== conflict)

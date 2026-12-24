@@ -51,6 +51,8 @@ export const syncedState = (doc, clientId, version = 0) => EditorState.create({ 
 
 export const EDITS = ["type", "type", "type", "remove", "split", "join", "mark", "move", "nest", "kind", "cut"]
 export const MIXED_EDITS = ["type", "cell", "cell", "remove", "join", "kind", "nest", "move", "move", "move", "split-type", "split-color", "color", "image", "cut-across"]
+/** With blocks that a program replaces in place, as `replace` of the engine does. */
+export const REWRITE_EDITS = [...EDITS, "rewrite", "rewrite", "rewrite", "move"]
 
 /** One random edit in a view. Returns the word it typed, if any. */
 export function randomEdit(view, next, kinds, word) {
@@ -76,6 +78,12 @@ export function randomEdit(view, next, kinds, word) {
     if (kind === "split-type") { view.dispatch(view.state.tr.insertText(word, at + 4)); return word }
     view.dispatch(view.state.tr.setNodeAttribute(at + 3, "textColor", "blue"))
     return
+  }
+  if (kind === "rewrite" && target.node.firstChild.isTextblock) {
+    // The new word looks like the old ones, so letters of two people could join to a third word.
+    const other = `base1${word.match(/[0-9]+(?=_)/)[0]}_`
+    view.dispatch(tr.replaceWith(target.pos, target.pos + target.node.nodeSize, block(target.id, next() < 0.5 ? other : `${other}${target.node.textContent}`)))
+    return other
   }
   if (kind === "undo") { undo(state, view.dispatch.bind(view)); return }
   if (kind === "redo") { redo(state, view.dispatch.bind(view)); return }
@@ -111,18 +119,22 @@ export function randomEdit(view, next, kinds, word) {
   if (tr.docChanged) { tr.doc.check(); view.dispatch(tr) }
 }
 
-/** Every difference that no user and no conflict explains. An empty list is a correct round. */
-export function unexplained({ authority, views, typed, conflicts, copies = false, base = baseNote() }) {
+/**
+ * Every difference that no user and no conflict explains. An empty list is a correct round. `copies` allows a repeated
+ * text, which an undo can make. `whole` is false when the edits cut words, so that a part of a word is no surprise.
+ */
+export function unexplained({ authority, views, typed, conflicts, copies = false, whole = true, base = baseNote() }) {
   const issues = [], words = docWords(authority.doc), present = new Set(words), reported = new Set(conflicts.flatMap(conflict => [...wordsOf(conflict.text), ...JSON.stringify(conflict.content).match(/(?<="url":")[^"]+/g) ?? []]))
   const seen = new Set(views.flatMap(view => [...view.seen]))
   views.forEach((view, i) => { if (!view.state.doc.eq(authority.doc)) issues.push(`peer ${i} differs from the server`) })
   try { authority.doc.check() } catch { issues.push("invalid document") }
   for (const word of new Set([...typed, ...docWords(base)])) if (!present.has(word) && !reported.has(word) && !seen.has(word)) issues.push(`lost ${word}`)
-  if (!copies) {
-    if (present.size !== words.length) issues.push(`duplicate text: ${words.filter((word, i) => words.indexOf(word) !== i)}`)
-    const ids = blocksOf(authority.doc).map(({ id }) => id)
-    if (new Set(ids).size !== ids.length) issues.push(`duplicate block ids: ${ids.filter((id, i) => ids.indexOf(id) !== i)}`)
-  }
+  if (!copies && present.size !== words.length) issues.push(`duplicate text: ${words.filter((word, i) => words.indexOf(word) !== i)}`)
+  const ids = blocksOf(authority.doc).map(({ id }) => id), known = new Set([...typed, ...docWords(base)])
+  if (new Set(ids).size !== ids.length) issues.push(`duplicate block ids: ${ids.filter((id, i) => ids.indexOf(id) !== i)}`)
+  if (whole) authority.doc.descendants(node => {
+    if (node.isTextblock && (node.textContent.replace(/[a-z0-9]+?_/g, "") || wordsOf(node.textContent).some(word => !known.has(word)))) issues.push(`nobody wrote ${node.textContent}`)
+  })
   return issues
 }
 
@@ -145,7 +157,7 @@ export async function partsRound(seed, kinds, base = baseNote()) {
   for (let i = 0; i < 5 + more; i++) edit(2)
   for (let i = 0; i < 4 + more; i++) { edit(i % 2); if (next() < 0.7) await sync(peers[i % 2]) }
   for (const peer of [...peers, ...peers]) await sync(peer)
-  return { issues: unexplained({ authority, views, typed, conflicts, base, copies: kinds.includes("undo") }), conflicts: conflicts.length }
+  return { issues: unexplained({ authority, views, typed, conflicts, base, copies: kinds.includes("undo"), whole: !kinds.some(kind => kind.startsWith("split-")) }), conflicts: conflicts.length }
 }
 
 const turn = () => new Promise(resolve => setImmediate(resolve))
@@ -220,7 +232,7 @@ export async function clientRound(seed, { kinds = EDITS, faults = false, restart
   while (!settled() && tries++ < 200) for (const { sync } of clients) await sync.flush()
   const issues = settled() ? [] : [`not settled: ${clients.map(({ sync }) => JSON.stringify([sync.status().phase, sync.status().error?.message]))}`]
   for (const client of clients) conflicts.push(...client.conflicts)
-  issues.push(...unexplained({ authority, views: clients.map(client => client.view), typed, conflicts, base }))
+  issues.push(...unexplained({ authority, views: clients.map(client => client.view), typed, conflicts, base, whole: !kinds.some(kind => kind.startsWith("split-")) }))
   await Promise.all(clients.map(({ sync }) => sync.close()))
   // What is on the disk must be the note as well.
   for (const { map } of clients) {

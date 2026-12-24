@@ -10,8 +10,7 @@ Open:
 
 | Subject | State |
 | --- | --- |
-| Repeated sentence in sync | Up to 4 of 10,000 random rounds. The rebase keeps both copies when a move meets a split or a join and an edit. No word is lost |
-| Size of `./engine` and `./sync` | 21.0 and 11.8 kB. The goals were 15 and 6 |
+| Size of `./engine` and `./sync` | 21.0 and 14.4 kB. The goals were 15 and 6 |
 | Opening small notes | 3 ms slower at 50 blocks. The cause was not searched. Each block is now also checked for unknown content |
 | `engines.node` | Says `>=24`, although all tests pass on 22 |
 | One very large block | A table with thousands of rows is always completely in the page |
@@ -35,6 +34,7 @@ A push to `main` publishes the site. There is no npm release.
 - **The window must not grow and move in one frame.** After an edit it grows by up to 40 blocks, and is placed again one frame later. Otherwise every 26th new line is drawn twice.
 - **`posAtCoords` outside of the page reads each hidden block.** Do not call it while scrolling.
 - **The sync plugin sets `historyPreserveItems`.** Without it, undo loses its place after a rebase.
+- **The rebase of moved text is checked by random rounds, not by reading.** After a change in `rebase`, `mergeMoved` or `repeats`, run `NOTE_TEST_ROUNDS=10000 node --test test/sync.test.mjs`. A lost, mixed or repeated text fails with its seed. Add that seed to the test of fixed rounds.
 - **A batch must stay the same after `nextNoteBatch` returned it.** A second try sends the same steps, and the server recognizes them by `clientId` and `seq`.
 - **`head` is written last.** Never write a value that the current `head` names.
 - **Two copies of Tiptap.** `@blocknote/core` and `@blocknote/react` each install one. Bundles of this repository use `scripts/demo-dependencies.mjs` to keep one. A normal app works with both.

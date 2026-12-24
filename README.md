@@ -132,7 +132,7 @@ Ana owns the release.
 
 - In a note above 2,000 top-level blocks, the browser's own search and a screen reader's browse mode see only the blocks in the page. Use `findNoteText`, or `windowing="off"`.
 - A format takes up to 300 blocks and 60,000 characters. One call of the engine takes up to 1,000 operations.
-- Sync needs a server that orders the edits. In rare cases a sentence can appear twice after a move, a split or join, and an edit of the same block.
+- Sync needs a server that orders the edits. When two people change the same words, one version stays and the other comes back as a conflict.
 - Tested in Chromium, and in the WebKit view of macOS. Not tested: the Safari app, Firefox, real phones, a system input method, a screen reader. [Compatibility](docs/COMPATIBILITY.md)
 
 [All limits, and what to do for each error](docs/LIMITS.md)
