@@ -64,7 +64,7 @@ Find the symptom. For an error code, see [LIMITS.md](LIMITS.md).
 
 **"Your last recording is not transcribed yet."** A recording waits. Press "Try again", "Save audio" or "Discard".
 
-**`uv` changes `server/uv.lock`.** Your machine uses a package mirror. Do not commit that change. [Server guide](../server/README.md#lock-file)
+**`uv` changes `server/uv.lock`, or refuses it with `--locked`.** Your machine uses a package mirror. Set `UV_DEFAULT_INDEX=https://pypi.org/simple`, and do not commit a changed file. [Server guide](../server/README.md#lock-file)
 
 ## Tests
 
