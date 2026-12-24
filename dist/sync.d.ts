@@ -135,12 +135,14 @@ export declare function createNoteAuthority(options: {
 /**
  * Read a saved note. Build the state from `doc` with `noteSyncPlugin(saved)`, then apply the `pending` steps in one
  * transaction and create the sync. Returns null when nothing is saved. A damaged record throws and stays in place.
+ * `appliedOperations` has the ids of the operation ledger that was in the state. Give them to the new ledger.
  */
 export declare function loadNoteSync(storage: NoteSyncStorage, key: string, schema: Schema): Promise<{
     clientId: string;
     version: number;
     doc: ProseMirrorNode;
     pending: Step[];
+    appliedOperations: string[];
 } | null>;
 /**
  * Keep one mounted note in sync. It starts online and pulls at once; call `setOnline(false)` right after it to

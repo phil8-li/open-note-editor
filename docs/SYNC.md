@@ -1,6 +1,6 @@
 # Sync
 
-`@phil8-li/open-note-editor/sync` is optional. It keeps one note the same on several devices and people. A person can edit without a network, close the page, and come back. It is about 14 kB of code after gzip, and imports only ProseMirror.
+`@phil8-li/open-note-editor/sync` is optional. It keeps one note the same on several devices and people. A person can edit without a network, close the page, and come back. It is about 17 kB of code after gzip, and imports only ProseMirror.
 
 **How it works.** A server puts all edits in one order. Each device has a queue of its own edits that the server does not have. When edits of others arrive, the device rebases its queue on them. An edit that has no place any more comes back to you as a conflict, with its text.
 
@@ -132,7 +132,7 @@ export type NoteHost = {
   transport: NoteSyncTransport
   fetchNote: () => Promise<{ version: number; doc: unknown }>
 }
-type Start = { clientId: string; version: number; doc: unknown }
+type Start = { clientId: string; version: number; doc: unknown; appliedOperations?: string[] }
 
 export function SyncedNote({ noteId, host }: { noteId: string; host: NoteHost }) {
   const [start, setStart] = useState<Start>()
@@ -209,6 +209,8 @@ Five rules are in this code. Keep them if you write your own:
 
 If your app switches `editable` while the sync runs, the editor makes a new view, and the sync goes on in it.
 
+**When programs write to the note too,** add the operation ledger to the same `extensions`: `createNoteOperationLedger({ applied: start.appliedOperations })`. The sync saves its ids with the note, so a commit that arrives again after a reload is still a duplicate.
+
 Use sync in place of saving `blocks` from `onChange`, not beside it. The server has the note.
 
 `notify()` asks the server at once: call it when your own channel (WebSocket, server-sent events, a push message) says that something changed. The package does not poll by itself. A device that never calls `notify` gets the edits of others with its next own edit.
@@ -230,7 +232,7 @@ Store three things for each note, and change them in one database transaction: t
 - Apply steps with `Step.fromJSON(schema, json)` from `@tiptap/pm/transform` and the schema of `openNote([]).doc.type.schema`. `createNoteAuthority` in `src/sync.ts` is 50 lines and shows each check.
 - Keep the batches that a device can still need. When they are gone, answer `pull` with the newer version and no batches: the device then reports `version-gap`.
 - An error with the code `invalid-batch` or `version-gap` stops the sync. Every other error is tried again, first after about a second, later after up to 30 seconds. So send these codes through your transport.
-- Limit the size of a request. A batch has up to 500 steps.
+- Limit the size of a request. A batch has up to 500 steps, and up to `limits.pendingBytes` characters. A run of typing is cut into steps of about 256,000 characters. One pasted text is one step and cannot be cut, so allow the size of your largest paste.
 
 ## Show the state
 
@@ -264,10 +266,12 @@ Three keys for each note: `<key>/head`, `<key>/base/<n>`, `<key>/pending/<n>`. A
 | --- | --- |
 | `noteSyncPlugin({ clientId, version })` | The queue. It belongs to one `EditorState`. |
 | `createNoteSync({ view, transport, storage?, key?, onStatus?, onConflict?, limits? })` | The loop: pull, rebase, push, save. Returns `status`, `conflicts`, `resolve`, `setOnline`, `flush`, `notify`, `close`. |
-| `loadNoteSync(storage, key, schema)` | The saved note, or null |
+| `loadNoteSync(storage, key, schema)` | The saved note, or null: `clientId`, `version`, `doc`, `pending`, and `appliedOperations` for the operation ledger |
 | `createNoteAuthority({ doc, version? })` | The server for tests and demos. Its memory grows with each edit. |
 | `receiveNoteBatches(state, batches)`, `nextNoteBatch(state, limit?, maxBytes?)` | One step in, one step out, for your own loop: `examples/collab-three-peers.mjs` |
 | `unsentNoteSteps(state)` | The edits that wait |
 | `NoteSyncError` | An error with a `code` |
 
-An input method is never interrupted: edits of others wait until the word is finished. Undo takes back only the own edits.
+An input method is never interrupted: edits of others wait until the word is finished.
+
+**Undo takes back only the own edits.** Words that another person wrote inside the own text stay, and an undo works in a line that someone moved. When an undo has no place any more, or cannot keep the words of others, it changes nothing, and the step is used up.

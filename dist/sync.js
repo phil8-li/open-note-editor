@@ -18,6 +18,7 @@ var BASE_INTERVAL_MS = 5e3;
 var BASE_STEPS = 200;
 var RECEIVE_STEPS = 500;
 var REBASE_COPIES = 5e6;
+var RUN_BYTES = 256e3;
 var PART_BYTES = 16;
 var syncKey = new PluginKey("openNoteEditorSync");
 var loadedSteps = /* @__PURE__ */ new WeakMap();
@@ -59,7 +60,7 @@ function appendLocal(own, tr) {
       session = loaded.session;
       seq = Math.max(seq, loaded.lastSeq);
     }
-    if (!loaded && range && last?.run && last.seq === null && range[0] >= last.run.from && range[1] <= last.run.from + last.run.size) {
+    if (!loaded && range && last?.run && last.seq === null && last.bytes < RUN_BYTES && range[0] >= last.run.from && range[1] <= last.run.from + last.run.size) {
       const { from } = last.run, grown = after.content.size - before.content.size, size = last.run.size + grown;
       const plain2 = plainText(step, before);
       const cost = PART_BYTES + (plain2 === null ? Math.max(0, jsonSize(after, range[0], range[1] + grown) - jsonSize(before, ...range)) : JSON.stringify(plain2).length);
@@ -75,7 +76,7 @@ function appendLocal(own, tr) {
       bytes += cost;
     } else {
       const entry = entryOf(step, inverted, addToHistory, loaded?.seq);
-      entry.repair = Boolean(tr.getMeta("openNoteEditorSyncRepair"));
+      entry.repair = i >= (tr.getMeta("openNoteEditorSyncRepair") ?? Infinity);
       pending.push(entry);
       bytes += entry.bytes;
     }
@@ -85,6 +86,7 @@ function appendLocal(own, tr) {
 function noteSyncPlugin(options) {
   const listeners = /* @__PURE__ */ new Set(), mounted = { view: null };
   let queued = false;
+  const made = /* @__PURE__ */ new Set();
   const signal = () => {
     if (queued || !listeners.size) return;
     queued = true;
@@ -110,15 +112,24 @@ function noteSyncPlugin(options) {
         const received = tr.getMeta(syncKey);
         if (!received && !tr.docChanged) return own;
         signal();
-        return received ? received.state : appendLocal(own, tr);
+        if (received) return received.state;
+        if (tr.getMeta("openNoteEditorSyncRepair") === void 0) for (const id of newIds(tr)) made.add(id);
+        return appendLocal(own, tr);
       }
+    },
+    // An undo is completed here and not in `appendTransaction`, because `history` records what a plugin adds after an undo
+    // only in one of its two branches.
+    filterTransaction(tr, state) {
+      completeUndo(tr, state, made);
+      return true;
     },
     appendTransaction(transactions, before, state) {
       const repairs = transactions.flatMap((tr2) => tr2.getMeta(syncKey)?.repairs ?? []);
       const { tr } = state;
+      for (const one of transactions) completeHistory(state, one);
       if (!repairs.length) return renameCopies(tr, transactions, before.doc) ? tr : null;
       for (const repair of repairs) repairMovedBlock(tr, repair);
-      return tr.docChanged ? tr.setMeta("addToHistory", false).setMeta("openNoteEditorSyncRepair", true) : null;
+      return tr.docChanged ? tr.setMeta("addToHistory", false).setMeta("openNoteEditorSyncRepair", 0) : null;
     },
     props: {
       handleDOMEvents: {
@@ -129,6 +140,190 @@ function noteSyncPlugin(options) {
       }
     }
   });
+}
+var historyOf = (state) => state.plugins.find((plugin) => plugin.key.startsWith("history$"));
+var branchesOf = (state) => historyOf(state).getState(state);
+function completeHistory(state, tr) {
+  const history = historyOf(state), { moves = [], shared = [] } = tr.getMeta(syncKey) ?? {};
+  if (!history) return;
+  const branches = branchesOf(state), { done, undone } = branches;
+  const meta = tr.getMeta("appendedTransaction")?.getMeta(history);
+  if (meta) {
+    const other = meta.redo ? "undone" : "done";
+    branches[other] = branches[other].addMaps(tr.mapping.maps);
+  }
+  for (const { items } of [done, undone]) for (const [from, to] of moves) {
+    let inserted = 0;
+    for (let at = items.length - 1, first = at - tr.steps.length; at > first && at >= 0; at--) {
+      const item = items.get(at);
+      if (item.map === tr.mapping.maps[to]) inserted = at;
+      if (item.map === tr.mapping.maps[from] && inserted) items.get(inserted).mirrorOffset = inserted - at;
+    }
+  }
+  for (const { items } of [done, undone]) for (const step of shared) for (let at = items.length - 1, first = at - tr.steps.length; at > first && at >= 0; at--) {
+    if (items.get(at).map === tr.mapping.maps[step] && items.get(at).step) items.get(at).step = new ReplaceStep(0, 0, Slice.empty);
+  }
+}
+function placesOf(from, to, maps, places = []) {
+  const start = maps.mapResult(from, 1), end = maps.mapResult(to - 1, 1), middle = from + to >> 1;
+  if (to - from === 1 || to - from > 256 && end.pos - start.pos === to - from - 1) return start.deleted ? places : joinRange(places, start.pos, end.pos + 1);
+  return placesOf(middle, to, maps, placesOf(from, middle, maps, places));
+}
+function meantRanges({ items, remapping }, root) {
+  const meant = [];
+  let missing = "";
+  let first = items.length - 1;
+  while (first > 0 && !items.get(first).selection) first--;
+  const maps = remapping.call({ items }, first, items.length);
+  let at = maps.maps.length;
+  for (let i = items.length - 1; i >= first; i--) {
+    const { step } = items.get(i), since = maps.slice(at), now = step?.map(since), applied = root.steps[meant.length];
+    at--;
+    if (!step) continue;
+    if (!now || !applied || JSON.stringify(now) !== JSON.stringify(applied)) {
+      const { slice } = step;
+      if (slice?.size) missing += `
+${slice.content.textBetween(0, slice.content.size, "\n", "\uFFFC")}`;
+      continue;
+    }
+    const ranges = [];
+    step.getMap().forEach((from, to) => {
+      if (to > from) ranges.push(...placesOf(from, to, since));
+    });
+    maps.appendMap(root.mapping.maps[meant.length], at);
+    meant.push(ranges);
+  }
+  return { meant, missing };
+}
+function newIds(tr) {
+  const ids = new Set(tr.steps.flatMap(sliceIds));
+  if (ids.size) tr.mapping.maps.forEach((map, i) => map.forEach((from, to) => {
+    if (to > from) for (const { node } of wholeBlocks(tr.docs[i], from, to).values()) for (const id of blocksIn(node).keys()) ids.delete(id);
+  }));
+  return ids;
+}
+function completeUndo(tr, state, made) {
+  const history = historyOf(state), meta = history && tr.getMeta(history), count = tr.steps.length;
+  if (!meta || !count || tr.getMeta("openNoteEditorSyncRepair") !== void 0) return;
+  tr.setMeta("openNoteEditorSyncRepair", count);
+  let kept = false;
+  try {
+    const others = keepOthersText(tr, meantRanges(branchesOf(state)[meta.redo ? "undone" : "done"], tr));
+    if (!meta.redo) others.push(...keepMoved(tr, count, made));
+    renameCopies(tr, [tr], state.doc);
+    if (others.length) {
+      const now = tr.doc.textBetween(0, tr.doc.content.size, "\n", "\uFFFC");
+      kept = others.every((text) => now.includes(text));
+    } else kept = true;
+  } catch {
+  }
+  if (!kept) for (let step = tr.steps.length - 1; step >= 0; step--) tr.step(tr.steps[step].invert(tr.docs[step]));
+  if (tr.steps.length === count) return;
+  const { historyState } = meta, added = { steps: tr.steps.slice(count), docs: tr.docs.slice(count), mapping: { maps: tr.mapping.maps.slice(count) } };
+  const [to, other] = meta.redo ? ["done", "undone"] : ["undone", "done"];
+  historyState[to] = historyState[to].addTransform(added, void 0, { depth: Infinity }, true);
+  historyState[other] = historyState[other].addMaps(added.mapping.maps);
+}
+function keepOthersText(tr, { meant, missing }) {
+  const others = [];
+  for (let step = tr.steps.length - 1; step >= 0; step--) {
+    const doc = tr.docs[step];
+    let lost = [];
+    const removes = (meant[step] ?? []).flatMap(([from, to]) => leavesBetween(doc, from, to, [])).filter(([from, to]) => !missing.includes(doc.textBetween(from, to, "", "\uFFFC")));
+    let own = false;
+    tr.mapping.maps[step].forEach((from, to) => {
+      if (to <= from) return;
+      lost.push(...piecesOf(doc, from, to, removes));
+      own ||= removes.some((range) => range[0] < to && range[1] > from);
+    });
+    if (!lost.length) continue;
+    for (const { from, to } of lost) for (const leaf of leavesBetween(doc, from, to, removes)) others.push(doc.textBetween(...leaf, "", "\uFFFC"));
+    const words2 = (root, ranges) => ranges.map(([from, to]) => root.textBetween(from, to, "", "\uFFFC")).join("");
+    tr.mapping.maps[step].forEach((from, to) => {
+      if (to > from) for (const [id, { node, pos }] of wholeBlocks(doc, from, to)) {
+        const end = pos + node.nodeSize, old = findBlock(tr.doc, id);
+        if (!lost.some((piece) => piece.from >= pos && piece.to <= end) || !old || words2(doc, removes.filter((range) => range[0] >= pos && range[1] <= end)) !== words2(old.node, leavesBetween(old.node, 0, old.node.content.size, []))) continue;
+        tr.replaceWith(old.pos, old.pos + old.node.nodeSize, node);
+        lost = lost.filter((piece) => piece.from < pos || piece.to > end);
+      }
+    });
+    if (!own) {
+      const undone = tr.steps[step], put = undone.slice, removed = undone instanceof ReplaceStep ? doc.slice(undone.from, undone.to) : null;
+      if (removed && put.size && [put, removed].every(({ openStart, openEnd }) => !openStart && !openEnd)) {
+        const at = tr.mapping.slice(step).map(undone.to, 1);
+        if (!tr.maybeStep(new ReplaceStep(at, at, removed)).failed) continue;
+      }
+      const back = undone.invert(doc).map(tr.mapping.slice(step + 1));
+      if (back && !tr.maybeStep(back).failed) {
+        const { slice } = undone;
+        if (slice?.size) {
+          const at = tr.mapping.slice(step).map(undone.from, -1);
+          if (tr.maybeStep(new ReplaceStep(at, at, slice)).failed) throw new RangeError("place");
+        }
+        continue;
+      }
+    }
+    const ends = /* @__PURE__ */ new Map(), reached = /* @__PURE__ */ new Map();
+    for (let { from, to, whole } of lost) {
+      const $from = doc.resolve(from), id = blockAt(doc, from), block = whole || id === null ? null : findBlock(tr.doc, id);
+      let at = tr.mapping.slice(step).map(from, 1);
+      const inPlace = !whole && $from.parent.isTextblock && blockAt(tr.doc, at) === id && tr.doc.resolve(at).parent.isTextblock;
+      if (inPlace || block?.node.firstChild.isTextblock && $from.parent.isTextblock) {
+        if (!inPlace) {
+          const body = block.node.firstChild, { size } = body.content;
+          if (!ends.has(id) && plain(body).includes(plain($from.parent))) continue;
+          const offset = Math.min($from.parentOffset, size), words3 = edges($from.parent), start = $from.start();
+          while (!words3.has(from - start)) from--;
+          while (!words3.has(to - start)) to++;
+          if (from < (reached.get(id) ?? 0)) continue;
+          reached.set(id, to);
+          at = ends.get(id) ?? block.pos + 2 + (edges(body).has(offset) ? offset : size);
+          ends.set(id, at + to - from);
+        }
+        tr.replace(at, at, doc.slice(from, to));
+      } else {
+        const list = conflictList(""), home = id === null ? null : findBlock(doc, id);
+        if (home && !home.node.firstChild.isTextblock) {
+          if (ends.has(id)) continue;
+          ends.set(id, 0);
+        }
+        list.add("unseen-removed", doc, from, whole ? [doc.nodeAt(from)] : home && !home.node.firstChild.isTextblock ? [home.node] : blocksBetween(doc, from, to, () => false));
+        for (const conflict of list.list()) insertLost(tr, conflict);
+      }
+    }
+  }
+  return others;
+}
+function keepMoved(tr, count, made) {
+  const others = [];
+  for (let step = 0; step < count; step++) {
+    const doc = tr.docs[step];
+    tr.mapping.maps[step].forEach((from, to) => {
+      if (to > from) doc.nodesBetween(from, to, (node, pos) => {
+        if (!isBlock(node) || pos < from || pos + node.nodeSize > to || made.has(idOf(node)) || findBlock(tr.doc, idOf(node))) return !node.isTextblock;
+        const list = conflictList("");
+        list.add("unseen-removed", doc, pos, [node]);
+        for (const conflict of list.list()) insertLost(tr, conflict);
+        for (const leaf of leavesBetween(node, 0, node.content.size, [])) others.push(node.textBetween(...leaf, "", "\uFFFC"));
+        return false;
+      });
+    });
+  }
+  return others;
+}
+function piecesOf(doc, from, to, except) {
+  const pieces = [];
+  doc.nodesBetween(from, to, (node, pos) => {
+    const end = pos + node.nodeSize;
+    if (isBlock(node) && pos >= from && end <= to && hasContent(node) && !except.some((range) => range[0] < end && range[1] > pos)) {
+      pieces.push({ from: pos, to: end, whole: true });
+      return false;
+    }
+    if (!node.isLeaf) return true;
+    for (const [start, stop] of leavesBetween(doc, Math.max(from, pos), Math.min(to, end), except)) pieces.push({ from: start, to: stop, whole: false });
+    return false;
+  });
+  return pieces;
 }
 function createdIds(content, openStart, ids = []) {
   content.forEach((node, _offset, i) => {
@@ -181,13 +376,14 @@ function renameCopies(tr, transactions, before) {
     if (place !== null && !kept.has(id)) kept.set(id, place);
   }
   for (const { id, pos } of places) if (!kept.has(id)) kept.set(id, pos);
+  const start = tr.steps.length;
   for (const { id, pos } of places.reverse()) {
     if (kept.get(id) === pos) continue;
-    const node = tr.doc.nodeAt(pos), original = tr.doc.nodeAt(tr.mapping.map(kept.get(id)));
+    const node = tr.doc.nodeAt(pos), original = tr.doc.nodeAt(tr.mapping.slice(start).map(kept.get(id)));
     if (original?.eq(node) && tr.doc.resolve(pos).parent.childCount > 1) tr.delete(pos, pos + node.nodeSize);
     else tr.setNodeAttribute(pos, "id", randomId());
   }
-  return tr.docChanged;
+  return tr.steps.length > start;
 }
 function wholeBlocks(doc, from, to) {
   const blocks = /* @__PURE__ */ new Map();
@@ -281,31 +477,35 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     originals[i] = tr.doc;
   }
   let foreign = [];
-  const receivedAt = tr.steps.length;
+  const receivedAt = tr.steps.length, moves = [], shared = [], tookAway = /* @__PURE__ */ new Set();
   for (const step of received) {
-    let failed;
-    try {
-      failed = tr.maybeStep(step).failed;
-    } catch {
-      failed = true;
+    const last = tr.steps.length > receivedAt ? tr.steps.at(-1) : void 0, parts = moveAndEdit(last, tr.docs.at(-1), tr.doc, step);
+    if (parts) moves.push([tr.steps.length - 1, tr.steps.length]);
+    for (const part of parts ?? [step]) {
+      let failed;
+      try {
+        failed = tr.maybeStep(part).failed;
+      } catch {
+        failed = true;
+      }
+      if (failed) throw new NoteSyncError("invalid-batch", "A received edit does not fit this document. Load the note again from the server.");
+      if (!pending.length) continue;
+      const map = part.getMap();
+      places.appendMap(map);
+      foreign = mapRanges(foreign, map);
+      map.forEach((_from, _to, from, to) => {
+        if (to > from) foreign = joinRange(foreign, from, to);
+      });
     }
-    if (failed) throw new NoteSyncError("invalid-batch", "A received edit does not fit this document. Load the note again from the server.");
-    if (!pending.length) continue;
-    const map = step.getMap();
-    places.appendMap(map);
-    foreign = mapRanges(foreign, map);
-    map.forEach((_from, _to, from, to) => {
-      if (to > from) foreign = joinRange(foreign, from, to);
-    });
   }
-  const base = tr.doc;
+  const base = tr.doc, servedAt = tr.steps.length;
   if (!pending.length) {
     keepSelection(tr, state, tr.mapping);
-    return { tr, base, pending: [], repairs: [], conflicts: [] };
+    return { tr, base, pending: [], repairs: [], conflicts: [], moves, shared };
   }
   const foreignIds = new Set(received.flatMap(sliceIds));
   let foreignAt = tr.steps.length;
-  let foreignText;
+  let foreignText, localText;
   const textIsElsewhere = (id, { node, pos }, map, now) => {
     const { textContent, content: { size } } = node.firstChild, from = map.map(pos + 2, 1), to = map.map(pos + 2 + size, -1);
     if (textContent && to > from && now.textBetween(from, to) === textContent) return true;
@@ -321,7 +521,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
   const holdsOther = /* @__PURE__ */ new Set();
   const created = pending.map((entry) => sliceIds(entry.step)), lastCreated = new Map(created.flatMap((ids, i) => ids.map((id) => [id, i])));
   const rewritten = /* @__PURE__ */ new Set(), strayed = [];
-  const knownIds = new Set(created.some((ids) => ids.length) ? [...blocksIn(own.base).keys(), ...foreignIds] : []);
+  const seenIds = new Set(created.some((ids) => ids.length) ? blocksIn(own.base).keys() : []), knownIds = new Set(seenIds.size ? [...seenIds, ...foreignIds] : []);
   for (let i = 0; i < pending.length; i++) {
     const entry = pending[i], original = originals[i], now = tr.doc, map = places.slice(pending.length - i);
     const drop = (reason) => {
@@ -407,7 +607,12 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
             if (!was && (foreignIds.has(id) || ![...known.values()].some((block) => blocksIn(block.node).has(id)))) unseen = joinRange(unseen, pos, pos + node.nodeSize);
           }
         }
-        for (const [from, to] of unseen) taken.push({ doc: now, from, to });
+        const selected = unseen.length ? before.map(([from, to]) => original.textBetween(from, to, "\n")).join("\n") : "";
+        for (const [from, to] of unseen) {
+          const text = now.textBetween(from, to, "\n", "\uFFFC");
+          const isKnown = !text.includes("\uFFFC") && (text.length > 5 ? selected.includes(text) : text !== "" && selected.split("\n").includes(text));
+          if (!isKnown || (localText ??= local.textBetween(0, local.content.size, "\n", "\uFFFC")).includes(text)) taken.push({ doc: now, from, to });
+        }
       }
     }
     const first = undoIndex[i], shift = entry.run ? StepMap.offset(step.from - entry.run.from) : null;
@@ -450,6 +655,13 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     }
     places.appendMap(step.getMap(), pending.length - 1 - i);
     kept.push(next);
+    step.getMap().forEach((from, to) => {
+      if (to > from) for (const { node } of wholeBlocks(now, from, to).values()) for (const id of blocksIn(node).keys()) tookAway.add(id);
+    });
+    if (entry.shared || created[i].some((id) => seenIds.has(id) && !tookAway.has(id))) {
+      next.shared = true;
+      shared.push(tr.steps.length - (single ? 1 : entry.count));
+    }
     const run = entry.run ?? (entry.step instanceof ReplaceStep && entry.step.slice.content.firstChild?.isInline ? { from: entry.step.from, size: entry.step.slice.size } : null);
     if (run && step instanceof ReplaceStep) {
       const { from } = step, isMoved = blockAt(original, run.from) !== blockAt(now, from) || later.slice(i + 1).mapResult(run.from, 1).deleted, after = originals[i + 1] ?? local;
@@ -489,8 +701,8 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     if (!repair.now.eq(mine) && repairMovedBlock(trial, repair)) repairs.push(repair);
   };
   for (const repair of [...moved.values()].sort((a, b) => b.was.nodeSize - a.was.nodeSize)) plan(repair);
-  if (received.some((step, i) => isStructural(step, tr.docs[receivedAt + i])) && pending.some(({ step }, i) => isStructural(step, originals[i]))) {
-    const steps = pending.map((entry) => entry.step), found = { old: originals[0], served: base, local, tr, trial, receivedAt, servedAt: receivedAt + received.length, steps, originals, places, repairs, strayed };
+  if (tr.steps.slice(receivedAt, servedAt).some((step, i) => isStructural(step, tr.docs[receivedAt + i])) && pending.some(({ step }, i) => isStructural(step, originals[i]))) {
+    const steps = pending.map((entry) => entry.step), found = { old: originals[0], served: base, local, tr, trial, receivedAt, servedAt, steps, originals, places, repairs, strayed };
     for (const cut of repeats(found)) {
       const repair = cut();
       if (repairMovedBlock(trial, repair)) repairs.push(repair);
@@ -552,7 +764,17 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     if (blocks.length) conflicts.add("unseen-removed", doc, from, blocks);
   }
   keepSelection(tr, state, places);
-  return { tr: tr.setMeta("rebased", undone), base, pending: kept, repairs, conflicts: conflicts.list() };
+  return { tr: tr.setMeta("rebased", undone), base, pending: kept, repairs, conflicts: conflicts.list(), moves, shared };
+}
+function moveAndEdit(last, before, doc, step) {
+  if (!(last instanceof ReplaceStep && step instanceof ReplaceStep) || last.slice.size || step.from !== step.to || !step.slice.size) return null;
+  const slice = before.slice(last.from, last.to), [was, now] = [slice, step.slice].map(({ content, openStart, openEnd }) => content.childCount === 1 && !openStart && !openEnd ? content.firstChild : null);
+  if (slice.eq(step.slice)) return [step];
+  if (!was || !now || !isBlock(was) || !isBlock(now) || idOf(was) !== idOf(now)) return null;
+  const trial = new Transform(doc);
+  if (trial.maybeStep(new ReplaceStep(step.from, step.from, slice)).failed) return null;
+  putBack(trial, step.from, was, now);
+  return trial.doc.eq(step.apply(doc).doc) ? trial.steps : null;
 }
 var isStructural = (step, before) => [step, step.invert(before)].some((one) => {
   const { slice } = one;
@@ -615,6 +837,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
     for (; i < steps.length; i++) pieces = follow(pieces, steps[i], originals[i], originals[i + 1] ?? local);
     return placed(pieces, local);
   };
+  const isCopy = (id) => id !== null && steps.some((step, i) => sliceIds(step).includes(id) && ![void 0, findBlock(originals[i + 1] ?? local, id)?.node.firstChild.textContent].includes(findBlock(originals[i], id)?.node.firstChild.textContent));
   const compare = (id, ours, theirs2, from) => {
     for (const b of theirs2) for (const a of ours) {
       const at = Math.max(a.at, b.at), size = Math.min(a.at + a.text.length, b.at + b.text.length) - at;
@@ -625,7 +848,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
       for (const part of [...joined(through([second], from, tr.steps.length, true), second.text, trial.doc), ...repaired.has(b.id) ? [{ ...second, pos: null }] : []]) {
         const right = last(part);
         if (left === null || right === null || Math.abs(left + part.at - at - right) < part.text.length) continue;
-        const size2 = part.text.length, own = left + part.at - at, [copy, other] = a.id !== id && b.id === id ? [right, own] : [own, right], block = blockAt(trial.doc, copy);
+        const size2 = part.text.length, own = left + part.at - at, [copy, other] = a.id !== id && b.id === id && !isCopy(a.id) ? [right, own] : [own, right], block = blockAt(trial.doc, copy);
         const $copy = trial.doc.resolve(copy), text = plain($copy.parent), start2 = $copy.parentOffset;
         if (meets(stay, [copy, copy + size2]) || meets(go, [other, other + size2]) || !isEdge($copy.parent, text, start2) || !isEdge($copy.parent, text, start2 + size2)) continue;
         stay.push([other, other + size2]);
@@ -714,7 +937,7 @@ function putBack(tr, pos, was, now) {
     return;
   }
   if (was.isTextblock) {
-    const { start, end: end2, newEnd } = diff(was, now);
+    const { start, end: end2, newEnd } = change(was, now);
     tr.replace(pos + 1 + start, pos + 1 + end2, now.slice(start, newEnd));
     return;
   }
@@ -736,6 +959,17 @@ function diff(was, now) {
   if (start === null || !end) return { start: 0, end: 0, newEnd: 0 };
   const overlap = Math.max(0, start - Math.min(end.a, end.b));
   return { start, end: end.a + overlap, newEnd: end.b + overlap };
+}
+function change(was, now) {
+  const { start, end, newEnd } = diff(was, now), text = plain(now), old = plain(was), size = newEnd - start;
+  if (end === start) for (let at = start; at >= 0; at--) {
+    if (isEdge(was, old, at)) {
+      if (was.content.cut(0, at).append(now.content.cut(at, at + size)).append(was.content.cut(at)).eq(now.content)) return { start: at, end: at, newEnd: at + size };
+      break;
+    }
+    if (text.charAt(at - 1) !== text.charAt(at + size - 1)) break;
+  }
+  return wordDiff(was, now);
 }
 var words = /* @__PURE__ */ new Intl.Segmenter("en", { granularity: "word" });
 var plain = (node) => node.textBetween(0, node.content.size, "", "\uFFFC");
@@ -848,9 +1082,9 @@ function receiveBatches(state, batches) {
   }
   const parts = own.pending.reduce((sum, entry) => sum + entry.count, 0);
   const heavy = parts * (state.doc.firstChild?.childCount ?? 0) > REBASE_COPIES ? own.pending.filter((entry) => entry.run && entry.count > 1) : [];
-  const { tr, base, pending, repairs, conflicts } = rebase(state, own, version, received, new Set(heavy));
+  const { tr, base, pending, repairs, conflicts, moves, shared } = rebase(state, own, version, received, new Set(heavy));
   const next = { ...own, version, base, pending, bytes: pending.reduce((sum, entry) => sum + entry.bytes, 0) };
-  return { transaction: tr.setMeta("addToHistory", false).setMeta(syncKey, { state: next, repairs }), conflicts };
+  return { transaction: tr.setMeta("addToHistory", false).setMeta(syncKey, { state: next, repairs, moves, shared }), conflicts };
 }
 function nextNoteBatch(state, limit = MAX_BATCH_STEPS, maxBytes = Infinity) {
   const { clientId, version, seq, pending, base } = syncState(state);
@@ -935,6 +1169,7 @@ function createNoteAuthority(options) {
     }
   };
 }
+var ledgerOf = (state) => state.plugins.find((plugin) => plugin.spec.noteOperationLedger)?.getState(state) ?? null;
 var damaged = () => new NoteSyncError("storage-failed", "The saved copy of this note is damaged. Load the note from the server. Nothing was deleted.");
 function parseHead(text) {
   let head;
@@ -943,7 +1178,7 @@ function parseHead(text) {
   } catch {
     throw damaged();
   }
-  if (head?.v !== 1 || ![head.clientId, head.session].every(isName) || ![head.version, head.base, head.pending, head.unsent, head.lastSeq, head.seq ?? 0].every(isCount) || !Array.isArray(head.trash) || !Array.isArray(head.conflicts) || !head.conflicts.every((entry) => isName(entry?.id) && typeof entry.text === "string" && Array.isArray(entry.content) && Array.isArray(entry.near))) throw damaged();
+  if (head?.v !== 1 || ![head.clientId, head.session].every(isName) || ![head.version, head.base, head.pending, head.unsent, head.lastSeq, head.seq ?? 0].every(isCount) || !Array.isArray(head.trash) || !Array.isArray(head.conflicts) || !head.conflicts.every((entry) => isName(entry?.id) && typeof entry.text === "string" && Array.isArray(entry.content) && Array.isArray(entry.near)) || head.applied !== void 0 && !(Array.isArray(head.applied) && head.applied.every(isName))) throw damaged();
   return head;
 }
 async function loadNoteSync(storage, key, schema) {
@@ -970,14 +1205,14 @@ async function loadNoteSync(storage, key, schema) {
       return step;
     });
     end.check();
-    return { clientId: steps.length ? head.clientId : randomId(), version: head.version, doc, pending: steps };
+    return { clientId: steps.length ? head.clientId : randomId(), version: head.version, doc, pending: steps, appliedOperations: head.applied ?? [] };
   } catch {
     throw damaged();
   }
 }
-function restoreConflict(state, conflict) {
+function insertLost(tr, conflict) {
   const ends = /* @__PURE__ */ new Map(), used = /* @__PURE__ */ new Set();
-  state.doc.descendants((node, pos) => {
+  tr.doc.descendants((node, pos) => {
     if (isBlock(node)) ends.set(idOf(node), pos + node.nodeSize);
     return !node.isTextblock;
   });
@@ -990,13 +1225,14 @@ function restoreConflict(state, conflict) {
     return node.type.create(attrs, content, node.marks);
   };
   try {
-    const blocks = conflict.content.map((json) => fresh(state.schema.nodeFromJSON(json)));
-    if (!blocks.length) return null;
+    const blocks = conflict.content.map((json) => fresh(tr.doc.type.schema.nodeFromJSON(json)));
+    if (!blocks.length) return false;
     for (const block of blocks) block.check();
     const near = conflict.near.find((id) => ends.has(id));
-    return closeHistory(state.tr).insert(near === void 0 ? 1 : ends.get(near), blocks);
+    tr.insert(near === void 0 ? 1 : ends.get(near), blocks);
+    return true;
   } catch {
-    return null;
+    return false;
   }
 }
 function createNoteSync(options) {
@@ -1082,8 +1318,8 @@ function createNoteSync(options) {
     try {
       checkNote();
       if (!opened) await open();
-      const own = syncState(view.state), seq = own.pending[0]?.seq ?? null, lost = conflicts;
-      if (saved?.pending === own.pending && saved.conflicts === lost && stored.version === own.version && stored.seq === seq) {
+      const own = syncState(view.state), seq = own.pending[0]?.seq ?? null, lost = conflicts, ledger = ledgerOf(view.state);
+      if (saved?.pending === own.pending && saved.conflicts === lost && saved.ledger === ledger && stored.version === own.version && stored.seq === seq) {
         storageError = null;
         return;
       }
@@ -1105,12 +1341,12 @@ function createNoteSync(options) {
       const pending = own.pending.slice(0, count).map((entry) => `[${entry.seq},${stepJson(entry)}]`);
       await storage.set(`${key}/pending/${number}`, `{"since":[${steps.map((batch) => batch.steps).join()}],"pending":[${pending.join()}]}`);
       if (stored) old.push(`${key}/pending/${stored.pending}`);
-      const head = { v: 1, clientId: own.clientId, session: own.session, version: own.version, base, pending: number, unsent: count, seq, lastSeq: own.seq, conflicts: [...lost], trash: old };
+      const head = { v: 1, clientId: own.clientId, session: own.session, version: own.version, base, pending: number, unsent: count, seq, lastSeq: own.seq, conflicts: [...lost], trash: old, ...ledger?.ids().length ? { applied: ledger.ids() } : {} };
       opened = false;
       await storage.set(`${key}/head`, JSON.stringify(head));
       opened = true;
       stored = head;
-      saved = { pending: own.pending, conflicts: lost, complete: count === own.pending.length };
+      saved = { pending: own.pending, conflicts: lost, ledger, complete: count === own.pending.length };
       if (whole) {
         baseVersion = own.version;
         baseTime = Date.now();
@@ -1284,8 +1520,8 @@ function createNoteSync(options) {
       const conflict = conflicts.find((entry) => entry.id === id);
       if (!conflict || closed) return false;
       if (action === "restore") {
-        const before = view.state, transaction = view.composing ? null : restoreConflict(before, conflict);
-        if (!transaction) return false;
+        const before = view.state, transaction = closeHistory(before.tr);
+        if (view.composing || !insertLost(transaction, conflict)) return false;
         const index = conflicts.indexOf(conflict);
         conflicts = conflicts.filter((entry) => entry !== conflict);
         try {

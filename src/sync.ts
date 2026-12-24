@@ -109,6 +109,8 @@ const BASE_STEPS = 200
 const RECEIVE_STEPS = 500
 /** Undo steps kept one by one in a rebase, times the top-level blocks that each of them copies. */
 const REBASE_COPIES = 5_000_000
+/** Characters of one run as JSON. A run is one step, and a server can refuse a request that is too large. */
+const RUN_BYTES = 256_000
 /** What one edit inside a run counts for in the byte limit, because undo keeps each edit in memory. */
 const PART_BYTES = 16
 
@@ -124,8 +126,10 @@ type Entry = {
   count: number
   bytes: number
   addToHistory: boolean
-  /** True for text of another person that a rebase put back into a block which the user had moved. */
+  /** True for text of another person that this client put back, after a move of the user or after an undo. */
   repair?: boolean
+  /** True for the insert of a block that another person had moved too. An undo of it would remove their block. */
+  shared?: boolean
   /** Set when the entry goes into a batch. From then on nothing joins it, so a retry sends the same steps. */
   seq: number | null
   json?: string
@@ -140,6 +144,11 @@ type SyncState = {
   pending: readonly Entry[]
   bytes: number
 }
+type Ranges = readonly (readonly [number, number])[]
+/** Steps of a transaction with the same number belong together: the first deletes a block, the second inserts it again elsewhere. */
+type Moves = readonly (readonly [number, number])[]
+/** Numbers of the steps of `shared` entries. */
+type Shared = readonly number[]
 /** `now` is null when the block goes away. */
 type Repair = { id: string; was: ProseMirrorNode; now: ProseMirrorNode | null }
 /** Text of the last confirmed document: its start in its block there, and its position now, or the last one before it was deleted. */
@@ -200,7 +209,7 @@ function appendLocal(own: SyncState, tr: Transaction): SyncState {
     const before = tr.docs[i], after = tr.docs[i + 1] ?? tr.doc, inverted = step.invert(before)
     const loaded = loadedSteps.get(step), last = pending.at(-1), range = touched(step)
     if (loaded) { session = loaded.session; seq = Math.max(seq, loaded.lastSeq) }
-    if (!loaded && range && last?.run && last.seq === null && range[0] >= last.run.from && range[1] <= last.run.from + last.run.size) {
+    if (!loaded && range && last?.run && last.seq === null && last.bytes < RUN_BYTES && range[0] >= last.run.from && range[1] <= last.run.from + last.run.size) {
       const { from } = last.run, grown = after.content.size - before.content.size, size = last.run.size + grown
       const plain = plainText(step, before)
       // A format or an attribute can be long and still add no position.
@@ -212,7 +221,7 @@ function appendLocal(own: SyncState, tr: Transaction): SyncState {
       bytes += cost
     } else {
       const entry = entryOf(step, inverted, addToHistory, loaded?.seq)
-      entry.repair = Boolean(tr.getMeta("openNoteEditorSyncRepair"))
+      entry.repair = i >= ((tr.getMeta("openNoteEditorSyncRepair") as number | undefined) ?? Infinity)
       pending.push(entry)
       bytes += entry.bytes
     }
@@ -228,6 +237,8 @@ function appendLocal(own: SyncState, tr: Transaction): SyncState {
 export function noteSyncPlugin(options: { clientId: string; version: number }): Plugin {
   const listeners: Listeners = new Set(), mounted: { view: NoteSyncView | null } = { view: null }
   let queued = false
+  /** Blocks that this client made. An undo may remove these for good. Any other block it inserted was only moved. */
+  const made = new Set<string>()
   const signal = () => {
     if (queued || !listeners.size) return
     queued = true
@@ -250,15 +261,24 @@ export function noteSyncPlugin(options: { clientId: string; version: number }): 
         const received = tr.getMeta(syncKey) as { state: SyncState } | undefined
         if (!received && !tr.docChanged) return own
         signal()
-        return received ? received.state : appendLocal(own, tr)
+        if (received) return received.state
+        if (tr.getMeta("openNoteEditorSyncRepair") === undefined) for (const id of newIds(tr)) made.add(id)
+        return appendLocal(own, tr)
       },
+    },
+    // An undo is completed here and not in `appendTransaction`, because `history` records what a plugin adds after an undo
+    // only in one of its two branches.
+    filterTransaction(tr, state) {
+      completeUndo(tr, state, made)
+      return true
     },
     appendTransaction(transactions, before, state) {
       const repairs = transactions.flatMap(tr => (tr.getMeta(syncKey) as { repairs: Repair[] } | undefined)?.repairs ?? [])
       const { tr } = state
+      for (const one of transactions) completeHistory(state, one)
       if (!repairs.length) return renameCopies(tr, transactions, before.doc) ? tr : null
       for (const repair of repairs) repairMovedBlock(tr, repair)
-      return tr.docChanged ? tr.setMeta("addToHistory", false).setMeta("openNoteEditorSyncRepair", true) : null
+      return tr.docChanged ? tr.setMeta("addToHistory", false).setMeta("openNoteEditorSyncRepair", 0) : null
     },
     props: {
       handleDOMEvents: {
@@ -269,6 +289,225 @@ export function noteSyncPlugin(options: { clientId: string; version: number }): 
       },
     },
   })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Undo
+// ---------------------------------------------------------------------------------------------
+
+/** The parts of the state of `prosemirror-history` that this file reads. An event ends with the item that has a selection. */
+type HistoryItem = { map: StepMap; step?: Step; selection?: unknown; mirrorOffset?: number }
+type HistoryBranch = { items: { length: number; get(at: number): HistoryItem }; remapping(from: number, to: number): Mapping; addMaps(maps: readonly StepMap[]): HistoryBranch
+  addTransform(transform: { steps: Step[]; docs: ProseMirrorNode[]; mapping: { maps: readonly StepMap[] } }, selection: undefined, options: { depth: number }, preserveItems: boolean): HistoryBranch }
+type HistoryBranches = { done: HistoryBranch; undone: HistoryBranch }
+
+const historyOf = (state: EditorState) => state.plugins.find(plugin => (plugin as unknown as { key: string }).key.startsWith("history$"))
+const branchesOf = (state: EditorState) => historyOf(state)!.getState(state) as HistoryBranches
+
+/**
+ * What `prosemirror-history` does not write down, and an undo needs later.
+ * - What a plugin adds after an undo is only in the redo branch. The other branch then has fewer items than this client
+ *   has unsent edits, and the next rebase gives the edits wrong places.
+ * - Another person moved a block: a delete and an insert. Without a link between the two, the edits that the user made
+ *   in the block are gone, and an undo of them does nothing.
+ * - Both moved one block, and only the insert of the user was left. An undo of it alone would remove the block.
+ */
+function completeHistory(state: EditorState, tr: Transaction) {
+  const history = historyOf(state), { moves = [], shared = [] } = (tr.getMeta(syncKey) ?? {}) as { moves?: Moves; shared?: Shared }
+  if (!history) return
+  const branches = branchesOf(state), { done, undone } = branches
+  const meta = (tr.getMeta("appendedTransaction") as Transaction | undefined)?.getMeta(history) as { redo: boolean } | undefined
+  if (meta) { const other = meta.redo ? "undone" : "done"; branches[other] = branches[other].addMaps(tr.mapping.maps) }
+  for (const { items } of [done, undone]) for (const [from, to] of moves) {
+    let inserted = 0
+    for (let at = items.length - 1, first = at - tr.steps.length; at > first && at >= 0; at--) {
+      const item = items.get(at)
+      if (item.map === tr.mapping.maps[to]) inserted = at
+      if (item.map === tr.mapping.maps[from] && inserted) items.get(inserted).mirrorOffset = inserted - at
+    }
+  }
+  for (const { items } of [done, undone]) for (const step of shared) for (let at = items.length - 1, first = at - tr.steps.length; at > first && at >= 0; at--) {
+    if (items.get(at).map === tr.mapping.maps[step] && items.get(at).step) items.get(at).step = new ReplaceStep(0, 0, Slice.empty)
+  }
+}
+
+/** Where each letter of a range is now. A letter that was deleted has no place. */
+function placesOf(from: number, to: number, maps: Mapping, places: [number, number][] = []): [number, number][] {
+  const start = maps.mapResult(from, 1), end = maps.mapResult(to - 1, 1), middle = (from + to) >> 1
+  // A long piece that kept its length is still whole. Look at each letter of a short one.
+  if (to - from === 1 || (to - from > 256 && end.pos - start.pos === to - from - 1)) return start.deleted ? places : joinRange(places, start.pos, end.pos + 1)
+  return placesOf(middle, to, maps, placesOf(from, middle, maps, places))
+}
+
+/**
+ * For each step of an undo or a redo, the ranges that it was made to remove. The step itself can remove more: what
+ * another person wrote between them since then. `missing` is the text of steps that have no place any more, for example
+ * the second half of a move. This repeats how `prosemirror-history` finds the steps.
+ */
+function meantRanges({ items, remapping }: HistoryBranch, root: Transaction): { meant: Ranges[]; missing: string } {
+  const meant: Ranges[] = []
+  let missing = ""
+  let first = items.length - 1
+  while (first > 0 && !items.get(first).selection) first--
+  const maps = remapping.call({ items }, first, items.length)
+  let at = maps.maps.length
+  for (let i = items.length - 1; i >= first; i--) {
+    const { step } = items.get(i), since = maps.slice(at), now = step?.map(since), applied = root.steps[meant.length]
+    at--
+    if (!step) continue
+    if (!now || !applied || JSON.stringify(now) !== JSON.stringify(applied)) {
+      const { slice } = step as unknown as { slice?: Slice }
+      if (slice?.size) missing += `\n${slice.content.textBetween(0, slice.content.size, "\n", "\ufffc")}`
+      continue
+    }
+    const ranges: (readonly [number, number])[] = []
+    step.getMap().forEach((from, to) => { if (to > from) ranges.push(...placesOf(from, to, since)) })
+    maps.appendMap(root.mapping.maps[meant.length], at)
+    meant.push(ranges)
+  }
+  return { meant, missing }
+}
+
+/** Ids that a transaction inserts and does not also delete, as a move does. */
+function newIds(tr: Transaction): Set<string> {
+  const ids = new Set(tr.steps.flatMap(sliceIds))
+  if (ids.size) tr.mapping.maps.forEach((map, i) => map.forEach((from, to) => {
+    if (to > from) for (const { node } of wholeBlocks(tr.docs[i], from, to).values()) for (const id of blocksIn(node).keys()) ids.delete(id)
+  }))
+  return ids
+}
+
+/** Correct an undo or a redo before it is applied: it takes back only the own edits, and brings no block back that is there. */
+function completeUndo(tr: Transaction, state: EditorState, made: ReadonlySet<string>) {
+  const history = historyOf(state), meta = history && tr.getMeta(history) as { redo: boolean; historyState: HistoryBranches } | undefined, count = tr.steps.length
+  if (!meta || !count || tr.getMeta("openNoteEditorSyncRepair") !== undefined) return
+  tr.setMeta("openNoteEditorSyncRepair", count)
+  let kept = false
+  try {
+    const others = keepOthersText(tr, meantRanges(branchesOf(state)[meta.redo ? "undone" : "done"], tr))
+    if (!meta.redo) others.push(...keepMoved(tr, count, made))
+    renameCopies(tr, [tr], state.doc)
+    if (others.length) { const now = tr.doc.textBetween(0, tr.doc.content.size, "\n", "\ufffc"); kept = others.every(text => now.includes(text)) } else kept = true
+  } catch { /* Take all of it back. */ }
+  // An undo that cannot keep the text of others changes nothing.
+  if (!kept) for (let step = tr.steps.length - 1; step >= 0; step--) tr.step(tr.steps[step].invert(tr.docs[step]))
+  if (tr.steps.length === count) return
+  // The next redo or undo takes the added steps back first. The other branch only needs to know where things are now.
+  const { historyState } = meta, added = { steps: tr.steps.slice(count), docs: tr.docs.slice(count), mapping: { maps: tr.mapping.maps.slice(count) } }
+  const [to, other] = meta.redo ? ["done", "undone"] as const : ["undone", "done"] as const
+  historyState[to] = historyState[to].addTransform(added, undefined, { depth: Infinity }, true)
+  historyState[other] = historyState[other].addMaps(added.mapping.maps)
+}
+
+/**
+ * An undo removes the range that an edit inserted, also when another person wrote inside it since then. This puts
+ * back what the undo was not made to remove: at its place, in its block, or as a new block. The result is these texts.
+ */
+function keepOthersText(tr: Transaction, { meant, missing }: { meant: Ranges[]; missing: string }): string[] {
+  const others: string[] = []
+  for (let step = tr.steps.length - 1; step >= 0; step--) {
+    const doc = tr.docs[step]
+    let lost: { from: number; to: number; whole: boolean }[] = []
+    // Text that an undo takes away in one place to bring it back in another one must not get lost between the two.
+    const removes = (meant[step] ?? []).flatMap(([from, to]) => leavesBetween(doc, from, to, [])).filter(([from, to]) => !missing.includes(doc.textBetween(from, to, "", "\ufffc")))
+    let own = false
+    tr.mapping.maps[step].forEach((from, to) => {
+      if (to <= from) return
+      lost.push(...piecesOf(doc, from, to, removes))
+      own ||= removes.some(range => range[0] < to && range[1] > from)
+    })
+    if (!lost.length) continue
+    for (const { from, to } of lost) for (const leaf of leavesBetween(doc, from, to, removes)) others.push(doc.textBetween(...leaf, "", "\ufffc"))
+    // An undo of a move brings the block back as it was. When another person changed it, the block of now goes there.
+    const words = (root: ProseMirrorNode, ranges: Ranges) => ranges.map(([from, to]) => root.textBetween(from, to, "", "\ufffc")).join("")
+    tr.mapping.maps[step].forEach((from, to) => { if (to > from) for (const [id, { node, pos }] of wholeBlocks(doc, from, to)) {
+      const end = pos + node.nodeSize, old = findBlock(tr.doc, id)
+      if (!lost.some(piece => piece.from >= pos && piece.to <= end) || !old || words(doc, removes.filter(range => range[0] >= pos && range[1] <= end)) !== words(old.node, leavesBetween(old.node, 0, old.node.content.size, []))) continue
+      tr.replaceWith(old.pos, old.pos + old.node.nodeSize, node)
+      lost = lost.filter(piece => piece.from < pos || piece.to > end)
+    } })
+    // The step was made to join two blocks, or to bring one back between two that are far from each other now. It would
+    // only remove text of others. Take it back, and keep what it inserts.
+    if (!own) {
+      const undone = tr.steps[step], put = (undone as ReplaceStep).slice, removed = undone instanceof ReplaceStep ? doc.slice(undone.from, undone.to) : null
+      if (removed && put.size && [put, removed].every(({ openStart, openEnd }) => !openStart && !openEnd)) {
+        const at = tr.mapping.slice(step).map((undone as ReplaceStep).to, 1)
+        if (!tr.maybeStep(new ReplaceStep(at, at, removed)).failed) continue
+      }
+      const back = undone.invert(doc).map(tr.mapping.slice(step + 1))
+      if (back && !tr.maybeStep(back).failed) {
+        const { slice } = undone as unknown as { slice?: Slice }
+        if (slice?.size) {
+          const at = tr.mapping.slice(step).map((undone as ReplaceStep).from, -1)
+          if (tr.maybeStep(new ReplaceStep(at, at, slice)).failed) throw new RangeError("place")
+        }
+        continue
+      }
+    }
+    // Pieces of one text stay together and in order.
+    const ends = new Map<string, number>(), reached = new Map<string, number>()
+    for (let { from, to, whole } of lost) {
+      const $from = doc.resolve(from), id = blockAt(doc, from), block = whole || id === null ? null : findBlock(tr.doc, id)
+      let at = tr.mapping.slice(step).map(from, 1)
+      const inPlace = !whole && $from.parent.isTextblock && blockAt(tr.doc, at) === id && tr.doc.resolve(at).parent.isTextblock
+      if (inPlace || block?.node.firstChild!.isTextblock && $from.parent.isTextblock) {
+        if (!inPlace) {
+          const body = block!.node.firstChild!, { size } = body.content
+          // The undo brought an older copy of the block back, and it has all of this text.
+          if (!ends.has(id!) && plain(body).includes(plain($from.parent))) continue
+          const offset = Math.min($from.parentOffset, size), words = edges($from.parent), start = $from.start()
+          // Letters without their word say nothing.
+          while (!words.has(from - start)) from--
+          while (!words.has(to - start)) to++
+          if (from < (reached.get(id!) ?? 0)) continue
+          reached.set(id!, to)
+          at = ends.get(id!) ?? block!.pos + 2 + (edges(body).has(offset) ? offset : size)
+          ends.set(id!, at + to - from)
+        }
+        tr.replace(at, at, doc.slice(from, to))
+      } else {
+        const list = conflictList(""), home = id === null ? null : findBlock(doc, id)
+        // A piece of a table says nothing. The table as it was comes back beside the older one.
+        if (home && !home.node.firstChild!.isTextblock) { if (ends.has(id!)) continue; ends.set(id!, 0) }
+        list.add("unseen-removed", doc, from, whole ? [doc.nodeAt(from)!] : home && !home.node.firstChild!.isTextblock ? [home.node] : blocksBetween(doc, from, to, () => false))
+        for (const conflict of list.list()) insertLost(tr, conflict)
+      }
+    }
+  }
+  return others
+}
+
+/** Put back blocks that an undo removed and that this client only moved, when the other half of the move is gone. */
+function keepMoved(tr: Transaction, count: number, made: ReadonlySet<string>): string[] {
+  const others: string[] = []
+  for (let step = 0; step < count; step++) {
+    const doc = tr.docs[step]
+    tr.mapping.maps[step].forEach((from, to) => { if (to > from) doc.nodesBetween(from, to, (node, pos) => {
+      if (!isBlock(node) || pos < from || pos + node.nodeSize > to || made.has(idOf(node)) || findBlock(tr.doc, idOf(node))) return !node.isTextblock
+      const list = conflictList("")
+      list.add("unseen-removed", doc, pos, [node])
+      for (const conflict of list.list()) insertLost(tr, conflict)
+      for (const leaf of leavesBetween(node, 0, node.content.size, [])) others.push(node.textBetween(...leaf, "", "\ufffc"))
+      return false
+    }) })
+  }
+  return others
+}
+
+/** Text and images in a range, without the parts in `except`. A block that has none of these parts is one piece. */
+function piecesOf(doc: ProseMirrorNode, from: number, to: number, except: Ranges): { from: number; to: number; whole: boolean }[] {
+  const pieces: { from: number; to: number; whole: boolean }[] = []
+  doc.nodesBetween(from, to, (node, pos) => {
+    const end = pos + node.nodeSize
+    if (isBlock(node) && pos >= from && end <= to && hasContent(node) && !except.some(range => range[0] < end && range[1] > pos)) {
+      pieces.push({ from: pos, to: end, whole: true })
+      return false
+    }
+    if (!node.isLeaf) return true
+    for (const [start, stop] of leavesBetween(doc, Math.max(from, pos), Math.min(to, end), except)) pieces.push({ from: start, to: stop, whole: false })
+    return false
+  })
+  return pieces
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -331,13 +570,14 @@ function renameCopies(tr: Transaction, transactions: readonly Transaction[], bef
     if (place !== null && !kept.has(id)) kept.set(id, place)
   }
   for (const { id, pos } of places) if (!kept.has(id)) kept.set(id, pos)
+  const start = tr.steps.length
   for (const { id, pos } of places.reverse()) {
     if (kept.get(id) === pos) continue
-    const node = tr.doc.nodeAt(pos)!, original = tr.doc.nodeAt(tr.mapping.map(kept.get(id)!))
+    const node = tr.doc.nodeAt(pos)!, original = tr.doc.nodeAt(tr.mapping.slice(start).map(kept.get(id)!))
     if (original?.eq(node) && tr.doc.resolve(pos).parent.childCount > 1) tr.delete(pos, pos + node.nodeSize)
     else tr.setNodeAttribute(pos, "id", randomId())
   }
-  return tr.docChanged
+  return tr.steps.length > start
 }
 
 /** Topmost blocks that lie completely inside a range, by id. */
@@ -424,7 +664,7 @@ function conflictList(prefix: string) {
  * Each repeated edit mirrors its undo step, so positions inside it survive and `history` keeps its undo.
  */
 function rebase(state: EditorState, own: SyncState, version: number, received: readonly Step[], joined = new Set<Entry>()): {
-  tr: Transaction; base: ProseMirrorNode; pending: Entry[]; repairs: Repair[]; conflicts: StoredConflict[]
+  tr: Transaction; base: ProseMirrorNode; pending: Entry[]; repairs: Repair[]; conflicts: StoredConflict[]; moves: Moves; shared: Shared
 } {
   const { pending } = own, { tr } = state, local = state.doc
   // `places` has one map for each entry, where `tr.mapping` has one for each part.
@@ -446,27 +686,32 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   }
 
   let foreign: [number, number][] = []
-  const receivedAt = tr.steps.length
+  const receivedAt = tr.steps.length, moves: [number, number][] = [], shared: number[] = [], tookAway = new Set<string>()
   for (const step of received) {
-    let failed: unknown
-    try { failed = tr.maybeStep(step).failed } catch { failed = true }
-    if (failed) throw new NoteSyncError("invalid-batch", "A received edit does not fit this document. Load the note again from the server.")
-    if (!pending.length) continue
-    const map = step.getMap()
-    places.appendMap(map)
-    foreign = mapRanges(foreign, map)
-    map.forEach((_from, _to, from, to) => { if (to > from) foreign = joinRange(foreign, from, to) })
+    // Another person moved a block and edited it. As a plain move and an edit, the edits of the user can go with it.
+    const last = tr.steps.length > receivedAt ? tr.steps.at(-1) : undefined, parts = moveAndEdit(last, tr.docs.at(-1), tr.doc, step)
+    if (parts) moves.push([tr.steps.length - 1, tr.steps.length])
+    for (const part of parts ?? [step]) {
+      let failed: unknown
+      try { failed = tr.maybeStep(part).failed } catch { failed = true }
+      if (failed) throw new NoteSyncError("invalid-batch", "A received edit does not fit this document. Load the note again from the server.")
+      if (!pending.length) continue
+      const map = part.getMap()
+      places.appendMap(map)
+      foreign = mapRanges(foreign, map)
+      map.forEach((_from, _to, from, to) => { if (to > from) foreign = joinRange(foreign, from, to) })
+    }
   }
-  const base = tr.doc
+  const base = tr.doc, servedAt = tr.steps.length
   if (!pending.length) {
     keepSelection(tr, state, tr.mapping)
-    return { tr, base, pending: [], repairs: [], conflicts: [] }
+    return { tr, base, pending: [], repairs: [], conflicts: [], moves, shared }
   }
   const foreignIds = new Set(received.flatMap(sliceIds))
   let foreignAt = tr.steps.length
 
   /** Text that the received steps inserted. It includes text that someone moved or joined to another block. */
-  let foreignText: string | undefined
+  let foreignText: string | undefined, localText: string | undefined
   const textIsElsewhere = (id: string, { node, pos }: { node: ProseMirrorNode; pos: number }, map: Mapping, now: ProseMirrorNode) => {
     // Another person joined the block to the one before it.
     const { textContent, content: { size } } = node.firstChild!, from = map.map(pos + 2, 1), to = map.map(pos + 2 + size, -1)
@@ -488,7 +733,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   /** Blocks that the user replaced with other text. The text of another person does not fit into the new one. */
   const rewritten = new Set<string>(), strayed: Strayed[] = []
   /** Ids that can already be in the note. The new id of a split is not here, so a split does not search the note. */
-  const knownIds = new Set(created.some(ids => ids.length) ? [...blocksIn(own.base).keys(), ...foreignIds] : [])
+  const seenIds = new Set(created.some(ids => ids.length) ? blocksIn(own.base).keys() : []), knownIds = new Set(seenIds.size ? [...seenIds, ...foreignIds] : [])
   for (let i = 0; i < pending.length; i++) {
     const entry = pending[i], original = originals[i], now = tr.doc, map = places.slice(pending.length - i)
     const drop = (reason: "target-removed" | "step-failed") => {
@@ -566,7 +811,14 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
             if (!was && (foreignIds.has(id) || ![...known.values()].some(block => blocksIn(block.node).has(id)))) unseen = joinRange(unseen, pos, pos + node.nodeSize)
           }
         }
-        for (const [from, to] of unseen) taken.push({ doc: now, from, to })
+        // When another person moved the block, text that the user removed for good arrived again in it. That is not new.
+        // A few letters can be a part of it by chance, and an image has no text to compare, so these are always reported.
+        const selected = unseen.length ? before.map(([from, to]) => original.textBetween(from, to, "\n")).join("\n") : ""
+        for (const [from, to] of unseen) {
+          const text = now.textBetween(from, to, "\n", "\ufffc")
+          const isKnown = !text.includes("\ufffc") && (text.length > 5 ? selected.includes(text) : text !== "" && selected.split("\n").includes(text))
+          if (!isKnown || (localText ??= local.textBetween(0, local.content.size, "\n", "\ufffc")).includes(text)) taken.push({ doc: now, from, to })
+        }
       }
     }
 
@@ -600,6 +852,11 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     }
     places.appendMap(step.getMap(), pending.length - 1 - i)
     kept.push(next)
+    step.getMap().forEach((from, to) => { if (to > from) for (const { node } of wholeBlocks(now, from, to).values()) for (const id of blocksIn(node).keys()) tookAway.add(id) })
+    if (entry.shared || created[i].some(id => seenIds.has(id) && !tookAway.has(id))) {
+      next.shared = true
+      shared.push(tr.steps.length - (single ? 1 : entry.count))
+    }
     // Typed text, and text in a new block that the user typed into.
     const run = entry.run ?? (entry.step instanceof ReplaceStep && entry.step.slice.content.firstChild?.isInline ? { from: entry.step.from, size: entry.step.slice.size } : null)
     if (run && step instanceof ReplaceStep) {
@@ -644,8 +901,8 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     if (!repair.now.eq(mine) && repairMovedBlock(trial, repair)) repairs.push(repair)
   }
   for (const repair of [...moved.values()].sort((a, b) => b.was.nodeSize - a.was.nodeSize)) plan(repair)
-  if (received.some((step, i) => isStructural(step, tr.docs[receivedAt + i])) && pending.some(({ step }, i) => isStructural(step, originals[i]))) {
-    const steps = pending.map(entry => entry.step), found = { old: originals[0], served: base, local, tr, trial, receivedAt, servedAt: receivedAt + received.length, steps, originals, places, repairs, strayed }
+  if (tr.steps.slice(receivedAt, servedAt).some((step, i) => isStructural(step, tr.docs[receivedAt + i])) && pending.some(({ step }, i) => isStructural(step, originals[i]))) {
+    const steps = pending.map(entry => entry.step), found = { old: originals[0], served: base, local, tr, trial, receivedAt, servedAt, steps, originals, places, repairs, strayed }
     for (const cut of repeats(found)) { const repair = cut(); if (repairMovedBlock(trial, repair)) repairs.push(repair) }
   }
   const present = dropped.length || swallowed.length ? blocksIn(trial.doc) : undefined
@@ -707,7 +964,19 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   }
 
   keepSelection(tr, state, places)
-  return { tr: tr.setMeta("rebased", undone), base, pending: kept, repairs, conflicts: conflicts.list() }
+  return { tr: tr.setMeta("rebased", undone), base, pending: kept, repairs, conflicts: conflicts.list(), moves, shared }
+}
+
+/** The steps in place of `step`, when `last` deleted a block and `step` inserts it again: the block as it was, then what changed in it. */
+function moveAndEdit(last: Step | undefined, before: ProseMirrorNode | undefined, doc: ProseMirrorNode, step: Step): Step[] | null {
+  if (!(last instanceof ReplaceStep && step instanceof ReplaceStep) || last.slice.size || step.from !== step.to || !step.slice.size) return null
+  const slice = before!.slice(last.from, last.to), [was, now] = [slice, step.slice].map(({ content, openStart, openEnd }) => content.childCount === 1 && !openStart && !openEnd ? content.firstChild! : null)
+  if (slice.eq(step.slice)) return [step]
+  if (!was || !now || !isBlock(was) || !isBlock(now) || idOf(was) !== idOf(now)) return null
+  const trial = new Transform(doc)
+  if (trial.maybeStep(new ReplaceStep(step.from, step.from, slice)).failed) return null
+  putBack(trial, step.from, was, now)
+  return trial.doc.eq(step.apply(doc).doc!) ? trial.steps : null
 }
 
 /** Does a step split, join, add or remove blocks? */
@@ -794,6 +1063,9 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
     for (; i < steps.length; i++) pieces = follow(pieces, steps[i], originals[i], originals[i + 1] ?? local)
     return placed(pieces, local)
   }
+  /** Did the user replace this block with a text that is not only its own? Then the text was copied into it, not moved. */
+  const isCopy = (id: string | null) => id !== null && steps.some((step, i) => sliceIds(step).includes(id)
+    && ![undefined, findBlock(originals[i + 1] ?? local, id)?.node.firstChild!.textContent].includes(findBlock(originals[i], id)?.node.firstChild!.textContent))
   /** `theirs` are the same texts at step `from` of the transaction. `id` is the block that had them first. */
   const compare = (id: string | null, ours: Piece[], theirs: Piece[], from: number) => {
     for (const b of theirs) for (const a of ours) {
@@ -807,7 +1079,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
         const right = last(part)
         if (left === null || right === null || Math.abs(left + part.at - at - right) < part.text.length) continue
         // The person who took the text out of its block wins over the one who left it there, and the server wins over the user.
-        const size = part.text.length, own = left + part.at - at, [copy, other] = a.id !== id && b.id === id ? [right, own] : [own, right], block = blockAt(trial.doc, copy)!
+        const size = part.text.length, own = left + part.at - at, [copy, other] = a.id !== id && b.id === id && !isCopy(a.id) ? [right, own] : [own, right], block = blockAt(trial.doc, copy)!
         const $copy = trial.doc.resolve(copy), text = plain($copy.parent), start = $copy.parentOffset
         if (meets(stay, [copy, copy + size]) || meets(go, [other, other + size]) || !isEdge($copy.parent, text, start) || !isEdge($copy.parent, text, start + size)) continue
         stay.push([other, other + size])
@@ -854,7 +1126,7 @@ function mirror(tr: Transaction, undoIndex: number) {
 }
 
 /** Each piece of text, image or other leaf in a range, without the parts in `except`. */
-function leavesBetween(doc: ProseMirrorNode, from: number, to: number, except: readonly [number, number][]): [number, number][] {
+function leavesBetween(doc: ProseMirrorNode, from: number, to: number, except: Ranges): [number, number][] {
   const pieces: [number, number][] = []
   doc.nodesBetween(from, to, (node, pos) => {
     if (!node.isLeaf) return true
@@ -870,7 +1142,7 @@ function leavesBetween(doc: ProseMirrorNode, from: number, to: number, except: r
   return pieces
 }
 
-function mapRanges(ranges: [number, number][], map: StepMap): [number, number][] {
+function mapRanges(ranges: Ranges, map: StepMap): [number, number][] {
   return ranges.flatMap(([from, to]): [number, number][] => {
     const start = map.map(from, 1), end = map.map(to, -1)
     return end > start ? [[start, end]] : []
@@ -878,8 +1150,8 @@ function mapRanges(ranges: [number, number][], map: StepMap): [number, number][]
 }
 
 /** Add a range, so that no two ranges overlap. */
-function joinRange(ranges: [number, number][], from: number, to: number): [number, number][] {
-  const apart = ranges.filter(([start, end]) => {
+function joinRange(ranges: Ranges, from: number, to: number): [number, number][] {
+  const apart = (ranges as readonly [number, number][]).filter(([start, end]) => {
     if (end < from || start > to) return true
     from = Math.min(from, start)
     to = Math.max(to, end)
@@ -902,12 +1174,14 @@ function followMovedBlock(step: Step, original: ProseMirrorNode, now: ProseMirro
   return null
 }
 
-/** Turn `was` at `pos` into `now` with a change for each place that differs. No change crosses a table cell or a block. */
+/**
+ * Turn `was` at `pos` into `now` with a change for each place that differs. No change crosses a table cell or a block.
+ */
 function putBack(tr: Transform, pos: number, was: ProseMirrorNode, now: ProseMirrorNode) {
   if (was.eq(now)) return
   if (!was.sameMarkup(now)) { tr.replaceWith(pos, pos + was.nodeSize, now); return }
   if (was.isTextblock) {
-    const { start, end, newEnd } = diff(was, now)
+    const { start, end, newEnd } = change(was, now)
     tr.replace(pos + 1 + start, pos + 1 + end, now.slice(start, newEnd))
     return
   }
@@ -932,6 +1206,22 @@ function diff(was: ProseMirrorNode, now: ProseMirrorNode): { start: number; end:
   if (start === null || !end) return { start: 0, end: 0, newEnd: 0 }
   const overlap = Math.max(0, start - Math.min(end.a, end.b))
   return { start, end: end.a + overlap, newEnd: end.b + overlap }
+}
+
+/**
+ * The change from `was` to `now`, never with a part of another word: an undo of the old word must leave the new one whole.
+ * An insert next to equal letters can have several places: "red" before "red" is also "edr" after its "r".
+ */
+function change(was: ProseMirrorNode, now: ProseMirrorNode) {
+  const { start, end, newEnd } = diff(was, now), text = plain(now), old = plain(was), size = newEnd - start
+  if (end === start) for (let at = start; at >= 0; at--) {
+    if (isEdge(was, old, at)) {
+      if (was.content.cut(0, at).append(now.content.cut(at, at + size)).append(was.content.cut(at)).eq(now.content)) return { start: at, end: at, newEnd: at + size }
+      break
+    }
+    if (text.charAt(at - 1) !== text.charAt(at + size - 1)) break
+  }
+  return wordDiff(was, now)
 }
 
 const words = /* @__PURE__ */ new Intl.Segmenter("en", { granularity: "word" })
@@ -1076,9 +1366,9 @@ function receiveBatches(state: EditorState, batches: readonly NoteSyncBatch[]): 
   // Each repeated edit copies the list of top-level blocks. Past the budget a run of typing becomes one undo step.
   const parts = own.pending.reduce((sum, entry) => sum + entry.count, 0)
   const heavy = parts * (state.doc.firstChild?.childCount ?? 0) > REBASE_COPIES ? own.pending.filter(entry => entry.run && entry.count > 1) : []
-  const { tr, base, pending, repairs, conflicts } = rebase(state, own, version, received, new Set(heavy))
+  const { tr, base, pending, repairs, conflicts, moves, shared } = rebase(state, own, version, received, new Set(heavy))
   const next: SyncState = { ...own, version, base, pending, bytes: pending.reduce((sum, entry) => sum + entry.bytes, 0) }
-  return { transaction: tr.setMeta("addToHistory", false).setMeta(syncKey, { state: next, repairs }), conflicts }
+  return { transaction: tr.setMeta("addToHistory", false).setMeta(syncKey, { state: next, repairs, moves, shared }), conflicts }
 }
 
 /**
@@ -1188,7 +1478,11 @@ type Head = {
   conflicts: StoredConflict[]
   /** Values that this save replaced. The next save deletes them if a crash came first. */
   trash: string[]
+  /** Ids of the operations that a ledger plugin in the same state remembers. A record without it had none. */
+  applied?: string[]
 }
+/** The ledger of `./engine`, or null. The two entries share this name and no code. */
+const ledgerOf = (state: EditorState) => (state.plugins.find(plugin => (plugin.spec as { noteOperationLedger?: boolean }).noteOperationLedger)?.getState(state) ?? null) as { ids(): string[] } | null
 
 const damaged = () => new NoteSyncError("storage-failed", "The saved copy of this note is damaged. Load the note from the server. Nothing was deleted.")
 
@@ -1196,15 +1490,17 @@ function parseHead(text: string): Head {
   let head: Head
   try { head = JSON.parse(text) as Head } catch { throw damaged() }
   if (head?.v !== 1 || ![head.clientId, head.session].every(isName) || ![head.version, head.base, head.pending, head.unsent, head.lastSeq, head.seq ?? 0].every(isCount) || !Array.isArray(head.trash)
-    || !Array.isArray(head.conflicts) || !head.conflicts.every(entry => isName(entry?.id) && typeof entry.text === "string" && Array.isArray(entry.content) && Array.isArray(entry.near))) throw damaged()
+    || !Array.isArray(head.conflicts) || !head.conflicts.every(entry => isName(entry?.id) && typeof entry.text === "string" && Array.isArray(entry.content) && Array.isArray(entry.near))
+    || head.applied !== undefined && !(Array.isArray(head.applied) && head.applied.every(isName))) throw damaged()
   return head
 }
 
 /**
  * Read a saved note. Build the state from `doc` with `noteSyncPlugin(saved)`, then apply the `pending` steps in one
  * transaction and create the sync. Returns null when nothing is saved. A damaged record throws and stays in place.
+ * `appliedOperations` has the ids of the operation ledger that was in the state. Give them to the new ledger.
  */
-export async function loadNoteSync(storage: NoteSyncStorage, key: string, schema: Schema): Promise<{ clientId: string; version: number; doc: ProseMirrorNode; pending: Step[] } | null> {
+export async function loadNoteSync(storage: NoteSyncStorage, key: string, schema: Schema): Promise<{ clientId: string; version: number; doc: ProseMirrorNode; pending: Step[]; appliedOperations: string[] } | null> {
   const read = async (name: string) => {
     try { return await storage.get(`${key}/${name}`) } catch (cause) {
       throw new NoteSyncError("storage-failed", "The saved copy of this note could not be read. Try again.", { cause })
@@ -1227,7 +1523,7 @@ export async function loadNoteSync(storage: NoteSyncStorage, key: string, schema
     })
     end.check()
     // Without unsent edits the old id has no purpose, and a new one cannot repeat a number.
-    return { clientId: steps.length ? head.clientId : randomId(), version: head.version, doc, pending: steps }
+    return { clientId: steps.length ? head.clientId : randomId(), version: head.version, doc, pending: steps, appliedOperations: head.applied ?? [] }
   } catch { throw damaged() }
 }
 
@@ -1235,10 +1531,10 @@ export async function loadNoteSync(storage: NoteSyncStorage, key: string, schema
 // createNoteSync
 // ---------------------------------------------------------------------------------------------
 
-/** The lost content as new blocks after the nearest block that still exists, or null when there is none. */
-function restoreConflict(state: EditorState, conflict: StoredConflict): Transaction | null {
+/** Insert lost content as new blocks after the nearest block that still exists. False when there is none. */
+function insertLost(tr: Transaction, conflict: StoredConflict): boolean {
   const ends = new Map<string, number>(), used = new Set<string>()
-  state.doc.descendants((node, pos) => { if (isBlock(node)) ends.set(idOf(node), pos + node.nodeSize); return !node.isTextblock })
+  tr.doc.descendants((node, pos) => { if (isBlock(node)) ends.set(idOf(node), pos + node.nodeSize); return !node.isTextblock })
   const fresh = (node: ProseMirrorNode): ProseMirrorNode => {
     const content: ProseMirrorNode[] = []
     node.forEach(child => content.push(child.isText ? child : fresh(child)))
@@ -1248,12 +1544,13 @@ function restoreConflict(state: EditorState, conflict: StoredConflict): Transact
     return node.type.create(attrs, content, node.marks)
   }
   try {
-    const blocks = conflict.content.map(json => fresh(state.schema.nodeFromJSON(json)))
-    if (!blocks.length) return null
+    const blocks = conflict.content.map(json => fresh(tr.doc.type.schema.nodeFromJSON(json)))
+    if (!blocks.length) return false
     for (const block of blocks) block.check()
     const near = conflict.near.find(id => ends.has(id))
-    return closeHistory(state.tr).insert(near === undefined ? 1 : ends.get(near)!, blocks)
-  } catch { return null }
+    tr.insert(near === undefined ? 1 : ends.get(near)!, blocks)
+    return true
+  } catch { return false }
 }
 
 /**
@@ -1323,7 +1620,7 @@ export function createNoteSync(options: {
 
   // --- Storage ---
 
-  let stored: Head | null = null, saved: { pending: readonly Entry[]; conflicts: readonly StoredConflict[]; complete: boolean } | null = null
+  let stored: Head | null = null, saved: { pending: readonly Entry[]; conflicts: readonly StoredConflict[]; ledger: unknown; complete: boolean } | null = null
   let opened = false, adopted = false, trash: string[] = [], baseVersion: number | null = null, baseTime = 0
   /** Confirmed batches after the stored base, so that a save does not write the whole document each time. */
   let since: { version: number; steps: string; count: number }[] = []
@@ -1347,8 +1644,8 @@ export function createNoteSync(options: {
     try {
       checkNote()
       if (!opened) await open()
-      const own = syncState(view.state), seq = own.pending[0]?.seq ?? null, lost = conflicts
-      if (saved?.pending === own.pending && saved.conflicts === lost && stored!.version === own.version && stored!.seq === seq) { storageError = null; return }
+      const own = syncState(view.state), seq = own.pending[0]?.seq ?? null, lost = conflicts, ledger = ledgerOf(view.state)
+      if (saved?.pending === own.pending && saved.conflicts === lost && saved.ledger === ledger && stored!.version === own.version && stored!.seq === seq) { storageError = null; return }
       const number = (stored?.pending ?? 0) + 1, old = trash.slice(-1_000)
       let steps = since.filter(batch => batch.version >= (baseVersion ?? Infinity) && batch.version < own.version), base = stored?.base ?? 0
       const large = steps.reduce((sum, batch) => sum + batch.count + batch.steps.length / 5_000, 0) >= BASE_STEPS && Date.now() - baseTime >= BASE_INTERVAL_MS
@@ -1370,13 +1667,13 @@ export function createNoteSync(options: {
       const pending = own.pending.slice(0, count).map(entry => `[${entry.seq},${stepJson(entry)}]`)
       await storage.set(`${key}/pending/${number}`, `{"since":[${steps.map(batch => batch.steps).join()}],"pending":[${pending.join()}]}`)
       if (stored) old.push(`${key}/pending/${stored.pending}`)
-      const head: Head = { v: 1, clientId: own.clientId, session: own.session, version: own.version, base, pending: number, unsent: count, seq, lastSeq: own.seq, conflicts: [...lost], trash: old }
+      const head: Head = { v: 1, clientId: own.clientId, session: own.session, version: own.version, base, pending: number, unsent: count, seq, lastSeq: own.seq, conflicts: [...lost], trash: old, ...(ledger?.ids().length ? { applied: ledger.ids() } : {}) }
       // When this write fails nobody knows which head is stored, so the next save reads it first.
       opened = false
       await storage.set(`${key}/head`, JSON.stringify(head))
       opened = true
       stored = head
-      saved = { pending: own.pending, conflicts: lost, complete: count === own.pending.length }
+      saved = { pending: own.pending, conflicts: lost, ledger, complete: count === own.pending.length }
       if (whole) { baseVersion = own.version; baseTime = Date.now(); since = since.filter(batch => batch.version >= own.version) }
       storageError = null
       trash = old
@@ -1541,8 +1838,8 @@ export function createNoteSync(options: {
       const conflict = conflicts.find(entry => entry.id === id)
       if (!conflict || closed) return false
       if (action === "restore") {
-        const before = view.state, transaction = view.composing ? null : restoreConflict(before, conflict)
-        if (!transaction) return false
+        const before = view.state, transaction = closeHistory(before.tr)
+        if (view.composing || !insertLost(transaction, conflict)) return false
         // A listener of the editor can call `resolve` again before `dispatch` returns, so the conflict leaves the list first.
         const index = conflicts.indexOf(conflict)
         conflicts = conflicts.filter(entry => entry !== conflict)

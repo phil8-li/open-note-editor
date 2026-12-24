@@ -36,14 +36,21 @@ export const blocksOf = doc => {
   return blocks
 }
 
-/** A view without a DOM. `seen` collects each word that a local edit removed: its author had it on the screen. */
-export function headlessView(state, seen = new Set()) {
+/**
+ * A view without a DOM. `seen` collects each word that a local edit removed: its author had it on the screen. An undo or
+ * a redo may remove only the words that this person wrote, so another word that it removes is not in `seen`.
+ * An undo can also leave a word twice, and then two people can each remove one of them. `once` has the words with one
+ * copy less, and a second time in this map means that nobody has it any more.
+ */
+export function headlessView(state, seen = new Set(), once = new Map()) {
   return {
-    state, composing: false, seen,
+    state, composing: false, seen, once, own: new Set(),
     dispatch(tr) {
       const received = tr.getMeta("addToHistory") === false, before = received ? null : docWords(this.state.doc)
       this.state = this.state.apply(tr)
-      if (before) { const after = new Set(docWords(this.state.doc)); for (const word of before) if (!after.has(word)) seen.add(word) }
+      const isUndo = Boolean(tr.getMeta("history$"))
+      if (before && !isUndo) for (const word of new Set(before)) if (before.filter(one => one === word).length > docWords(this.state.doc).filter(one => one === word).length) once.set(word, (once.get(word) ?? 0) + 1)
+      if (before) { const after = new Set(docWords(this.state.doc)); for (const word of before) if (!after.has(word) && (!isUndo || this.own.has(word))) seen.add(word) }
     },
   }
 }
@@ -53,8 +60,13 @@ export const EDITS = ["type", "type", "type", "remove", "split", "join", "mark",
 export const MIXED_EDITS = ["type", "cell", "cell", "remove", "join", "kind", "nest", "move", "move", "move", "split-type", "split-color", "color", "image", "cut-across"]
 /** With blocks that a program replaces in place, as `replace` of the engine does. */
 export const REWRITE_EDITS = [...EDITS, "rewrite", "rewrite", "rewrite", "move"]
+/**
+ * Longer texts of one person, so that others write inside them, and undo steps between the batches. `reword` replaces a
+ * block with its own text and a new word. `rewrite` also copies the text of the blocks below it: that is a known limit.
+ */
+export const UNDO_EDITS = [...EDITS, "reword", "reword", "reword", "move", "phrase", "phrase", "phrase", "phrase", "undo", "undo", "undo", "redo"]
 
-/** One random edit in a view. Returns the word it typed, if any. */
+/** One random edit in a view. Returns the words it typed, if any. */
 export function randomEdit(view, next, kinds, word) {
   const { state } = view, { tr, doc } = state, pick = list => list[Math.floor(next() * list.length)]
   const all = blocksOf(doc), texts = []
@@ -62,12 +74,19 @@ export function randomEdit(view, next, kinds, word) {
   const kind = pick(kinds), target = pick(all), cells = texts.filter(({ node }) => node.type.name === "tableParagraph"), text = pick(kind === "cell" && cells.length ? cells : texts)
   const gap = ({ node, from }) => from + pick([0, ...[...node.textContent.matchAll(/_/g)].map(match => match.index + 1)])
   closeHistory(tr)
+  view.own.add(word)
   if (kind === "type" || kind === "cell") {
     const at = gap(text)
     // Most people type letter by letter, so half of the words arrive as several transactions.
     if (next() < 0.5) { view.dispatch(tr.insertText(word, at)); return word }
     for (let i = 0; i < word.length; i++) view.dispatch((i ? view.state.tr : tr).insertText(word[i], at + i))
     return word
+  }
+  if (kind === "phrase") {
+    const more = [2, 3].map(first => `base${first}${word.match(/[0-9]+(?=_)/)[0]}_`)
+    for (const part of more) view.own.add(part)
+    view.dispatch(tr.insertText(word + more.join(""), gap(text)))
+    return [word, ...more]
   }
   if (kind === "image") { view.dispatch(tr.insert(target.pos, image(`i${word}`, word))); return word }
   if (kind === "color") tr.setNodeAttribute(target.pos + 1, target.node.firstChild.type.name === "codeBlock" ? "language" : "textColor", pick(["red", "yellow", "blue"]))
@@ -79,10 +98,11 @@ export function randomEdit(view, next, kinds, word) {
     view.dispatch(view.state.tr.setNodeAttribute(at + 3, "textColor", "blue"))
     return
   }
-  if (kind === "rewrite" && target.node.firstChild.isTextblock) {
+  if ((kind === "rewrite" || kind === "reword") && target.node.firstChild.isTextblock) {
     // The new word looks like the old ones, so letters of two people could join to a third word.
     const other = `base1${word.match(/[0-9]+(?=_)/)[0]}_`
-    view.dispatch(tr.replaceWith(target.pos, target.pos + target.node.nodeSize, block(target.id, next() < 0.5 ? other : `${other}${target.node.textContent}`)))
+    view.own.add(other)
+    view.dispatch(tr.replaceWith(target.pos, target.pos + target.node.nodeSize, block(target.id, next() < 0.5 ? other : `${other}${(kind === "reword" ? target.node.firstChild : target.node).textContent}`)))
     return other
   }
   if (kind === "undo") { undo(state, view.dispatch.bind(view)); return }
@@ -126,6 +146,7 @@ export function randomEdit(view, next, kinds, word) {
 export function unexplained({ authority, views, typed, conflicts, copies = false, whole = true, base = baseNote() }) {
   const issues = [], words = docWords(authority.doc), present = new Set(words), reported = new Set(conflicts.flatMap(conflict => [...wordsOf(conflict.text), ...JSON.stringify(conflict.content).match(/(?<="url":")[^"]+/g) ?? []]))
   const seen = new Set(views.flatMap(view => [...view.seen]))
+  if (copies) for (const word of new Set(views.flatMap(view => [...view.once.keys()]))) if (views.reduce((sum, view) => sum + (view.once.get(word) ?? 0), 0) > 1) seen.add(word)
   views.forEach((view, i) => { if (!view.state.doc.eq(authority.doc)) issues.push(`peer ${i} differs from the server`) })
   try { authority.doc.check() } catch { issues.push("invalid document") }
   for (const word of new Set([...typed, ...docWords(base)])) if (!present.has(word) && !reported.has(word) && !seen.has(word)) issues.push(`lost ${word}`)
@@ -143,7 +164,7 @@ export async function partsRound(seed, kinds, base = baseNote()) {
   const next = random(seed), authority = createNoteAuthority({ doc: base }), typed = [], conflicts = []
   const peers = ["a", "b", "c"].map(id => ({ view: headlessView(syncedState(base, id)), version: 0 })), views = peers.map(peer => peer.view)
   let serial = 0
-  const edit = i => { const word = randomEdit(views[i], next, kinds, `w${seed}x${serial++}_`); if (word) typed.push(word) }
+  const edit = (i, some = kinds) => { const word = randomEdit(views[i], next, some, `w${seed}x${serial++}_`); if (word) typed.push(...[word].flat()) }
   const sync = async peer => {
     for (;;) {
       const { batches, version } = await authority.pull(peer.version), received = receiveNoteBatches(peer.view.state, batches), batch = (peer.view.dispatch(received.transaction), nextNoteBatch(peer.view.state))
@@ -156,6 +177,12 @@ export async function partsRound(seed, kinds, base = baseNote()) {
   const more = kinds.includes("cell") ? 3 : 0
   for (let i = 0; i < 5 + more; i++) edit(2)
   for (let i = 0; i < 4 + more; i++) { edit(i % 2); if (next() < 0.7) await sync(peers[i % 2]) }
+  // Everybody is online, writes inside the text of others, and takes own edits back.
+  if (kinds.includes("phrase")) for (let i = 0; i < 16; i++) {
+    const peer = Math.floor(next() * 3)
+    edit(peer, ["phrase", "phrase", "type", "type", "move", "undo", "undo", "undo", "redo", ...kinds])
+    if (next() < 0.8) for (const one of [peers[peer], ...peers]) await sync(one)
+  }
   for (const peer of [...peers, ...peers]) await sync(peer)
   return { issues: unexplained({ authority, views, typed, conflicts, base, copies: kinds.includes("undo"), whole: !kinds.some(kind => kind.startsWith("split-")) }), conflicts: conflicts.length }
 }
@@ -211,7 +238,7 @@ export async function clientRound(seed, { kinds = EDITS, faults = false, restart
   const clients = []
   for (const id of ["a", "b", "c"]) clients.push(await openClient({ map: new Map(), clientId: `${id}${seed}`, doc: base, transportFor }))
   let serial = 0
-  const edit = i => { const word = randomEdit(clients[i].view, next, kinds, `w${seed}x${serial++}_`); if (word) typed.push(word) }
+  const edit = i => { const word = randomEdit(clients[i].view, next, kinds, `w${seed}x${serial++}_`); if (word) typed.push(...[word].flat()) }
   clients[2].sync.setOnline(false)
   const crashAt = restart ? Math.floor(next() * 5) : -1
   for (let i = 0; i < 5; i++) {

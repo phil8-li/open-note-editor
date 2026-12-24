@@ -2,13 +2,13 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { setFlagsFromString } from "node:v8"
 import { runInNewContext } from "node:vm"
-import { closeHistory, redo, undo } from "@tiptap/pm/history"
-import { TextSelection } from "@tiptap/pm/state"
+import { closeHistory, history, redo, undo } from "@tiptap/pm/history"
+import { EditorState, TextSelection } from "@tiptap/pm/state"
 import { createCollabAuthority } from "../examples/collab-three-peers.mjs"
-import { applyNoteOperations } from "../dist/engine/index.js"
+import { applyNoteOperations, createNoteOperationLedger } from "../dist/engine/index.js"
 import { NoteSyncError, createNoteAuthority, createNoteSync, loadNoteSync, nextNoteBatch, noteSyncPlugin, receiveNoteBatches, unsentNoteSteps } from "../dist/sync.js"
 import {
-  EDITS, MIXED_EDITS, REWRITE_EDITS, baseNote, block, blocksOf, clientRound, docWords, faultyTransport, headlessView, mapStorage, mixedNote, noteOf, openClient, partsRound, random, randomEdit, schema, syncedState, table,
+  EDITS, MIXED_EDITS, REWRITE_EDITS, UNDO_EDITS, baseNote, block, blocksOf, clientRound, docWords, faultyTransport, headlessView, mapStorage, mixedNote, noteOf, openClient, partsRound, random, randomEdit, schema, syncedState, table,
 } from "./sync-rounds.mjs"
 
 const ROUNDS = Number(process.env.NOTE_TEST_ROUNDS ?? 1000)
@@ -73,14 +73,19 @@ test("blocks that a program replaces while others edit, move and undo never mix 
   await rounds(seed => partsRound(seed, [...REWRITE_EDITS, "undo", "undo", "redo"]))
 })
 
+test("an undo takes back only the own text, also when others wrote inside it or moved it", async t => {
+  t.diagnostic(`${await rounds(seed => partsRound(seed, UNDO_EDITS))} conflicts in ${ROUNDS} rounds`)
+  await rounds(seed => partsRound(seed, [...MIXED_EDITS, "phrase", "phrase", "phrase", "undo", "undo", "undo", "redo"], mixedNote()))
+})
+
 test("rounds that lost or repeated a block before stay correct", async () => {
   // Found in runs of 80,000 rounds of each kind, so a normal run does not reach most of them.
   const undo = ["undo", "undo", "redo"], moves = ["type", "type", "move", "nest", "split", "join"]
   for (const [kinds, seeds, base] of [
     [EDITS, [259, 526, 1020, 1065, 1281, 5779, 12602]], [[...EDITS, ...undo], [88604]],
     [moves, [305, 437, 617, 887, 922, 1929, 1979, 2178, 2360, 3254, 3494, 4731, 4956, 5679, 5809, 11739, 14342, 15474, 19923, 20435, 27580, 32265, 45283, 48123, 69805, 74596, 74841]],
-    [REWRITE_EDITS, [2, 62, 223, 2546, 20717, 34407, 55965, 71006]], [[...REWRITE_EDITS, ...undo], [62, 233, 362]],
-    [MIXED_EDITS, [397, 1690, 2698, 2798, 4055, 58377], mixedNote()], [[...MIXED_EDITS, ...undo], [59158], mixedNote()],
+    [UNDO_EDITS, [7, 46, 210, 372, 417, 943, 1004, 15712, 18179, 20712, 30647, 32491]], [REWRITE_EDITS, [2, 62, 223, 2546, 20717, 34407, 55965, 71006]], [[...REWRITE_EDITS, ...undo], [62, 233, 362]],
+    [MIXED_EDITS, [397, 1690, 2698, 2798, 4055, 8109, 8250, 13841, 14025, 58377], mixedNote()], [[...MIXED_EDITS, ...undo], [59158], mixedNote()],
   ]) for (const seed of seeds) assert.deepEqual((await partsRound(seed, kinds, base)).issues, [], `${kinds.length} kinds, seed ${seed}`)
 })
 
@@ -403,15 +408,153 @@ test("an undo that brings back a block which another person moved gives it a new
   undo(view.state, view.dispatch.bind(view))
   assert.equal((await sync.flush()).phase, "synced")
   await push()
-  for (const doc of [view.state.doc, authority.doc, other.state.doc]) {
-    const blocks = blocksOf(doc)
-    assert.equal(new Set(blocks.map(({ id }) => id)).size, blocks.length, "each id is there once")
-    assert.equal(placeOf(doc, "a").node.textContent, "Rewritten", "the block that the others see keeps its id")
-    assert.ok(textOf(doc).includes("Alpha") && doc.eq(authority.doc))
-  }
+  for (const doc of [view.state.doc, authority.doc, other.state.doc]) assert.deepEqual(blocksOf(doc).map(({ id, node }) => [id, node.textContent]), [["b", "Beta"], ["a", "Alpha"], ["c", "Gamma"]], "the undo follows the block")
   redo(view.state, view.dispatch.bind(view))
+  assert.equal(textOf(view.state.doc), "Beta|Rewritten|Gamma")
   await sync.flush()
   assert.ok(authority.doc.eq(view.state.doc))
+  await sync.close()
+})
+
+test("an undo that cannot follow a block does not put its id into the note twice", async () => {
+  const { authority, view, sync, other, push } = pair()
+  operate(view, put("a", "Rewritten"))
+  // Two blocks in one move: the history has no link for these.
+  operate(other, { type: "move", ids: ["a", "b"], place: { at: "end" } })
+  await sync.flush()
+  await push()
+  await sync.flush()
+  undo(view.state, view.dispatch.bind(view))
+  assert.equal((await sync.flush()).phase, "synced")
+  const ids = blocksOf(authority.doc).map(({ id }) => id)
+  assert.equal(new Set(ids).size, ids.length, ids.join())
+  assert.ok(/Alpha|Rewritten/.test(textOf(authority.doc)) && authority.doc.eq(view.state.doc))
+  await sync.close()
+})
+
+test("an undo keeps the words that another person wrote inside the own text, and a redo and an undo after it too", async () => {
+  const { authority, view, sync, other, push, found } = pair({ doc: noteOf([block("a", "Plan: ")]) }), dispatch = view.dispatch.bind(view)
+  typeIn(view, "a", "one two three")
+  await sync.flush()
+  await push()
+  operate(other, { type: "replaceText", id: "a", from: 10, to: 10, expect: "", text: "URGENT " })
+  await push()
+  await sync.flush()
+  assert.equal(textOf(view.state.doc), "Plan: one URGENT two three")
+  for (const [run, text] of [[undo, "Plan: URGENT "], [redo, "Plan: one URGENT two three"], [undo, "Plan: URGENT "]]) {
+    run(view.state, dispatch)
+    assert.equal(textOf(view.state.doc), text)
+    await sync.flush()
+    await push()
+    assert.ok(authority.doc.eq(view.state.doc) && other.state.doc.eq(authority.doc))
+  }
+  assert.deepEqual(found, [])
+  await sync.close()
+})
+
+test("an undo of a new block keeps what another person wrote or put into it", async () => {
+  const { authority, view, sync, other, push } = pair()
+  operate(view, { type: "insert", place: { at: "end" }, blocks: [{ id: "n", type: "paragraph", content: "Mine" }] })
+  await sync.flush()
+  await push()
+  typeIn(other, "n", " theirs")
+  operate(other, { type: "move", ids: ["b"], place: { inside: "n" } })
+  await push()
+  await sync.flush()
+  undo(view.state, view.dispatch.bind(view))
+  await sync.flush()
+  const text = textOf(authority.doc)
+  for (const word of ["theirs", "Beta", "Alpha", "Gamma"]) assert.equal(text.split(word).length, 2, `${word} in ${text}`)
+  assert.ok(!text.includes("Mine") && placeOf(authority.doc, "b"), "the moved block keeps its id")
+  await sync.close()
+})
+
+test("an undo of a move takes the edits of others along", async () => {
+  const { authority, view, sync, other, push } = pair()
+  moveBlock(view, "a")
+  await sync.flush()
+  await push()
+  typeIn(other, "a", " edited")
+  await push()
+  await sync.flush()
+  undo(view.state, view.dispatch.bind(view))
+  await sync.flush()
+  assert.equal(textOf(authority.doc), "Alpha edited|Beta|Gamma")
+  await sync.close()
+})
+
+test("an undo works in a line that someone moved, and the next rebase still finds every edit", async () => {
+  const { authority, view, sync, other, push } = pair()
+  typeIn(view, "a", " one two")
+  await sync.flush()
+  await push()
+  operate(other, { type: "move", ids: ["a"], place: { at: "end" } })
+  typeIn(other, "a", " theirs")
+  await push()
+  await sync.flush()
+  sync.setOnline(false)
+  assert.equal(undo(view.state, view.dispatch.bind(view)), true)
+  assert.equal(textOf(view.state.doc), "Beta|Gamma|Alpha theirs")
+  typeIn(view, "b", " more")
+  typeIn(other, "c", " late")
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  undo(view.state, view.dispatch.bind(view))
+  assert.equal(textOf(view.state.doc), "Beta|Gamma late|Alpha theirs")
+  await sync.flush()
+  assert.ok(authority.doc.eq(view.state.doc))
+  await sync.close()
+})
+
+test("the operation ids of a ledger are saved with the note and come back with it", async () => {
+  const doc = short(), authority = createNoteAuthority({ doc }), map = new Map(), storage = mapStorage(map)
+  const open = (doc, start) => headlessView(EditorState.create({ doc, plugins: [history(), createNoteOperationLedger({ applied: start.appliedOperations }), noteSyncPlugin(start)] }))
+  const insert = view => applyNoteOperations(view.state, [{ type: "insert", place: { at: "end" }, blocks: [{ type: "paragraph", content: "Spoken" }] }], { operationId: "recording/1" })
+  const first = open(doc, { clientId: "a", version: 0 }), sync = createNoteSync({ view: first, transport: authority, storage, key: "note" })
+  first.dispatch(insert(first).transaction)
+  undo(first.state, first.dispatch.bind(first))
+  assert.equal((await sync.flush()).durable, true)
+  await sync.close()
+  const saved = await loadNoteSync(storage, "note", schema)
+  assert.deepEqual(saved.appliedOperations, ["recording/1"])
+  assert.equal(insert(open(saved.doc, saved)).status, "duplicate")
+  // A record of an app without the plugin, or from before this field, has none. A wrong value is damage.
+  const head = JSON.parse(map.get("note/head")), change = applied => new Map(map).set("note/head", JSON.stringify({ ...head, applied }))
+  assert.deepEqual((await loadNoteSync(mapStorage(change(undefined)), "note", schema)).appliedOperations, [])
+  for (const wrong of ["text", [7], [""], {}]) await assert.rejects(loadNoteSync(mapStorage(change(wrong)), "note", schema), { code: "storage-failed" })
+})
+
+test("own text that the user removed again is no conflict when someone moved its line", async () => {
+  for (const wasSent of [false, true]) {
+    const { view, sync, other, push, found } = pair()
+    sync.setOnline(false)
+    operate(view, { type: "replaceText", id: "a", from: 0, to: 0, expect: "", text: "mine " })
+    if (wasSent) { sync.setOnline(true); await sync.flush(); await push(); sync.setOnline(false) }
+    typeIn(view, "c", "!")
+    operate(view, { type: "replaceText", id: "a", from: 0, to: 5, expect: "mine ", text: "" })
+    operate(other, { type: "move", ids: ["a"], place: { at: "end" } })
+    await push()
+    sync.setOnline(true)
+    await sync.flush()
+    assert.deepEqual(found.filter(({ text }) => text.includes("mine")), [], `sent before: ${wasSent}`)
+    await sync.close()
+  }
+})
+
+test("a long run of typing is cut into several steps, so that a server with a limit takes each batch", async () => {
+  const { authority, view, sync } = pair(), sentence = "A sentence that somebody dictates without a network. ".repeat(400)
+  sync.setOnline(false)
+  const at = endOf(view.state.doc, "b")
+  for (let i = 0; i < 40; i++) view.dispatch(view.state.tr.insertText(sentence, at + i * sentence.length))
+  for (;;) {
+    const batch = nextNoteBatch(view.state, 500, 300_000)
+    if (!batch) break
+    assert.ok(JSON.stringify(batch).length < 300_000, `${JSON.stringify(batch).length} characters`)
+    await authority.push(batch)
+    view.dispatch(receiveNoteBatches(view.state, [batch]).transaction)
+  }
+  assert.ok(authority.doc.eq(view.state.doc) && authority.version > 2)
   await sync.close()
 })
 
