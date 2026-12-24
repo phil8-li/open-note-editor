@@ -193,18 +193,21 @@ function OpenNote({ noteId, host, start }: { noteId: string; host: NoteHost; sta
           <button type="button" onClick={() => sync.current!.resolve(id, "discard")}>Discard</button>
         </p>
       ))}
-      <NoteEditor noteId={noteId} editorRef={editor} extensions={extensions} />
+      <NoteEditor noteId={noteId} editorRef={editor} extensions={extensions} editable={Boolean(status)} />
     </>
   )
 }
 ```
 
-Four rules are in this code. Keep them if you write your own:
+Five rules are in this code. Keep them if you write your own:
 
 1. **One editor for one note.** Another note needs another `key`. A switch inside one editor stops the sync with `version-gap`.
 2. **The saved copy comes first,** and its `pending` steps go into the editor before `createNoteSync`. Otherwise the sync stops with `storage-failed`, so that it cannot overwrite them.
 3. **A new `clientId` for each page load,** unless `loadNoteSync` returned one. Two devices must never share one.
-4. **Close it.** `close()` saves, and stops the timers.
+4. **Nobody writes before the note is there.** The editor is not editable until the sync has reported its first status. Words in the empty editor would be replaced by the note.
+5. **Close it.** `close()` saves, and stops the timers.
+
+If your app switches `editable` while the sync runs, the editor makes a new view, and the sync goes on in it.
 
 Use sync in place of saving `blocks` from `onChange`, not beside it. The server has the note.
 

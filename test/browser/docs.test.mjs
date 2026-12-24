@@ -40,13 +40,19 @@ host.notes = () => show(createElement(Notes))
 host.review = () => {
   const { doc } = openNote([{ id: "plan", type: "paragraph", content: "We ship on Friday." }])
   const insert = [{ type: "insert", place: { at: "end" }, blocks: [{ type: "paragraph", content: "Tell the team." }] }]
-  return show(createElement(ReviewedNote, { proposal: finishNoteProposal(extendNoteProposal(createNoteProposal({ id: "p1", author: { kind: "agent", id: "a" } }), doc, insert)) }))
+  const proposal = finishNoteProposal(extendNoteProposal(createNoteProposal({ id: "p1", author: { kind: "agent", id: "a" } }), doc, insert))
+  host.saved ??= { blocks: [{ id: "plan", type: "paragraph", content: "We ship on Friday." }], applied: [] }
+  return show(createElement(ReviewedNote, { noteId: "plan", saved: host.saved, onSave: note => { host.saved = JSON.parse(JSON.stringify(note)) }, proposal }))
 }
 
 const server = createNoteAuthority({ doc: openNote([{ id: "a", type: "paragraph", content: "Milk" }, { id: "b", type: "paragraph", content: "Eggs" }]).doc })
 const reach = call => (...args) => host.down ? Promise.reject(new Error("no network")) : call(...args)
 const net = { storage: await noteStorage(), fetchNote: reach(async () => ({ version: server.version, doc: server.doc.toJSON() })), transport: { pull: reach(server.pull), push: reach(server.push) } }
 host.synced = () => show(createElement(SyncedNote, { noteId: "list", host: net }))
+host.slow = () => {
+  const { get } = net.storage, storage = { ...net.storage, get: async key => { await host.pause(300); return get(key) } }
+  return show(createElement(SyncedNote, { noteId: "slow", host: { ...net, storage } }))
+}
 host.serverText = () => server.doc.textBetween(0, server.doc.content.size, " | ")
 host.status = () => document.querySelector("[role=status]").textContent.trim()
 host.removeOnServer = async id => {
@@ -54,6 +60,7 @@ host.removeOnServer = async id => {
   server.doc.descendants((node, pos) => { if (node.type.name === "blockContainer" && node.attrs.id === id) at = pos })
   await server.push({ clientId: "phone", seq: 1, version: server.version, steps: [{ stepType: "replace", from: at, to: at + server.doc.nodeAt(at).nodeSize }] })
 }
+window.takeBack = at => server.push({ clientId: "undo", seq: 1, version: server.version, steps: [{ stepType: "replace", from: at, to: at + 6 }] })
 host.ready = true
 `
 
@@ -86,6 +93,27 @@ test("the review sample accepts a proposal once", async () => {
     return host.text()
   })
   assert.deepEqual(texts, ["We ship on Friday.", "Tell the team."])
+  // The person takes the change back and loads the page again. The saved list still knows the change.
+  await page.run(async () => { host.saved.blocks = host.saved.blocks.filter(block => block.id === "plan"); await host.review(); host.press("Accept the changes"); await host.pause(100) })
+  assert.deepEqual(await page.run(() => host.text()), ["We ship on Friday."])
+})
+
+test("the sync sample takes no word while the note still loads, so none is lost", async () => {
+  await page.run(() => { void host.slow() })
+  // A person who types at once, before and after the note is there.
+  const writes = await page.run(async () => {
+    for (let i = 0; i < 400 && !document.querySelector(".bn-editor"); i++) await host.pause(10)
+    return document.querySelector(".bn-editor").isContentEditable
+  })
+  assert.equal(writes, false)
+  for (const letter of "early") await page.type(letter)
+  assert.ok(await page.run(() => host.until(() => document.querySelector(".bn-editor").isContentEditable && host.text().length)))
+  assert.deepEqual(await page.run(() => host.text()), ["Milk", "Eggs"])
+  await page.run(() => host.caretAtEnd("Milk"))
+  await page.type(" today")
+  assert.ok(await page.run(() => host.until(() => host.serverText().includes("Milk today"))))
+  // The next test starts with the first note.
+  await page.run(async () => { const at = "Milk".length + 3; await host.pause(100); await window.takeBack(at) })
 })
 
 test("the sync sample keeps offline words over a restart, and gives back the text that lost its place", async () => {

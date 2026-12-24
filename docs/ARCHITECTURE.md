@@ -40,7 +40,7 @@ Each layer imports only what is below it. The document layer imports no React an
 
 **Long note.** The document is complete. A node view gives each block outside the window one empty, hidden element, and the first one of a hidden run has the height of the run. The range follows the scroll position, both ends of the selection and the focused block. It does not move while an input method composes a word.
 
-**Sync.** The plugin records each local step with its inverse. Received steps are applied by a rebase: undo the unsent steps, apply the received ones, apply the unsent ones again at mapped positions. A run of typing is one step. Moved blocks get a three-way merge, because ProseMirror sees a move as a delete and an insert. The storage has one commit point, the `head` value.
+**Sync.** The plugin knows the current view, and records each local step with its inverse. Received steps are applied by a rebase: undo the unsent steps, apply the received ones, apply the unsent ones again at mapped positions. A run of typing is one step. Moved blocks get a three-way merge, because ProseMirror sees a move as a delete and an insert. A last pass follows each text that both sides moved, and removes the second copy. The storage has one commit point, the `head` value.
 
 ## Invariants
 
@@ -52,7 +52,7 @@ Each layer imports only what is below it. The document layer imports no React an
 6. **The caret, both ends of the selection and the focused block are always in the page.**
 7. **After a sync all devices have the document of the server.**
 8. **Internal state stays internal.** Window state is in no step, no undo and no saved note. `unknownBlock`, `unknownInline`, `preservedProps` and `preservedStyles` are never in `noteBlocks`, `onChange` or a file.
-9. **The same operation id never applies twice** while the ledger or one of its blocks is there.
+9. **The same operation id never applies twice** while the ledger or one of its blocks is there. **No block id is there twice** after a sync.
 10. **No note text in an error or a log** of the engine and of sync.
 
 ## Decisions

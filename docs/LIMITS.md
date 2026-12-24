@@ -15,13 +15,19 @@ What the package bounds, what it does not promise, and what your app does for ea
 - **One person replaces or moves a block, and another one changes the same words in it.** One version stays in the note, and the other one comes back as a conflict. The two are never mixed inside a word.
 - **Two people type in one word** without a move or a replaced block: the letters of both are there, as in other editors with shared typing. Two people who change `1000` to `2000` and to `1500` letter by letter get `2500`. For a value that must stay whole, use `replace` or let your app lock it.
 - **An undo can bring a block back that another person moved meanwhile.** The moved block keeps its id. The block that comes back is a second one, with a new id, so a text can be there twice after an undo.
-- When two people move the same text to different places, for example with a join and a move, one copy stays. A text of five letters or less can stay twice.
+- When two people move the same text to different places, for example with a join and a move, one copy stays. A text of five letters or less can stay twice. So can a text that a program copied out of other blocks into the block that it replaced: this happened in 3 of 80,000 random rounds, and in none of the rounds without such a program.
 - When two people move blocks into each other, one of the moves is dropped and reported.
 - 10,000 unsent edits in 10,000 different blocks need several seconds and more than 1 GB of memory in one rebase. For phones, set `limits.pendingSteps` lower. Typing in one place is cheap at any length.
 - A full queue does not stop the person from writing. It warns, and new edits are then not saved on the device.
 - One open editor for each storage key. Two tabs are not coordinated.
 
-**Operation ids.** Without `createNoteOperationLedger()`, the note itself is the only memory. After the person removed or undid all blocks of a commit, the same id inserts them again.
+**Operation ids.** Without `createNoteOperationLedger()`, the note itself is the only memory. After the person removed or undid all blocks of a commit, the same id inserts them again. The list of ids is lost at a reload and at a change of `noteId` in one editor, unless you save it: [how](ENGINE.md#commit-once).
+
+**Files.** The package stores no file. `uploadFile` gives a pasted, dropped or picked file to your app, and the note keeps only its address. There is no text recognition: [how recognized text comes in](../INTEGRATION.md#an-agents-path-to-a-note).
+
+**Tables.** An operation can change the text of one cell. For a row, a column or a merge it must replace the table, and then an edit of another person in any cell is a conflict.
+
+**Proposals.** Sources belong to the whole proposal, not to single hunks.
 
 **Voice.** A recording that waits for a second try is only in memory.
 
@@ -67,7 +73,7 @@ Each error has a `code`, and a message with the cause. No message contains note 
 | `text-changed` | `expect` is not the text at `from` to `to` | Read the block again and compute the range new |
 | `grapheme-split` | `from` or `to` is inside an emoji or a combined character | Move the offset to the border of the character |
 | `too-large` | A bound of the table above | Send several smaller calls |
-| `schema-rejected` | The block type cannot hold this content, or a property has a wrong value | Choose another type or value |
+| `schema-rejected` | A block type or an inline item that does not exist, a property with a wrong value, a table cell that is not there, or a type that cannot hold this content | Choose another type or value: [all types](ENGINE.md#blocks-for-insert-and-replace) |
 
 `NoteProposalError`, from proposals:
 

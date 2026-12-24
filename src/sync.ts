@@ -124,6 +124,8 @@ type Entry = {
   count: number
   bytes: number
   addToHistory: boolean
+  /** True for text of another person that a rebase put back into a block which the user had moved. */
+  repair?: boolean
   /** Set when the entry goes into a batch. From then on nothing joins it, so a retry sends the same steps. */
   seq: number | null
   json?: string
@@ -210,6 +212,7 @@ function appendLocal(own: SyncState, tr: Transaction): SyncState {
       bytes += cost
     } else {
       const entry = entryOf(step, inverted, addToHistory, loaded?.seq)
+      entry.repair = Boolean(tr.getMeta("openNoteEditorSyncRepair"))
       pending.push(entry)
       bytes += entry.bytes
     }
@@ -223,7 +226,7 @@ function appendLocal(own: SyncState, tr: Transaction): SyncState {
  * state: mount a new editor for another note.
  */
 export function noteSyncPlugin(options: { clientId: string; version: number }): Plugin {
-  const listeners: Listeners = new Set()
+  const listeners: Listeners = new Set(), mounted: { view: NoteSyncView | null } = { view: null }
   let queued = false
   const signal = () => {
     if (queued || !listeners.size) return
@@ -235,6 +238,11 @@ export function noteSyncPlugin(options: { clientId: string; version: number }): 
     // History must keep one item for each step, or it cannot follow a rebase.
     historyPreserveItems: true,
     noteSyncListeners: listeners,
+    noteSyncMounted: mounted,
+    view(view) {
+      mounted.view = view
+      return {}
+    },
     state: {
       // The clock starts the sequence above every number that an earlier page load with this id used.
       init: (_config, state) => ({ clientId: options.clientId, session: randomId(), version: options.version, seq: Date.now(), base: state.doc, pending: [], bytes: 0 }),
@@ -250,7 +258,7 @@ export function noteSyncPlugin(options: { clientId: string; version: number }): 
       const { tr } = state
       if (!repairs.length) return renameCopies(tr, transactions, before.doc) ? tr : null
       for (const repair of repairs) repairMovedBlock(tr, repair)
-      return tr.docChanged ? tr.setMeta("addToHistory", false) : null
+      return tr.docChanged ? tr.setMeta("addToHistory", false).setMeta("openNoteEditorSyncRepair", true) : null
     },
     props: {
       handleDOMEvents: {
@@ -496,6 +504,11 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     if (!step) { drop("target-removed"); continue }
     // The two sides of an insert can move to different places. The mapped step then replaces all text between them.
     if (entry.run && step instanceof ReplaceStep && step.to > step.from) step = new ReplaceStep(step.from, step.from, step.slice)
+    // The server moved the same block later, so its copy has this text already.
+    if (entry.repair && step instanceof ReplaceStep) {
+      const { from, slice } = step
+      if ([from, from - slice.size].some(at => slice.size && at >= 0 && at + slice.size <= now.content.size && now.slice(at, at + slice.size).eq(slice))) continue
+    }
     // Two people moved one block: keep the move that the server has, not a second copy of the block. A move is a
     // delete and an insert, so when the delete could not run, the insert would also make a copy.
     const copies = created[i].some(id => notRemoved.has(id) || (holdsOther.has(id) && !moved.has(id)) || knownIds.has(id) && findBlock(now, id) && !findBlock(original, id))
@@ -569,7 +582,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     for (const id of rewrites) rewritten.add(id)
     if (single) {
       mirror(tr, first)
-      next = entryOf(step, step.invert(now), entry.addToHistory, entry.seq)
+      next = { ...entryOf(step, step.invert(now), entry.addToHistory, entry.seq), repair: entry.repair }
     } else {
       const parts: Part[] = []
       for (let part: Part | null = entry.parts; part; part = part.previous) parts.push(part)
@@ -587,9 +600,16 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     }
     places.appendMap(step.getMap(), pending.length - 1 - i)
     kept.push(next)
-    const { slice, from } = entry.step as unknown as { slice?: Slice; from: number }, to = (step as unknown as { from: number }).from
-    if (slice?.size && slice.content.firstChild!.isInline && !slice.openStart && (blockAt(original, from) !== blockAt(now, to) || later.slice(i + 1).mapResult(from, 1).deleted)) {
-      strayed.push({ index: i, text: slice.content.textBetween(0, slice.content.size, "", "\ufffc"), from, to, next: tr.steps.length })
+    // Typed text, and text in a new block that the user typed into.
+    const run = entry.run ?? (entry.step instanceof ReplaceStep && entry.step.slice.content.firstChild?.isInline ? { from: entry.step.from, size: entry.step.slice.size } : null)
+    if (run && step instanceof ReplaceStep) {
+      const { from } = step, isMoved = blockAt(original, run.from) !== blockAt(now, from) || later.slice(i + 1).mapResult(run.from, 1).deleted, after = originals[i + 1] ?? local
+      after.nodesBetween(run.from, run.from + run.size, (node, pos) => {
+        if (!node.isTextblock) return true
+        const start = Math.max(run.from, pos + 1), end = Math.min(run.from + run.size, pos + 1 + node.content.size)
+        if (end > start && (isMoved || later.slice(i + 1).mapResult(start, 1).deleted)) strayed.push({ index: i, text: after.textBetween(start, end, "", "\ufffc"), from: start, to: from + start - run.from, next: tr.steps.length })
+        return false
+      })
     }
   }
 
@@ -626,7 +646,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   for (const repair of [...moved.values()].sort((a, b) => b.was.nodeSize - a.was.nodeSize)) plan(repair)
   if (received.some((step, i) => isStructural(step, tr.docs[receivedAt + i])) && pending.some(({ step }, i) => isStructural(step, originals[i]))) {
     const steps = pending.map(entry => entry.step), found = { old: originals[0], served: base, local, tr, trial, receivedAt, servedAt: receivedAt + received.length, steps, originals, places, repairs, strayed }
-    for (const repair of repeats(found)) if (repairMovedBlock(trial, repair)) repairs.push(repair)
+    for (const cut of repeats(found)) { const repair = cut(); if (repairMovedBlock(trial, repair)) repairs.push(repair) }
   }
   const present = dropped.length || swallowed.length ? blocksIn(trial.doc) : undefined
   const isPresent = (block: ProseMirrorNode) => Boolean(applied.get(idOf(block))?.includes(block.firstChild!)) || Boolean(present!.get(idOf(block))?.firstChild!.eq(block.firstChild!))
@@ -697,9 +717,8 @@ const isStructural = (step: Step, before: ProseMirrorNode) => [step, step.invert
 })
 
 const LETTER = /[\p{L}\p{N}]/u
-/** Is `piece` at `at`, and not only the letters of a part of a word? A long text needs no such check. */
-const isAt = (text: string, piece: string, at: number) => text.startsWith(piece, at) && (piece.length > 12
-  || !(LETTER.test(text.charAt(at - 1)) && LETTER.test(piece.charAt(0))) && !(LETTER.test(text.charAt(at + piece.length)) && LETTER.test(piece.at(-1)!)))
+/** Is this place between two words, and not inside one? */
+const isEdge = (body: ProseMirrorNode, text: string, at: number) => !(LETTER.test(text.charAt(at - 1)) && LETTER.test(text.charAt(at))) || edges(body).has(at)
 
 /**
  * Find a text in the first of these blocks that has it. A text of a few letters can be there by chance, so it counts
@@ -711,7 +730,7 @@ function findPiece(doc: ProseMirrorNode, piece: Piece, ids: readonly string[]): 
     if (!body?.isTextblock) continue
     const text = plain(body), places = id === piece.id ? [piece.offset] : []
     for (let at = text.indexOf(piece.text); at >= 0; at = text.indexOf(piece.text, at + 1)) places.push(at)
-    const at = text === piece.text ? 0 : piece.text.length > 5 ? places.find(place => isAt(text, piece.text, place)) : undefined
+    const at = text === piece.text ? 0 : piece.text.length > 5 ? places.find(place => text.startsWith(piece.text, place) && isEdge(body, text, place) && isEdge(body, text, place + piece.text.length)) : undefined
     if (at !== undefined) return { ...piece, pos: block!.pos + 2 + at }
   }
   return piece
@@ -744,7 +763,7 @@ function follow(pieces: Piece[], step: Step, before: ProseMirrorNode, after: Pro
 function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, originals, places, repairs, strayed }: {
   old: ProseMirrorNode; served: ProseMirrorNode; local: ProseMirrorNode; tr: Transaction; trial: Transform; receivedAt: number; servedAt: number
   steps: readonly Step[]; originals: readonly ProseMirrorNode[]; places: Mapping; repairs: readonly Repair[]; strayed: readonly Strayed[]
-}): Repair[] {
+}): (() => Repair)[] {
   const mine = blocksIn(local), theirs = blocksIn(served), repaired = new Set(repairs.flatMap(({ was, now }) => [was, now].flatMap(block => block ? [...blocksIn(block).keys()] : [])))
   const cuts = new Map<string, [number, number][]>()
   /** The copies that stay, and those that go. A copy that stays is never removed for another text. */
@@ -756,6 +775,11 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
   }
   /** The parts that are still there, each with its block and its place in it. */
   const placed = (pieces: Piece[], doc: ProseMirrorNode) => pieces.filter(({ pos }) => pos !== null).map(piece => ({ ...piece, id: blockAt(doc, piece.pos!), offset: piece.pos! - doc.resolve(piece.pos!).start() }))
+  /** A change next to equal letters can seem to be inside a text. When the whole text is still there, it is one piece. */
+  const joined = (pieces: Piece[], text: string, doc: ProseMirrorNode) => {
+    const whole = pieces.length > 1 ? findPiece(doc, { ...pieces[0], text, pos: null }, [pieces[0].id!]) : null
+    return whole && whole.pos !== null ? [whole] : pieces
+  }
   const through = (pieces: Piece[], from: number, to: number, home: boolean) => {
     for (let i = from; i < to; i++) pieces = follow(pieces, tr.steps[i], tr.docs[i], tr.docs[i + 1] ?? tr.doc, home)
     return pieces
@@ -779,15 +803,16 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
       const { pos: start, deleted } = places.mapResult(first.pos, 1), end = places.mapResult(first.pos + size, -1)
       const left = last({ ...first, pos: deleted || end.deleted || end.pos - start !== size ? null : start })
       // A repair can also bring the block of the server back, although the user had moved its text on.
-      for (const part of [...through([second], from, tr.steps.length, true), ...repaired.has(b.id!) ? [{ ...second, pos: null }] : []]) {
+      for (const part of [...joined(through([second], from, tr.steps.length, true), second.text, trial.doc), ...repaired.has(b.id!) ? [{ ...second, pos: null }] : []]) {
         const right = last(part)
         if (left === null || right === null || Math.abs(left + part.at - at - right) < part.text.length) continue
         // The person who took the text out of its block wins over the one who left it there, and the server wins over the user.
         const size = part.text.length, own = left + part.at - at, [copy, other] = a.id !== id && b.id === id ? [right, own] : [own, right], block = blockAt(trial.doc, copy)!
-        if (meets(stay, [copy, copy + size]) || meets(go, [other, other + size])) continue
+        const $copy = trial.doc.resolve(copy), text = plain($copy.parent), start = $copy.parentOffset
+        if (meets(stay, [copy, copy + size]) || meets(go, [other, other + size]) || !isEdge($copy.parent, text, start) || !isEdge($copy.parent, text, start + size)) continue
         stay.push([other, other + size])
         go.push([copy, copy + size])
-        cuts.set(block, joinRange(cuts.get(block) ?? [], copy, copy + size))
+        cuts.set(block, joinRange(cuts.get(block) ?? [], start, start + size))
       }
     }
   }
@@ -797,18 +822,19 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
     if (!body.isTextblock || !body.content.size || !lost(mine, id, body) && !lost(theirs, id, body)) return true
     const start: Piece[] = [{ at: 0, text: plain(body), pos: pos + 2, id, offset: 0 }]
     // Text that one of the two removed cannot be there twice.
-    const there = placed(through(start, receivedAt, servedAt, false), served)
-    if (there.length) compare(id, locally(start, 0), there, servedAt)
+    const { text } = start[0], there = joined(placed(through(start, receivedAt, servedAt, false), served), text, served)
+    if (there.length) compare(id, joined(locally(start, 0), text, local), there, servedAt)
     return true
   })
   for (const { index, text, from, to, next } of strayed) {
     const start: Piece = { at: 0, text, pos: from, id: null, offset: 0 }
-    compare(null, locally([start], index + 1), placed([{ ...start, pos: to }], tr.docs[next] ?? tr.doc), next)
+    compare(blockAt(originals[index + 1] ?? local, from), locally([start], index + 1), placed([{ ...start, pos: to }], tr.docs[next] ?? tr.doc), next)
   }
-  return [...cuts].map(([id, ranges]) => {
+  // One of these blocks can be below another one, so each repair starts from the document after the one before it.
+  return [...cuts].map(([id, ranges]) => () => {
     const { node, pos } = findBlock(trial.doc, id)!, body = node.firstChild!
     let { content } = body
-    for (const [from, to] of ranges.sort((a, b) => b[0] - a[0])) content = content.cut(0, from - pos - 2).append(content.cut(to - pos - 2))
+    for (const [from, to] of ranges.sort((a, b) => b[0] - a[0])) content = content.cut(0, from).append(content.cut(to))
     const isEmpty = !content.size && node.childCount === 1 && trial.doc.resolve(pos).parent.childCount > 1
     return { id, was: node, now: isEmpty ? null : node.copy(node.content.replaceChild(0, body.copy(content))) }
   })
@@ -1245,10 +1271,14 @@ export function createNoteSync(options: {
   onConflict?(conflict: NoteSyncConflict): void
   limits?: Partial<NoteSyncLimits>
 }): NoteSync {
-  const { view, transport, storage, key = "open-note-editor" } = options, limits = { ...DEFAULT_LIMITS }
+  const { transport, storage, key = "open-note-editor" } = options, limits = { ...DEFAULT_LIMITS }
+  const { noteSyncListeners: listeners, noteSyncMounted: mounted } = syncKey.get(options.view.state)?.spec as { noteSyncListeners: Listeners; noteSyncMounted: { view: NoteSyncView | null } } ?? {}
+  // An editor can replace its view, for example when it becomes read-only. The state goes on in the new one.
+  const live = () => (options.view as { isDestroyed?: boolean }).isDestroyed && mounted.view || options.view
+  const view: NoteSyncView = { get state() { return live().state }, get composing() { return live().composing }, dispatch: transaction => live().dispatch(transaction) }
   // A limit that is missing, not a number, endless or below 1 keeps its default. It would switch the bound off, or stop an empty note.
   for (const name of Object.keys(limits) as (keyof NoteSyncLimits)[]) { const value = options.limits?.[name]; if (Number.isFinite(value) && value! >= 1) limits[name] = value! }
-  const { session } = syncState(view.state), listeners = (syncKey.get(view.state)!.spec.noteSyncListeners as Listeners)
+  const { session } = syncState(view.state)
   let online = true, closed = false, ended: Promise<void> | null = null
   let conflicts: readonly StoredConflict[] = []
   /** `stop` needs the host. `failure` passes: the loop tries again. */
