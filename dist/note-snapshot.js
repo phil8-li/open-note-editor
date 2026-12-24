@@ -2,7 +2,7 @@
 import { nodeToBlock } from "@blocknote/core";
 import { noteBlocks } from "./engine/document.js";
 import { noteToMarkdown } from "./engine/markdown.js";
-import { UNKNOWN_BLOCK_TYPE } from "./engine/placeholders.js";
+import { UNKNOWN_BLOCK_TYPE, UNKNOWN_INLINE_TYPE } from "./engine/placeholders.js";
 var blocksByRevision = /* @__PURE__ */ new WeakMap();
 var markdownByRevision = /* @__PURE__ */ new WeakMap();
 function isProseMirrorDoc(doc) {
@@ -58,6 +58,10 @@ function noteSnapshot(editor, voiceRecords) {
     ...voiceRecords ? { voiceRecords: [...voiceRecords] } : {}
   };
 }
+function withoutUnknown(block) {
+  const items = (content) => Array.isArray(content) ? content.filter((item) => item?.type !== UNKNOWN_INLINE_TYPE) : content?.type === "tableContent" ? { ...content, rows: content.rows.map((row) => ({ ...row, cells: row.cells.map(items) })) } : Array.isArray(content?.content) ? { ...content, content: items(content.content) } : content;
+  return { ...block, content: items(block.content), children: (block.children ?? []).filter((child) => child.type !== UNKNOWN_BLOCK_TYPE).map(withoutUnknown) };
+}
 function lastNoteBlocks(doc, characters) {
   const group = doc.firstChild;
   const blocks = [];
@@ -66,7 +70,7 @@ function lastNoteBlocks(doc, characters) {
     const node = group.child(index);
     if (node.firstChild?.type.name === UNKNOWN_BLOCK_TYPE) continue;
     length += node.textContent.length + 1;
-    blocks.unshift(nodeToBlock(node, doc));
+    blocks.unshift(withoutUnknown(nodeToBlock(node, doc)));
   }
   return blocks;
 }

@@ -96,3 +96,14 @@ test("the end of a long note is read without the rest, and without unknown block
   assert.ok(read.length < 10, `read ${read.length} blocks`)
   assert.deepEqual(lastNoteBlocks(openNote([{ id: "u", type: "chart" }]).doc, 100), [])
 })
+
+test("the end of a note for a model has no label of unknown content, also inside a block, an item or a table", () => {
+  const mention = { type: "mention", props: { user: "ada" } }, text = text => ({ type: "text", text, styles: {} })
+  const { doc } = openNote([
+    { id: "a", type: "paragraph", content: [text("Check with "), mention, text(" today.")], children: [{ id: "u", type: "chart", content: "Sales" }, { id: "c", type: "paragraph", content: [mention, text("Child")] }] },
+    { id: "t", type: "table", content: { type: "tableContent", rows: [{ cells: [[text("Cell"), mention], "Plain"] }] } },
+  ])
+  const blocks = lastNoteBlocks(doc, 1500), json = JSON.stringify(blocks)
+  assert.doesNotMatch(json, /unknownBlock|unknownInline|mention|chart/)
+  for (const words of ["Check with ", " today.", "Child", "Cell", "Plain"]) assert.ok(json.includes(words), words)
+})

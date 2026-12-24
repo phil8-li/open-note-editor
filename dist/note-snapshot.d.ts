@@ -7,6 +7,6 @@ export declare function noteSnapshot(editor: Pick<BlockNoteEditor<any, any, any>
 voiceRecords?: VoiceNoteRecord[]): NoteEditorSnapshot;
 /**
  * The last top-level blocks with about `characters` of text, for a reader that needs only the end of the note.
- * It never reads the rest, so a note with 100,000 blocks costs the same as a short one. Unknown blocks are left out.
+ * It never reads the rest, so a note with 100,000 blocks costs the same as a short one. Unknown content is left out.
  */
 export declare function lastNoteBlocks(doc: Node, characters: number): any[];

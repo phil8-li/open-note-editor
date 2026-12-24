@@ -5,7 +5,8 @@ import { history, undo, redo } from "@tiptap/pm/history"
 import { EditorState } from "@tiptap/pm/state"
 import { getNoteBlockSchema } from "../dist/block-actions.js"
 import { noteBlocks } from "../dist/engine/document.js"
-import { freshNoteState } from "../dist/note-state.js"
+import { directBlocks, freshNoteState } from "../dist/note-state.js"
+import { windowedNoteSchema } from "../dist/window-schema.js"
 
 const blocks = content => [{ type: "paragraph", content }]
 
@@ -61,4 +62,22 @@ test("freshNoteState preserves unknown blocks, inline items, props and styles ac
   assert.equal(saved[1].children[0].id, "p2")
   assert.equal(JSON.stringify(saved).includes("unknownBlock"), false)
   assert.equal(JSON.stringify(saved).includes("preservedProps"), false)
+})
+
+test("a short note that a new editor opens at once is the same document as one that is put into it later", () => {
+  const schema = getNoteBlockSchema(), known = [
+    { id: "h", type: "heading", props: { level: 2 }, content: "Title" }, { id: "p", type: "paragraph", props: { textColor: "red" }, content: [{ type: "text", text: "Bold", styles: { bold: true } }, { type: "link", href: "https://example.com", content: "link" }] },
+    { id: "l", type: "bulletListItem", content: "One", children: [{ id: "n", type: "checkListItem", props: { checked: true }, content: "Two" }] }, { id: "c", type: "codeBlock", props: { language: "js" }, content: "a()" },
+    { id: "t", type: "table", content: { type: "tableContent", rows: [{ cells: ["A", "B"] }, { cells: ["C", { type: "tableCell", content: "D", props: { colspan: 1 } }] }] } }, { id: "i", type: "image", props: { url: "a.png" } }, { id: "d", type: "divider" },
+  ]
+  const direct = BlockNoteEditor.create({ schema, initialContent: directBlocks(known) }).prosemirrorState
+  assert.deepEqual(direct.doc.toJSON(), freshNoteState(direct, known).doc.toJSON())
+  // Content that BlockNote would refuse, and a longer note, go the other way.
+  for (const block of [{ id: "x", type: "chart" }, null, { id: "x", type: "paragraph", props: { owner: "ops" } }, { id: "x", type: "heading", props: { level: 9 } }, { id: "x", type: "paragraph", content: [{ type: "mention" }] }]) assert.equal(directBlocks([block]), undefined)
+  assert.equal(directBlocks(Array.from({ length: 151 }, (_, i) => ({ id: `p${i}`, type: "paragraph" }))), undefined)
+  assert.equal(directBlocks([]), undefined)
+})
+
+test("editors share one schema for long notes, because building it is the slowest part of opening a short one", () => {
+  assert.equal(windowedNoteSchema(getNoteBlockSchema()), windowedNoteSchema(getNoteBlockSchema()))
 })

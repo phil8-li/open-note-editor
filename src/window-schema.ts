@@ -81,8 +81,12 @@ function createWindowedNumberingPlugin(): Plugin<NumberState> {
   })
 }
 
-/** Returns `base` with list numbering that reads only the mounted blocks. `base` does not change. */
+const windowedSchemas = new WeakMap<object, unknown>()
+
+/** Returns `base` with list numbering that reads only the mounted blocks. `base` does not change. Each editor of a base shares it. */
 export function windowedNoteSchema<Schema extends BlockNoteSchema<any, any, any>>(base: Schema): Schema { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const known = windowedSchemas.get(base) as Schema | undefined
+  if (known) return known
   const { numberedListItem } = base.blockSpecs
   if (!numberedListItem?.extensions) return base
   const windowed = (extension: Extension): Extension => extension.key === "numbered-list-item-shortcuts"
@@ -92,9 +96,11 @@ export function windowedNoteSchema<Schema extends BlockNoteSchema<any, any, any>
     (extension: Extension | ((options: any) => Extension)) => // eslint-disable-line @typescript-eslint/no-explicit-any
       typeof extension === "function" ? (options: unknown) => windowed(extension(options)) : windowed(extension),
   )
-  return BlockNoteSchema.create({
+  const schema = BlockNoteSchema.create({
     blockSpecs: { ...base.blockSpecs, numberedListItem: { ...numberedListItem, extensions } },
     inlineContentSpecs: base.inlineContentSpecs,
     styleSpecs: base.styleSpecs,
   }) as unknown as Schema
+  windowedSchemas.set(base, schema)
+  return schema
 }

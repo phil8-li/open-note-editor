@@ -28,6 +28,10 @@ Find the symptom. For an error code, see [LIMITS.md](LIMITS.md).
 
 **Dark mode is half dark.** Set the class `dark` on `<html>` and `theme="dark"` on `NoteEditor`.
 
+**"This note cannot take files."** Pass `uploadFile` to `NoteEditor` when it is mounted.
+
+**Words that are typed after a change of `editable` are not saved by your own code.** The editor has a new `prosemirrorView` then. Read it from `editorRef` each time. `createNoteSync` does this by itself.
+
 **New content in `initialBlocks` does not show.** It is read once for each `noteId`. Give another `noteId`, or change the document through `editorRef`.
 
 **The browser's search does not find a word in a long note.** The word is not in the page. Use `findNoteText`, or `windowing="off"`.
@@ -43,6 +47,10 @@ Find the symptom. For an error code, see [LIMITS.md](LIMITS.md).
 **`duplicate`, but the blocks are not in the note.** Someone removed them or used undo. The id stays used. Use a new `operationId` for a new insert.
 
 **`needs-hunk` for a hunk that looks independent.** It stands next to a block that an earlier hunk changes. Accept both, or use `{ at: "end" }`.
+
+**`schema-rejected` for a block that looks right.** The type has another name, for example `bulletListItem` and not `bulletList`, or a property has a wrong value. The message names it. [All types](ENGINE.md#blocks-for-insert-and-replace)
+
+**The same operation id applies twice after a reload.** The list of ids was not saved. [How](ENGINE.md#commit-once)
 
 **`text-changed` with the right text.** `from` and `to` count UTF-16 units of the block's own text. A line break is one unit, and so is a mention.
 

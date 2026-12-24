@@ -10,7 +10,7 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 | --- | ---: | --- | --- |
 | `.` | 127 | `NoteEditor` with its interface, voice panel, hooks | React 19, both UI packages |
 | `./react` | 178 | Your BlockNote interface: `NoteEditorSurface`, `NoteEditorBody`, `useCreateNoteEditor`, `useVoiceNote`, `useDictationDraft`, and all animations | React 19 |
-| `./engine` | 29 | Notes without a page: operations, proposals, versions, search | |
+| `./engine` | 30 | Notes without a page: operations, proposals, versions, search | |
 | `./sync` | 8 | Offline edits and several devices | |
 | `./core` | 145 | Format checks, format and voice transactions, transcript formatter, suggestions, Fast-justify | |
 | `./local-voice` | 9 | Client of the local speech server | |
@@ -35,11 +35,12 @@ Stylesheets: `./style.css` for the editor. Alone, if you use only that part: `./
 | `noteId` | string, required | The identity of the note. A new value opens another note: new content, new undo history, and open format and voice work is stopped. |
 | `initialBlocks` or `initialMarkdown` | blocks, or text | The first content of this `noteId`. A later change of the prop alone does nothing. Unknown blocks are kept. |
 | `label` | string, `"Note"` | The accessible name |
-| `editable` | boolean, `true` | `false` gives a reader. It is no access control. |
+| `editable` | boolean, `true` | `false` gives a reader. It is no access control. A change makes a new `prosemirrorView`, so read the view from `editorRef` each time. |
 | `theme` | `"light"` or `"dark"`, `"light"` | The theme of the text area. Set the class `dark` on `<html>` too. |
 | `onChange` | `(snapshot) => void` | After each change: `{ blocks, markdown, voiceRecords? }`. Both contents are computed when you read them. |
 | `editorRef` | ref | The live BlockNote editor. `editorRef.current.prosemirrorView` is the ProseMirror view. |
 | `extensions` | BlockNote extensions | Your ProseMirror plugins. Wrap them with `createExtension` from `@blocknote/core`. Read at mount. An extension that owns the content must be used without initial content. |
+| `uploadFile` | `(file, blockId?) => Promise<string or update>` | Stores a file that the person pastes, drops or picks, and returns its address. Check type and size in it. Without it the editor takes no files and says so. When it fails, the person reads that, and the empty block stays for another try. Give it at mount. |
 | `windowing` | `"auto"` or `"off"`, `"auto"` | Above 2,000 top-level blocks only the blocks near the view and the selection are in the page. Read at mount. |
 | `requestFormat` | `(sources, signal, context?) => Promise<unknown>` | Turns on formatting. [How it is checked](../INTEGRATION.md#ai-formatting). `context.scope` is `note`, `block` or `selection`. |
 | `formatReviewMode` | `"inline"` or `"dialog"`, `"inline"` | Apply at once with "Undo", or show a preview first |

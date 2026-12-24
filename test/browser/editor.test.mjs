@@ -250,3 +250,79 @@ test("an editor with the sync plugin was offline: its words and those of a peer 
     pushed: "accepted", phase: "synced", pending: 0, conflicts: 0, first: "theirs Line 0 alpha beta gamma.", own: "Line 3000 alpha beta gamma. mine", same: true,
   })
 })
+
+test("sync goes on after the editor was read-only for a while", async () => {
+  const result = await page.run(async initialBlocks => {
+    const { createNoteAuthority, createNoteSync, noteSyncPlugin } = host.sync, server = createNoteAuthority({ doc: host.engine.openNote(initialBlocks).doc })
+    await host.mount({ initialBlocks, extensions: [{ key: "noteSync", prosemirrorPlugins: [noteSyncPlugin({ clientId: "page", version: 0 })] }] })
+    const first = host.view(), sync = createNoteSync({ view: first, transport: server })
+    const write = word => { const view = host.view(); view.dispatch(view.state.tr.insertText(word, 3)) }
+    write("before "); await sync.flush()
+    host.render({ editable: false }); await host.pause(50)
+    host.render({ editable: true }); await host.pause(50)
+    write("after ")
+    const waiting = sync.status().pendingSteps
+    await server.push({ clientId: "other", seq: 1, version: server.version, steps: [{ stepType: "replace", from: 3, to: 3, slice: { content: [{ type: "text", text: "theirs " }] } }] })
+    const { phase } = await sync.flush(), texts = [server.doc.textContent, host.blocks()[0].text]
+    await sync.close()
+    // BlockNote makes a new view for each change of `editable`. If it stops doing so, this test proves nothing.
+    return { replaced: host.view() !== first, waiting, phase, texts }
+  }, [{ id: "a", type: "paragraph", content: "One." }])
+  assert.deepEqual(result, { replaced: true, waiting: 1, phase: "synced", texts: ["theirs after before One.", "theirs after before One."] })
+})
+
+test("a pasted or dropped file is stored by the host, and without one the person reads why nothing happened", async () => {
+  const give = kind => page.run(async kind => {
+    const view = host.view(), data = new DataTransfer()
+    view.focus()
+    data.items.add(new File(["x"], "plan.png", { type: "image/png" }))
+    const { left, top } = view.dom.getBoundingClientRect()
+    const event = kind === "paste" ? new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })
+      : new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true, clientX: left + 80, clientY: top + 20 })
+    view.dom.dispatchEvent(event)
+    await host.pause(300)
+    const images = []
+    view.state.doc.descendants(node => { if (node.type.name === "image") images.push(node.attrs.url) })
+    return { images, status: document.querySelector(".one-status").textContent, stayed: event.defaultPrevented }
+  }, kind)
+  const initialBlocks = [{ id: "a", type: "paragraph", content: "One." }], message = "This note cannot take files. Add a link to the file instead."
+  await page.run(initialBlocks => host.mount({ initialBlocks }), initialBlocks)
+  for (const kind of ["paste", "drop"]) assert.deepEqual(await give(kind), { images: [], status: message, stayed: true }, kind)
+  await page.run(initialBlocks => host.mount({ initialBlocks, uploadFile: async file => `data:text/plain,${file.name}` }), initialBlocks)
+  assert.deepEqual((await give("paste")).images, ["data:text/plain,plan.png"])
+  assert.deepEqual((await give("drop")).images, ["data:text/plain,plan.png", "data:text/plain,plan.png"])
+})
+
+test("a failed upload tells the person and leaves the block to try again", async () => {
+  const result = await page.run(async initialBlocks => {
+    const quiet = event => event.preventDefault()
+    addEventListener("unhandledrejection", quiet)
+    try {
+      await host.mount({ initialBlocks, uploadFile: async () => { throw new Error("storage is full") } })
+      const data = new DataTransfer(), view = host.view()
+      view.focus()
+      data.items.add(new File(["x"], "plan.png", { type: "image/png" }))
+      view.dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }))
+      await host.pause(300)
+      return { status: document.querySelector(".one-status").textContent, types: host.blocks().map(block => block.type) }
+    } finally { removeEventListener("unhandledrejection", quiet) }
+  }, [{ id: "a", type: "paragraph", content: "One." }])
+  assert.equal(result.status, "The file was not uploaded. Try again from its block.")
+  assert.ok(result.types.includes("image"))
+})
+
+test("a jump into the hidden part of a long note reads no box of a hidden block when the line breaking changes at once", async () => {
+  const boxes = await page.run(async blocks => {
+    await host.mount({ initialBlocks: blocks }); await host.pause(400)
+    const read = Element.prototype.getClientRects
+    let hidden = 0
+    Element.prototype.getClientRects = function () { if (this.hasAttribute("data-one-far")) hidden++; return read.call(this) }
+    try {
+      scrollTo(0, document.documentElement.scrollHeight / 2)
+      host.render({ textJustify: "left" }); host.render({ textJustify: "fast-justify" })
+      await host.pause(300)
+    } finally { Element.prototype.getClientRects = read }
+    return hidden
+  }, long(6000))
+  assert.ok(boxes < 100, `${boxes} hidden boxes were read`)
+})

@@ -15,7 +15,7 @@ import { noteKeyboardExtension } from "./keyboard.js";
 import { NoteActionsContext } from "./note-actions.js";
 import { Button } from "@phil8-li/open-design-system/react/button";
 import { lastNoteBlocks, noteSnapshot } from "./note-snapshot.js";
-import { freshNoteState } from "./note-state.js";
+import { directBlocks, freshNoteState } from "./note-state.js";
 import { LoaderCircle, SparklesIcon, X } from "@phil8-li/open-icon-library/react";
 import { undo } from "@tiptap/pm/history";
 import {
@@ -488,7 +488,8 @@ function EditorSession(props) {
     editorRef,
     collabHistory,
     windowing = "auto",
-    extensions
+    extensions,
+    uploadFile
   } = props;
   const transitionStyle = normalizeFormatTransitionStyle(formatTransition);
   const [windowed] = useState(windowing !== "off");
@@ -505,9 +506,23 @@ function EditorSession(props) {
     () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin()] }),
     []
   );
+  const [direct] = useState(() => directBlocks(initialBlocks));
+  const uploadRef = useRef({ upload: uploadFile, fail: () => {
+  } });
+  uploadRef.current.upload = uploadFile ?? uploadRef.current.upload;
+  const [upload] = useState(() => uploadFile && (async (file, blockId) => {
+    try {
+      return await uploadRef.current.upload(file, blockId);
+    } catch (error) {
+      uploadRef.current.fail();
+      throw error;
+    }
+  }));
   const editor = useCreateNoteEditor({
     schema: noteSchema,
     // eslint-disable-line @typescript-eslint/no-explicit-any
+    initialContent: direct,
+    ...upload ? { uploadFile: upload } : {},
     ...noteContentOptions({ label, editable }),
     ...NOTE_DROP_CURSOR ? { dropCursor: NOTE_DROP_CURSOR } : {},
     extensions: [...windowed ? [windowExtension] : [], fastJustifyExtension, noteKeyboardExtension, ...extensions ?? []]
@@ -647,7 +662,7 @@ function EditorSession(props) {
     }, () => {
     });
   };
-  const installedNote = useRef(initialBlocks === void 0 && initialMarkdown === void 0 ? noteId : null);
+  const installedNote = useRef(direct || initialBlocks === void 0 && initialMarkdown === void 0 ? noteId : null);
   useLayoutEffect(() => {
     const view = getEditorView(editor);
     if (!view || view.isDestroyed) return;
@@ -774,6 +789,26 @@ function EditorSession(props) {
     setNotice({ source, message });
     noticeTimer.current = setTimeout(() => setNotice(null), 4500);
   };
+  uploadRef.current.fail = () => announce("The file was not uploaded. Try again from its block.", "file");
+  const refuseFile = useRef(announce);
+  refuseFile.current = announce;
+  useEffect(() => {
+    const dom = getEditorView(editor)?.dom;
+    if (!dom) return;
+    const onFile = (event) => {
+      const types = [...("clipboardData" in event ? event.clipboardData : event.dataTransfer)?.types ?? []];
+      if (!editor.isEditable || editor.uploadFile || !types.includes("Files") || types.some((type) => type.startsWith("text/") || type.startsWith("blocknote/"))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      refuseFile.current("This note cannot take files. Add a link to the file instead.", "file");
+    };
+    dom.addEventListener("paste", onFile, true);
+    dom.addEventListener("drop", onFile, true);
+    return () => {
+      dom.removeEventListener("paste", onFile, true);
+      dom.removeEventListener("drop", onFile, true);
+    };
+  }, [editor]);
   const announceVoice = (message, priority = "polite") => {
     const text = message.replace("Raw transcript saved below.", "Raw transcript kept in the Raw transcript view.");
     const set = priority === "assertive" ? setVoiceAlert : setVoiceStatus;

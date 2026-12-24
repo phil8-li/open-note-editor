@@ -62,7 +62,10 @@ function createWindowedNumberingPlugin() {
     }
   });
 }
+var windowedSchemas = /* @__PURE__ */ new WeakMap();
 function windowedNoteSchema(base) {
+  const known = windowedSchemas.get(base);
+  if (known) return known;
   const { numberedListItem } = base.blockSpecs;
   if (!numberedListItem?.extensions) return base;
   const windowed = (extension) => extension.key === "numbered-list-item-shortcuts" ? { ...extension, prosemirrorPlugins: [createWindowedNumberingPlugin()] } : extension;
@@ -72,11 +75,13 @@ function windowedNoteSchema(base) {
       typeof extension === "function" ? (options) => windowed(extension(options)) : windowed(extension)
     )
   );
-  return BlockNoteSchema.create({
+  const schema = BlockNoteSchema.create({
     blockSpecs: { ...base.blockSpecs, numberedListItem: { ...numberedListItem, extensions } },
     inlineContentSpecs: base.inlineContentSpecs,
     styleSpecs: base.styleSpecs
   });
+  windowedSchemas.set(base, schema);
+  return schema;
 }
 export {
   windowedNoteSchema

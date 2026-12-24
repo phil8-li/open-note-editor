@@ -132,5 +132,10 @@ export type NoteEditorProps = ({
      * Read when the editor mounts.
      */
     extensions?: BlockNoteEditorOptions<any, any, any>["extensions"];
+    /**
+     * Stores a file that the person pastes, drops or picks, and returns its address, or an update for its block.
+     * Without it the editor takes no files, and says so. Give it at mount; a later function replaces it.
+     */
+    uploadFile?: (file: File, blockId?: string) => Promise<string | Record<string, any>>;
 };
 export declare function NoteEditor(props: NoteEditorProps): import("react").JSX.Element;

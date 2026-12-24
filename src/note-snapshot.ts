@@ -2,7 +2,7 @@ import { nodeToBlock, type Block, type BlockNoteEditor } from "@blocknote/core"
 import type { Node } from "@tiptap/pm/model"
 import { noteBlocks, type NoteBlock } from "./engine/document.ts"
 import { noteToMarkdown } from "./engine/markdown.ts"
-import { UNKNOWN_BLOCK_TYPE } from "./engine/placeholders.ts"
+import { UNKNOWN_BLOCK_TYPE, UNKNOWN_INLINE_TYPE } from "./engine/placeholders.ts"
 import type { NoteEditorSnapshot } from "./note-editor.tsx"
 import type { VoiceNoteRecord } from "./voice.ts"
 
@@ -71,9 +71,17 @@ export function noteSnapshot(
   }
 }
 
+/** A block without the unknown blocks and items in it, also in a table cell. Their text is a label of the editor and not of the note. */
+function withoutUnknown(block: any): any { // eslint-disable-line @typescript-eslint/no-explicit-any
+  const items = (content: any): any => Array.isArray(content) ? content.filter(item => item?.type !== UNKNOWN_INLINE_TYPE) // eslint-disable-line @typescript-eslint/no-explicit-any
+    : content?.type === "tableContent" ? { ...content, rows: content.rows.map((row: any) => ({ ...row, cells: row.cells.map(items) })) } // eslint-disable-line @typescript-eslint/no-explicit-any
+      : Array.isArray(content?.content) ? { ...content, content: items(content.content) } : content
+  return { ...block, content: items(block.content), children: (block.children ?? []).filter((child: any) => child.type !== UNKNOWN_BLOCK_TYPE).map(withoutUnknown) } // eslint-disable-line @typescript-eslint/no-explicit-any
+}
+
 /**
  * The last top-level blocks with about `characters` of text, for a reader that needs only the end of the note.
- * It never reads the rest, so a note with 100,000 blocks costs the same as a short one. Unknown blocks are left out.
+ * It never reads the rest, so a note with 100,000 blocks costs the same as a short one. Unknown content is left out.
  */
 export function lastNoteBlocks(doc: Node, characters: number): any[] { // eslint-disable-line @typescript-eslint/no-explicit-any
   const group = doc.firstChild
@@ -83,7 +91,7 @@ export function lastNoteBlocks(doc: Node, characters: number): any[] { // eslint
     const node = group!.child(index)
     if (node.firstChild?.type.name === UNKNOWN_BLOCK_TYPE) continue
     length += node.textContent.length + 1
-    blocks.unshift(nodeToBlock(node, doc))
+    blocks.unshift(withoutUnknown(nodeToBlock(node, doc)))
   }
   return blocks
 }

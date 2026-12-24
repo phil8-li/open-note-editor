@@ -14,7 +14,7 @@ import { noteKeyboardExtension } from "./keyboard.ts"
 import { NoteActionsContext, type NoteActions } from "./note-actions.tsx"
 import { Button } from "@phil8-li/open-design-system/react/button"
 import { lastNoteBlocks, noteSnapshot } from "./note-snapshot.ts"
-import { freshNoteState } from "./note-state.ts"
+import { directBlocks, freshNoteState } from "./note-state.ts"
 import { LoaderCircle, SparklesIcon, X } from "@phil8-li/open-icon-library/react"
 import { undo } from "@tiptap/pm/history"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
@@ -198,13 +198,18 @@ export type NoteEditorProps = ({ initialBlocks?: PartialBlock[]; initialMarkdown
    * Read when the editor mounts.
    */
   extensions?: BlockNoteEditorOptions<any, any, any>["extensions"] // eslint-disable-line @typescript-eslint/no-explicit-any
+  /**
+   * Stores a file that the person pastes, drops or picks, and returns its address, or an update for its block.
+   * Without it the editor takes no files, and says so. Give it at mount; a later function replaces it.
+   */
+  uploadFile?: (file: File, blockId?: string) => Promise<string | Record<string, any>> // eslint-disable-line @typescript-eslint/no-explicit-any
 }
 
 type FormatPhase = { kind: "idle" }
   | { kind: "requesting" }
   | { kind: "review"; original: ProseMirrorNode; plan: NoteFormatPlan; preview: Block[] }
 
-type EditorNotice = { source: "format" | "dictation"; message: string }
+type EditorNotice = { source: "format" | "dictation" | "file"; message: string }
 
 type VoiceToast =
   | { key: number; kind: "discard"; open: boolean }
@@ -679,7 +684,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     noteId, label = "Note", initialBlocks, initialMarkdown, editable = true, theme = "light", onChange, requestFormat, dictation,
     formatTransition = "siri-wave", textJustify = "fast-justify", formatReviewMode = "inline", formatHandleRef, onCanReplayChange,
     voice, voiceCapture, formatVoice, voiceServerUrl, voiceSamples, initialVoiceRecords, onVoiceRecordSave, voiceLanding = true,
-    voiceHandleRef, editorRootRef, editorRef, collabHistory, windowing = "auto", extensions,
+    voiceHandleRef, editorRootRef, editorRef, collabHistory, windowing = "auto", extensions, uploadFile,
   } = props
   // Legacy "siri" and "waves" run the content-only "siri-wave" engine.
   const transitionStyle = normalizeFormatTransitionStyle(formatTransition)
@@ -699,10 +704,18 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin()] }),
     [],
   )
-  // A new view first renders its document without plugins, so a long note would mount in full. The editor
-  // starts empty, and the layout effect below installs the note before the first paint.
+  // A new view first renders its document without plugins, so a long note would mount in full. Its editor
+  // starts empty, and the layout effect below installs the note before the first paint. So does a note with unknown content.
+  const [direct] = useState(() => directBlocks(initialBlocks))
+  const uploadRef = useRef({ upload: uploadFile, fail: () => {} })
+  uploadRef.current.upload = uploadFile ?? uploadRef.current.upload
+  const [upload] = useState(() => uploadFile && (async (file: File, blockId?: string) => {
+    try { return await uploadRef.current.upload!(file, blockId) } catch (error) { uploadRef.current.fail(); throw error }
+  }))
   const editor = useCreateNoteEditor({
     schema: noteSchema as any, // eslint-disable-line @typescript-eslint/no-explicit-any
+    initialContent: direct,
+    ...(upload ? { uploadFile: upload } : {}),
     ...noteContentOptions({ label, editable }),
     ...(NOTE_DROP_CURSOR ? { dropCursor: NOTE_DROP_CURSOR } : {}),
     extensions: [...(windowed ? [windowExtension] : []), fastJustifyExtension, noteKeyboardExtension, ...(extensions ?? [])],
@@ -856,7 +869,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   }
 
   // Without content from the host, the editor keeps what an extension put there.
-  const installedNote = useRef(initialBlocks === undefined && initialMarkdown === undefined ? noteId : null)
+  const installedNote = useRef(direct || (initialBlocks === undefined && initialMarkdown === undefined) ? noteId : null)
   useLayoutEffect(() => {
     const view = getEditorView(editor)
     if (!view || view.isDestroyed) return
@@ -983,6 +996,27 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     setNotice({ source, message })
     noticeTimer.current = setTimeout(() => setNotice(null), 4500)
   }
+  uploadRef.current.fail = () => announce("The file was not uploaded. Try again from its block.", "file")
+  const refuseFile = useRef(announce)
+  refuseFile.current = announce
+  useEffect(() => {
+    const dom = getEditorView(editor)?.dom
+    if (!dom) return
+    // BlockNote takes a file only when no text comes with it. Without this, the browser leaves the page to open a dropped file.
+    const onFile = (event: ClipboardEvent | DragEvent) => {
+      const types = [...("clipboardData" in event ? event.clipboardData : event.dataTransfer)?.types ?? []]
+      if (!editor.isEditable || editor.uploadFile || !types.includes("Files") || types.some(type => type.startsWith("text/") || type.startsWith("blocknote/"))) return
+      event.preventDefault()
+      event.stopPropagation()
+      refuseFile.current("This note cannot take files. Add a link to the file instead.", "file")
+    }
+    dom.addEventListener("paste", onFile, true)
+    dom.addEventListener("drop", onFile, true)
+    return () => {
+      dom.removeEventListener("paste", onFile, true)
+      dom.removeEventListener("drop", onFile, true)
+    }
+  }, [editor])
 
   /** Polite / assertive announcements to visually hidden live regions (avoiding stacked toasts). */
   const announceVoice = (message: string, priority: "polite" | "assertive" = "polite") => {
