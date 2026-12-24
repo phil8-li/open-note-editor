@@ -13,10 +13,9 @@ What the package bounds, what it does not promise, and what your app does for ea
 **Sync**
 
 - **One person replaces or moves a block, and another one changes the same words in it.** One version stays in the note, and the other one comes back as a conflict. The two are never mixed inside a word.
-- **Two people type in one word** without a move or a replaced block: the letters of both are there, as in other editors with shared typing. Two people who change `1000` to `2000` and to `1500` letter by letter get `2500`. For a value that must stay whole, use `replace` or let your app lock it.
+- **Two people type in one word** without a move or a replaced block: the letters of both are there, as in other editors with shared typing. Two people who change `1000` to `2000` and to `1500` letter by letter get `2500`, and no conflict. For a value that must stay whole, use `replace` or let your app lock it.
 - **An undo is only for the own edits.** It follows a block that another person moved. When that person moved several blocks at once, or a block out of the only place in its group, the undo can do nothing, or it brings the older block back as a second one with a new id. `undo` still answers true then.
-- When two people move the same text to different places, for example with a join and a move, one copy stays, except in 2 of 40,000 random rounds with lost answers and 1 of 40,000 with a restart too. A text of five letters or less can stay twice. So can a text that a program copied out of other blocks into the block that it replaced: in 2 of 40,000 random rounds. After an undo of such a copy, a text that the person had moved into that block before can be gone, without a conflict, until that person also undoes the move: in 1 of 40,000 rounds with many undos.
-- **An undo can take a text with it that it should keep, in 1 of 560,000 random rounds.** One person had divided a line, two others had moved both halves, and an undo removed the second half. One redo brings it back. In the same rounds, one note got two blocks with one id.
+- When two people move the same text to different places, for example with a join and a move, one copy stays, except in 2 of 40,000 random rounds with lost answers and 1 of 40,000 with a restart too, and in 1 of 30,000 with lost answers and only typing, moves, splits and joins. A text of five letters or less can stay twice. So can a text that a program copied out of other blocks into the block that it replaced: in 5 of 70,000 random rounds. After an undo of such a copy, a text that the person had moved into that block before can be gone, without a conflict, until that person also undoes the move: in 1 of 40,000 rounds with many undos.
 - When two people move blocks into each other, one of the moves is dropped and reported.
 - 10,000 unsent edits in 10,000 different blocks need several seconds and more than 1 GB of memory in one rebase. For phones, set `limits.pendingSteps` lower. Typing in one place is cheap at any length.
 - One change of more than 500 steps, for example a program that moves hundreds of blocks in one transaction, needs several batches. When another person edits a moved block between two of them, that text can be lost for a moment or for good.
@@ -51,6 +50,7 @@ What the package bounds, what it does not promise, and what your app does for ea
 | Sync: unsent edits / their JSON characters | 10,000 / 8,000,000 (`limits`) | `outbox-full` |
 | Sync: steps in one batch | 500 (`limits.batchSteps`) | The rest goes in the next batch |
 | Sync: open conflicts | 1,000 (`limits.conflicts`) | `outbox-full` |
+| Sync: new blocks that an undo of the same person can remove | The newest 10,000 before the last change, and those of the last change | An undo leaves the older ones in the note |
 | Each value in `limits` | A number of 1 or more. Any other value, also `0` and `Infinity`, keeps the default | |
 | Live speech window | 20 s (`interimWindowMs`) | A new window starts |
 | Wait for the microphone / for the end of a composed word | 30 s | An error, and nothing changed |

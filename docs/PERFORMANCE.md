@@ -86,7 +86,7 @@ The largest part was the BlockNote schema: each editor built it again for unknow
 
 After these values, sync got a check that counts the words after a rebase. When both people moved a block, a rebase then took 33 ms instead of about 12 ms at 10,000 paragraphs, and 340 ms instead of about 270 ms at 100,000 (median of 5, one more change of the check came after that).
 
-Random rounds, 3,000 of each test, with lost, repeated and late answers, a restart, undo and redo: 0 lost words, 0 repeated edits, and the same note on each device. With the first form of that check, 100,000 rounds of each of six mixes lost no word, and [four rounds](LIMITS.md#known-limits) of the mix with copied blocks repeated one. The final form had 40,000 rounds of each of 14 mixes, 560,000 in all: one lost text, four repeated texts and [one doubled block id](LIMITS.md#known-limits). A run of 30 real minutes with 78,946 edits kept a heap of 17.1 to 17.5 MB.
+Random rounds, 3,000 of each test, with lost, repeated and late answers, a restart, undo and redo: 0 lost words, 0 repeated edits, and the same note on each device. With the first form of that check, 100,000 rounds of each of six mixes lost no word, and [four rounds](LIMITS.md#known-limits) of the mix with copied blocks repeated one. The code of now had 30,000 rounds of each of 14 mixes, 420,000 in all: no lost text, no block id twice, and [four repeated texts](LIMITS.md#known-limits). A run of 30 real minutes with 78,946 edits kept a heap of 17.1 to 17.5 MB.
 
 In the example with 200 devices in one process, one edit takes 0.53 ms, before 0.17 ms. The old example was faster and lost offline words in 801 of 1,000 rounds.
 
@@ -108,8 +108,8 @@ Bundles by esbuild 0.28.1, minified, after gzip, without the dependencies. A tes
 | --- | ---: |
 | `./engine`, everything | 22,579 |
 | `openNote`, `noteBlocks`, `applyNoteOperations` | 11,587 |
-| `./sync`, everything | 19,005 |
-| `createNoteSync`, `loadNoteSync`, `noteSyncPlugin` | 18,268 |
+| `./sync`, everything | 19,349 |
+| `createNoteSync`, `loadNoteSync`, `noteSyncPlugin` | 18,592 |
 | `proposeNoteFormat`, `createNoteFormatTransaction` from `./core` | 3,399 |
 
 The goals were 15 kB for the engine and 6 kB for sync. Both are missed. In the engine, the block commands and the format code are part of it. In sync, the rules for moved blocks, for an undo, for the reports and for the storage checks take about two thirds: each one stopped a loss that random tests had found.

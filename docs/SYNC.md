@@ -226,7 +226,7 @@ Store three things for each note, and change them in one database transaction: t
 | | The same `clientId` and `seq` with the same steps: answer `accepted`, change nothing. The first answer was lost. |
 | | The same `seq` with other steps: fail with the code `invalid-batch`. |
 | | `batch.version` is not the current version: answer `behind`. |
-| | Else apply the steps, check the document, store the batch, add 1 to the version, answer `accepted`. A document that the schema refuses, or that has one block id twice, fails with `invalid-batch`. |
+| | Else apply the steps, check the document, store the batch, add 1 to the version, answer `accepted`. A document that the schema refuses, or that has one block id twice, fails with `invalid-batch`. Check the ids of the whole document: a step can bring an id with a new block, or set it as an attribute of a block that is there. |
 
 - A version counts batches. An answer always has the current version.
 - Apply steps with `Step.fromJSON(schema, json)` from `@tiptap/pm/transform` and the schema of `openNote([]).doc.type.schema`. `createNoteAuthority` in `src/sync.ts` is 50 lines and shows each check.

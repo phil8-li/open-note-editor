@@ -6,7 +6,8 @@
 // ./sync grew by 7.2 kB. 2.9 of them: an undo keeps the words of others and follows a moved block. 1.4: a last check that
 // counts the words after a rebase or an undo, and reports or keeps each one that would be lost. The other 2.8: edits of two people in one word no longer mix, a
 // block id is never there twice, and a text that two people moved to different places is there once. Random rounds lost
-// or repeated a text without each of these parts. The last 0.1: a batch that never ends inside a change.
+// or repeated a text without each of these parts. The last 0.1: a batch that never ends inside a change. After that
+// 0.3 more, inside the limits: ids that arrive as an attribute, and reports of unseen text that equals the removed one.
 import assert from "node:assert/strict"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
