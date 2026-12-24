@@ -20,6 +20,7 @@ var RECEIVE_STEPS = 500;
 var REBASE_COPIES = 5e6;
 var RUN_BYTES = 256e3;
 var PART_BYTES = 16;
+var MADE_BLOCKS = 1e4;
 var syncKey = new PluginKey("openNoteEditorSync");
 var loadedSteps = /* @__PURE__ */ new WeakMap();
 var randomId = () => Array.from(crypto.getRandomValues(new Uint32Array(3)), (part) => part.toString(36)).join("");
@@ -115,7 +116,13 @@ function noteSyncPlugin(options) {
         if (!received && !tr.docChanged) return own;
         signal();
         if (received) return received.state;
-        if (tr.getMeta("openNoteEditorSyncRepair") === void 0) for (const id of newIds(tr)) made.add(id);
+        if (tr.getMeta("openNoteEditorSyncRepair") === void 0) {
+          for (const id of made) {
+            if (made.size <= MADE_BLOCKS) break;
+            made.delete(id);
+          }
+          for (const id of newIds(tr)) made.add(id);
+        }
         return appendLocal(own, tr);
       }
     },
@@ -525,7 +532,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     originals[i] = tr.doc;
   }
   let foreign = [];
-  const receivedAt = tr.steps.length, moves = [], shared = [], tookAway = /* @__PURE__ */ new Set();
+  const receivedAt = tr.steps.length, moves = [], shared = [], tookAway = /* @__PURE__ */ new Set(), leftPlace = /* @__PURE__ */ new Set();
   for (const step of received) {
     const last = tr.steps.length > receivedAt ? tr.steps.at(-1) : void 0, parts = moveAndEdit(last, tr.docs.at(-1), tr.doc, step);
     if (parts) moves.push([tr.steps.length - 1, tr.steps.length]);
@@ -703,10 +710,13 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     }
     places.appendMap(step.getMap(), pending.length - 1 - i);
     kept.push(next);
+    entry.step.getMap().forEach((from, to) => {
+      if (to > from) for (const { node } of wholeBlocks(original, from, to).values()) for (const id of blocksIn(node).keys()) leftPlace.add(id);
+    });
     step.getMap().forEach((from, to) => {
       if (to > from) for (const { node } of wholeBlocks(now, from, to).values()) for (const id of blocksIn(node).keys()) tookAway.add(id);
     });
-    if (entry.shared || step instanceof ReplaceStep && step.from === step.to && created[i].some((id) => seenIds.has(id) && !tookAway.has(id))) {
+    if (entry.shared || step instanceof ReplaceStep && step.from === step.to && created[i].some((id) => (seenIds.has(id) || leftPlace.has(id)) && !tookAway.has(id))) {
       next.shared = true;
       shared.push(tr.steps.length - (single ? 1 : entry.count));
     }

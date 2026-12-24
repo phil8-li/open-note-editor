@@ -85,7 +85,7 @@ test("rounds that lost or repeated a block before stay correct", async () => {
     [EDITS, [259, 526, 1020, 1065, 1281, 5779, 12602]], [[...EDITS, ...undo], [88604]],
     [moves, [305, 437, 617, 887, 922, 1929, 1979, 2178, 2360, 3254, 3494, 4731, 4956, 5679, 5809, 11739, 14342, 15474, 19923, 20435, 27580, 32265, 45283, 48123, 69805, 74596, 74841]],
     [UNDO_EDITS, [7, 46, 210, 372, 417, 405, 943, 1004, 1164, 1254, 10762, 15712, 18179, 20712, 30647, 32491]], [REWRITE_EDITS, [2, 62, 223, 2546, 6797, 18824, 20717, 32147, 34407, 55965, 71006]], [[...REWRITE_EDITS, ...undo], [62, 233, 251, 362, 1633, 1875]],
-    [MIXED_EDITS, [397, 1690, 2698, 2798, 4055, 8109, 8250, 13841, 14025, 58377], mixedNote()], [[...MIXED_EDITS, ...undo], [580, 644, 1085, 59158], mixedNote()], [[...MIXED_EDITS, "phrase", "phrase", "phrase", "undo", ...undo], [1041, 1130, 1866, 17178, 30113, 39368, 112802], mixedNote()],
+    [MIXED_EDITS, [397, 1690, 2698, 2798, 4055, 8109, 8250, 13841, 14025, 58377], mixedNote()], [[...MIXED_EDITS, ...undo], [580, 644, 1085, 59158], mixedNote()], [[...MIXED_EDITS, "phrase", "phrase", "phrase", "undo", ...undo], [1041, 1130, 1866, 17178, 30113, 39368, 109141, 112802], mixedNote()],
   ]) for (const seed of seeds) assert.deepEqual((await partsRound(seed, kinds, base)).issues, [], `${kinds.length} kinds, seed ${seed}`)
 })
 
@@ -490,6 +490,21 @@ test("a redo after an undo that gave a copy a new id never brings the old id bac
     assert.equal(textOf(view.state.doc), "Beta!|Gamma|")
     await sync.close()
   }
+})
+
+test("an undo of a new block still removes it after the user made many others, and an undo of a later move keeps it", async () => {
+  const { view, sync } = pair(), dispatch = view.dispatch.bind(view), before = view.state.doc
+  sync.setOnline(false)
+  const add = blocks => view.dispatch(closeHistory(view.state.tr).insert(1, blocks))
+  add([block("new", "New")])
+  add(Array.from({ length: 9_000 }, (_, i) => block(`many${i}`, "")))
+  add(Array.from({ length: 900 }, (_, i) => block(`more${i}`, "")))
+  moveBlock(view, "new")
+  undo(view.state, dispatch)
+  assert.ok(placeOf(view.state.doc, "new"))
+  for (let i = 0; i < 3; i++) undo(view.state, dispatch)
+  assert.ok(view.state.doc.eq(before))
+  await sync.close()
 })
 
 test("an undo keeps the words that another person wrote inside the own text, and a redo and an undo after it too", async () => {

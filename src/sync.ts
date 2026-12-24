@@ -113,6 +113,8 @@ const REBASE_COPIES = 5_000_000
 const RUN_BYTES = 256_000
 /** What one edit inside a run counts for in the byte limit, because undo keeps each edit in memory. */
 const PART_BYTES = 16
+/** Ids of own blocks that an undo may remove for good. After that many newer ones, an undo keeps the block. */
+const MADE_BLOCKS = 10_000
 
 type Part = { step: Step; inverted: Step; previous: Part | null }
 
@@ -268,7 +270,10 @@ export function noteSyncPlugin(options: { clientId: string; version: number }): 
         if (!received && !tr.docChanged) return own
         signal()
         if (received) return received.state
-        if (tr.getMeta("openNoteEditorSyncRepair") === undefined) for (const id of newIds(tr)) made.add(id)
+        if (tr.getMeta("openNoteEditorSyncRepair") === undefined) {
+          for (const id of made) { if (made.size <= MADE_BLOCKS) break; made.delete(id) }
+          for (const id of newIds(tr)) made.add(id)
+        }
         return appendLocal(own, tr)
       },
     },
@@ -746,7 +751,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   }
 
   let foreign: [number, number][] = []
-  const receivedAt = tr.steps.length, moves: [number, number][] = [], shared: number[] = [], tookAway = new Set<string>()
+  const receivedAt = tr.steps.length, moves: [number, number][] = [], shared: number[] = [], tookAway = new Set<string>(), leftPlace = new Set<string>()
   for (const step of received) {
     // Another person moved a block and edited it. As a plain move and an edit, the edits of the user can go with it.
     const last = tr.steps.length > receivedAt ? tr.steps.at(-1) : undefined, parts = moveAndEdit(last, tr.docs.at(-1), tr.doc, step)
@@ -912,9 +917,11 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     }
     places.appendMap(step.getMap(), pending.length - 1 - i)
     kept.push(next)
+    entry.step.getMap().forEach((from, to) => { if (to > from) for (const { node } of wholeBlocks(original, from, to).values()) for (const id of blocksIn(node).keys()) leftPlace.add(id) })
     step.getMap().forEach((from, to) => { if (to > from) for (const { node } of wholeBlocks(now, from, to).values()) for (const id of blocksIn(node).keys()) tookAway.add(id) })
-    // A step that also removes something is not only such an insert. Its undo brings that back.
-    if (entry.shared || step instanceof ReplaceStep && step.from === step.to && created[i].some(id => seenIds.has(id) && !tookAway.has(id))) {
+    // A step that also removes something is not only such an insert. Its undo brings that back. The block can also be one
+    // that the user made, when the step that made it had no place any more and this insert is all that is left of it.
+    if (entry.shared || step instanceof ReplaceStep && step.from === step.to && created[i].some(id => (seenIds.has(id) || leftPlace.has(id)) && !tookAway.has(id))) {
       next.shared = true
       shared.push(tr.steps.length - (single ? 1 : entry.count))
     }
