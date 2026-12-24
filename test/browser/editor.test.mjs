@@ -182,6 +182,28 @@ test("a scroll in a long note justifies each paragraph in view and does not read
   assert.ok(result.boxes < 5000, `${result.boxes} boxes were read`)
 })
 
+test("a new line in a long note does not also move the window in the same frame", async () => {
+  await page.run(blocks => host.mount({ initialBlocks: blocks }), long(5000))
+  const result = await page.run(async () => {
+    const frame = () => new Promise(done => requestAnimationFrame(done)), view = host.view()
+    let moves = 0
+    const dispatch = view.props.dispatchTransaction ?? (tr => view.updateState(view.state.apply(tr)))
+    view.setProps({ dispatchTransaction(tr) { if (!tr.docChanged && tr.getMeta("one-block-window$")?.viewport) moves++; dispatch.call(view, tr) } })
+    host.caret("p10"); await host.pause(300)
+    let together = 0, blank = 0, start = moves
+    for (let i = 0; i < 80; i++) {
+      const before = moves, { schema, selection } = view.state
+      view.dispatch(view.state.tr.split(selection.from, 2, [{ type: schema.nodes.blockContainer, attrs: { id: `n${i}` } }, { type: schema.nodes.paragraph }]).scrollIntoView())
+      await frame()
+      if (moves > before) together++
+      if ([...document.querySelectorAll("[data-one-far]")].some(el => { const box = el.getBoundingClientRect(); return box.height > 0 && box.bottom > 1 && box.top < innerHeight - 1 })) blank++
+      await frame(); await frame()
+    }
+    return { moved: moves > start, together, blank, blocks: host.blocks().length }
+  })
+  assert.deepEqual(result, { moved: true, together: 0, blank: 0, blocks: 5080 })
+})
+
 test("a whole-note format that starts the window plays no transition and offers one undo", async () => {
   const result = await page.run(async dividers => {
     const replay = []

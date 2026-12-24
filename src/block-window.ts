@@ -344,6 +344,7 @@ function trackViewport(view: EditorView, shared: Shared, { overscan, printLimit 
   let destroyed = false
   let frame = 0
   let composed = false
+  let edited = false
   let compositionTimer: ReturnType<typeof setTimeout> | undefined
   let heights = new WeakMap<ProseMirrorNode, number>()
   let estimates = new WeakMap<ProseMirrorNode, number>()
@@ -568,14 +569,16 @@ function trackViewport(view: EditorView, shared: Shared, { overscan, printLimit 
     return found
   }
 
+  /** True when a hidden run is in the view or less than `margin` away from it. */
+  const hiddenWithin = (visible: { top: number; bottom: number }, margin: number) => spacers.some(({ el }) => {
+    const box = el.getBoundingClientRect()
+    return box.bottom > visible.top - margin && box.top < visible.bottom + margin
+  })
+
   /** The viewport range to mount, or null while the mounted blocks still cover the view and half of it on each side. */
   const nextViewport = (visible: { top: number; bottom: number }): [number, number] | null => {
     const size = visible.bottom - visible.top
-    const near = spacers.some(({ el }) => {
-      const box = el.getBoundingClientRect()
-      return box.bottom > visible.top - size / 2 && box.top < visible.bottom + size / 2
-    })
-    if (!near) return null
+    if (!hiddenWithin(visible, size / 2)) return null
     const reach = Math.max(MIN_OVERSCAN_PX, overscan * size)
     const next: [number, number] = [locate(visible.top - reach).index, locate(visible.bottom + reach).index]
     const [first, last] = current()!.viewport
@@ -629,11 +632,18 @@ function trackViewport(view: EditorView, shared: Shared, { overscan, printLimit 
     for (let pass = 0; pass < 4; pass++) {
       measure(visible)
       const viewport = nextViewport(visible)
-      if (!viewport) return
+      if (!viewport) break
+      if (edited && !hiddenWithin(visible, 0)) {
+        // The frame of a key already pays for the edit. Nothing in the view is hidden, so the move can wait for the next one.
+        edited = false
+        schedule()
+        return
+      }
       view.dispatch(metaTransaction({ viewport }))
       if (destroyed || !current()?.on) return
+      if (pass === 3) schedule()
     }
-    schedule()
+    edited = false
   }
   const schedule = () => {
     if (!frame && !destroyed && win && current()?.on) frame = win.requestAnimationFrame(check)
@@ -685,6 +695,7 @@ function trackViewport(view: EditorView, shared: Shared, { overscan, printLimit 
   return {
     update(_view: EditorView, prevState: EditorState) {
       if (view.state.doc === prevState.doc && current() === windowState(prevState)) return
+      edited ||= view.state.doc !== prevState.doc
       sync()
       schedule()
     },

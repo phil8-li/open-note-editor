@@ -242,6 +242,7 @@ function trackViewport(view, shared, { overscan, printLimit }) {
   let destroyed = false;
   let frame = 0;
   let composed = false;
+  let edited = false;
   let compositionTimer;
   let heights = /* @__PURE__ */ new WeakMap();
   let estimates = /* @__PURE__ */ new WeakMap();
@@ -435,13 +436,13 @@ function trackViewport(view, shared, { overscan, printLimit }) {
     }
     return found;
   };
+  const hiddenWithin = (visible, margin) => spacers.some(({ el }) => {
+    const box = el.getBoundingClientRect();
+    return box.bottom > visible.top - margin && box.top < visible.bottom + margin;
+  });
   const nextViewport = (visible) => {
     const size = visible.bottom - visible.top;
-    const near = spacers.some(({ el }) => {
-      const box = el.getBoundingClientRect();
-      return box.bottom > visible.top - size / 2 && box.top < visible.bottom + size / 2;
-    });
-    if (!near) return null;
+    if (!hiddenWithin(visible, size / 2)) return null;
     const reach = Math.max(MIN_OVERSCAN_PX, overscan * size);
     const next = [locate(visible.top - reach).index, locate(visible.bottom + reach).index];
     const [first, last] = current().viewport;
@@ -490,11 +491,17 @@ function trackViewport(view, shared, { overscan, printLimit }) {
     for (let pass = 0; pass < 4; pass++) {
       measure(visible);
       const viewport = nextViewport(visible);
-      if (!viewport) return;
+      if (!viewport) break;
+      if (edited && !hiddenWithin(visible, 0)) {
+        edited = false;
+        schedule();
+        return;
+      }
       view.dispatch(metaTransaction({ viewport }));
       if (destroyed || !current()?.on) return;
+      if (pass === 3) schedule();
     }
-    schedule();
+    edited = false;
   };
   const schedule = () => {
     if (!frame && !destroyed && win && current()?.on) frame = win.requestAnimationFrame(check);
@@ -540,6 +547,7 @@ function trackViewport(view, shared, { overscan, printLimit }) {
   return {
     update(_view, prevState) {
       if (view.state.doc === prevState.doc && current() === windowState(prevState)) return;
+      edited ||= view.state.doc !== prevState.doc;
       sync();
       schedule();
     },
