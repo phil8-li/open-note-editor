@@ -76,7 +76,7 @@ Mixed blocks: 1% tables, 5% code blocks of 16 lines, 10% short items, quotes, an
 | One typed letter: p95 with the plugin minus p95 without it | 1,000 | 0.03 ms |
 | Save 1,000 unsent inserts, p95 | 200 | 0.21 ms |
 
-Random rounds, 1,000 of each kind, with lost, repeated and late answers and a restart: 0 lost words, 0 repeated edits, and the same note on each device. Runs of 80,000 rounds for each kind of edit had 0 lost, 0 repeated and 0 mixed texts too. A run of 30 real minutes with 78,946 edits kept a heap of 17.1 to 17.5 MB.
+Random rounds, 1,000 of each kind, with lost, repeated and late answers and a restart: 0 lost words, 0 repeated edits, and the same note on each device. Runs of 80,000 rounds for each of eight mixes of edits had 0 lost and 0 mixed texts. [Three rounds](LIMITS.md#known-limits) had a repeated one. A run of 30 real minutes with 78,946 edits kept a heap of 17.1 to 17.5 MB.
 
 In the example with 200 devices in one process, one edit takes 0.53 ms, before 0.17 ms. The old example was faster and lost offline words in 801 of 1,000 rounds.
 
@@ -96,10 +96,10 @@ Bundles by esbuild 0.28.1, minified, after gzip, without the dependencies. A tes
 
 | What you import | Bytes |
 | --- | ---: |
-| `./engine`, everything | 21,021 |
-| `openNote`, `noteBlocks`, `applyNoteOperations` | 10,948 |
-| `./sync`, everything | 14,421 |
-| `createNoteSync`, `loadNoteSync`, `noteSyncPlugin` | 13,661 |
+| `./engine`, everything | 22,508 |
+| `openNote`, `noteBlocks`, `applyNoteOperations` | 11,580 |
+| `./sync`, everything | 14,683 |
+| `createNoteSync`, `loadNoteSync`, `noteSyncPlugin` | 13,921 |
 | `proposeNoteFormat`, `createNoteFormatTransaction` from `./core` | 3,399 |
 
 The goals were 15 kB for the engine and 6 kB for sync. Both are missed. In the engine, the block commands and the format code are part of it. In sync, the rules for moved blocks, the reports and the storage checks take about half: each one stopped a loss that random tests had found.

@@ -8,15 +8,16 @@ A document engine without a page, optional sync, and long notes. Apps for 0.2.0 
 
 ### Added
 
-- **`./engine`.** Open, read, change and search a note in Node.js. Typed operations, each call checked, applied once and undone in one step. A session that saves the ids of applied operations. Schema versions with migrations in both directions. Markdown without a DOM. [Engine](docs/ENGINE.md)
+- **`./engine`.** Open, read, change and search a note in Node.js. Typed operations, also for one table cell, each call checked, applied once and undone in one step. A session that saves the ids of applied operations, and `noteOperationIds` for the editor. Schema versions with migrations in both directions. Markdown without a DOM. [Engine](docs/ENGINE.md)
 - **Proposals.** Changes as JSON beside the note, with an author and sources. Stream text into them, preview, accept a part. An edit in another block does not break them.
 - **`./sync`.** Offline edits, rebase, a saved queue, and a report of each text that lost its place. You write the server. [Sync](docs/SYNC.md)
 - **Unknown content is kept.** A block, inline item, style or property of another version opens, shows a label, and is saved as it was.
-- `NoteEditor`: the props `windowing` and `extensions`.
+- `NoteEditor`: the props `windowing`, `extensions` and `uploadFile`. Without `uploadFile`, a pasted or dropped file now gives a message. Before, nothing happened.
 - `./core`: the option `operationId` for voice and transcript builders, `expected`, `replaced` and `keptBlockIds` for `createVoiceReplaceBlocksTransaction`, and `OPERATION_META_KEY`.
 - Voice: a recording whose last upload failed is kept, with "Try again", "Save audio" and "Review text". `VoiceCaptureError` and `VoiceNoteError` have `audio` and `retry`. New option `interimWindowMs`, new `reviewKeptText` in `useVoiceNote`.
 - Commands `test:smoke`, `test:regression`, `test:integration`, `test:compatibility`, `test:performance`, `test:stress`, `test:soak`, and tests of the mounted editor in Chrome.
 - Examples `headless-engine.mjs` and `offline-note.mjs`. Pages for the engine, sync, voice, the API, every public name, limits, compatibility, performance, migration and troubleshooting. The tests run their samples.
+- `scripts/bench-editor.mjs` measures the mounted editor: open, type and Enter, at any length of a note.
 - `scripts/set-install-pin.mjs` sets the commit of every install command.
 
 ### Changed
@@ -29,7 +30,7 @@ A document engine without a page, optional sync, and long notes. Apps for 0.2.0 
 - `snapshot.blocks` is computed when it is read.
 - Delete, align and format of many blocks grow in line with the note, before with its square.
 - `examples/collab-three-peers.mjs` uses `./sync`.
-- Opening a small note takes a few milliseconds longer.
+- Opening a small note takes 1 to 2 milliseconds longer.
 - CI runs on Node.js 22, 24 and 26.
 
 ### Fixed

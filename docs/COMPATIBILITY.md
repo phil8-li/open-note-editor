@@ -32,7 +32,7 @@ Not tested on any browser: a real input method such as Pinyin (Chromium's compos
 | React 19.2, 19.3 | Yes. React 18 is not supported |
 | Vite 8, Next.js 16.5 | The first sample of the README, built and opened in Chromium, with server rendering in Next.js |
 | esbuild 0.28 | Yes, with `conditions: ["style"]` |
-| TypeScript 5.9 and 7.1 | The samples of these pages, `strict`, `moduleResolution: "Bundler"` |
+| TypeScript 5.9 and 7.1 | The samples of these pages, `strict`, `moduleResolution: "Bundler"`, with `skipLibCheck`. Without it, `lib` must have `ESNext`: a declaration of a dependency (`@shikijs/types`) uses newer names than `ES2023` |
 | TypeScript with `NodeNext` | `./sync`, `./table-layout`, `./format-detector`, `./fast-justify`, `./local-voice`. `./core` and `./engine` need `skipLibCheck` |
 | BlockNote 0.54.0, `@tiptap/pm` 3.31.3 | Pinned. Another version is not tested |
 
