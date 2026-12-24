@@ -2558,6 +2558,7 @@ function createFastJustifyPlugin(config) {
               const topY = Math.max(rect.top + 4, -viewportOverscanPx);
               const bottomY = Math.min(rect.bottom - 4, vh + viewportOverscanPx);
               const shown = mountedRangeBetween(view, topY, bottomY);
+              if (!shown && domEl.dataset?.oneWindowed === "true") return caretBand;
               const startHit = shown ? { pos: shown.from } : view.posAtCoords({ left: probeX, top: topY });
               const endHit = shown ? { pos: shown.to } : view.posAtCoords({ left: probeX, top: bottomY });
               if (startHit && endHit) {

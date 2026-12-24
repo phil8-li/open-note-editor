@@ -541,14 +541,14 @@ test("warm breakLines runs under 0.1ms on demo prose and sub-millisecond on 200-
     breakLines(longPrepared, 480)
   }
 
-  // The best of 25 batches with 20 calls each. A slow function is slow in every batch, and a pause of the process is only in some.
-  const bestAverage = run => Math.min(...Array.from({ length: 25 }, () => {
-    const start = performance.now()
-    for (let i = 0; i < 20; i++) run()
-    return (performance.now() - start) / 20
-  }))
-  const demoAvgMs = bestAverage(() => breakLines(demoPrepared, 448))
-  const longAvgMs = bestAverage(() => breakLines(longPrepared, 480))
+  const ITERS = 500
+  const t0 = performance.now()
+  for (let i = 0; i < ITERS; i++) breakLines(demoPrepared, 448)
+  const demoAvgMs = (performance.now() - t0) / ITERS
+
+  const t1 = performance.now()
+  for (let i = 0; i < ITERS; i++) breakLines(longPrepared, 480)
+  const longAvgMs = (performance.now() - t1) / ITERS
 
   assert.ok(demoAvgMs < 0.1, `Demo warm breakLines too slow: ${demoAvgMs.toFixed(4)}ms (target <0.1ms)`)
   assert.ok(longAvgMs < 0.5, `200-word warm breakLines too slow: ${longAvgMs.toFixed(4)}ms (target <0.5ms)`)
@@ -1187,6 +1187,27 @@ test("a view far from the caret justifies only its own paragraphs, not every one
     const near = justifiedAt(30)
     assert.deepEqual([near[0], near.at(-1), near.length], [0, 70, 71], "a view that touches the blocks around the caret joins them")
     assert.ok(view.state.doc.eq(doc))
+  } finally {
+    view.destroy()
+  }
+})
+
+test("over a hidden run of a windowed note no block is asked for its place", () => {
+  const blocks = Array.from({ length: 1000 }, (_, i) => pmBlock(`p${i}`, "paragraph", `${i} ${LONG_EDITORIAL_PROSE.slice(0, 260)}`))
+  const doc = pmSchema.nodes.doc.create(null, pmSchema.nodes.blockGroup.create(null, blocks))
+  const view = createMockEditorView(EditorState.create({ schema: pmSchema, doc, plugins: [createFastJustifyPlugin({ initialMode: "fast-justify" })] }), 420)
+  try {
+    view.dom.isConnected = true
+    view.dom.dataset = { oneWindowed: "true" }
+    view.dom.querySelectorAll = () => []
+    view.dom.getBoundingClientRect = () => ({ left: 0, top: -30000, bottom: 30000, width: 420, height: 60000 })
+    // For a point outside of the mounted blocks, `posAtCoords` reads the box of each hidden one.
+    let asked = 0
+    view.posAtCoords = () => { asked++; return { pos: 5 } }
+    refreshFastJustify(view)
+    assert.equal(asked, 0)
+    const found = FAST_JUSTIFY_PLUGIN_KEY.getState(view.state).decorations.find().filter(deco => deco.type.attrs?.class === "one-fj-block")
+    assert.ok(found.length > 0 && found.length < 200, "the blocks around the caret are justified")
   } finally {
     view.destroy()
   }
