@@ -85,12 +85,13 @@ test("rounds that lost or repeated a block before stay correct", async () => {
     [EDITS, [259, 526, 1020, 1065, 1281, 5779, 12602]], [[...EDITS, ...undo], [88604]],
     [moves, [305, 437, 617, 887, 922, 1929, 1979, 2178, 2360, 3254, 3494, 4731, 4956, 5679, 5809, 11739, 14342, 15474, 19923, 20435, 27580, 32265, 45283, 48123, 69805, 74596, 74841]],
     [UNDO_EDITS, [7, 46, 210, 372, 417, 943, 1004, 10762, 15712, 18179, 20712, 30647, 32491]], [REWRITE_EDITS, [2, 62, 223, 2546, 6797, 18824, 20717, 32147, 34407, 55965, 71006]], [[...REWRITE_EDITS, ...undo], [62, 233, 362]],
-    [MIXED_EDITS, [397, 1690, 2698, 2798, 4055, 8109, 8250, 13841, 14025, 58377], mixedNote()], [[...MIXED_EDITS, ...undo], [59158], mixedNote()], [[...MIXED_EDITS, "phrase", "phrase", "phrase", "undo", ...undo], [1041], mixedNote()],
+    [MIXED_EDITS, [397, 1690, 2698, 2798, 4055, 8109, 8250, 13841, 14025, 58377], mixedNote()], [[...MIXED_EDITS, ...undo], [59158], mixedNote()], [[...MIXED_EDITS, "phrase", "phrase", "phrase", "undo", ...undo], [1041, 17178, 30113, 39368], mixedNote()],
   ]) for (const seed of seeds) assert.deepEqual((await partsRound(seed, kinds, base)).issues, [], `${kinds.length} kinds, seed ${seed}`)
 })
 
 test("a table cell that two people edited and moved, over a restart, has each word once", async () => {
-  assert.deepEqual((await clientRound(649, { faults: true, restart: true, kinds: MIXED_EDITS, base: mixedNote() })).issues, [])
+  // The second one also joined two blocks that another person split and moved.
+  for (const seed of [649, 23526]) assert.deepEqual((await clientRound(seed, { faults: true, restart: true, kinds: MIXED_EDITS, base: mixedNote() })).issues, [], `seed ${seed}`)
 })
 
 test("the random edits really move, remove and format blocks", () => {

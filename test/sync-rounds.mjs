@@ -73,6 +73,8 @@ export function randomEdit(view, next, kinds, word) {
   doc.descendants((node, pos) => { if (node.isTextblock) texts.push({ node, from: pos + 1, to: pos + 1 + node.content.size }) })
   const kind = pick(kinds), target = pick(all), cells = texts.filter(({ node }) => node.type.name === "tableParagraph"), text = pick(kind === "cell" && cells.length ? cells : texts)
   const gap = ({ node, from }) => from + pick([0, ...[...node.textContent.matchAll(/_/g)].map(match => match.index + 1)])
+  // Someone removed all text, and only images are left.
+  if (!text && !["image", "color", "remove", "move", "nest", "undo", "redo"].includes(kind)) return
   closeHistory(tr)
   view.own.add(word)
   if (kind === "type" || kind === "cell") {
@@ -112,7 +114,7 @@ export function randomEdit(view, next, kinds, word) {
   // The last child takes its group with it, as the schema requires.
   const range = alone ? [target.pos - 1, target.pos + target.node.nodeSize + 1] : [target.pos, target.pos + target.node.nodeSize]
   if (kind === "remove" && removable) tr.delete(...range)
-  const inBlock = text.node.type.name !== "tableParagraph" && text.node.type.name !== "codeBlock"
+  const inBlock = text && text.node.type.name !== "tableParagraph" && text.node.type.name !== "codeBlock"
   if (kind === "split" && inBlock) tr.split(gap(text), 2, [{ type: schema.nodes.blockContainer, attrs: { id: `s${word}` } }, { type: schema.nodes.paragraph }])
   if (kind === "mark" && text.node.content.size) tr.addMark(text.from, text.to, schema.marks.bold.create())
   if (kind === "kind" && target.node.firstChild.isTextblock) tr.setNodeMarkup(target.pos + 1, schema.nodes[pick(["paragraph", "heading", "bulletListItem", "quote"])])

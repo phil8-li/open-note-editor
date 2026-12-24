@@ -422,10 +422,12 @@ function keepOthersText(tr: Transaction, { meant, missing }: { meant: Ranges[]; 
     const words = (root: ProseMirrorNode, ranges: Ranges) => ranges.map(([from, to]) => root.textBetween(from, to, "", "\ufffc")).join("")
     tr.mapping.maps[step].forEach((from, to) => { if (to > from) for (const [id, { node, pos }] of wholeBlocks(doc, from, to)) {
       const end = pos + node.nodeSize, old = findBlock(tr.doc, id)
-      if (!lost.some(piece => piece.from >= pos && piece.to <= end) || !old || words(doc, removes.filter(range => range[0] >= pos && range[1] <= end)) !== words(old.node, leavesBetween(old.node, 0, old.node.content.size, []))) continue
-      tr.replaceWith(old.pos, old.pos + old.node.nodeSize, node)
+      const isSame = old?.node.eq(node)
+      if (!lost.some(piece => piece.from >= pos && piece.to <= end) || !old || !isSame && words(doc, removes.filter(range => range[0] >= pos && range[1] <= end)) !== words(old.node, leavesBetween(old.node, 0, old.node.content.size, []))) continue
+      if (!isSame) tr.replaceWith(old.pos, old.pos + old.node.nodeSize, node)
       lost = lost.filter(piece => piece.from < pos || piece.to > end)
     } })
+    if (!lost.length) continue
     // The step was made to join two blocks, or to bring one back between two that are far from each other now. It would
     // only remove text of others. Take it back, and keep what it inserts.
     if (!own) {
@@ -750,7 +752,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     // The two sides of an insert can move to different places. The mapped step then replaces all text between them.
     if (entry.run && step instanceof ReplaceStep && step.to > step.from) step = new ReplaceStep(step.from, step.from, step.slice)
     // The server moved the same block later, so its copy has this text already.
-    if (entry.repair && step instanceof ReplaceStep) {
+    if (entry.repair && step instanceof ReplaceStep && step.from === step.to) {
       const { from, slice } = step
       if ([from, from - slice.size].some(at => slice.size && at >= 0 && at + slice.size <= now.content.size && now.slice(at, at + slice.size).eq(slice))) continue
     }
@@ -853,7 +855,8 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     places.appendMap(step.getMap(), pending.length - 1 - i)
     kept.push(next)
     step.getMap().forEach((from, to) => { if (to > from) for (const { node } of wholeBlocks(now, from, to).values()) for (const id of blocksIn(node).keys()) tookAway.add(id) })
-    if (entry.shared || created[i].some(id => seenIds.has(id) && !tookAway.has(id))) {
+    // A step that also removes something is not only such an insert. Its undo brings that back.
+    if (entry.shared || step instanceof ReplaceStep && step.from === step.to && created[i].some(id => seenIds.has(id) && !tookAway.has(id))) {
       next.shared = true
       shared.push(tr.steps.length - (single ? 1 : entry.count))
     }
@@ -1075,7 +1078,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
       const { pos: start, deleted } = places.mapResult(first.pos, 1), end = places.mapResult(first.pos + size, -1)
       const left = last({ ...first, pos: deleted || end.deleted || end.pos - start !== size ? null : start })
       // A repair can also bring the block of the server back, although the user had moved its text on.
-      for (const part of [...joined(through([second], from, tr.steps.length, true), second.text, trial.doc), ...repaired.has(b.id!) ? [{ ...second, pos: null }] : []]) {
+      for (const part of [...joined(through([second], from, tr.steps.length, true), second.text, tr.doc), ...repaired.has(b.id!) ? [{ ...second, pos: null }] : []]) {
         const right = last(part)
         if (left === null || right === null || Math.abs(left + part.at - at - right) < part.text.length) continue
         // The person who took the text out of its block wins over the one who left it there, and the server wins over the user.

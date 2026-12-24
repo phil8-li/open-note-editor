@@ -14,10 +14,11 @@ What the package bounds, what it does not promise, and what your app does for ea
 
 - **One person replaces or moves a block, and another one changes the same words in it.** One version stays in the note, and the other one comes back as a conflict. The two are never mixed inside a word.
 - **Two people type in one word** without a move or a replaced block: the letters of both are there, as in other editors with shared typing. Two people who change `1000` to `2000` and to `1500` letter by letter get `2500`. For a value that must stay whole, use `replace` or let your app lock it.
-- **An undo can bring a block back that another person moved meanwhile.** The moved block keeps its id. The block that comes back is a second one, with a new id, so a text can be there twice after an undo.
-- When two people move the same text to different places, for example with a join and a move, one copy stays. A text of five letters or less can stay twice. So can a text that a program copied out of other blocks into the block that it replaced: this happened in 3 of 80,000 random rounds, and in none of the rounds without such a program.
+- **An undo is only for the own edits.** It follows a block that another person moved. When that person moved several blocks at once, or a block out of the only place in its group, the undo can do nothing, or it brings the older block back as a second one with a new id. `undo` still answers true then.
+- When two people move the same text to different places, for example with a join and a move, one copy stays. A text of five letters or less can stay twice. So can a text that a program copied out of other blocks into the block that it replaced: in 2 of 40,000 random rounds. After an undo of such a copy, a text that is in another block for others can be gone without a conflict: in 1 of 40,000 rounds with many undos. Without such a program, no round had either.
 - When two people move blocks into each other, one of the moves is dropped and reported.
 - 10,000 unsent edits in 10,000 different blocks need several seconds and more than 1 GB of memory in one rebase. For phones, set `limits.pendingSteps` lower. Typing in one place is cheap at any length.
+- One pasted text is one step. A server with a smaller limit for a request refuses it each time.
 - A full queue does not stop the person from writing. It warns, and new edits are then not saved on the device.
 - One open editor for each storage key. Two tabs are not coordinated.
 

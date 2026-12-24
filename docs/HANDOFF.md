@@ -10,7 +10,7 @@ Open:
 
 | Subject | State |
 | --- | --- |
-| Size of `./engine` and `./sync` | 22.6 and 17.5 kB. The goals were 15 and 6 |
+| Size of `./engine` and `./sync` | 22.6 and 17.6 kB. The goals were 15 and 6 |
 | Opening small notes | 1 to 2 ms slower at 50 blocks, 5 to 9%. The largest part was the BlockNote schema, which each editor built again (3.3 ms); now all editors share it. The rest is the wider schema for unknown content and the window plugin |
 | `engines.node` | Says `>=24`, although all tests pass on 22 |
 | One very large block | A table with thousands of rows is always completely in the page |
