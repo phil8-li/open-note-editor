@@ -20,7 +20,7 @@ Created and maintained by Haoyang (Phil) Li (`phil8-li`). Package `@phil8-li/ope
 - **Typography (`./fast-justify`):** Knuth-Plass dynamic line breaking, `latin`/`mixed`/`cjk` script routing, CJK Kinsoku rules, and automatic fallback to `left` below `34em`.
 - **Voice notes:** English, Chinese, and code-switching; verbatim `rawTranscript` persisted across formatting and Undo; Web Speech API + `bilingual-heuristic-v1` fallback; optional Apple Silicon Python 3.12 FastAPI/MLX server (`Qwen3-ASR 1.7B` + `Qwen3-4B-Instruct`, `127.0.0.1:8765`, ~4.4 GB download).
 - **Entry points:** 27 total exports (18 JS/TS, 8 CSS, 1 `./package.json`). Root `.` (127 exports), hosted `./react` (178 exports, no UI peers), headless `./core` (145 exports, no React or UI peers), notes without a page `./engine` (30 exports), optional `./sync` (8 exports).
-- **Blocks and tests:** 16 featured block types (+7 extra slash-menu entries, 10 Turn into), 4 format detectors, 528 JS test cases (40 files), 61 Python static test cases.
+- **Blocks and tests:** 16 featured block types (+7 extra slash-menu entries, 10 Turn into), 4 format detectors, 529 JS test cases (40 files), 61 Python static test cases.
 
 ## Repository documentation
 
