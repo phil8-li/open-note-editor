@@ -4,6 +4,7 @@ import { Plugin, PluginKey, Selection, TextSelection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 var BLOCK_WINDOW_KEY = /* @__PURE__ */ new PluginKey("one-block-window");
 var INITIAL_BLOCKS = 40;
+var GROW_BLOCKS = 40;
 var MIN_OVERSCAN_PX = 1250;
 var MOUNTED = { mounted: true };
 var COMPOSITION_READ_MS = 40;
@@ -72,7 +73,8 @@ function mapViewport(tr, [first, last]) {
   const pos = positionOf(before, Math.min(first, before.childCount));
   const moved = tr.mapping.mapResult(pos, 1), end = indexAt(after, moved.pos);
   const start = moved.deletedAfter ? Math.min(end, Math.max(first, indexAt(after, tr.mapping.map(pos, -1)))) : end;
-  return [start, start + last - first];
+  const length = last - first, tail = indexAt(after, Math.max(1, tr.mapping.map(positionOf(before, Math.min(last + 1, before.childCount)), -1) - 1));
+  return [start, start + Math.max(length, Math.min(length + GROW_BLOCKS, tail - start))];
 }
 var windowState = (state) => BLOCK_WINDOW_KEY.getState(state);
 function mountedRanges(state) {
@@ -243,6 +245,7 @@ function trackViewport(view, shared, { overscan, printLimit }) {
   let frame = 0;
   let composed = false;
   let edited = false;
+  let placed = 0;
   let compositionTimer;
   let heights = /* @__PURE__ */ new WeakMap();
   let estimates = /* @__PURE__ */ new WeakMap();
@@ -442,11 +445,15 @@ function trackViewport(view, shared, { overscan, printLimit }) {
   });
   const nextViewport = (visible) => {
     const size = visible.bottom - visible.top;
-    if (!hiddenWithin(visible, size / 2)) return null;
+    const [first, last] = current().viewport;
+    placed ||= last - first;
+    if (!hiddenWithin(visible, size / 2) && last - first <= placed + GROW_BLOCKS) return null;
     const reach = Math.max(MIN_OVERSCAN_PX, overscan * size);
     const next = [locate(visible.top - reach).index, locate(visible.bottom + reach).index];
-    const [first, last] = current().viewport;
-    if (next[0] === first && next[1] === last) return null;
+    if (next[0] === first && next[1] === last) {
+      placed = last - first;
+      return null;
+    }
     if (!anchors.length) {
       const { index, top } = locate(visible.top);
       anchors = [{ id: group().child(index).attrs.id, index, el: null, y: top - origin() }];
@@ -497,6 +504,7 @@ function trackViewport(view, shared, { overscan, printLimit }) {
         schedule();
         return;
       }
+      placed = viewport[1] - viewport[0];
       view.dispatch(metaTransaction({ viewport }));
       if (destroyed || !current()?.on) return;
       if (pass === 3) schedule();

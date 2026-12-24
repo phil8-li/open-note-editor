@@ -52,6 +52,8 @@ type WindowMeta = { viewport?: [number, number]; focus?: number | null; all?: bo
 export const BLOCK_WINDOW_KEY = /* @__PURE__ */ new PluginKey<BlockWindowState>("one-block-window")
 
 const INITIAL_BLOCKS = 40
+/** How many blocks one edit may add to the viewport range, and how long the range may grow before it is placed again. */
+const GROW_BLOCKS = 40
 /** `fast-justify` looks for text up to 1,200 px outside the viewport. Those blocks must have a layout. */
 const MIN_OVERSCAN_PX = 1250
 const MOUNTED = { mounted: true }
@@ -138,6 +140,7 @@ function placeRanges(group: ProseMirrorNode, wanted: [number, number][]): Mounte
 /**
  * Keeps the viewport on the same blocks when a transaction adds or removes blocks above it. If the first block
  * is gone, the range starts where it was: at the seam of a deletion, or inside the blocks that replaced it.
+ * Blocks that are added inside the range make it longer, so new lines do not push a visible block out at its end.
  */
 function mapViewport(tr: Transaction, [first, last]: [number, number]): [number, number] {
   const before = tr.before.firstChild!, after = tr.doc.firstChild!
@@ -147,7 +150,8 @@ function mapViewport(tr: Transaction, [first, last]: [number, number]): [number,
   const pos = positionOf(before, Math.min(first, before.childCount))
   const moved = tr.mapping.mapResult(pos, 1), end = indexAt(after, moved.pos)
   const start = moved.deletedAfter ? Math.min(end, Math.max(first, indexAt(after, tr.mapping.map(pos, -1)))) : end
-  return [start, start + last - first]
+  const length = last - first, tail = indexAt(after, Math.max(1, tr.mapping.map(positionOf(before, Math.min(last + 1, before.childCount)), -1) - 1))
+  return [start, start + Math.max(length, Math.min(length + GROW_BLOCKS, tail - start))]
 }
 
 const windowState = (state: EditorState) => BLOCK_WINDOW_KEY.getState(state) as WindowState | undefined
@@ -345,6 +349,8 @@ function trackViewport(view: EditorView, shared: Shared, { overscan, printLimit 
   let frame = 0
   let composed = false
   let edited = false
+  /** The length of the viewport range when it was last placed from real positions. */
+  let placed = 0
   let compositionTimer: ReturnType<typeof setTimeout> | undefined
   let heights = new WeakMap<ProseMirrorNode, number>()
   let estimates = new WeakMap<ProseMirrorNode, number>()
@@ -575,14 +581,21 @@ function trackViewport(view: EditorView, shared: Shared, { overscan, printLimit 
     return box.bottom > visible.top - margin && box.top < visible.bottom + margin
   })
 
-  /** The viewport range to mount, or null while the mounted blocks still cover the view and half of it on each side. */
+  /**
+   * The viewport range to mount, or null while the mounted blocks still cover the view and half of it on each side
+   * and new blocks did not make the range much longer.
+   */
   const nextViewport = (visible: { top: number; bottom: number }): [number, number] | null => {
     const size = visible.bottom - visible.top
-    if (!hiddenWithin(visible, size / 2)) return null
+    const [first, last] = current()!.viewport
+    placed ||= last - first
+    if (!hiddenWithin(visible, size / 2) && last - first <= placed + GROW_BLOCKS) return null
     const reach = Math.max(MIN_OVERSCAN_PX, overscan * size)
     const next: [number, number] = [locate(visible.top - reach).index, locate(visible.bottom + reach).index]
-    const [first, last] = current()!.viewport
-    if (next[0] === first && next[1] === last) return null
+    if (next[0] === first && next[1] === last) {
+      placed = last - first
+      return null
+    }
     if (!anchors.length) {
       // A far jump shows only a spacer. Keep the block that belongs at the top of the view there.
       const { index, top } = locate(visible.top)
@@ -639,6 +652,7 @@ function trackViewport(view: EditorView, shared: Shared, { overscan, printLimit 
         schedule()
         return
       }
+      placed = viewport[1] - viewport[0]
       view.dispatch(metaTransaction({ viewport }))
       if (destroyed || !current()?.on) return
       if (pass === 3) schedule()

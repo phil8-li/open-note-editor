@@ -128,6 +128,20 @@ test("edits of another person above and below keep the viewport on the same bloc
   checkRanges(state)
 })
 
+test("new lines inside the viewport hide none of its blocks, and a large paste does not mount every block", () => {
+  let state = view(select(start(1000, { threshold: 100 }), "b425"), 400, 440)
+  for (let i = 0; i < 30; i++) {
+    state = state.apply(state.tr.split(state.selection.from, 2, [{ type: nodes.blockContainer, attrs: { id: `n${i}` } }, { type: nodes.paragraph }]))
+    assert.equal(spans(state).length, 1, `a gap after ${i + 1} new lines: ${JSON.stringify(spans(state))}`)
+    assert.ok(isMounted(state, "b400") && isMounted(state, "b440"))
+  }
+  assert.deepEqual(windowOf(state).viewport, [400, 470])
+  checkRanges(state)
+  state = state.apply(state.tr.insert(positionOf(state, "b430"), many(500, "p")))
+  assert.deepEqual(windowOf(state).viewport, [400, 510])
+  checkRanges(state)
+})
+
 test("deleting the caret block keeps the new caret mounted, and undo brings both back", () => {
   let state = view(select(start(1000, { threshold: 100 }, [history()]), "b700"), 10, 50)
   const before = state.doc

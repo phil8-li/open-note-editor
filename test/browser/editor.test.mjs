@@ -191,7 +191,7 @@ test("a new line in a long note does not also move the window in the same frame"
     view.setProps({ dispatchTransaction(tr) { if (!tr.docChanged && tr.getMeta("one-block-window$")?.viewport) moves++; dispatch.call(view, tr) } })
     host.caret("p10"); await host.pause(300)
     let together = 0, blank = 0, start = moves
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < 160; i++) {
       const before = moves, { schema, selection } = view.state
       view.dispatch(view.state.tr.split(selection.from, 2, [{ type: schema.nodes.blockContainer, attrs: { id: `n${i}` } }, { type: schema.nodes.paragraph }]).scrollIntoView())
       await frame()
@@ -199,9 +199,10 @@ test("a new line in a long note does not also move the window in the same frame"
       if ([...document.querySelectorAll("[data-one-far]")].some(el => { const box = el.getBoundingClientRect(); return box.height > 0 && box.bottom > 1 && box.top < innerHeight - 1 })) blank++
       await frame(); await frame()
     }
-    return { moved: moves > start, together, blank, blocks: host.blocks().length }
+    const mounted = [...document.querySelectorAll(".one-note-live .bn-block-group > .bn-block-outer")].filter(block => block.textContent).length
+    return { moved: moves > start, together, blank, bounded: mounted < 250, blocks: host.blocks().length }
   })
-  assert.deepEqual(result, { moved: true, together: 0, blank: 0, blocks: 5080 })
+  assert.deepEqual(result, { moved: true, together: 0, blank: 0, bounded: true, blocks: 5160 })
 })
 
 test("a whole-note format that starts the window plays no transition and offers one undo", async () => {
