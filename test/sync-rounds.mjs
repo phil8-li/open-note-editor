@@ -36,20 +36,28 @@ export const blocksOf = doc => {
   return blocks
 }
 
+/** The pieces of text between two signs that are gone. A letter typed beside a piece changes it, and removes nothing. */
+const removedParts = (before, after) => {
+  const [was, now] = [before, after].map(doc => doc.textBetween(0, doc.content.size, "\n", "\n")), left = new Set(now.match(/[a-z0-9]+_?/g))
+  return [...new Set(was.match(/[a-z0-9]+_?/g))].filter(part => !left.has(part) && was.split(part).length > now.split(part).length)
+}
+
 /**
  * A view without a DOM. `seen` collects each word that a local edit removed: its author had it on the screen. An undo or
  * a redo may remove only the words that this person wrote, so another word that it removes is not in `seen`.
- * An undo can also leave a word twice, and then two people can each remove one of them. `once` has the words with one
- * copy less, and a second time in this map means that nobody has it any more.
+ * An undo can also leave a word twice, and then two people can each remove one of them, one of them also with a redo.
+ * `once` has the words with one copy less, and a second time in this map means that nobody has it any more.
+ * `parts` has the parts of divided words that a local edit removed.
  */
 export function headlessView(state, seen = new Set(), once = new Map()) {
   return {
-    state, composing: false, seen, once, own: new Set(), back: new Set(),
+    state, composing: false, seen, once, own: new Set(), back: new Set(), parts: new Set(),
     dispatch(tr) {
-      const received = tr.getMeta("addToHistory") === false, before = received ? null : docWords(this.state.doc)
+      const received = tr.getMeta("addToHistory") === false, before = received ? null : docWords(this.state.doc), old = this.state.doc
       this.state = this.state.apply(tr)
-      const isUndo = Boolean(tr.getMeta("history$"))
-      if (before && !isUndo) for (const word of new Set(before)) if (before.filter(one => one === word).length > docWords(this.state.doc).filter(one => one === word).length) once.set(word, (once.get(word) ?? 0) + 1)
+      const isUndo = Boolean(tr.getMeta("history$")), isRedo = Boolean(tr.getMeta("history$")?.redo)
+      if (before && !isUndo) for (const part of removedParts(old, this.state.doc)) this.parts.add(part)
+      if (before && (!isUndo || isRedo)) for (const word of new Set(before)) if (before.filter(one => one === word).length > docWords(this.state.doc).filter(one => one === word).length) once.set(word, (once.get(word) ?? 0) + 1)
       if (!before) return
       const after = new Set(docWords(this.state.doc)), had = new Set(before)
       for (const word of had) if (!after.has(word) && (!isUndo || this.own.has(word) || this.back.has(word))) seen.add(word)
@@ -155,7 +163,8 @@ export function unexplained({ authority, views, typed, conflicts, copies = false
   if (copies) for (const word of new Set(views.flatMap(view => [...view.once.keys()]))) if (views.reduce((sum, view) => sum + (view.once.get(word) ?? 0), 0) > 1) seen.add(word)
   // A split cuts a word, also more than once. Each part must be there or in a report.
   const all = whole ? "" : [authority.doc.textBetween(0, authority.doc.content.size, "\n", "\n"), ...conflicts.map(({ text }) => text)].join("\n")
-  const isThere = part => new RegExp(`(^|[^a-z0-9])${part}${part.endsWith("_") ? "" : "([^a-z0-9]|$)"}`).test(all)
+  const removed = new Set(views.flatMap(view => [...view.parts]))
+  const isThere = part => removed.has(part) || new RegExp(`(^|[^a-z0-9])${part}${part.endsWith("_") ? "" : "([^a-z0-9]|$)"}`).test(all)
   const isDivided = word => !whole && (isThere(word) || Array.from(word).some((_letter, i) => i > 0 && isThere(word.slice(0, i)) && isDivided(word.slice(i))))
   views.forEach((view, i) => { if (!view.state.doc.eq(authority.doc)) issues.push(`peer ${i} differs from the server`) })
   try { authority.doc.check() } catch { issues.push("invalid document") }
