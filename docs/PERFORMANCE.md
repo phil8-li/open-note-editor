@@ -7,19 +7,26 @@ All values are from one development machine, not from a server or a phone. Measu
 | | |
 | --- | --- |
 | Before | `afe6826633284a389e6334014705b84dce8fab92`, version 0.2.0 |
-| After | version 0.3.0. Browser: `c0fdcf9333da3116ed7b612cd7180cedbec6e09c`. Without a browser: `2aaf31f8cc202d62c0a84def43d2a95dae3b873a`; the code that those rows measure is the same in both. Voice: `c510ff73b7b760616225ee0079dbcea21cb74cd7`, also the same code |
+| After | version 0.3.0. Browser: `c0fdcf9333da3116ed7b612cd7180cedbec6e09c`. Without a browser: `2aaf31f8cc202d62c0a84def43d2a95dae3b873a`. The engine, the editor and sync changed after these commits, and the tables were not measured again, except for opening 50 blocks and the sizes. Voice: `c510ff73b7b760616225ee0079dbcea21cb74cd7`, also the same code |
 | Machine | Apple M5 Pro, 15 cores, 48 GB, macOS 27.2.1 |
 | Runtimes | Node 24.24.0, Chromium 153 without a window |
 | Load | Other programs ran. The load average was 20 to 75 for the values before, and 29 to 132 for those after. The values marked † are from an earlier run at 165 to 171. So a ratio from this page is only a rough guide. Counts and sizes do not depend on the load. |
 
-`n` is the number of measured values. With fewer than 20 there is no p95. The harness mounts the shipped `NoteEditor` and is not part of this repository. What you can run here:
+`n` is the number of measured values. With fewer than 20 there is no p95.
+
+**Measure the editor yourself.** This mounts `NoteEditor` in headless Chrome, opens notes, types and presses Enter. `--out` writes every sample and the environment as JSON:
 
 ```sh
-npm run test:performance                     # bundle sizes, and document work without a browser
-CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" node scripts/bench-long-doc.mjs --chrome
+node scripts/bench-editor.mjs --blocks 50,10000,100000 --opens 5 --keys 60 --out bench.json
 ```
 
-The second command types into a 10,000-block BlockNote editor in Chrome. It does not mount `NoteEditor`, so it does not show the effect of the window.
+`--windowing off` shows the same note with all blocks in the page. `CHROME_BIN` sets another browser. The tables below come from a larger harness that also starts version 0.2.0 beside this one. It needs a build of both, so it is not in this repository, and its values can differ from those of the script.
+
+```sh
+npm run test:performance     # bundle sizes, and document work without a browser
+# A plain BlockNote editor with 10,000 blocks, without NoteEditor. It needs the path of Chrome:
+CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" node scripts/bench-long-doc.mjs --chrome
+```
 
 ## Long notes in the browser
 
@@ -44,14 +51,15 @@ Mixed blocks: 1% tables, 5% code blocks of 16 lines, 10% short items, quotes, an
 - The memory of the whole page process at 100,000 blocks was 360 MB. Two runs of the version before gave 1,683 and 264 MB, so it proves nothing.
 - A jump with the scrollbar to another place in 100,000 blocks showed text after 58 ms (median of 10).
 
-**Slower than before.** Opening a small note takes a little longer. The cause was not searched; each block is now also checked for unknown content. 30 opens of each version in turns:
+**Slower than before.** Opening a small note takes a little longer. Measured before the last changes of sync, which a plain editor does not load. Three runs with 150 opens of each version in turns, 50 blocks, median:
 
-| Blocks | Before, median | After, median |
-| ---: | ---: | ---: |
-| 50 | 23.9 ms | 26.7 ms |
-| 300 | 54.9 ms | 58.9 ms |
-| 1,000 | 153 ms | 160 ms |
-| 1,900 | 318 ms | 334 ms |
+| Run | Before | After | |
+| ---: | ---: | ---: | ---: |
+| 1 | 21.8 ms | 23.7 ms | +8.7% |
+| 2 | 22.2 ms | 23.5 ms | +5.9% |
+| 3 | 22.4 ms | 23.5 ms | +4.9% |
+
+The largest part was the BlockNote schema: each editor built it again for unknown content, which took 3.3 ms. Now all editors share one. Notes of up to 150 blocks also go straight into the new editor. What is left comes from the wider schema and the plugin for long notes.
 
 ## Changes without a browser
 
@@ -76,7 +84,9 @@ Mixed blocks: 1% tables, 5% code blocks of 16 lines, 10% short items, quotes, an
 | One typed letter: p95 with the plugin minus p95 without it | 1,000 | 0.03 ms |
 | Save 1,000 unsent inserts, p95 | 200 | 0.21 ms |
 
-Random rounds, 1,000 of each kind, with lost, repeated and late answers and a restart: 0 lost words, 0 repeated edits, and the same note on each device. Runs of 80,000 rounds for each of eight mixes of edits had 0 lost and 0 mixed texts. [Three rounds](LIMITS.md#known-limits) had a repeated one. A run of 30 real minutes with 78,946 edits kept a heap of 17.1 to 17.5 MB.
+After these values, sync got a check that counts the words after a rebase. When both people moved a block, a rebase then took 33 ms instead of about 12 ms at 10,000 paragraphs, and 340 ms instead of about 270 ms at 100,000 (median of 5, one more change of the check came after that).
+
+Random rounds, 3,000 of each test, with lost, repeated and late answers, a restart, undo and redo: 0 lost words, 0 repeated edits, and the same note on each device. Longer runs were made with builds before the last check: 40,000 rounds of each of twelve mixes lost no word, and [some rounds repeated a text](LIMITS.md#known-limits). A run of 30 real minutes with 78,946 edits kept a heap of 17.1 to 17.5 MB.
 
 In the example with 200 devices in one process, one edit takes 0.53 ms, before 0.17 ms. The old example was faster and lost offline words in 801 of 1,000 rounds.
 
@@ -96,10 +106,10 @@ Bundles by esbuild 0.28.1, minified, after gzip, without the dependencies. A tes
 
 | What you import | Bytes |
 | --- | ---: |
-| `./engine`, everything | 22,508 |
-| `openNote`, `noteBlocks`, `applyNoteOperations` | 11,580 |
-| `./sync`, everything | 14,683 |
-| `createNoteSync`, `loadNoteSync`, `noteSyncPlugin` | 13,921 |
+| `./engine`, everything | 22,579 |
+| `openNote`, `noteBlocks`, `applyNoteOperations` | 11,587 |
+| `./sync`, everything | 18,909 |
+| `createNoteSync`, `loadNoteSync`, `noteSyncPlugin` | 18,162 |
 | `proposeNoteFormat`, `createNoteFormatTransaction` from `./core` | 3,399 |
 
-The goals were 15 kB for the engine and 6 kB for sync. Both are missed. In the engine, the block commands and the format code are part of it. In sync, the rules for moved blocks, the reports and the storage checks take about half: each one stopped a loss that random tests had found.
+The goals were 15 kB for the engine and 6 kB for sync. Both are missed. In the engine, the block commands and the format code are part of it. In sync, the rules for moved blocks, for an undo, for the reports and for the storage checks take about two thirds: each one stopped a loss that random tests had found.
