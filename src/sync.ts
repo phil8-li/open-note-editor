@@ -130,6 +130,8 @@ type Entry = {
   repair?: boolean
   /** True for the insert of a block that another person had moved too. An undo of it would remove their block. */
   shared?: boolean
+  /** True when it belongs to the entry before it, as the insert of a move does. A batch does not end between the two. */
+  tied?: boolean
   /** Set when the entry goes into a batch. From then on nothing joins it, so a retry sends the same steps. */
   seq: number | null
   json?: string
@@ -222,10 +224,14 @@ function appendLocal(own: SyncState, tr: Transaction): SyncState {
     } else {
       const entry = entryOf(step, inverted, addToHistory, loaded?.seq)
       entry.repair = i >= ((tr.getMeta("openNoteEditorSyncRepair") as number | undefined) ?? Infinity)
+      entry.tied = !loaded && (i > 0 || tr.getMeta("appendedTransaction") !== undefined)
       pending.push(entry)
       bytes += entry.bytes
     }
   })
+  // Repairs bring back what a move of the user left out. In a batch of their own, others would see the note without that
+  // text and take it for deleted. So all from the first moved or new block on goes together.
+  if (tr.getMeta("openNoteEditorSyncRepair") === 0) for (let i = pending.findIndex(({ step }) => sliceIds(step).length) + 1; i > 0 && i < pending.length; i++) pending[i] = { ...pending[i], tied: true }
   return { ...own, pending, bytes, session, seq }
 }
 
@@ -707,6 +713,7 @@ function conflictList(prefix: string) {
 /**
  * Undo the unsent edits, apply the received steps, and apply the unsent edits again at their new places.
  * Each repeated edit mirrors its undo step, so positions inside it survive and `history` keeps its undo.
+ * No repeated edit is in a batch any more: the server got another one at that version, so it can never take the old one.
  */
 function rebase(state: EditorState, own: SyncState, version: number, received: readonly Step[], joined = new Set<Entry>()): {
   tr: Transaction; base: ProseMirrorNode; pending: Entry[]; repairs: Repair[]; conflicts: StoredConflict[]; moves: Moves; shared: Shared
@@ -879,7 +886,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     for (const id of rewrites) rewritten.add(id)
     if (single) {
       mirror(tr, first)
-      next = { ...entryOf(step, step.invert(now), entry.addToHistory, entry.seq), repair: entry.repair }
+      next = { ...entryOf(step, step.invert(now), entry.addToHistory), repair: entry.repair, tied: entry.tied }
     } else {
       const parts: Part[] = []
       for (let part: Part | null = entry.parts; part; part = part.previous) parts.push(part)
@@ -893,7 +900,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
         mirror(tr, index)
         previous = { step: part!, inverted: part!.invert(at), previous }
       }
-      next = { ...entry, step, run: { from: (step as ReplaceStep).from, size: entry.run!.size }, parts: previous!, json: undefined }
+      next = { ...entry, step, run: { from: (step as ReplaceStep).from, size: entry.run!.size }, parts: previous!, seq: null, json: undefined }
     }
     places.appendMap(step.getMap(), pending.length - 1 - i)
     kept.push(next)
@@ -1514,6 +1521,10 @@ export function nextNoteBatch(state: EditorState, limit = MAX_BATCH_STEPS, maxBy
       // A limit that is not a number must not stop the sync, so each comparison is false for it.
       return i > 0 && (i >= MAX_BATCH_STEPS || i >= limit || bytes > maxBytes)
     })
+    // End where a change ends, if there is such a place.
+    let border = end
+    while (border > 0 && pending[border].tied) border--
+    if (border > 0) end = border
     // A move can insert its copy before it deletes the block. The server refuses a batch that ends between the two.
     const steps = pending.slice(0, end < 0 ? 0 : end).map(entry => entry.step)
     while (end > 1 && makesCopies(base, steps.slice(0, end).reduce((doc, step) => step.apply(doc).doc!, base), steps)) end--

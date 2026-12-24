@@ -77,10 +77,12 @@ function appendLocal(own, tr) {
     } else {
       const entry = entryOf(step, inverted, addToHistory, loaded?.seq);
       entry.repair = i >= (tr.getMeta("openNoteEditorSyncRepair") ?? Infinity);
+      entry.tied = !loaded && (i > 0 || tr.getMeta("appendedTransaction") !== void 0);
       pending.push(entry);
       bytes += entry.bytes;
     }
   });
+  if (tr.getMeta("openNoteEditorSyncRepair") === 0) for (let i = pending.findIndex(({ step }) => sliceIds(step).length) + 1; i > 0 && i < pending.length; i++) pending[i] = { ...pending[i], tied: true };
   return { ...own, pending, bytes, session, seq };
 }
 function noteSyncPlugin(options) {
@@ -674,7 +676,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     for (const id of rewrites) rewritten.add(id);
     if (single) {
       mirror(tr, first);
-      next = { ...entryOf(step, step.invert(now), entry.addToHistory, entry.seq), repair: entry.repair };
+      next = { ...entryOf(step, step.invert(now), entry.addToHistory), repair: entry.repair, tied: entry.tied };
     } else {
       const parts = [];
       for (let part = entry.parts; part; part = part.previous) parts.push(part);
@@ -691,7 +693,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
         mirror(tr, index);
         previous = { step: part, inverted: part.invert(at), previous };
       }
-      next = { ...entry, step, run: { from: step.from, size: entry.run.size }, parts: previous, json: void 0 };
+      next = { ...entry, step, run: { from: step.from, size: entry.run.size }, parts: previous, seq: null, json: void 0 };
     }
     places.appendMap(step.getMap(), pending.length - 1 - i);
     kept.push(next);
@@ -1195,6 +1197,9 @@ function nextNoteBatch(state, limit = MAX_BATCH_STEPS, maxBytes = Infinity) {
       bytes += entry.bytes;
       return i > 0 && (i >= MAX_BATCH_STEPS || i >= limit || bytes > maxBytes);
     });
+    let border = end;
+    while (border > 0 && pending[border].tied) border--;
+    if (border > 0) end = border;
     const steps = pending.slice(0, end < 0 ? 0 : end).map((entry) => entry.step);
     while (end > 1 && makesCopies(base, steps.slice(0, end).reduce((doc, step) => step.apply(doc).doc, base), steps)) end--;
     for (const entry of end < 0 ? pending : pending.slice(0, end)) entry.seq = seq + 1;

@@ -91,6 +91,7 @@ test("rounds that lost or repeated a block before stay correct", async () => {
 
 test("a moved block that got the edits of others one after another, and was joined by someone else, is there once", async () => {
   for (const seed of [1123, 9831]) assert.deepEqual((await clientRound(seed, { faults: true })).issues, [], `seed ${seed}`)
+  for (const seed of [17523, 19477, 34657]) assert.deepEqual((await clientRound(seed, { faults: true, restart: true })).issues, [], `restart, seed ${seed}`)
 })
 
 test("a table cell that two people edited and moved, over a restart, has each word once", async () => {
@@ -593,6 +594,29 @@ test("the server refuses a batch that puts one id into the note twice, and a bat
   view.dispatch(receiveNoteBatches(view.state, [batch]).transaction)
   assert.equal((await authority.push(nextNoteBatch(view.state, 2))).status, "accepted")
   assert.equal(textOf(authority.doc), "Beta|Alpha|Gamma!")
+})
+
+test("a move and the edits of others that it takes along reach the server in one batch, also after a try that was too late", async () => {
+  const { authority, other, push } = pair(), view = headlessView(syncedState(short(), "mover"))
+  moveBlock(view, "a")
+  const early = nextNoteBatch(view.state)
+  typeIn(other, "a", " from-another-person")
+  await push()
+  assert.equal((await authority.push(early)).status, "behind")
+  view.dispatch(receiveNoteBatches(view.state, (await authority.pull(0)).batches).transaction)
+  assert.match(textOf(view.state.doc), /from-another-person/)
+  await authority.push(nextNoteBatch(view.state))
+  // Without the second half, everybody else would see the note without that text for a moment, and keep it so.
+  assert.ok(authority.doc.eq(view.state.doc), textOf(authority.doc))
+})
+
+test("a batch ends where a change ends", () => {
+  const sizes = [1, 2, 3].map(limit => {
+    const one = headlessView(syncedState(baseNote(), "one"))
+    typeIn(one, "b0", "x"); moveBlock(one, "b1"); typeIn(one, "b2", "y")
+    return nextNoteBatch(one.state, limit).steps.length
+  })
+  assert.deepEqual(sizes, [1, 1, 3])
 })
 
 test("a new block between two blocks that drifted apart replaces nothing", async () => {

@@ -108,8 +108,8 @@ Bundles by esbuild 0.28.1, minified, after gzip, without the dependencies. A tes
 | --- | ---: |
 | `./engine`, everything | 22,579 |
 | `openNote`, `noteBlocks`, `applyNoteOperations` | 11,587 |
-| `./sync`, everything | 18,909 |
-| `createNoteSync`, `loadNoteSync`, `noteSyncPlugin` | 18,162 |
+| `./sync`, everything | 19,005 |
+| `createNoteSync`, `loadNoteSync`, `noteSyncPlugin` | 18,268 |
 | `proposeNoteFormat`, `createNoteFormatTransaction` from `./core` | 3,399 |
 
 The goals were 15 kB for the engine and 6 kB for sync. Both are missed. In the engine, the block commands and the format code are part of it. In sync, the rules for moved blocks, for an undo, for the reports and for the storage checks take about two thirds: each one stopped a loss that random tests had found.
