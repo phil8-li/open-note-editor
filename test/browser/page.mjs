@@ -37,6 +37,7 @@ host.render = next => {
     onChange: snapshot => { host.changes++; host.last = snapshot }, ...props,
   })))
 }
+host.unmount = () => { root?.unmount(); root = null }
 host.mount = async next => {
   root?.unmount()
   props = {}
@@ -61,7 +62,7 @@ host.ready = true
 `
 
 /** Opens a page with `source` as its script. `modules` are more files that it can import, for example `{ "sample:note.tsx": text }`. */
-export async function openHost(source = HOST, modules = {}) {
+export async function openHost(source = HOST, modules = {}, limit = 180_000) {
   const chromePath = places.find(path => path && existsSync(path))
   if (!chromePath) throw new Error("These tests need Google Chrome or Chromium. Install one, or set CHROME_BIN to its path.")
   const { outputFiles } = await build({
@@ -91,8 +92,12 @@ export async function openHost(source = HOST, modules = {}) {
     "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
     `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--window-size=1280,900", "about:blank",
   ], { stdio: ["ignore", "ignore", "pipe"] })
-  const exited = new Promise(done => chrome.once("exit", done))
+  const exited = new Promise(done => { chrome.once("exit", done); chrome.once("error", done) })
+  // A test process that ends early, for example by an error outside of a test, must not leave Chrome behind.
+  const kill = () => chrome.kill("SIGKILL")
+  process.once("exit", kill)
   const close = async () => {
+    process.off("exit", kill)
     server.closeAllConnections()
     server.close()
     chrome.kill("SIGKILL")
@@ -118,14 +123,17 @@ export async function openHost(source = HOST, modules = {}) {
     socket.onmessage = ({ data }) => {
       const { id, error, result } = JSON.parse(data)
       const call = waiting.get(id)
-      waiting.delete(id)
       if (error) call?.reject(new Error(error.message))
       else call?.resolve(result)
     }
+    // A page that does not answer, or a Chrome that is gone, is a failed test and not a test that never ends.
     const send = (method, params = {}) => new Promise((resolve, reject) => {
-      waiting.set(++last, { resolve, reject })
-      socket.send(JSON.stringify({ id: last, method, params }))
+      const id = ++last, timer = setTimeout(() => settle(reject)(new Error(`The page did not answer ${method} in ${limit / 1000} s.`)), limit)
+      const settle = done => value => { clearTimeout(timer); waiting.delete(id); done(value) }
+      waiting.set(id, { resolve: settle(resolve), reject: settle(reject) })
+      socket.send(JSON.stringify({ id, method, params }))
     })
+    socket.onclose = () => { for (const { reject } of [...waiting.values()]) reject(new Error("Chrome closed the connection.")) }
     /** Runs a function in the page. Its arguments and its result are JSON. */
     const run = async (callback, ...args) => {
       const { result, exceptionDetails } = await send("Runtime.evaluate", {

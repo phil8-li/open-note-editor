@@ -16,6 +16,8 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 
 - The browser tests need Google Chrome or Chromium. `CHROME_BIN` sets the path.
 - `npm test` alone skips one test, the soak.
+- `node scripts/bench-editor.mjs` measures the mounted editor in Chrome: [PERFORMANCE.md](PERFORMANCE.md#how-it-was-measured).
+- A page that does not answer for 3 minutes fails its test, and Chrome is closed. In CI, a job ends after 45 minutes.
 - The speech server has its own tests, without a model or a GPU: `cd server && uv run pytest test_server.py -q`. They need a Mac with Apple Silicon, because its packages do.
 - The site: `npm run build:site`, `npm run check:site`, `node scripts/aeo-gen.mjs --check`, `node scripts/aeo-audit.mjs`.
 
@@ -25,7 +27,7 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 
 | Subject | Files in `test/` |
 | --- | --- |
-| Engine | `engine-document`, `engine-operations`, `engine-proposals`, `block-actions` |
+| Engine | `engine-document`, `engine-operations`, `engine-proposals`, `engine-hosts`, `block-actions` |
 | Opening and saving in the editor | `note-state`, `note-snapshot`, `compatibility` |
 | Sync | `sync` with `sync-rounds.mjs`, the random edits and their check; `collab-and-long-audio` |
 | Formats | `auto-format`, `agent`, `format-detector`, `format-undo`, `note-commits` |
