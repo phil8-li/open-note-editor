@@ -1210,16 +1210,19 @@ function diff(was: ProseMirrorNode, now: ProseMirrorNode): { start: number; end:
 
 /**
  * The change from `was` to `now`, never with a part of another word: an undo of the old word must leave the new one whole.
- * An insert next to equal letters can have several places: "red" before "red" is also "edr" after its "r".
+ * An insert or a delete next to equal letters can have several places: "red" before "red" is also "edr" after its "r".
  */
 function change(was: ProseMirrorNode, now: ProseMirrorNode) {
-  const { start, end, newEnd } = diff(was, now), text = plain(now), old = plain(was), size = newEnd - start
-  if (end === start) for (let at = start; at >= 0; at--) {
-    if (isEdge(was, old, at)) {
-      if (was.content.cut(0, at).append(now.content.cut(at, at + size)).append(was.content.cut(at)).eq(now.content)) return { start: at, end: at, newEnd: at + size }
-      break
+  const { start, end, newEnd } = diff(was, now), isInsert = end === start
+  if (isInsert || newEnd === start) {
+    const [short, long] = isInsert ? [was, now] : [now, was], size = (isInsert ? newEnd : end) - start, text = plain(long), rest = plain(short)
+    for (let at = start; at >= 0; at--) {
+      if (isEdge(short, rest, at) && isEdge(long, text, at) && isEdge(long, text, at + size)) {
+        if (short.content.cut(0, at).append(long.content.cut(at, at + size)).append(short.content.cut(at)).eq(long.content)) return { start: at, end: isInsert ? at : at + size, newEnd: isInsert ? at + size : at }
+        break
+      }
+      if (text.charAt(at - 1) !== text.charAt(at + size - 1)) break
     }
-    if (text.charAt(at - 1) !== text.charAt(at + size - 1)) break
   }
   return wordDiff(was, now)
 }
