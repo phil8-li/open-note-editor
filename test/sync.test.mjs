@@ -84,7 +84,7 @@ test("rounds that lost or repeated a block before stay correct", async () => {
   for (const [kinds, seeds, base] of [
     [EDITS, [259, 526, 1020, 1065, 1281, 5779, 12602]], [[...EDITS, ...undo], [88604]],
     [moves, [305, 437, 617, 887, 922, 1929, 1979, 2178, 2360, 3254, 3494, 4731, 4956, 5679, 5809, 11739, 14342, 15474, 19923, 20435, 27580, 32265, 45283, 48123, 69805, 74596, 74841]],
-    [UNDO_EDITS, [7, 46, 210, 372, 417, 405, 943, 1004, 1164, 1254, 10762, 15712, 18179, 20712, 30647, 32491]], [REWRITE_EDITS, [2, 62, 223, 2546, 6797, 18824, 20717, 32147, 34407, 55965, 71006]], [[...REWRITE_EDITS, ...undo], [62, 233, 251, 362, 1633, 1875]],
+    [UNDO_EDITS, [7, 46, 210, 372, 417, 405, 943, 1004, 1164, 1254, 10762, 15712, 18179, 20712, 30647, 32491, 136518]], [REWRITE_EDITS, [2, 62, 223, 2546, 6797, 18824, 20717, 32147, 34407, 55965, 71006]], [[...REWRITE_EDITS, ...undo], [62, 233, 251, 362, 1633, 1875]],
     [MIXED_EDITS, [397, 1690, 2698, 2798, 4055, 8109, 8250, 13841, 14025, 58377], mixedNote()], [[...MIXED_EDITS, ...undo], [580, 644, 1085, 59158], mixedNote()], [[...MIXED_EDITS, "phrase", "phrase", "phrase", "undo", ...undo], [1041, 1130, 1866, 17178, 30113, 39368, 109141, 112802], mixedNote()],
   ]) for (const seed of seeds) assert.deepEqual((await partsRound(seed, kinds, base)).issues, [], `${kinds.length} kinds, seed ${seed}`)
 })
@@ -487,41 +487,24 @@ test("an undo that cannot follow a block does not put its id into the note twice
   await sync.close()
 })
 
-test("a redo after an undo that gave a copy a new id never brings the old id back beside it", async () => {
-  // Offline, the rebase makes the steps of the history again between the undo and the redo.
-  for (const isOffline of [false, true]) {
-    const { authority, view, sync, other, push } = pair({ doc: noteOf([block("a", "Alpha"), block("b", "Beta"), block("c", "Gamma"), block("d", "Delta")]) }), dispatch = view.dispatch.bind(view)
-    const settle = async () => {
-      assert.equal((await sync.flush()).phase, "synced")
-      await push()
-      await sync.flush()
-      const ids = blocksOf(authority.doc).map(({ id }) => id)
-      assert.equal(new Set(ids).size, ids.length, ids.join())
-      assert.ok([view, other].every(one => one.state.doc.eq(authority.doc)))
-    }
-    moveBlock(view, "a", "d")
-    await settle()
-    // The other person deletes from the start of the moved line to the end of the next one, so the undo cannot take the line away.
-    const { doc } = other.state
-    other.dispatch(other.state.tr.delete(placeOf(doc, "a").pos + 2, endOf(doc, "d")))
-    await push()
-    await settle()
-    if (isOffline) sync.setOnline(false)
-    undo(view.state, dispatch)
-    assert.match(textOf(view.state.doc), /^Alpha\|Beta/)
-    assert.equal(blocksOf(view.state.doc).filter(({ id }) => id === "a").length, 1)
-    typeIn(other, "b", "!")
-    await push()
-    if (isOffline) sync.setOnline(true)
-    await settle()
-    for (const step of [redo, undo, redo]) {
-      step(view.state, dispatch)
-      assert.deepEqual(unsentNoteSteps(view.state).filter(({ step }) => step.attr === "id" && step.value === "a"), [])
-      await settle()
-    }
-    assert.equal(textOf(view.state.doc), "Beta!|Gamma|")
-    await sync.close()
+test("a block that got the id of another one and was removed is not left with that id when only the removal is lost", async () => {
+  // A redo after an undo that gave a copy a new id has these two steps: the old id, then the removal.
+  const { authority, view, sync, other, push } = pair({ doc: noteOf([block("b", "Beta"), block("copy", "Copy"), block("c", "Gamma"), block("a", "Alpha")]) })
+  sync.setOnline(false)
+  const { pos, node } = placeOf(view.state.doc, "copy")
+  view.dispatch(view.state.tr.setNodeAttribute(pos, "id", "a").delete(pos, pos + node.nodeSize))
+  other.dispatch(other.state.tr.delete(placeOf(other.state.doc, "copy").pos + 2, endOf(other.state.doc, "c")))
+  await push()
+  sync.setOnline(true)
+  const status = await sync.flush()
+  assert.equal(status.phase, "synced", status.error?.message)
+  await push()
+  for (const { doc } of [authority, view.state, other.state]) {
+    const ids = blocksOf(doc).map(({ id }) => id)
+    assert.equal(new Set(ids).size, ids.length, ids.join())
+    assert.equal(placeOf(doc, "a").node.textContent, "Alpha")
   }
+  await sync.close()
 })
 
 test("an undo of a new block still removes it after the user made many others, and an undo of a later move keeps it", async () => {

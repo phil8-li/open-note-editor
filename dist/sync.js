@@ -136,7 +136,6 @@ function noteSyncPlugin(options) {
       const repairs = transactions.flatMap((tr2) => tr2.getMeta(syncKey)?.repairs ?? []);
       const { tr } = state;
       for (const one of transactions) completeHistory(state, one);
-      if (!repairs.length) return renameCopies(tr, transactions, before.doc) ? tr.setMeta("addToHistory", false) : null;
       for (const repair of repairs) {
         if (repairMovedBlock(tr, repair) || !repair.now) continue;
         const now = blocksIn(tr.doc), found = counter(tr.doc);
@@ -145,7 +144,8 @@ function noteSyncPlugin(options) {
         list.add("unseen-removed", tr.doc, (findBlock(tr.doc, repair.id)?.pos ?? 0) + 1, [repair.now]);
         for (const conflict of list.list()) insertLost(tr, conflict);
       }
-      return tr.docChanged ? tr.setMeta("addToHistory", false).setMeta("openNoteEditorSyncRepair", 0) : null;
+      if (tr.docChanged) tr.setMeta("addToHistory", false).setMeta("openNoteEditorSyncRepair", 0);
+      return renameCopies(tr, [...transactions, tr], before.doc) || tr.docChanged ? tr : null;
     },
     props: {
       handleDOMEvents: {
@@ -178,10 +178,6 @@ function completeHistory(state, tr) {
   }
   for (const { items } of [done, undone]) for (const step of shared) for (let at = items.length - 1, first = at - tr.steps.length; at > first && at >= 0; at--) {
     if (items.get(at).map === tr.mapping.maps[step] && items.get(at).step) items.get(at).step = new ReplaceStep(0, 0, Slice.empty);
-  }
-  for (const { items } of [done, undone]) for (let at = items.length - 1, first = at - tr.steps.length; at > first && at >= 0; at--) {
-    const { step } = items.get(at);
-    if (setsId(step) && findBlock(state.doc, String(step.value))) items.get(at).step = new ReplaceStep(0, 0, Slice.empty);
   }
 }
 function placesOf(from, to, maps, places = []) {
@@ -413,7 +409,7 @@ function makesCopies(before, after, steps) {
   return old !== null && [...count(after)].some(([id, found]) => found > Math.max(1, old.get(id) ?? 0));
 }
 function renameCopies(tr, transactions, before) {
-  const ids = new Set(transactions.flatMap((one) => one.getMeta(syncKey) ? [] : one.steps.flatMap(stepIds)));
+  const ids = new Set(transactions.flatMap((one) => (one.getMeta(syncKey)?.state.pending.map(({ step }) => step) ?? one.steps).flatMap(stepIds)));
   const places = ids.size ? blockPlaces(tr.doc, ids) : [];
   if (places.length < 2 || new Set(places.map(({ id }) => id)).size === places.length) return false;
   const kept = /* @__PURE__ */ new Map();

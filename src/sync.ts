@@ -287,7 +287,6 @@ export function noteSyncPlugin(options: { clientId: string; version: number }): 
       const repairs = transactions.flatMap(tr => (tr.getMeta(syncKey) as { repairs: Repair[] } | undefined)?.repairs ?? [])
       const { tr } = state
       for (const one of transactions) completeHistory(state, one)
-      if (!repairs.length) return renameCopies(tr, transactions, before.doc) ? tr.setMeta("addToHistory", false) : null
       for (const repair of repairs) {
         if (repairMovedBlock(tr, repair) || !repair.now) continue
         // Another plugin changed the block first. The version with the edits of others comes beside it.
@@ -297,7 +296,8 @@ export function noteSyncPlugin(options: { clientId: string; version: number }): 
         list.add("unseen-removed", tr.doc, (findBlock(tr.doc, repair.id)?.pos ?? 0) + 1, [repair.now])
         for (const conflict of list.list()) insertLost(tr, conflict)
       }
-      return tr.docChanged ? tr.setMeta("addToHistory", false).setMeta("openNoteEditorSyncRepair", 0) : null
+      if (tr.docChanged) tr.setMeta("addToHistory", false).setMeta("openNoteEditorSyncRepair", 0)
+      return renameCopies(tr, [...transactions, tr], before.doc) || tr.docChanged ? tr : null
     },
     props: {
       handleDOMEvents: {
@@ -330,7 +330,6 @@ const branchesOf = (state: EditorState) => historyOf(state)!.getState(state) as 
  * - Another person moved a block: a delete and an insert. Without a link between the two, the edits that the user made
  *   in the block are gone, and an undo of them does nothing.
  * - Both moved one block, and only the insert of the user was left. An undo of it alone would remove the block.
- * - A copy of a block got a new id. To take that back would put the old id beside the block that has it.
  */
 function completeHistory(state: EditorState, tr: Transaction) {
   const history = historyOf(state), { moves = [], shared = [] } = (tr.getMeta(syncKey) ?? {}) as { moves?: Moves; shared?: Shared }
@@ -348,10 +347,6 @@ function completeHistory(state: EditorState, tr: Transaction) {
   }
   for (const { items } of [done, undone]) for (const step of shared) for (let at = items.length - 1, first = at - tr.steps.length; at > first && at >= 0; at--) {
     if (items.get(at).map === tr.mapping.maps[step] && items.get(at).step) items.get(at).step = new ReplaceStep(0, 0, Slice.empty)
-  }
-  for (const { items } of [done, undone]) for (let at = items.length - 1, first = at - tr.steps.length; at > first && at >= 0; at--) {
-    const { step } = items.get(at)
-    if (setsId(step) && findBlock(state.doc, String(step.value))) items.get(at).step = new ReplaceStep(0, 0, Slice.empty)
   }
 }
 
@@ -587,7 +582,7 @@ const stepIds = (step: Step) => {
   const { slice } = step as unknown as { slice?: Slice }
   return slice ? createdIds(slice.content, slice.openStart) : []
 }
-const setsId = (step?: Step): step is AttrStep => step instanceof AttrStep && step.attr === "id"
+const setsId = (step: Step): step is AttrStep => step instanceof AttrStep && step.attr === "id"
 
 function findBlock(doc: ProseMirrorNode, id: string): { node: ProseMirrorNode; pos: number } | null {
   let found: { node: ProseMirrorNode; pos: number } | null = null
@@ -617,10 +612,12 @@ function makesCopies(before: ProseMirrorNode, after: ProseMirrorNode, steps: rea
 
 /**
  * An undo can put a block back that another person moved meanwhile. Then the note would have its id twice, so the
- * block that came back gets a new id. When it is equal to the moved one, it goes away again.
+ * block that came back gets a new id. When it is equal to the moved one, it goes away again. A redo gives the old id
+ * back first, because `keepOthersText` finds the words of others by it, so this runs after each undo and redo.
  */
 function renameCopies(tr: Transaction, transactions: readonly Transaction[], before: ProseMirrorNode): boolean {
-  const ids = new Set(transactions.flatMap(one => one.getMeta(syncKey) ? [] : one.steps.flatMap(stepIds)))
+  // After a rebase, only the unsent edits can have made a copy: a step that took the block away again can be gone.
+  const ids = new Set(transactions.flatMap(one => ((one.getMeta(syncKey) as { state: SyncState } | undefined)?.state.pending.map(({ step }) => step) ?? one.steps).flatMap(stepIds)))
   const places = ids.size ? blockPlaces(tr.doc, ids) : []
   if (places.length < 2 || new Set(places.map(({ id }) => id)).size === places.length) return false
   const kept = new Map<string, number>()
