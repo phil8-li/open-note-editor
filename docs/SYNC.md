@@ -1,6 +1,6 @@
 # Sync
 
-`@phil8-li/open-note-editor/sync` is optional. It keeps one note the same on several devices and people. A person can edit without a network, close the page, and come back. It is about 17 kB of code after gzip, and imports only ProseMirror.
+`@phil8-li/open-note-editor/sync` is optional. It keeps one note the same on several devices and people. A person can edit without a network, close the page, and come back. It is about 18 kB of code after gzip, and imports only ProseMirror.
 
 **How it works.** A server puts all edits in one order. Each device has a queue of its own edits that the server does not have. When edits of others arrive, the device rebases its queue on them. An edit that has no place any more comes back to you as a conflict, with its text.
 

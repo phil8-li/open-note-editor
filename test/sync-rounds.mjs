@@ -44,13 +44,17 @@ export const blocksOf = doc => {
  */
 export function headlessView(state, seen = new Set(), once = new Map()) {
   return {
-    state, composing: false, seen, once, own: new Set(),
+    state, composing: false, seen, once, own: new Set(), back: new Set(),
     dispatch(tr) {
       const received = tr.getMeta("addToHistory") === false, before = received ? null : docWords(this.state.doc)
       this.state = this.state.apply(tr)
       const isUndo = Boolean(tr.getMeta("history$"))
       if (before && !isUndo) for (const word of new Set(before)) if (before.filter(one => one === word).length > docWords(this.state.doc).filter(one => one === word).length) once.set(word, (once.get(word) ?? 0) + 1)
-      if (before) { const after = new Set(docWords(this.state.doc)); for (const word of before) if (!after.has(word) && (!isUndo || this.own.has(word))) seen.add(word) }
+      if (!before) return
+      const after = new Set(docWords(this.state.doc)), had = new Set(before)
+      for (const word of had) if (!after.has(word) && (!isUndo || this.own.has(word) || this.back.has(word))) seen.add(word)
+      // An undo brought it back, so its author wants it again. Only a redo may take it away once more.
+      if (isUndo) for (const word of after) if (!had.has(word) && seen.delete(word)) this.back.add(word)
     },
   }
 }
@@ -149,9 +153,13 @@ export function unexplained({ authority, views, typed, conflicts, copies = false
   const issues = [], words = docWords(authority.doc), present = new Set(words), reported = new Set(conflicts.flatMap(conflict => [...wordsOf(conflict.text), ...JSON.stringify(conflict.content).match(/(?<="url":")[^"]+/g) ?? []]))
   const seen = new Set(views.flatMap(view => [...view.seen]))
   if (copies) for (const word of new Set(views.flatMap(view => [...view.once.keys()]))) if (views.reduce((sum, view) => sum + (view.once.get(word) ?? 0), 0) > 1) seen.add(word)
+  // A split cuts a word, also more than once. Each part must be there or in a report.
+  const all = whole ? "" : [authority.doc.textBetween(0, authority.doc.content.size, "\n", "\n"), ...conflicts.map(({ text }) => text)].join("\n")
+  const isThere = part => new RegExp(`(^|[^a-z0-9])${part}${part.endsWith("_") ? "" : "([^a-z0-9]|$)"}`).test(all)
+  const isDivided = word => !whole && (isThere(word) || Array.from(word).some((_letter, i) => i > 0 && isThere(word.slice(0, i)) && isDivided(word.slice(i))))
   views.forEach((view, i) => { if (!view.state.doc.eq(authority.doc)) issues.push(`peer ${i} differs from the server`) })
   try { authority.doc.check() } catch { issues.push("invalid document") }
-  for (const word of new Set([...typed, ...docWords(base)])) if (!present.has(word) && !reported.has(word) && !seen.has(word)) issues.push(`lost ${word}`)
+  for (const word of new Set([...typed, ...docWords(base)])) if (!present.has(word) && !reported.has(word) && !seen.has(word) && !isDivided(word)) issues.push(`lost ${word}`)
   if (!copies && present.size !== words.length) issues.push(`duplicate text: ${words.filter((word, i) => words.indexOf(word) !== i)}`)
   const ids = blocksOf(authority.doc).map(({ id }) => id), known = new Set([...typed, ...docWords(base)])
   if (new Set(ids).size !== ids.length) issues.push(`duplicate block ids: ${ids.filter((id, i) => ids.indexOf(id) !== i)}`)

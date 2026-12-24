@@ -208,13 +208,11 @@ function completeUndo(tr, state, made) {
   tr.setMeta("openNoteEditorSyncRepair", count);
   let kept = false;
   try {
-    const others = keepOthersText(tr, meantRanges(branchesOf(state)[meta.redo ? "undone" : "done"], tr));
+    const meant = meantRanges(branchesOf(state)[meta.redo ? "undone" : "done"], tr), others = keepOthersText(tr, meant);
     if (!meta.redo) others.push(...keepMoved(tr, count, made));
     renameCopies(tr, [tr], state.doc);
-    if (others.length) {
-      const now = tr.doc.textBetween(0, tr.doc.content.size, "\n", "\uFFFC");
-      kept = others.every((text) => now.includes(text));
-    } else kept = true;
+    const now = textIn(tr.doc, "\n");
+    kept = others.every((text) => now.includes(text)) && !losesWords(tr, count, meant.meant);
   } catch {
   }
   if (!kept) for (let step = tr.steps.length - 1; step >= 0; step--) tr.step(tr.steps[step].invert(tr.docs[step]));
@@ -295,6 +293,28 @@ function keepOthersText(tr, { meant, missing }) {
     }
   }
   return others;
+}
+function losesWords(tr, count, meant) {
+  const now = blocksIn(tr.doc), gone = /* @__PURE__ */ new Set();
+  let has;
+  tr.docs[0].descendants((block) => {
+    for (const word of movedWords(block, now)) if (!(has ??= wordFinder(tr.doc))(word)) gone.add(word);
+    return !block.isTextblock;
+  });
+  for (let step = 0; step < count && gone.size; step++) {
+    const doc = tr.docs[step], ranges = [...meant[step] ?? []];
+    tr.mapping.maps[step].forEach((from, to) => ranges.push([from, from], [to, to]));
+    for (const [from, to] of ranges) doc.nodesBetween(Math.max(0, from - 1), Math.min(doc.content.size, to + 1), (node, pos) => {
+      if (!node.isTextblock) return true;
+      const text = plain(node);
+      let start = Math.max(0, from - pos - 1), end = Math.min(text.length, to - pos - 1);
+      while (start > 0 && LETTER.test(text[start - 1])) start--;
+      while (end < text.length && LETTER.test(text[end])) end++;
+      for (const word of wordsIn(text.slice(start, end))) gone.delete(word);
+      return false;
+    });
+  }
+  return gone.size > 0;
 }
 function keepMoved(tr, count, made) {
   const others = [];
@@ -703,7 +723,8 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     if (!repair.now.eq(mine) && repairMovedBlock(trial, repair)) repairs.push(repair);
   };
   for (const repair of [...moved.values()].sort((a, b) => b.was.nodeSize - a.was.nodeSize)) plan(repair);
-  if (tr.steps.slice(receivedAt, servedAt).some((step, i) => isStructural(step, tr.docs[receivedAt + i])) && pending.some(({ step }, i) => isStructural(step, originals[i]))) {
+  const structural = tr.steps.slice(receivedAt, servedAt).some((step, i) => isStructural(step, tr.docs[receivedAt + i])) && pending.some(({ step }, i) => isStructural(step, originals[i]));
+  if (structural) {
     const steps = pending.map((entry) => entry.step), found = { old: originals[0], served: base, local, tr, trial, receivedAt, servedAt, steps, originals, places, repairs, strayed };
     for (const cut of repeats(found)) {
       const repair = cut();
@@ -765,8 +786,49 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     const blocks = blocksBetween(doc, from, to, isPresent).filter(hasContent);
     if (blocks.length) conflicts.add("unseen-removed", doc, from, blocks);
   }
+  if (repairs.length || structural) keepWords(own.base, base, local, trial.doc, conflicts);
   keepSelection(tr, state, places);
   return { tr: tr.setMeta("rebased", undone), base, pending: kept, repairs, conflicts: conflicts.list(), moves, shared };
+}
+var wordsIn = (text) => Array.from(words.segment(text), ({ segment }) => segment.match(/[\p{L}\p{N}]+/gu) ?? []).flat();
+var textIn = (doc, between) => doc.textBetween(0, doc.content.size, between, "\uFFFC");
+var finder = (all) => (word) => {
+  const isAscii = !/[^\0-\x7f]/.test(word);
+  let at = all.indexOf(word);
+  while (at >= 0 && isAscii && /[A-Za-z0-9]/.test(all.charAt(at - 1) + all.charAt(at + word.length))) at = all.indexOf(word, at + 1);
+  return at >= 0;
+};
+function wordFinder(doc, more = "") {
+  const text = textIn(doc, "\n");
+  return finder(`${text}
+${text.replaceAll("\n", "")}
+${more}`);
+}
+function movedWords(block, now) {
+  if (!isBlock(block)) return [];
+  const body = block.firstChild, other = now.get(idOf(block))?.firstChild;
+  if (other?.eq(body)) return [];
+  const has = finder(other ? textIn(other, "\n") : "");
+  return wordsIn(textIn(body, "\n")).filter((word) => !has(word));
+}
+function keepWords(old, served, local, result, conflicts) {
+  const now = blocksIn(result);
+  let has, seen, words2;
+  for (const doc of [local, served]) doc.descendants((block, pos) => {
+    const maybe = movedWords(block, now);
+    if (!maybe.length) return !block.isTextblock;
+    has ??= wordFinder(result, conflicts.list().map(({ text }) => text).join("\n"));
+    const gone = maybe.filter((word) => !has(word));
+    if (!gone.length) return true;
+    const all = seen ??= { old: wordFinder(old), served: wordFinder(served), local: wordFinder(local) };
+    const [here, there] = doc === local ? [all.local, all.served] : [all.served, all.local], isNew = (part) => !all.old(part);
+    const isLost = (word) => all.old(word) ? here(word) && there(word) && !Array.from(word).some((_letter, i) => i > 0 && [word.slice(0, i), word.slice(i)].every((part) => isNew(part) && has(part))) : !(words2 ??= textIn(old, "\n").match(/[\p{L}\p{N}]+/gu) ?? []).some((whole) => [[whole.startsWith(word), whole.slice(word.length)], [whole.endsWith(word), whole.slice(0, -word.length)]].some(([fits, rest]) => fits && isNew(rest) && here(rest)) && (has(whole) || !there(whole)));
+    if (gone.some(isLost)) {
+      conflicts.add(doc === local ? "target-removed" : "unseen-removed", doc, pos + 1, [withChildren(block, [])]);
+      has = void 0;
+    }
+    return true;
+  });
 }
 function moveAndEdit(last, before, doc, step) {
   if (!(last instanceof ReplaceStep && step instanceof ReplaceStep) || last.slice.size || step.from !== step.to || !step.slice.size) return null;
@@ -815,7 +877,7 @@ function follow(pieces, step, before, after, home = false) {
 }
 function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, originals, places, repairs, strayed }) {
   const mine = blocksIn(local), theirs = blocksIn(served), repaired = new Set(repairs.flatMap(({ was, now }) => [was, now].flatMap((block) => block ? [...blocksIn(block).keys()] : [])));
-  const cuts = /* @__PURE__ */ new Map();
+  const cuts = /* @__PURE__ */ new Map(), parts = /* @__PURE__ */ new Map();
   const stay = [], go = [];
   const meets = (ranges, [from, to]) => ranges.some(([start, end]) => start < to && end > from);
   const lost = (blocks, id, body) => {
@@ -856,6 +918,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
         stay.push([other, other + size2]);
         go.push([copy, copy + size2]);
         cuts.set(block, joinRange(cuts.get(block) ?? [], start2, start2 + size2));
+        parts.set(block, [...parts.get(block) ?? [], [start2, start2 + size2]]);
       }
     }
   };
@@ -875,7 +938,12 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
   return [...cuts].map(([id, ranges]) => () => {
     const { node, pos } = findBlock(trial.doc, id), body = node.firstChild;
     let { content } = body;
-    for (const [from, to] of ranges.sort((a, b) => b[0] - a[0])) content = content.cut(0, from).append(content.cut(to));
+    const around = trial.doc.textBetween(0, pos + 1, "\n", "\uFFFC") + "\n" + trial.doc.textBetween(pos + 1 + body.nodeSize, trial.doc.content.size, "\n", "\uFFFC");
+    for (const [from, to] of ranges.sort((a, b) => b[0] - a[0])) {
+      const rest = content.cut(0, from).append(content.cut(to)), others = `${around}
+${plain(body.copy(rest))}`;
+      if (parts.get(id).every(([start, end]) => start < from || end > to || others.includes(plain(body).slice(start, end)))) content = rest;
+    }
     const isEmpty = !content.size && node.childCount === 1 && trial.doc.resolve(pos).parent.childCount > 1;
     return { id, was: node, now: isEmpty ? null : node.copy(node.content.replaceChild(0, body.copy(content))) };
   });

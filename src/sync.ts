@@ -384,10 +384,11 @@ function completeUndo(tr: Transaction, state: EditorState, made: ReadonlySet<str
   tr.setMeta("openNoteEditorSyncRepair", count)
   let kept = false
   try {
-    const others = keepOthersText(tr, meantRanges(branchesOf(state)[meta.redo ? "undone" : "done"], tr))
+    const meant = meantRanges(branchesOf(state)[meta.redo ? "undone" : "done"], tr), others = keepOthersText(tr, meant)
     if (!meta.redo) others.push(...keepMoved(tr, count, made))
     renameCopies(tr, [tr], state.doc)
-    if (others.length) { const now = tr.doc.textBetween(0, tr.doc.content.size, "\n", "\ufffc"); kept = others.every(text => now.includes(text)) } else kept = true
+    const now = textIn(tr.doc, "\n")
+    kept = others.every(text => now.includes(text)) && !losesWords(tr, count, meant.meant)
   } catch { /* Take all of it back. */ }
   // An undo that cannot keep the text of others changes nothing.
   if (!kept) for (let step = tr.steps.length - 1; step >= 0; step--) tr.step(tr.steps[step].invert(tr.docs[step]))
@@ -477,6 +478,30 @@ function keepOthersText(tr: Transaction, { meant, missing }: { meant: Ranges[]; 
     }
   }
   return others
+}
+
+/** Is a word gone that the undo was not made to remove, and that is not at the border of a change? */
+function losesWords(tr: Transaction, count: number, meant: readonly Ranges[]): boolean {
+  const now = blocksIn(tr.doc), gone = new Set<string>()
+  let has: ((word: string) => boolean) | undefined
+  tr.docs[0].descendants(block => {
+    for (const word of movedWords(block, now)) if (!(has ??= wordFinder(tr.doc))(word)) gone.add(word)
+    return !block.isTextblock
+  })
+  for (let step = 0; step < count && gone.size; step++) {
+    const doc = tr.docs[step], ranges: (readonly [number, number])[] = [...meant[step] ?? []]
+    tr.mapping.maps[step].forEach((from, to) => ranges.push([from, from], [to, to]))
+    for (const [from, to] of ranges) doc.nodesBetween(Math.max(0, from - 1), Math.min(doc.content.size, to + 1), (node, pos) => {
+      if (!node.isTextblock) return true
+      const text = plain(node)
+      let start = Math.max(0, from - pos - 1), end = Math.min(text.length, to - pos - 1)
+      while (start > 0 && LETTER.test(text[start - 1])) start--
+      while (end < text.length && LETTER.test(text[end])) end++
+      for (const word of wordsIn(text.slice(start, end))) gone.delete(word)
+      return false
+    })
+  }
+  return gone.size > 0
 }
 
 /** Put back blocks that an undo removed and that this client only moved, when the other half of the move is gone. */
@@ -904,7 +929,8 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     if (!repair.now.eq(mine) && repairMovedBlock(trial, repair)) repairs.push(repair)
   }
   for (const repair of [...moved.values()].sort((a, b) => b.was.nodeSize - a.was.nodeSize)) plan(repair)
-  if (tr.steps.slice(receivedAt, servedAt).some((step, i) => isStructural(step, tr.docs[receivedAt + i])) && pending.some(({ step }, i) => isStructural(step, originals[i]))) {
+  const structural = tr.steps.slice(receivedAt, servedAt).some((step, i) => isStructural(step, tr.docs[receivedAt + i])) && pending.some(({ step }, i) => isStructural(step, originals[i]))
+  if (structural) {
     const steps = pending.map(entry => entry.step), found = { old: originals[0], served: base, local, tr, trial, receivedAt, servedAt, steps, originals, places, repairs, strayed }
     for (const cut of repeats(found)) { const repair = cut(); if (repairMovedBlock(trial, repair)) repairs.push(repair) }
   }
@@ -966,8 +992,63 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     if (blocks.length) conflicts.add("unseen-removed", doc, from, blocks)
   }
 
+  if (repairs.length || structural) keepWords(own.base, base, local, trial.doc, conflicts)
+
   keepSelection(tr, state, places)
   return { tr: tr.setMeta("rebased", undone), base, pending: kept, repairs, conflicts: conflicts.list(), moves, shared }
+}
+
+/** Each word of a text, without the signs around it. */
+const wordsIn = (text: string) => Array.from(words.segment(text), ({ segment }) => segment.match(/[\p{L}\p{N}]+/gu) ?? []).flat()
+const textIn = (doc: ProseMirrorNode, between: string) => doc.textBetween(0, doc.content.size, between, "\ufffc")
+/** Is a word in this text? Words without spaces between them, as in Chinese, can be cut in another way there. */
+const finder = (all: string) => (word: string) => {
+  const isAscii = !/[^\0-\x7f]/.test(word)
+  let at = all.indexOf(word)
+  while (at >= 0 && isAscii && /[A-Za-z0-9]/.test(all.charAt(at - 1) + all.charAt(at + word.length))) at = all.indexOf(word, at + 1)
+  return at >= 0
+}
+/** Someone can have divided a block inside a word, so the text without borders between the blocks counts too. */
+function wordFinder(doc: ProseMirrorNode, more = "") {
+  const text = textIn(doc, "\n")
+  return finder(`${text}\n${text.replaceAll("\n", "")}\n${more}`)
+}
+/** The words of a block that are not in the block with the same id in the other version. Most blocks have none. */
+function movedWords(block: ProseMirrorNode, now: ReadonlyMap<string, ProseMirrorNode>): string[] {
+  if (!isBlock(block)) return []
+  const body = block.firstChild!, other = now.get(idOf(block))?.firstChild
+  if (other?.eq(body)) return []
+  const has = finder(other ? textIn(other, "\n") : "")
+  return wordsIn(textIn(body, "\n")).filter(word => !has(word))
+}
+
+/**
+ * The last check of a rebase, which does not trust the rules before it. A word may be gone only when it was in the last
+ * confirmed note and one of the two sides removed it there. Any other word that is not in the note becomes a conflict.
+ */
+function keepWords(old: ProseMirrorNode, served: ProseMirrorNode, local: ProseMirrorNode, result: ProseMirrorNode, conflicts: ReturnType<typeof conflictList>) {
+  type Finder = (word: string) => boolean
+  const now = blocksIn(result)
+  let has: Finder | undefined, seen: { old: Finder; served: Finder; local: Finder } | undefined, words: string[] | undefined
+  for (const doc of [local, served]) doc.descendants((block, pos) => {
+    const maybe = movedWords(block, now)
+    if (!maybe.length) return !block.isTextblock
+    has ??= wordFinder(result, conflicts.list().map(({ text }) => text).join("\n"))
+    const gone = maybe.filter(word => !has!(word))
+    if (!gone.length) return true
+    const all = seen ??= { old: wordFinder(old), served: wordFinder(served), local: wordFinder(local) }
+    const [here, there] = doc === local ? [all.local, all.served] : [all.served, all.local], isNew = (part: string) => !all.old(part)
+    const isLost = (word: string) => all.old(word)
+      // Someone divided the word, and both parts are there.
+      ? here(word) && there(word) && !Array.from(word).some((_letter, i) => i > 0 && [word.slice(0, i), word.slice(i)].every(part => isNew(part) && has!(part)))
+      // A part of a word that this side divided: the whole word is there, or the other side removed it.
+      : !(words ??= textIn(old, "\n").match(/[\p{L}\p{N}]+/gu) ?? []).some(whole => [[whole.startsWith(word), whole.slice(word.length)], [whole.endsWith(word), whole.slice(0, -word.length)]].some(([fits, rest]) => fits && isNew(rest as string) && here(rest as string)) && (has!(whole) || !there(whole)))
+    if (gone.some(isLost)) {
+      conflicts.add(doc === local ? "target-removed" : "unseen-removed", doc, pos + 1, [withChildren(block, [])])
+      has = undefined
+    }
+    return true
+  })
 }
 
 /** The steps in place of `step`, when `last` deleted a block and `step` inserts it again: the block as it was, then what changed in it. */
@@ -1037,7 +1118,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
   steps: readonly Step[]; originals: readonly ProseMirrorNode[]; places: Mapping; repairs: readonly Repair[]; strayed: readonly Strayed[]
 }): (() => Repair)[] {
   const mine = blocksIn(local), theirs = blocksIn(served), repaired = new Set(repairs.flatMap(({ was, now }) => [was, now].flatMap(block => block ? [...blocksIn(block).keys()] : [])))
-  const cuts = new Map<string, [number, number][]>()
+  const cuts = new Map<string, [number, number][]>(), parts = new Map<string, [number, number][]>()
   /** The copies that stay, and those that go. A copy that stays is never removed for another text. */
   const stay: [number, number][] = [], go: [number, number][] = []
   const meets = (ranges: [number, number][], [from, to]: [number, number]) => ranges.some(([start, end]) => start < to && end > from)
@@ -1092,6 +1173,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
         stay.push([other, other + size])
         go.push([copy, copy + size])
         cuts.set(block, joinRange(cuts.get(block) ?? [], start, start + size))
+        parts.set(block, [...parts.get(block) ?? [], [start, start + size]])
       }
     }
   }
@@ -1113,7 +1195,13 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
   return [...cuts].map(([id, ranges]) => () => {
     const { node, pos } = findBlock(trial.doc, id)!, body = node.firstChild!
     let { content } = body
-    for (const [from, to] of ranges.sort((a, b) => b[0] - a[0])) content = content.cut(0, from).append(content.cut(to))
+    // The last check: a copy goes only when its text is somewhere else in the note. Twice is better than gone.
+    const around = trial.doc.textBetween(0, pos + 1, "\n", "\ufffc") + "\n" + trial.doc.textBetween(pos + 1 + body.nodeSize, trial.doc.content.size, "\n", "\ufffc")
+    for (const [from, to] of ranges.sort((a, b) => b[0] - a[0])) {
+      const rest = content.cut(0, from).append(content.cut(to)), others = `${around}\n${plain(body.copy(rest))}`
+      // Two texts side by side here can be at two places elsewhere.
+      if (parts.get(id)!.every(([start, end]) => start < from || end > to || others.includes(plain(body).slice(start, end)))) content = rest
+    }
     const isEmpty = !content.size && node.childCount === 1 && trial.doc.resolve(pos).parent.childCount > 1
     return { id, was: node, now: isEmpty ? null : node.copy(node.content.replaceChild(0, body.copy(content))) }
   })

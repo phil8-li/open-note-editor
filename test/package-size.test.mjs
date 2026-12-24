@@ -3,9 +3,10 @@
 // ./engine grew by 1.5 kB: 0.4 for the refusal of new content that nobody could read, 0.2 for streams that do not apply all
 // earlier changes again, and 0.9 for changes of one table cell, anchors that survive a rebase, saved operation ids, and
 // the conflict with an edit that a person made during a stream.
-// ./sync grew by 5.7 kB. 2.9 of them: an undo keeps the words of others and follows a moved block. The other 2.8: edits
-// of two people in one word no longer mix, a block id is never there twice, and a text that two people moved to different
-// places is there once. Random rounds lost or repeated a text without each of these parts.
+// ./sync grew by 6.6 kB. 2.9 of them: an undo keeps the words of others and follows a moved block. 0.9: a last check that
+// reports each word which a rebase or an undo would lose. The other 2.8: edits of two people in one word no longer mix, a
+// block id is never there twice, and a text that two people moved to different places is there once. Random rounds lost
+// or repeated a text without each of these parts.
 import assert from "node:assert/strict"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
@@ -16,8 +17,8 @@ const root = fileURLToPath(new URL("../", import.meta.url))
 const LIMITS = [
   ["./engine", "*", 23180],
   ["./engine", "{ openNote, noteBlocks, applyNoteOperations }", 11930],
-  ["./sync", "*", 18020],
-  ["./sync", "{ createNoteSync, loadNoteSync, noteSyncPlugin }", 17210],
+  ["./sync", "*", 19035],
+  ["./sync", "{ createNoteSync, loadNoteSync, noteSyncPlugin }", 18275],
   ["./core", "{ proposeNoteFormat, createNoteFormatTransaction }", 3500],
 ]
 
