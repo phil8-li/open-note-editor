@@ -12,7 +12,7 @@ Open:
 | --- | --- |
 | Repeated sentence in sync | Up to 4 of 10,000 random rounds. The rebase keeps both copies when a move meets a split or a join and an edit. No word is lost |
 | Size of `./engine` and `./sync` | 21.0 and 11.8 kB. The goals were 15 and 6 |
-| Opening small notes | 3 ms slower at 50 blocks. The check for unknown content is a likely cause; it was not searched |
+| Opening small notes | 3 ms slower at 50 blocks. The cause was not searched. Each block is now also checked for unknown content |
 | `engines.node` | Says `>=24`, although all tests pass on 22 |
 | One very large block | A table with thousands of rows is always completely in the page |
 | Checks by hand on a phone, in Safari or with a screen reader | None yet |
@@ -24,7 +24,7 @@ Open:
 3. If the number of tests changed, write it to `scripts/entity.json` (`jsTestFiles`, `jsTestCases`) and to `site/index.html`. Run `node scripts/aeo-gen.mjs`.
 4. Run `npm run check` on Node.js 22, 24 and 26, then `npm run test:integration`, `npm run test:stress`, `npm run build:site`, `npm run check:site` and `node scripts/aeo-audit.mjs`.
 5. Commit. Push, and wait for CI.
-6. Set the install address to that commit: `node scripts/set-install-pin.mjs <commit>`. It changes the README, the facts and every page of the site. Commit that alone.
+6. Set the install address to that commit: `node scripts/set-install-pin.mjs <commit>`. It changes the README, the facts and each page of the site that names it. Commit that alone.
 7. Check: `node scripts/set-install-pin.mjs <commit> --check`, then install with the command of the README in an empty folder.
 
 A push to `main` publishes the site. There is no npm release.

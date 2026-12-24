@@ -44,7 +44,7 @@ Mixed blocks: 1% tables, 5% code blocks of 16 lines, 10% short items, quotes, an
 - The memory of the whole page process at 100,000 blocks was 360 MB. Two runs of the version before gave 1,683 and 264 MB, so it proves nothing.
 - A jump with the scrollbar to another place in 100,000 blocks showed text after 58 ms (median of 10).
 
-**Slower than before.** Opening a small note takes a little longer, because each block is checked for unknown content. 30 opens of each version in turns:
+**Slower than before.** Opening a small note takes a little longer. The cause was not searched; each block is now also checked for unknown content. 30 opens of each version in turns:
 
 | Blocks | Before, median | After, median |
 | ---: | ---: | ---: |
