@@ -2,7 +2,7 @@
 import { closeHistory } from "@tiptap/pm/history";
 import { Fragment, Slice } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
-import { Mapping, ReplaceStep, Step, StepMap, Transform } from "@tiptap/pm/transform";
+import { AttrStep, Mapping, ReplaceStep, Step, StepMap, Transform } from "@tiptap/pm/transform";
 var NoteSyncError = class extends Error {
   code;
   constructor(code, message, options) {
@@ -82,7 +82,7 @@ function appendLocal(own, tr) {
       bytes += entry.bytes;
     }
   });
-  if (tr.getMeta("openNoteEditorSyncRepair") === 0) for (let i = pending.findIndex(({ step }) => sliceIds(step).length) + 1; i > 0 && i < pending.length; i++) pending[i] = { ...pending[i], tied: true };
+  if (tr.getMeta("openNoteEditorSyncRepair") === 0) for (let i = pending.findIndex(({ step }) => stepIds(step).length) + 1; i > 0 && i < pending.length; i++) pending[i] = { ...pending[i], tied: true };
   return { ...own, pending, bytes, session, seq };
 }
 function noteSyncPlugin(options) {
@@ -129,7 +129,7 @@ function noteSyncPlugin(options) {
       const repairs = transactions.flatMap((tr2) => tr2.getMeta(syncKey)?.repairs ?? []);
       const { tr } = state;
       for (const one of transactions) completeHistory(state, one);
-      if (!repairs.length) return renameCopies(tr, transactions, before.doc) ? tr : null;
+      if (!repairs.length) return renameCopies(tr, transactions, before.doc) ? tr.setMeta("addToHistory", false) : null;
       for (const repair of repairs) {
         if (repairMovedBlock(tr, repair) || !repair.now) continue;
         const now = blocksIn(tr.doc), found = counter(tr.doc);
@@ -172,6 +172,10 @@ function completeHistory(state, tr) {
   for (const { items } of [done, undone]) for (const step of shared) for (let at = items.length - 1, first = at - tr.steps.length; at > first && at >= 0; at--) {
     if (items.get(at).map === tr.mapping.maps[step] && items.get(at).step) items.get(at).step = new ReplaceStep(0, 0, Slice.empty);
   }
+  for (const { items } of [done, undone]) for (let at = items.length - 1, first = at - tr.steps.length; at > first && at >= 0; at--) {
+    const { step } = items.get(at);
+    if (setsId(step) && findBlock(state.doc, String(step.value))) items.get(at).step = new ReplaceStep(0, 0, Slice.empty);
+  }
 }
 function placesOf(from, to, maps, places = []) {
   const start = maps.mapResult(from, 1), end = maps.mapResult(to - 1, 1), middle = from + to >> 1;
@@ -205,7 +209,7 @@ ${slice.content.textBetween(0, slice.content.size, "\n", "\uFFFC")}`;
   return { meant, missing };
 }
 function newIds(tr) {
-  const ids = new Set(tr.steps.flatMap(sliceIds));
+  const ids = new Set(tr.steps.flatMap(stepIds));
   if (ids.size) tr.mapping.maps.forEach((map, i) => map.forEach((from, to) => {
     if (to > from) for (const { node } of wholeBlocks(tr.docs[i], from, to).values()) for (const id of blocksIn(node).keys()) ids.delete(id);
   }));
@@ -370,10 +374,12 @@ function createdIds(content, openStart, ids = []) {
   });
   return ids;
 }
-var sliceIds = (step) => {
+var stepIds = (step) => {
+  if (setsId(step)) return [String(step.value)];
   const { slice } = step;
   return slice ? createdIds(slice.content, slice.openStart) : [];
 };
+var setsId = (step) => step instanceof AttrStep && step.attr === "id";
 function findBlock(doc, id) {
   let found = null;
   doc.descendants((node, pos) => {
@@ -391,7 +397,7 @@ function blockPlaces(doc, ids) {
   return places;
 }
 function makesCopies(before, after, steps) {
-  const ids = new Set(steps.flatMap(sliceIds)), count = (doc) => {
+  const ids = new Set(steps.flatMap(stepIds)), count = (doc) => {
     const counts = /* @__PURE__ */ new Map();
     for (const { id } of blockPlaces(doc, ids)) counts.set(id, (counts.get(id) ?? 0) + 1);
     return counts;
@@ -400,7 +406,7 @@ function makesCopies(before, after, steps) {
   return old !== null && [...count(after)].some(([id, found]) => found > Math.max(1, old.get(id) ?? 0));
 }
 function renameCopies(tr, transactions, before) {
-  const ids = new Set(transactions.flatMap((one) => one.getMeta(syncKey) ? [] : one.steps.flatMap(sliceIds)));
+  const ids = new Set(transactions.flatMap((one) => one.getMeta(syncKey) ? [] : one.steps.flatMap(stepIds)));
   const places = ids.size ? blockPlaces(tr.doc, ids) : [];
   if (places.length < 2 || new Set(places.map(({ id }) => id)).size === places.length) return false;
   const kept = /* @__PURE__ */ new Map();
@@ -545,7 +551,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     keepSelection(tr, state, tr.mapping);
     return { tr, base, pending: [], repairs: [], conflicts: [], moves, shared };
   }
-  const foreignIds = new Set(received.flatMap(sliceIds));
+  const foreignIds = new Set(received.flatMap(stepIds));
   let foreignAt = tr.steps.length;
   let foreignText, localText;
   const textIsElsewhere = (id, { node, pos }, map, now) => {
@@ -561,7 +567,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
   const kept = [], dropped = [];
   const swallowed = [], moved = /* @__PURE__ */ new Map(), notRemoved = /* @__PURE__ */ new Set();
   const holdsOther = /* @__PURE__ */ new Set();
-  const created = pending.map((entry) => sliceIds(entry.step)), lastCreated = new Map(created.flatMap((ids, i) => ids.map((id) => [id, i])));
+  const created = pending.map((entry) => stepIds(entry.step)), lastCreated = new Map(created.flatMap((ids, i) => ids.map((id) => [id, i])));
   const rewritten = /* @__PURE__ */ new Set(), strayed = [];
   const seenIds = new Set(created.some((ids) => ids.length) ? blocksIn(own.base).keys() : []), knownIds = new Set(seenIds.size ? [...seenIds, ...foreignIds] : []);
   for (let i = 0; i < pending.length; i++) {
@@ -888,7 +894,7 @@ function findPiece(doc, piece, ids) {
   return piece;
 }
 function follow(pieces, step, before, after, home = false) {
-  const map = step.getMap(), ids = sliceIds(step);
+  const map = step.getMap(), ids = stepIds(step);
   const again = (piece) => ids.length ? findPiece(after, piece, [piece.id, ...home ? [] : ids].filter((id) => ids.includes(id))) : piece;
   return pieces.flatMap((piece) => {
     const { pos, at, text } = piece;
@@ -931,7 +937,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
     for (; i < steps.length; i++) pieces = follow(pieces, steps[i], originals[i], originals[i + 1] ?? local);
     return placed(pieces.map((piece) => piece.pos === null ? findPiece(local, piece, [piece.id]) : piece), local);
   };
-  const isCopy = (id) => id !== null && steps.some((step, i) => sliceIds(step).includes(id) && ![void 0, findBlock(originals[i + 1] ?? local, id)?.node.firstChild.textContent].includes(findBlock(originals[i], id)?.node.firstChild.textContent));
+  const isCopy = (id) => id !== null && steps.some((step, i) => stepIds(step).includes(id) && ![void 0, findBlock(originals[i + 1] ?? local, id)?.node.firstChild.textContent].includes(findBlock(originals[i], id)?.node.firstChild.textContent));
   const compare = (id, ours, theirs2, from) => {
     for (const b of theirs2) for (const a of ours) {
       const at = Math.max(a.at, b.at), size = Math.min(a.at + a.text.length, b.at + b.text.length) - at;

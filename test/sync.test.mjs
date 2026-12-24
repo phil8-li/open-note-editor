@@ -85,7 +85,7 @@ test("rounds that lost or repeated a block before stay correct", async () => {
     [EDITS, [259, 526, 1020, 1065, 1281, 5779, 12602]], [[...EDITS, ...undo], [88604]],
     [moves, [305, 437, 617, 887, 922, 1929, 1979, 2178, 2360, 3254, 3494, 4731, 4956, 5679, 5809, 11739, 14342, 15474, 19923, 20435, 27580, 32265, 45283, 48123, 69805, 74596, 74841]],
     [UNDO_EDITS, [7, 46, 210, 372, 417, 405, 943, 1004, 1164, 1254, 10762, 15712, 18179, 20712, 30647, 32491]], [REWRITE_EDITS, [2, 62, 223, 2546, 6797, 18824, 20717, 32147, 34407, 55965, 71006]], [[...REWRITE_EDITS, ...undo], [62, 233, 251, 362, 1633, 1875]],
-    [MIXED_EDITS, [397, 1690, 2698, 2798, 4055, 8109, 8250, 13841, 14025, 58377], mixedNote()], [[...MIXED_EDITS, ...undo], [580, 644, 1085, 59158], mixedNote()], [[...MIXED_EDITS, "phrase", "phrase", "phrase", "undo", ...undo], [1041, 1130, 1866, 17178, 30113, 39368], mixedNote()],
+    [MIXED_EDITS, [397, 1690, 2698, 2798, 4055, 8109, 8250, 13841, 14025, 58377], mixedNote()], [[...MIXED_EDITS, ...undo], [580, 644, 1085, 59158], mixedNote()], [[...MIXED_EDITS, "phrase", "phrase", "phrase", "undo", ...undo], [1041, 1130, 1866, 17178, 30113, 39368, 112802], mixedNote()],
   ]) for (const seed of seeds) assert.deepEqual((await partsRound(seed, kinds, base)).issues, [], `${kinds.length} kinds, seed ${seed}`)
 })
 
@@ -455,6 +455,43 @@ test("an undo that cannot follow a block does not put its id into the note twice
   await sync.close()
 })
 
+test("a redo after an undo that gave a copy a new id never brings the old id back beside it", async () => {
+  // Offline, the rebase makes the steps of the history again between the undo and the redo.
+  for (const isOffline of [false, true]) {
+    const { authority, view, sync, other, push } = pair({ doc: noteOf([block("a", "Alpha"), block("b", "Beta"), block("c", "Gamma"), block("d", "Delta")]) }), dispatch = view.dispatch.bind(view)
+    const settle = async () => {
+      assert.equal((await sync.flush()).phase, "synced")
+      await push()
+      await sync.flush()
+      const ids = blocksOf(authority.doc).map(({ id }) => id)
+      assert.equal(new Set(ids).size, ids.length, ids.join())
+      assert.ok([view, other].every(one => one.state.doc.eq(authority.doc)))
+    }
+    moveBlock(view, "a", "d")
+    await settle()
+    // The other person deletes from the start of the moved line to the end of the next one, so the undo cannot take the line away.
+    const { doc } = other.state
+    other.dispatch(other.state.tr.delete(placeOf(doc, "a").pos + 2, endOf(doc, "d")))
+    await push()
+    await settle()
+    if (isOffline) sync.setOnline(false)
+    undo(view.state, dispatch)
+    assert.match(textOf(view.state.doc), /^Alpha\|Beta/)
+    assert.equal(blocksOf(view.state.doc).filter(({ id }) => id === "a").length, 1)
+    typeIn(other, "b", "!")
+    await push()
+    if (isOffline) sync.setOnline(true)
+    await settle()
+    for (const step of [redo, undo, redo]) {
+      step(view.state, dispatch)
+      assert.deepEqual(unsentNoteSteps(view.state).filter(({ step }) => step.attr === "id" && step.value === "a"), [])
+      await settle()
+    }
+    assert.equal(textOf(view.state.doc), "Beta!|Gamma|")
+    await sync.close()
+  }
+})
+
 test("an undo keeps the words that another person wrote inside the own text, and a redo and an undo after it too", async () => {
   const { authority, view, sync, other, push, found } = pair({ doc: noteOf([block("a", "Plan: ")]) }), dispatch = view.dispatch.bind(view)
   typeIn(view, "a", "one two three")
@@ -584,7 +621,13 @@ test("a long run of typing is cut into several steps, so that a server with a li
 test("the server refuses a batch that puts one id into the note twice, and a batch never ends inside a move", async () => {
   const doc = short(), authority = createNoteAuthority({ doc }), copy = block("a", "Copy").toJSON()
   await assert.rejects(authority.push({ clientId: "x", seq: 1, version: 0, steps: [{ stepType: "replace", from: 1, to: 1, slice: { content: [copy] } }] }), { code: "invalid-batch" })
+  // An id can also arrive as an attribute of a block that is there.
+  const { blockContainer } = schema.nodes, start = EditorState.create({ doc })
+  for (const { steps } of [start.tr.setNodeAttribute(1, "id", "b"), start.tr.setNodeMarkup(1, blockContainer, { id: "b" })]) {
+    await assert.rejects(authority.push({ clientId: "x", seq: 1, version: 0, steps: steps.map(step => step.toJSON()) }), { code: "invalid-batch" })
+  }
   assert.equal(authority.version, 0)
+  assert.equal((await createNoteAuthority({ doc }).push({ clientId: "x", seq: 1, version: 0, steps: [{ stepType: "attr", pos: 1, attr: "id", value: "new" }] })).status, "accepted")
   // This move inserts the block first and deletes it afterwards.
   const view = headlessView(syncedState(doc, "one")), { pos, node } = placeOf(doc, "a")
   view.dispatch(view.state.tr.insertText("!", endOf(doc, "c")).insert(placeOf(doc, "c").pos, node).delete(pos, pos + node.nodeSize))

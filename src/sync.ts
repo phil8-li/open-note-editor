@@ -9,7 +9,7 @@
 import { closeHistory } from "@tiptap/pm/history"
 import { Fragment, Slice, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model"
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state"
-import { Mapping, ReplaceStep, Step, StepMap, Transform } from "@tiptap/pm/transform"
+import { AttrStep, Mapping, ReplaceStep, Step, StepMap, Transform } from "@tiptap/pm/transform"
 
 /** One commit. `steps` are ProseMirror step JSON values and start at document `version`. */
 export type NoteSyncBatch = { clientId: string; seq: number; version: number; steps: unknown[] }
@@ -231,7 +231,7 @@ function appendLocal(own: SyncState, tr: Transaction): SyncState {
   })
   // Repairs bring back what a move of the user left out. In a batch of their own, others would see the note without that
   // text and take it for deleted. So all from the first moved or new block on goes together.
-  if (tr.getMeta("openNoteEditorSyncRepair") === 0) for (let i = pending.findIndex(({ step }) => sliceIds(step).length) + 1; i > 0 && i < pending.length; i++) pending[i] = { ...pending[i], tied: true }
+  if (tr.getMeta("openNoteEditorSyncRepair") === 0) for (let i = pending.findIndex(({ step }) => stepIds(step).length) + 1; i > 0 && i < pending.length; i++) pending[i] = { ...pending[i], tied: true }
   return { ...own, pending, bytes, session, seq }
 }
 
@@ -282,7 +282,7 @@ export function noteSyncPlugin(options: { clientId: string; version: number }): 
       const repairs = transactions.flatMap(tr => (tr.getMeta(syncKey) as { repairs: Repair[] } | undefined)?.repairs ?? [])
       const { tr } = state
       for (const one of transactions) completeHistory(state, one)
-      if (!repairs.length) return renameCopies(tr, transactions, before.doc) ? tr : null
+      if (!repairs.length) return renameCopies(tr, transactions, before.doc) ? tr.setMeta("addToHistory", false) : null
       for (const repair of repairs) {
         if (repairMovedBlock(tr, repair) || !repair.now) continue
         // Another plugin changed the block first. The version with the edits of others comes beside it.
@@ -325,6 +325,7 @@ const branchesOf = (state: EditorState) => historyOf(state)!.getState(state) as 
  * - Another person moved a block: a delete and an insert. Without a link between the two, the edits that the user made
  *   in the block are gone, and an undo of them does nothing.
  * - Both moved one block, and only the insert of the user was left. An undo of it alone would remove the block.
+ * - A copy of a block got a new id. To take that back would put the old id beside the block that has it.
  */
 function completeHistory(state: EditorState, tr: Transaction) {
   const history = historyOf(state), { moves = [], shared = [] } = (tr.getMeta(syncKey) ?? {}) as { moves?: Moves; shared?: Shared }
@@ -342,6 +343,10 @@ function completeHistory(state: EditorState, tr: Transaction) {
   }
   for (const { items } of [done, undone]) for (const step of shared) for (let at = items.length - 1, first = at - tr.steps.length; at > first && at >= 0; at--) {
     if (items.get(at).map === tr.mapping.maps[step] && items.get(at).step) items.get(at).step = new ReplaceStep(0, 0, Slice.empty)
+  }
+  for (const { items } of [done, undone]) for (let at = items.length - 1, first = at - tr.steps.length; at > first && at >= 0; at--) {
+    const { step } = items.get(at)
+    if (setsId(step) && findBlock(state.doc, String(step.value))) items.get(at).step = new ReplaceStep(0, 0, Slice.empty)
   }
 }
 
@@ -384,7 +389,7 @@ function meantRanges({ items, remapping }: HistoryBranch, root: Transaction): { 
 
 /** Ids that a transaction inserts and does not also delete, as a move does. */
 function newIds(tr: Transaction): Set<string> {
-  const ids = new Set(tr.steps.flatMap(sliceIds))
+  const ids = new Set(tr.steps.flatMap(stepIds))
   if (ids.size) tr.mapping.maps.forEach((map, i) => map.forEach((from, to) => {
     if (to > from) for (const { node } of wholeBlocks(tr.docs[i], from, to).values()) for (const id of blocksIn(node).keys()) ids.delete(id)
   }))
@@ -571,10 +576,13 @@ function createdIds(content: Fragment, openStart: number, ids: string[] = []): s
   return ids
 }
 
-const sliceIds = (step: Step) => {
+/** Ids that a step puts into the note: with new blocks, or as the new id of a block that is there. */
+const stepIds = (step: Step) => {
+  if (setsId(step)) return [String(step.value)]
   const { slice } = step as unknown as { slice?: Slice }
   return slice ? createdIds(slice.content, slice.openStart) : []
 }
+const setsId = (step?: Step): step is AttrStep => step instanceof AttrStep && step.attr === "id"
 
 function findBlock(doc: ProseMirrorNode, id: string): { node: ProseMirrorNode; pos: number } | null {
   let found: { node: ProseMirrorNode; pos: number } | null = null
@@ -593,7 +601,7 @@ function blockPlaces(doc: ProseMirrorNode, ids: ReadonlySet<string>): { id: stri
 
 /** Do these steps leave a block id twice that was not there twice before? A note from elsewhere can start with one. */
 function makesCopies(before: ProseMirrorNode, after: ProseMirrorNode, steps: readonly Step[]): boolean {
-  const ids = new Set(steps.flatMap(sliceIds)), count = (doc: ProseMirrorNode) => {
+  const ids = new Set(steps.flatMap(stepIds)), count = (doc: ProseMirrorNode) => {
     const counts = new Map<string, number>()
     for (const { id } of blockPlaces(doc, ids)) counts.set(id, (counts.get(id) ?? 0) + 1)
     return counts
@@ -607,7 +615,7 @@ function makesCopies(before: ProseMirrorNode, after: ProseMirrorNode, steps: rea
  * block that came back gets a new id. When it is equal to the moved one, it goes away again.
  */
 function renameCopies(tr: Transaction, transactions: readonly Transaction[], before: ProseMirrorNode): boolean {
-  const ids = new Set(transactions.flatMap(one => one.getMeta(syncKey) ? [] : one.steps.flatMap(sliceIds)))
+  const ids = new Set(transactions.flatMap(one => one.getMeta(syncKey) ? [] : one.steps.flatMap(stepIds)))
   const places = ids.size ? blockPlaces(tr.doc, ids) : []
   if (places.length < 2 || new Set(places.map(({ id }) => id)).size === places.length) return false
   const kept = new Map<string, number>()
@@ -759,7 +767,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     keepSelection(tr, state, tr.mapping)
     return { tr, base, pending: [], repairs: [], conflicts: [], moves, shared }
   }
-  const foreignIds = new Set(received.flatMap(sliceIds))
+  const foreignIds = new Set(received.flatMap(stepIds))
   let foreignAt = tr.steps.length
 
   /** Text that the received steps inserted. It includes text that someone moved or joined to another block. */
@@ -781,7 +789,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   const swallowed: { doc: ProseMirrorNode; from: number; to: number }[] = [], moved = new Map<string, Repair & { now: ProseMirrorNode }>(), notRemoved = new Set<string>()
   /** Blocks that hold the text of another block, because the user joined them and the join was dropped. */
   const holdsOther = new Set<string>()
-  const created = pending.map(entry => sliceIds(entry.step)), lastCreated = new Map(created.flatMap((ids, i) => ids.map((id): [string, number] => [id, i])))
+  const created = pending.map(entry => stepIds(entry.step)), lastCreated = new Map(created.flatMap((ids, i) => ids.map((id): [string, number] => [id, i])))
   /** Blocks that the user replaced with other text. The text of another person does not fit into the new one. */
   const rewritten = new Set<string>(), strayed: Strayed[] = []
   /** Ids that can already be in the note. The new id of a split is not here, so a split does not search the note. */
@@ -1132,7 +1140,7 @@ function findPiece(doc: ProseMirrorNode, piece: Piece, ids: readonly string[]): 
  * step brings it back in the same block. Without `home` it can also come back in another block that the step makes.
  */
 function follow(pieces: Piece[], step: Step, before: ProseMirrorNode, after: ProseMirrorNode, home = false): Piece[] {
-  const map = step.getMap(), ids = sliceIds(step)
+  const map = step.getMap(), ids = stepIds(step)
   const again = (piece: Piece) => ids.length ? findPiece(after, piece, [piece.id!, ...home ? [] : ids].filter(id => ids.includes(id))) : piece
   return pieces.flatMap(piece => {
     const { pos, at, text } = piece
@@ -1190,7 +1198,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
     return placed(pieces.map(piece => piece.pos === null ? findPiece(local, piece, [piece.id!]) : piece), local)
   }
   /** Did the user replace this block with a text that is not only its own? Then the text was copied into it, not moved. */
-  const isCopy = (id: string | null) => id !== null && steps.some((step, i) => sliceIds(step).includes(id)
+  const isCopy = (id: string | null) => id !== null && steps.some((step, i) => stepIds(step).includes(id)
     && ![undefined, findBlock(originals[i + 1] ?? local, id)?.node.firstChild!.textContent].includes(findBlock(originals[i], id)?.node.firstChild!.textContent))
   /** `theirs` are the same texts at step `from` of the transaction. `id` is the block that had them first. */
   const compare = (id: string | null, ours: Piece[], theirs: Piece[], from: number) => {
