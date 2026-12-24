@@ -823,8 +823,8 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
     return !now || now !== body && diff(body, now).end > diff(body, now).start;
   };
   const placed = (pieces, doc) => pieces.filter(({ pos }) => pos !== null).map((piece) => ({ ...piece, id: blockAt(doc, piece.pos), offset: piece.pos - doc.resolve(piece.pos).start() }));
-  const joined = (pieces, text, doc) => {
-    const whole = pieces.length && (pieces.length > 1 || pieces[0].text !== text) ? findPiece(doc, { ...pieces[0], text, pos: null }, [pieces[0].id]) : null;
+  const joined = (pieces, { at, text }, doc) => {
+    const whole = pieces.length && (pieces.length > 1 || pieces[0].text !== text) ? findPiece(doc, { ...pieces[0], at, text, pos: null }, [pieces[0].id]) : null;
     return whole && whole.pos !== null ? [whole] : pieces;
   };
   const through = (pieces, from, to, home) => {
@@ -847,7 +847,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
       if (size <= 0 || !first.text.trim()) continue;
       const { pos: start, deleted } = places.mapResult(first.pos, 1), end = places.mapResult(first.pos + size, -1);
       const left = last({ ...first, pos: deleted || end.deleted || end.pos - start !== size ? null : start });
-      for (const part of [...joined(through([second], from, tr.steps.length, true), second.text, tr.doc), ...repaired.has(b.id) ? [{ ...second, pos: null }] : []]) {
+      for (const part of [...joined(through([second], from, tr.steps.length, true), second, tr.doc), ...repaired.has(b.id) ? [{ ...second, pos: null }] : []]) {
         const right = last(part);
         if (left === null || right === null || Math.abs(left + part.at - at - right) < part.text.length) continue;
         const size2 = part.text.length, own = left + part.at - at, [copy, other] = a.id !== id && b.id === id && !isCopy(a.id) ? [right, own] : [own, right], block = blockAt(trial.doc, copy);
@@ -864,8 +864,8 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
     const id = idOf(node), body = node.firstChild;
     if (!body.isTextblock || !body.content.size || !lost(mine, id, body) && !lost(theirs, id, body)) return true;
     const start = [{ at: 0, text: plain(body), pos: pos + 2, id, offset: 0 }];
-    const { text } = start[0], there = joined(placed(through(start, receivedAt, servedAt, false), served), text, served);
-    if (there.length) compare(id, joined(locally(start, 0), text, local), there, servedAt);
+    const there = joined(placed(through(start, receivedAt, servedAt, false), served), start[0], served);
+    if (there.length) compare(id, joined(locally(start, 0), start[0], local), there, servedAt);
     return true;
   });
   for (const { index, text, from, to, next } of strayed) {

@@ -1051,8 +1051,8 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
    * A change next to equal letters can seem to be inside a text, and a moved text can come back in several steps. When
    * the whole text is there, it is one piece.
    */
-  const joined = (pieces: Piece[], text: string, doc: ProseMirrorNode) => {
-    const whole = pieces.length && (pieces.length > 1 || pieces[0].text !== text) ? findPiece(doc, { ...pieces[0], text, pos: null }, [pieces[0].id!]) : null
+  const joined = (pieces: Piece[], { at, text }: Pick<Piece, "at" | "text">, doc: ProseMirrorNode) => {
+    const whole = pieces.length && (pieces.length > 1 || pieces[0].text !== text) ? findPiece(doc, { ...pieces[0], at, text, pos: null }, [pieces[0].id!]) : null
     return whole && whole.pos !== null ? [whole] : pieces
   }
   const through = (pieces: Piece[], from: number, to: number, home: boolean) => {
@@ -1082,7 +1082,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
       const { pos: start, deleted } = places.mapResult(first.pos, 1), end = places.mapResult(first.pos + size, -1)
       const left = last({ ...first, pos: deleted || end.deleted || end.pos - start !== size ? null : start })
       // A repair can also bring the block of the server back, although the user had moved its text on.
-      for (const part of [...joined(through([second], from, tr.steps.length, true), second.text, tr.doc), ...repaired.has(b.id!) ? [{ ...second, pos: null }] : []]) {
+      for (const part of [...joined(through([second], from, tr.steps.length, true), second, tr.doc), ...repaired.has(b.id!) ? [{ ...second, pos: null }] : []]) {
         const right = last(part)
         if (left === null || right === null || Math.abs(left + part.at - at - right) < part.text.length) continue
         // The person who took the text out of its block wins over the one who left it there, and the server wins over the user.
@@ -1101,8 +1101,8 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
     if (!body.isTextblock || !body.content.size || !lost(mine, id, body) && !lost(theirs, id, body)) return true
     const start: Piece[] = [{ at: 0, text: plain(body), pos: pos + 2, id, offset: 0 }]
     // Text that one of the two removed cannot be there twice.
-    const { text } = start[0], there = joined(placed(through(start, receivedAt, servedAt, false), served), text, served)
-    if (there.length) compare(id, joined(locally(start, 0), text, local), there, servedAt)
+    const there = joined(placed(through(start, receivedAt, servedAt, false), served), start[0], served)
+    if (there.length) compare(id, joined(locally(start, 0), start[0], local), there, servedAt)
     return true
   })
   for (const { index, text, from, to, next } of strayed) {

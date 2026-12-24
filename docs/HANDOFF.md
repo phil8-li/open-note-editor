@@ -34,7 +34,7 @@ A push to `main` publishes the site. There is no npm release.
 - **The window must not grow and move in one frame.** After an edit it grows by up to 40 blocks, and is placed again one frame later. Otherwise every 26th new line is drawn twice.
 - **`posAtCoords` outside of the page reads each hidden block.** Do not call it while scrolling.
 - **The sync plugin sets `historyPreserveItems`.** Without it, undo loses its place after a rebase.
-- **The rebase of moved text is checked by random rounds, not by reading.** After a change in `rebase`, `mergeMoved` or `repeats`, run `NOTE_TEST_ROUNDS=10000 node --test test/sync.test.mjs`. A lost, mixed or repeated text fails with its seed. Add that seed to the test of fixed rounds. Known and open: the seeds 27440 and 33008 of `REWRITE_EDITS` repeat a text.
+- **The rebase of moved text is checked by random rounds, not by reading.** After a change in `rebase`, `mergeMoved` or `repeats`, run `NOTE_TEST_ROUNDS=10000 node --test test/sync.test.mjs`. A lost, mixed or repeated text fails with its seed. Add that seed to the test of fixed rounds. Known and open: the seeds 27440 and 33008 of `REWRITE_EDITS`, and 14376 and 23770 of `clientRound` with faults, repeat a text.
 - **Sync reads and completes the state of `prosemirror-history`:** its items, their links and `addMaps`. An undo must remove only what its edit inserted, and that is written nowhere else. After an update of `@tiptap/pm`, run the sync tests with 10,000 rounds.
 - **A batch must stay the same after `nextNoteBatch` returned it.** A second try sends the same steps, and the server recognizes them by `clientId` and `seq`.
 - **`head` is written last.** Never write a value that the current `head` names.
