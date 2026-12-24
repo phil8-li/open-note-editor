@@ -128,7 +128,14 @@ function noteSyncPlugin(options) {
       const { tr } = state;
       for (const one of transactions) completeHistory(state, one);
       if (!repairs.length) return renameCopies(tr, transactions, before.doc) ? tr : null;
-      for (const repair of repairs) repairMovedBlock(tr, repair);
+      for (const repair of repairs) {
+        if (repairMovedBlock(tr, repair) || !repair.now) continue;
+        const now = blocksIn(tr.doc), found = counter(tr.doc);
+        if (![...blocksIn(repair.now).values()].some((block) => movedWords(block, now).some(([word]) => !found(word, true)))) continue;
+        const list = conflictList("");
+        list.add("unseen-removed", tr.doc, (findBlock(tr.doc, repair.id)?.pos ?? 0) + 1, [repair.now]);
+        for (const conflict of list.list()) insertLost(tr, conflict);
+      }
       return tr.docChanged ? tr.setMeta("addToHistory", false).setMeta("openNoteEditorSyncRepair", 0) : null;
     },
     props: {
@@ -211,7 +218,7 @@ function completeUndo(tr, state, made) {
     const meant = meantRanges(branchesOf(state)[meta.redo ? "undone" : "done"], tr), others = keepOthersText(tr, meant);
     if (!meta.redo) others.push(...keepMoved(tr, count, made));
     renameCopies(tr, [tr], state.doc);
-    const now = textIn(tr.doc, "\n");
+    const now = tr.doc.textBetween(0, tr.doc.content.size, "\n", "\uFFFC");
     kept = others.every((text) => now.includes(text)) && !losesWords(tr, count, meant.meant);
   } catch {
   }
@@ -295,26 +302,32 @@ function keepOthersText(tr, { meant, missing }) {
   return others;
 }
 function losesWords(tr, count, meant) {
-  const now = blocksIn(tr.doc), gone = /* @__PURE__ */ new Set();
-  let has;
+  const now = blocksIn(tr.doc), gone = /* @__PURE__ */ new Map(), allowed = /* @__PURE__ */ new Map();
   tr.docs[0].descendants((block) => {
-    for (const word of movedWords(block, now)) if (!(has ??= wordFinder(tr.doc))(word)) gone.add(word);
+    for (const [word, less] of movedWords(block, now)) gone.set(word, (gone.get(word) ?? 0) + less);
     return !block.isTextblock;
   });
   for (let step = 0; step < count && gone.size; step++) {
-    const doc = tr.docs[step], ranges = [...meant[step] ?? []];
+    const doc = tr.docs[step], ranges = [...meant[step] ?? []], { pos: changed } = tr.steps[step];
+    if (changed !== void 0) ranges.push([changed, changed + 1]);
     tr.mapping.maps[step].forEach((from, to) => ranges.push([from, from], [to, to]));
     for (const [from, to] of ranges) doc.nodesBetween(Math.max(0, from - 1), Math.min(doc.content.size, to + 1), (node, pos) => {
-      if (!node.isTextblock) return true;
-      const text = plain(node);
-      let start = Math.max(0, from - pos - 1), end = Math.min(text.length, to - pos - 1);
-      while (start > 0 && LETTER.test(text[start - 1])) start--;
-      while (end < text.length && LETTER.test(text[end])) end++;
-      for (const word of wordsIn(text.slice(start, end))) gone.delete(word);
-      return false;
+      let text = "";
+      if (node.isTextblock) {
+        const line = plain(node);
+        let start = Math.max(0, from - pos - 1), end = Math.min(line.length, to - pos - 1);
+        while (start > 0 && LETTER.test(line[start - 1])) start--;
+        while (end < line.length && LETTER.test(line[end])) end++;
+        text = line.slice(start, end);
+      } else if (node.isLeaf && from <= pos && to > pos) text = String(node.attrs.url ?? "");
+      for (const word of wordsIn(text)) allowed.set(word, (allowed.get(word) ?? 0) + 1);
+      return !node.isTextblock;
     });
   }
-  return gone.size > 0;
+  const rest = [...gone].filter(([word, less]) => less > (allowed.get(word) ?? 0));
+  if (!rest.length) return false;
+  const before = counter(tr.docs[0]), after = counter(tr.doc);
+  return rest.some(([word]) => [false, true].every((exact) => after(word, exact) < before(word, exact) - (allowed.get(word) ?? 0)));
 }
 function keepMoved(tr, count, made) {
   const others = [];
@@ -456,10 +469,15 @@ function hasContent(block) {
 }
 var textOf = (blocks) => blocks.map((block) => block.textBetween(0, block.content.size, "\n").trim()).join("\n");
 function conflictList(prefix) {
+  let all = "";
   const found = /* @__PURE__ */ new Map(), outlines = /* @__PURE__ */ new Map();
   return {
     list: () => [...found.values()],
+    /** The text and the addresses of all that is in the list. */
+    text: () => all,
     add(reason, doc, pos, blocks) {
+      for (const block of blocks) all += `${allText(block)}
+`;
       const blockId = blockAt(doc, pos), text = textOf(blocks), content = blocks.map((block) => block.toJSON());
       const known = blockId === null ? void 0 : found.get(`${reason}/${blockId}`);
       if (known) {
@@ -469,12 +487,12 @@ function conflictList(prefix) {
       }
       let outline = outlines.get(doc);
       if (!outline) {
-        const all = [];
+        const all2 = [];
         doc.descendants((node, at) => {
-          if (isBlock(node)) all.push({ id: idOf(node), pos: at });
+          if (isBlock(node)) all2.push({ id: idOf(node), pos: at });
           return !node.isTextblock;
         });
-        outlines.set(doc, outline = all);
+        outlines.set(doc, outline = all2);
       }
       const before = outline.filter((block) => block.pos < pos).slice(-64).map((block) => block.id).reverse();
       const near = blockId === null ? before : [blockId, ...before.filter((id) => id !== blockId)];
@@ -705,7 +723,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     const own2 = blocksIn(target.node);
     for (const [child, block] of inside) if (child !== id && old.has(child) && !own2.has(child) && !old.get(child).firstChild.eq(block.firstChild)) plan({ id: child, was: old.get(child), now: block });
     target = findBlock(trial.doc, id);
-    const { pos, node: mine } = target, held = blocksIn(mine), movedOut = [];
+    const { pos, node: mine2 } = target, held = blocksIn(mine2), movedOut = [];
     const skip = new Set(removed.filter(([child, seen]) => {
       const block = held.get(child);
       if (inside.has(child)) return false;
@@ -718,13 +736,13 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
       }
       return at !== pos && !node.isTextblock;
     });
-    const around = () => trial.doc.textBetween(0, pos, "\n") + "\n" + trial.doc.textBetween(pos + mine.nodeSize, trial.doc.content.size, "\n");
-    const repair = { id, was: mine, now: mergeMoved(mine, was, now, skip, around, movedOut, applied, rewritten) };
-    if (!repair.now.eq(mine) && repairMovedBlock(trial, repair)) repairs.push(repair);
+    const around = () => trial.doc.textBetween(0, pos, "\n") + "\n" + trial.doc.textBetween(pos + mine2.nodeSize, trial.doc.content.size, "\n");
+    const repair = { id, was: mine2, now: mergeMoved(mine2, was, now, skip, around, movedOut, applied, rewritten) };
+    if (!repair.now.eq(mine2) && repairMovedBlock(trial, repair)) repairs.push(repair);
   };
   for (const repair of [...moved.values()].sort((a, b) => b.was.nodeSize - a.was.nodeSize)) plan(repair);
-  const structural = tr.steps.slice(receivedAt, servedAt).some((step, i) => isStructural(step, tr.docs[receivedAt + i])) && pending.some(({ step }, i) => isStructural(step, originals[i]));
-  if (structural) {
+  const others = tr.steps.slice(receivedAt, servedAt).some((step, i) => isStructural(step, tr.docs[receivedAt + i])), mine = pending.some(({ step }, i) => isStructural(step, originals[i]));
+  if (others && mine) {
     const steps = pending.map((entry) => entry.step), found = { old: originals[0], served: base, local, tr, trial, receivedAt, servedAt, steps, originals, places, repairs, strayed };
     for (const cut of repeats(found)) {
       const repair = cut();
@@ -786,47 +804,57 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     const blocks = blocksBetween(doc, from, to, isPresent).filter(hasContent);
     if (blocks.length) conflicts.add("unseen-removed", doc, from, blocks);
   }
-  if (repairs.length || structural) keepWords(own.base, base, local, trial.doc, conflicts);
+  if (repairs.length || dropped.length || others || mine) keepWords(own.base, base, local, trial.doc, conflicts);
   keepSelection(tr, state, places);
   return { tr: tr.setMeta("rebased", undone), base, pending: kept, repairs, conflicts: conflicts.list(), moves, shared };
 }
-var wordsIn = (text) => Array.from(words.segment(text), ({ segment }) => segment.match(/[\p{L}\p{N}]+/gu) ?? []).flat();
-var textIn = (doc, between) => doc.textBetween(0, doc.content.size, between, "\uFFFC");
-var finder = (all) => (word) => {
+var wordsIn = (text) => Array.from(words.segment(text), ({ segment }) => segment.match(/[\p{L}\p{N}\p{M}]+|\p{Extended_Pictographic}/gu) ?? []).flat();
+var allText = (doc) => doc.textBetween(0, doc.content.size, "\n", (node) => typeof node.attrs.url === "string" ? ` ${node.attrs.url} ` : "\uFFFC");
+function countIn(text, word) {
   const isAscii = !/[^\0-\x7f]/.test(word);
-  let at = all.indexOf(word);
-  while (at >= 0 && isAscii && /[A-Za-z0-9]/.test(all.charAt(at - 1) + all.charAt(at + word.length))) at = all.indexOf(word, at + 1);
-  return at >= 0;
-};
-function wordFinder(doc, more = "") {
-  const text = textIn(doc, "\n");
-  return finder(`${text}
-${text.replaceAll("\n", "")}
-${more}`);
+  let count = 0;
+  for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + word.length)) if (!isAscii || !/[A-Za-z0-9]/.test(text.charAt(at - 1) + text.charAt(at + word.length))) count++;
+  return count;
+}
+function counter(doc) {
+  const text = allText(doc);
+  let table, joined, searches = 0;
+  return (word, exact = false) => {
+    if (exact || searches++ < 64) return Math.max(countIn(text, word), countIn(joined ??= text.replaceAll("\n", ""), word));
+    if (!table) {
+      table = /* @__PURE__ */ new Map();
+      for (const one of wordsIn(text)) table.set(one, (table.get(one) ?? 0) + 1);
+    }
+    return table.get(word) ?? 0;
+  };
 }
 function movedWords(block, now) {
   if (!isBlock(block)) return [];
   const body = block.firstChild, other = now.get(idOf(block))?.firstChild;
   if (other?.eq(body)) return [];
-  const has = finder(other ? textIn(other, "\n") : "");
-  return wordsIn(textIn(body, "\n")).filter((word) => !has(word));
+  const count = (node) => {
+    const counts = /* @__PURE__ */ new Map();
+    if (node) for (const word of wordsIn(allText(block.copy(Fragment.from(node))))) counts.set(word, (counts.get(word) ?? 0) + 1);
+    return counts;
+  };
+  const there = count(other);
+  return [...count(body)].map(([word, found]) => [word, found - (there.get(word) ?? 0)]).filter(([, more]) => more > 0);
 }
 function keepWords(old, served, local, result, conflicts) {
   const now = blocksIn(result);
-  let has, seen, words2;
+  let all, oldWords;
   for (const doc of [local, served]) doc.descendants((block, pos) => {
     const maybe = movedWords(block, now);
     if (!maybe.length) return !block.isTextblock;
-    has ??= wordFinder(result, conflicts.list().map(({ text }) => text).join("\n"));
-    const gone = maybe.filter((word) => !has(word));
-    if (!gone.length) return true;
-    const all = seen ??= { old: wordFinder(old), served: wordFinder(served), local: wordFinder(local) };
-    const [here, there] = doc === local ? [all.local, all.served] : [all.served, all.local], isNew = (part) => !all.old(part);
-    const isLost = (word) => all.old(word) ? here(word) && there(word) && !Array.from(word).some((_letter, i) => i > 0 && [word.slice(0, i), word.slice(i)].every((part) => isNew(part) && has(part))) : !(words2 ??= textIn(old, "\n").match(/[\p{L}\p{N}]+/gu) ?? []).some((whole) => [[whole.startsWith(word), whole.slice(word.length)], [whole.endsWith(word), whole.slice(0, -word.length)]].some(([fits, rest]) => fits && isNew(rest) && here(rest)) && (has(whole) || !there(whole)));
-    if (gone.some(isLost)) {
-      conflicts.add(doc === local ? "target-removed" : "unseen-removed", doc, pos + 1, [withChildren(block, [])]);
-      has = void 0;
-    }
+    const found = all ??= { old: counter(old), served: counter(served), local: counter(local), result: counter(result) }, reported = conflicts.text();
+    const [here, there] = doc === local ? [found.local, found.served] : [found.served, found.local];
+    const isMissing = (word, exact) => {
+      const [before, mine, theirs] = [found.old, here, there].map((count) => count(word, exact));
+      return found.result(word, exact) + countIn(reported, word) < Math.min(mine + theirs - before, Math.max(mine, theirs));
+    };
+    const isThere = (word) => found.result(word) + countIn(reported, word) > 0, isNew = (part) => !found.old(part);
+    const isLost = (word) => isMissing(word, false) && isMissing(word, true) && (found.old(word) ? !Array.from(word).some((_letter, i) => i > 0 && [word.slice(0, i), word.slice(i)].every((part) => isNew(part) && isThere(part))) : !(oldWords ??= allText(old).match(/[\p{L}\p{N}]+/gu) ?? []).some((whole) => [[whole.startsWith(word), whole.slice(word.length)], [whole.endsWith(word), whole.slice(0, -word.length)]].some(([fits, rest]) => fits && isNew(rest) && here(rest)) && (isThere(whole) || !there(whole))));
+    if (maybe.some(([word]) => isLost(word))) conflicts.add(doc === local ? "target-removed" : "unseen-removed", doc, pos + 1, [withChildren(block, [])]);
     return true;
   });
 }

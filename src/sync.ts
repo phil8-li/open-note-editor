@@ -277,7 +277,15 @@ export function noteSyncPlugin(options: { clientId: string; version: number }): 
       const { tr } = state
       for (const one of transactions) completeHistory(state, one)
       if (!repairs.length) return renameCopies(tr, transactions, before.doc) ? tr : null
-      for (const repair of repairs) repairMovedBlock(tr, repair)
+      for (const repair of repairs) {
+        if (repairMovedBlock(tr, repair) || !repair.now) continue
+        // Another plugin changed the block first. The version with the edits of others comes beside it.
+        const now = blocksIn(tr.doc), found = counter(tr.doc)
+        if (![...blocksIn(repair.now).values()].some(block => movedWords(block, now).some(([word]) => !found(word, true)))) continue
+        const list = conflictList("")
+        list.add("unseen-removed", tr.doc, (findBlock(tr.doc, repair.id)?.pos ?? 0) + 1, [repair.now])
+        for (const conflict of list.list()) insertLost(tr, conflict)
+      }
       return tr.docChanged ? tr.setMeta("addToHistory", false).setMeta("openNoteEditorSyncRepair", 0) : null
     },
     props: {
@@ -387,7 +395,7 @@ function completeUndo(tr: Transaction, state: EditorState, made: ReadonlySet<str
     const meant = meantRanges(branchesOf(state)[meta.redo ? "undone" : "done"], tr), others = keepOthersText(tr, meant)
     if (!meta.redo) others.push(...keepMoved(tr, count, made))
     renameCopies(tr, [tr], state.doc)
-    const now = textIn(tr.doc, "\n")
+    const now = tr.doc.textBetween(0, tr.doc.content.size, "\n", "\ufffc")
     kept = others.every(text => now.includes(text)) && !losesWords(tr, count, meant.meant)
   } catch { /* Take all of it back. */ }
   // An undo that cannot keep the text of others changes nothing.
@@ -480,28 +488,34 @@ function keepOthersText(tr: Transaction, { meant, missing }: { meant: Ranges[]; 
   return others
 }
 
-/** Is a word gone that the undo was not made to remove, and that is not at the border of a change? */
+/** Is a word there less often than it should be after an undo? The undo may remove what it was made to remove, and words at the border of a change. */
 function losesWords(tr: Transaction, count: number, meant: readonly Ranges[]): boolean {
-  const now = blocksIn(tr.doc), gone = new Set<string>()
-  let has: ((word: string) => boolean) | undefined
+  const now = blocksIn(tr.doc), gone = new Map<string, number>(), allowed = new Map<string, number>()
   tr.docs[0].descendants(block => {
-    for (const word of movedWords(block, now)) if (!(has ??= wordFinder(tr.doc))(word)) gone.add(word)
+    for (const [word, less] of movedWords(block, now)) gone.set(word, (gone.get(word) ?? 0) + less)
     return !block.isTextblock
   })
   for (let step = 0; step < count && gone.size; step++) {
-    const doc = tr.docs[step], ranges: (readonly [number, number])[] = [...meant[step] ?? []]
+    const doc = tr.docs[step], ranges: (readonly [number, number])[] = [...meant[step] ?? []], { pos: changed } = tr.steps[step] as unknown as { pos?: number }
+    if (changed !== undefined) ranges.push([changed, changed + 1])
     tr.mapping.maps[step].forEach((from, to) => ranges.push([from, from], [to, to]))
     for (const [from, to] of ranges) doc.nodesBetween(Math.max(0, from - 1), Math.min(doc.content.size, to + 1), (node, pos) => {
-      if (!node.isTextblock) return true
-      const text = plain(node)
-      let start = Math.max(0, from - pos - 1), end = Math.min(text.length, to - pos - 1)
-      while (start > 0 && LETTER.test(text[start - 1])) start--
-      while (end < text.length && LETTER.test(text[end])) end++
-      for (const word of wordsIn(text.slice(start, end))) gone.delete(word)
-      return false
+      let text = ""
+      if (node.isTextblock) {
+        const line = plain(node)
+        let start = Math.max(0, from - pos - 1), end = Math.min(line.length, to - pos - 1)
+        while (start > 0 && LETTER.test(line[start - 1])) start--
+        while (end < line.length && LETTER.test(line[end])) end++
+        text = line.slice(start, end)
+      } else if (node.isLeaf && from <= pos && to > pos) text = String(node.attrs.url ?? "")
+      for (const word of wordsIn(text)) allowed.set(word, (allowed.get(word) ?? 0) + 1)
+      return !node.isTextblock
     })
   }
-  return gone.size > 0
+  const rest = [...gone].filter(([word, less]) => less > (allowed.get(word) ?? 0))
+  if (!rest.length) return false
+  const before = counter(tr.docs[0]), after = counter(tr.doc)
+  return rest.some(([word]) => [false, true].every(exact => after(word, exact) < before(word, exact) - (allowed.get(word) ?? 0)))
 }
 
 /** Put back blocks that an undo removed and that this client only moved, when the other half of the move is gone. */
@@ -662,10 +676,14 @@ const textOf = (blocks: readonly ProseMirrorNode[]) => blocks.map(block => block
 
 /** Collects lost content and joins it into one conflict for each block and reason. */
 function conflictList(prefix: string) {
+  let all = ""
   const found = new Map<string, StoredConflict>(), outlines = new Map<ProseMirrorNode, { id: string; pos: number }[]>()
   return {
     list: () => [...found.values()],
+    /** The text and the addresses of all that is in the list. */
+    text: () => all,
     add(reason: NoteSyncConflict["reason"], doc: ProseMirrorNode, pos: number, blocks: readonly ProseMirrorNode[]) {
+      for (const block of blocks) all += `${allText(block)}\n`
       const blockId = blockAt(doc, pos), text = textOf(blocks), content = blocks.map(block => block.toJSON() as unknown)
       const known = blockId === null ? undefined : found.get(`${reason}/${blockId}`)
       if (known) {
@@ -929,8 +947,8 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     if (!repair.now.eq(mine) && repairMovedBlock(trial, repair)) repairs.push(repair)
   }
   for (const repair of [...moved.values()].sort((a, b) => b.was.nodeSize - a.was.nodeSize)) plan(repair)
-  const structural = tr.steps.slice(receivedAt, servedAt).some((step, i) => isStructural(step, tr.docs[receivedAt + i])) && pending.some(({ step }, i) => isStructural(step, originals[i]))
-  if (structural) {
+  const others = tr.steps.slice(receivedAt, servedAt).some((step, i) => isStructural(step, tr.docs[receivedAt + i])), mine = pending.some(({ step }, i) => isStructural(step, originals[i]))
+  if (others && mine) {
     const steps = pending.map(entry => entry.step), found = { old: originals[0], served: base, local, tr, trial, receivedAt, servedAt, steps, originals, places, repairs, strayed }
     for (const cut of repeats(found)) { const repair = cut(); if (repairMovedBlock(trial, repair)) repairs.push(repair) }
   }
@@ -992,61 +1010,74 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
     if (blocks.length) conflicts.add("unseen-removed", doc, from, blocks)
   }
 
-  if (repairs.length || structural) keepWords(own.base, base, local, trial.doc, conflicts)
+  if (repairs.length || dropped.length || others || mine) keepWords(own.base, base, local, trial.doc, conflicts)
 
   keepSelection(tr, state, places)
   return { tr: tr.setMeta("rebased", undone), base, pending: kept, repairs, conflicts: conflicts.list(), moves, shared }
 }
 
-/** Each word of a text, without the signs around it. */
-const wordsIn = (text: string) => Array.from(words.segment(text), ({ segment }) => segment.match(/[\p{L}\p{N}]+/gu) ?? []).flat()
-const textIn = (doc: ProseMirrorNode, between: string) => doc.textBetween(0, doc.content.size, between, "\ufffc")
-/** Is a word in this text? Words without spaces between them, as in Chinese, can be cut in another way there. */
-const finder = (all: string) => (word: string) => {
+/** Each word of a text without the signs around it, and each emoji. */
+const wordsIn = (text: string) => Array.from(words.segment(text), ({ segment }) => segment.match(/[\p{L}\p{N}\p{M}]+|\p{Extended_Pictographic}/gu) ?? []).flat()
+/** The text of a note or a block. The address of an image or a file counts as its text. */
+const allText = (doc: ProseMirrorNode) => doc.textBetween(0, doc.content.size, "\n", node => typeof node.attrs.url === "string" ? ` ${node.attrs.url} ` : "\ufffc")
+type Counter = (word: string, exact?: boolean) => number
+/** How often is a word in this text? Words without spaces between them, as in Chinese, can be cut in another way there. */
+function countIn(text: string, word: string): number {
   const isAscii = !/[^\0-\x7f]/.test(word)
-  let at = all.indexOf(word)
-  while (at >= 0 && isAscii && /[A-Za-z0-9]/.test(all.charAt(at - 1) + all.charAt(at + word.length))) at = all.indexOf(word, at + 1)
-  return at >= 0
+  let count = 0
+  for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + word.length)) if (!isAscii || !/[A-Za-z0-9]/.test(text.charAt(at - 1) + text.charAt(at + word.length))) count++
+  return count
 }
-/** Someone can have divided a block inside a word, so the text without borders between the blocks counts too. */
-function wordFinder(doc: ProseMirrorNode, more = "") {
-  const text = textIn(doc, "\n")
-  return finder(`${text}\n${text.replaceAll("\n", "")}\n${more}`)
+/** Few words are searched one by one. For more, a table is made once, so that a large delete does not read the note for each word. */
+function counter(doc: ProseMirrorNode): Counter {
+  const text = allText(doc)
+  let table: Map<string, number> | undefined, joined: string | undefined, searches = 0
+  return (word, exact = false) => {
+    // Someone can have divided a block inside a word, so the text without borders between the blocks counts too.
+    if (exact || searches++ < 64) return Math.max(countIn(text, word), countIn(joined ??= text.replaceAll("\n", ""), word))
+    if (!table) { table = new Map(); for (const one of wordsIn(text)) table.set(one, (table.get(one) ?? 0) + 1) }
+    return table.get(word) ?? 0
+  }
 }
-/** The words of a block that are not in the block with the same id in the other version. Most blocks have none. */
-function movedWords(block: ProseMirrorNode, now: ReadonlyMap<string, ProseMirrorNode>): string[] {
+/** The words that a block has more often than the block with the same id in the other version. Most blocks have none. */
+function movedWords(block: ProseMirrorNode, now: ReadonlyMap<string, ProseMirrorNode>): [string, number][] {
   if (!isBlock(block)) return []
   const body = block.firstChild!, other = now.get(idOf(block))?.firstChild
   if (other?.eq(body)) return []
-  const has = finder(other ? textIn(other, "\n") : "")
-  return wordsIn(textIn(body, "\n")).filter(word => !has(word))
+  const count = (node?: ProseMirrorNode | null) => {
+    const counts = new Map<string, number>()
+    if (node) for (const word of wordsIn(allText(block.copy(Fragment.from(node))))) counts.set(word, (counts.get(word) ?? 0) + 1)
+    return counts
+  }
+  const there = count(other)
+  return [...count(body)].map(([word, found]): [string, number] => [word, found - (there.get(word) ?? 0)]).filter(([, more]) => more > 0)
 }
 
 /**
- * The last check of a rebase, which does not trust the rules before it. A word may be gone only when it was in the last
- * confirmed note and one of the two sides removed it there. Any other word that is not in the note becomes a conflict.
+ * The last check of a rebase, which does not trust the rules before it. It counts each word: what both sides have, plus
+ * what each one added, minus what each one removed, must be in the note or in a conflict. A block with a word that is
+ * there less often becomes a conflict. A word that is there more often is no loss.
  */
 function keepWords(old: ProseMirrorNode, served: ProseMirrorNode, local: ProseMirrorNode, result: ProseMirrorNode, conflicts: ReturnType<typeof conflictList>) {
-  type Finder = (word: string) => boolean
   const now = blocksIn(result)
-  let has: Finder | undefined, seen: { old: Finder; served: Finder; local: Finder } | undefined, words: string[] | undefined
+  let all: Record<"old" | "served" | "local" | "result", Counter> | undefined, oldWords: string[] | undefined
   for (const doc of [local, served]) doc.descendants((block, pos) => {
     const maybe = movedWords(block, now)
     if (!maybe.length) return !block.isTextblock
-    has ??= wordFinder(result, conflicts.list().map(({ text }) => text).join("\n"))
-    const gone = maybe.filter(word => !has!(word))
-    if (!gone.length) return true
-    const all = seen ??= { old: wordFinder(old), served: wordFinder(served), local: wordFinder(local) }
-    const [here, there] = doc === local ? [all.local, all.served] : [all.served, all.local], isNew = (part: string) => !all.old(part)
-    const isLost = (word: string) => all.old(word)
-      // Someone divided the word, and both parts are there.
-      ? here(word) && there(word) && !Array.from(word).some((_letter, i) => i > 0 && [word.slice(0, i), word.slice(i)].every(part => isNew(part) && has!(part)))
-      // A part of a word that this side divided: the whole word is there, or the other side removed it.
-      : !(words ??= textIn(old, "\n").match(/[\p{L}\p{N}]+/gu) ?? []).some(whole => [[whole.startsWith(word), whole.slice(word.length)], [whole.endsWith(word), whole.slice(0, -word.length)]].some(([fits, rest]) => fits && isNew(rest as string) && here(rest as string)) && (has!(whole) || !there(whole)))
-    if (gone.some(isLost)) {
-      conflicts.add(doc === local ? "target-removed" : "unseen-removed", doc, pos + 1, [withChildren(block, [])])
-      has = undefined
+    const found = all ??= { old: counter(old), served: counter(served), local: counter(local), result: counter(result) }, reported = conflicts.text()
+    const [here, there] = doc === local ? [found.local, found.served] : [found.served, found.local]
+    const isMissing = (word: string, exact: boolean) => {
+      const [before, mine, theirs] = [found.old, here, there].map(count => count(word, exact))
+      // When both added it, they can have made the same change.
+      return found.result(word, exact) + countIn(reported, word) < Math.min(mine + theirs - before, Math.max(mine, theirs))
     }
+    const isThere = (word: string) => found.result(word) + countIn(reported, word) > 0, isNew = (part: string) => !found.old(part)
+    const isLost = (word: string) => isMissing(word, false) && isMissing(word, true) && (found.old(word)
+      // Someone divided the word, and both parts are there.
+      ? !Array.from(word).some((_letter, i) => i > 0 && [word.slice(0, i), word.slice(i)].every(part => isNew(part) && isThere(part)))
+      // A part of a word that this side divided: the whole word is there, or the other side removed it.
+      : !(oldWords ??= allText(old).match(/[\p{L}\p{N}]+/gu) ?? []).some(whole => [[whole.startsWith(word), whole.slice(word.length)], [whole.endsWith(word), whole.slice(0, -word.length)]].some(([fits, rest]) => fits && isNew(rest as string) && here(rest as string)) && (isThere(whole) || !there(whole))))
+    if (maybe.some(([word]) => isLost(word))) conflicts.add(doc === local ? "target-removed" : "unseen-removed", doc, pos + 1, [withChildren(block, [])])
     return true
   })
 }

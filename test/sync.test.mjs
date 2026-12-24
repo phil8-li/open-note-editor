@@ -3,7 +3,7 @@ import test from "node:test"
 import { setFlagsFromString } from "node:v8"
 import { runInNewContext } from "node:vm"
 import { closeHistory, history, redo, undo } from "@tiptap/pm/history"
-import { EditorState, TextSelection } from "@tiptap/pm/state"
+import { EditorState, Plugin, TextSelection } from "@tiptap/pm/state"
 import { createCollabAuthority } from "../examples/collab-three-peers.mjs"
 import { applyNoteOperations, createNoteOperationLedger } from "../dist/engine/index.js"
 import { NoteSyncError, createNoteAuthority, createNoteSync, loadNoteSync, nextNoteBatch, noteSyncPlugin, receiveNoteBatches, unsentNoteSteps } from "../dist/sync.js"
@@ -330,6 +330,23 @@ test("a moved block keeps the edits that others made in it meanwhile", async () 
   await sync.flush()
   assert.equal(textOf(authority.doc), "Beta|Gamma|Alpha edited")
   assert.equal(found.length, 0)
+  await sync.close()
+})
+
+test("the edits of others in a moved block stay when another plugin changes that block first", async () => {
+  const { authority, view, sync, other, push } = pair()
+  // It marks a line while the edits of others arrive, as a plugin for links or checks can do.
+  const eager = new Plugin({ appendTransaction: (transactions, before, state) => {
+    if (!transactions.some(tr => tr.docChanged && tr.getMeta("addToHistory") === false) || textOf(state.doc).includes("*")) return null
+    return state.tr.insertText("*", placeOf(state.doc, "a").pos + 2)
+  } })
+  view.state = view.state.reconfigure({ plugins: [eager, ...view.state.plugins] })
+  moveBlock(view, "a")
+  typeIn(other, "a", " from-another-person")
+  await push()
+  await sync.flush()
+  assert.match(textOf(authority.doc), /from-another-person/)
+  assert.ok(authority.doc.eq(view.state.doc))
   await sync.close()
 })
 
