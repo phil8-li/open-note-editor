@@ -284,6 +284,38 @@ test("a delete that also removes unseen text of another person reports that text
   await sync.close()
 })
 
+test("a delete that also removes unseen text reports it when it has the same words as the removed text", async () => {
+  for (const words of ["Thank you.", "Bo."]) for (const elsewhere of [true, false]) {
+    const { authority, view, sync, other, push, found } = pair({ doc: noteOf([block("a", `One. ${words}`), block("b", "End.")]) })
+    sync.setOnline(false)
+    operate(view, { type: "replaceText", id: "a", from: 4, to: 5 + words.length, expect: ` ${words}`, text: "" })
+    operate(other, { type: "replaceText", id: "a", from: 6, to: 6, expect: "", text: ` ${words}` })
+    if (elsewhere) typeIn(other, "b", ` ${words}`)
+    await push()
+    sync.setOnline(true)
+    await sync.flush()
+    assert.equal(textOf(authority.doc), `One.|End.${elsewhere ? ` ${words}` : ""}`)
+    assert.deepEqual(found.map(({ reason, text }) => [reason, text]), [["unseen-removed", words]])
+    await sync.close()
+  }
+})
+
+test("two people who type in one word make no conflict, also when both changed other blocks", async () => {
+  const { view, sync, other, push, found } = pair({ doc: noteOf([block("a", "cat"), block("b", "Beta")]) })
+  sync.setOnline(false)
+  typeIn(view, "a", "s")
+  view.dispatch(view.state.tr.insert(1, block("n", "New")))
+  const at = placeOf(other.state.doc, "a").pos + 2
+  other.dispatch(other.state.tr.insertText("b", at, at + 1))
+  other.dispatch(other.state.tr.insert(other.state.doc.content.size - 1, block("z", "More")))
+  await push()
+  sync.setOnline(true)
+  await sync.flush()
+  assert.equal(textOf(view.state.doc), "New|bats|Beta|More")
+  assert.deepEqual(found, [])
+  await sync.close()
+})
+
 test("a delete that also removes an unseen image reports the image", async () => {
   const { view, sync, other, push } = pair(), { pos, node } = placeOf(other.state.doc, "b"), { nodes } = schema
   sync.setOnline(false)

@@ -560,6 +560,14 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
   }
   const foreignIds = new Set(received.flatMap(stepIds));
   let foreignAt = tr.steps.length;
+  let notNew;
+  const isOld = (text) => (notNew ??= [...tr.mapping.maps.slice(receivedAt, servedAt).flatMap((map, i) => {
+    const gone = [];
+    map.forEach((from, to) => {
+      if (to > from) gone.push(tr.docs[receivedAt + i].textBetween(from, to, "\n", "\uFFFC"));
+    });
+    return gone;
+  }), ...pending.map(({ step }) => step.slice?.content).map((content) => content?.textBetween(0, content.size, "\n", "\uFFFC") ?? "")].join("\n")).includes(text);
   let foreignText, localText;
   const textIsElsewhere = (id, { node, pos }, map, now) => {
     const { textContent, content: { size } } = node.firstChild, from = map.map(pos + 2, 1), to = map.map(pos + 2 + size, -1);
@@ -665,7 +673,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
         const selected = unseen.length ? before.map(([from, to]) => original.textBetween(from, to, "\n")).join("\n") : "";
         for (const [from, to] of unseen) {
           const text = now.textBetween(from, to, "\n", "\uFFFC");
-          const isKnown = !text.includes("\uFFFC") && (text.length > 5 ? selected.includes(text) : text !== "" && selected.split("\n").includes(text));
+          const isKnown = !text.includes("\uFFFC") && (text.length > 5 ? selected.includes(text) : text !== "" && selected.split("\n").includes(text)) && isOld(text);
           if (!isKnown || (localText ??= local.textBetween(0, local.content.size, "\n", "\uFFFC")).includes(text)) taken.push({ doc: now, from, to });
         }
       }
@@ -860,6 +868,11 @@ function movedWords(block, now) {
 }
 function keepWords(old, served, local, result, conflicts) {
   const now = blocksIn(result);
+  let versions;
+  const hasBoth = (id) => {
+    const [mine, was, theirs, body] = [...versions ??= [local, old, served].map(blocksIn), now].map((blocks) => blocks.get(id)?.firstChild);
+    return Boolean(mine && was && theirs && body && !body.eq(mine) && !body.eq(theirs) && body.eq(mergeBody(mine, was, theirs, diff)));
+  };
   let all, oldWords;
   for (const doc of [local, served]) doc.descendants((block, pos) => {
     const maybe = movedWords(block, now);
@@ -872,7 +885,7 @@ function keepWords(old, served, local, result, conflicts) {
     };
     const isThere = (word) => found.result(word) + countIn(reported, word) > 0, isNew = (part) => !found.old(part);
     const isLost = (word) => isMissing(word, false) && isMissing(word, true) && (found.old(word) ? !Array.from(word).some((_letter, i) => i > 0 && [word.slice(0, i), word.slice(i)].every((part) => isNew(part) && isThere(part))) : !(oldWords ??= allText(old).match(/[\p{L}\p{N}]+/gu) ?? []).some((whole) => [[whole.startsWith(word), whole.slice(word.length)], [whole.endsWith(word), whole.slice(0, -word.length)]].some(([fits, rest]) => fits && isNew(rest) && here(rest)) && (isThere(whole) || !there(whole))));
-    if (maybe.some(([word]) => isLost(word))) conflicts.add(doc === local ? "target-removed" : "unseen-removed", doc, pos + 1, [withChildren(block, [])]);
+    if (maybe.some(([word]) => isLost(word)) && !hasBoth(idOf(block))) conflicts.add(doc === local ? "target-removed" : "unseen-removed", doc, pos + 1, [withChildren(block, [])]);
     return true;
   });
 }
@@ -1103,10 +1116,10 @@ function wordDiff(was, now) {
   }
   return { start, end, newEnd };
 }
-function mergeBody(mine, was, now) {
+function mergeBody(mine, was, now, find = wordDiff) {
   if (mine.eq(was)) return now;
   if (now.eq(was) || ![mine, was, now].every((node) => node.isTextblock)) return mine;
-  const theirs = wordDiff(was, now), own = wordDiff(was, mine);
+  const theirs = find(was, now), own = find(was, mine);
   if (theirs.start === own.start && theirs.end === own.end && now.content.cut(theirs.start, theirs.newEnd).eq(mine.content.cut(own.start, own.newEnd))) return was.sameMarkup(mine) ? now : mine;
   const shift = own.end <= theirs.start ? own.newEnd - own.end : theirs.end <= own.start ? 0 : null;
   if (shift === null) return mine;

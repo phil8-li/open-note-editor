@@ -775,6 +775,17 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
   const foreignIds = new Set(received.flatMap(stepIds))
   let foreignAt = tr.steps.length
 
+  /**
+   * Is this text only here because it moved, or because the user typed it? Another person can also write the same words
+   * again, and those are new.
+   */
+  let notNew: string | undefined
+  const isOld = (text: string) => (notNew ??= [...tr.mapping.maps.slice(receivedAt, servedAt).flatMap((map, i) => {
+    const gone: string[] = []
+    map.forEach((from, to) => { if (to > from) gone.push(tr.docs[receivedAt + i].textBetween(from, to, "\n", "\ufffc")) })
+    return gone
+  }), ...pending.map(({ step }) => (step as unknown as { slice?: Slice }).slice?.content).map(content => content?.textBetween(0, content.size, "\n", "\ufffc") ?? "")].join("\n")).includes(text)
+
   /** Text that the received steps inserted. It includes text that someone moved or joined to another block. */
   let foreignText: string | undefined, localText: string | undefined
   const textIsElsewhere = (id: string, { node, pos }: { node: ProseMirrorNode; pos: number }, map: Mapping, now: ProseMirrorNode) => {
@@ -881,7 +892,7 @@ function rebase(state: EditorState, own: SyncState, version: number, received: r
         const selected = unseen.length ? before.map(([from, to]) => original.textBetween(from, to, "\n")).join("\n") : ""
         for (const [from, to] of unseen) {
           const text = now.textBetween(from, to, "\n", "\ufffc")
-          const isKnown = !text.includes("\ufffc") && (text.length > 5 ? selected.includes(text) : text !== "" && selected.split("\n").includes(text))
+          const isKnown = !text.includes("\ufffc") && (text.length > 5 ? selected.includes(text) : text !== "" && selected.split("\n").includes(text)) && isOld(text)
           if (!isKnown || (localText ??= local.textBetween(0, local.content.size, "\n", "\ufffc")).includes(text)) taken.push({ doc: now, from, to })
         }
       }
@@ -1082,6 +1093,12 @@ function movedWords(block: ProseMirrorNode, now: ReadonlyMap<string, ProseMirror
  */
 function keepWords(old: ProseMirrorNode, served: ProseMirrorNode, local: ProseMirrorNode, result: ProseMirrorNode, conflicts: ReturnType<typeof conflictList>) {
   const now = blocksIn(result)
+  let versions: Map<string, ProseMirrorNode>[] | undefined
+  /** Two people typed in one word, and the letters of both are there. */
+  const hasBoth = (id: string) => {
+    const [mine, was, theirs, body] = [...versions ??= [local, old, served].map(blocksIn), now].map(blocks => blocks.get(id)?.firstChild)
+    return Boolean(mine && was && theirs && body && !body.eq(mine) && !body.eq(theirs) && body.eq(mergeBody(mine, was, theirs, diff)))
+  }
   let all: Record<"old" | "served" | "local" | "result", Counter> | undefined, oldWords: string[] | undefined
   for (const doc of [local, served]) doc.descendants((block, pos) => {
     const maybe = movedWords(block, now)
@@ -1099,7 +1116,7 @@ function keepWords(old: ProseMirrorNode, served: ProseMirrorNode, local: ProseMi
       ? !Array.from(word).some((_letter, i) => i > 0 && [word.slice(0, i), word.slice(i)].every(part => isNew(part) && isThere(part)))
       // A part of a word that this side divided: the whole word is there, or the other side removed it.
       : !(oldWords ??= allText(old).match(/[\p{L}\p{N}]+/gu) ?? []).some(whole => [[whole.startsWith(word), whole.slice(word.length)], [whole.endsWith(word), whole.slice(0, -word.length)]].some(([fits, rest]) => fits && isNew(rest as string) && here(rest as string)) && (isThere(whole) || !there(whole))))
-    if (maybe.some(([word]) => isLost(word))) conflicts.add(doc === local ? "target-removed" : "unseen-removed", doc, pos + 1, [withChildren(block, [])])
+    if (maybe.some(([word]) => isLost(word)) && !hasBoth(idOf(block))) conflicts.add(doc === local ? "target-removed" : "unseen-removed", doc, pos + 1, [withChildren(block, [])])
     return true
   })
 }
@@ -1389,11 +1406,11 @@ function wordDiff(was: ProseMirrorNode, now: ProseMirrorNode) {
   return { start, end, newEnd }
 }
 
-/** Text that two people changed: the change from `was` to `now` on top of `mine`, or `mine` when the two changes overlap. */
-function mergeBody(mine: ProseMirrorNode, was: ProseMirrorNode, now: ProseMirrorNode): ProseMirrorNode {
+/** Text that two people changed: the change from `was` to `now` on top of `mine`, or `mine` when the two changes overlap. `find` gives a change. */
+function mergeBody(mine: ProseMirrorNode, was: ProseMirrorNode, now: ProseMirrorNode, find = wordDiff): ProseMirrorNode {
   if (mine.eq(was)) return now
   if (now.eq(was) || ![mine, was, now].every(node => node.isTextblock)) return mine
-  const theirs = wordDiff(was, now), own = wordDiff(was, mine)
+  const theirs = find(was, now), own = find(was, mine)
   // Both people made the same change, for example they joined the same two blocks.
   if (theirs.start === own.start && theirs.end === own.end && now.content.cut(theirs.start, theirs.newEnd).eq(mine.content.cut(own.start, own.newEnd))) return was.sameMarkup(mine) ? now : mine
   const shift = own.end <= theirs.start ? own.newEnd - own.end : theirs.end <= own.start ? 0 : null
