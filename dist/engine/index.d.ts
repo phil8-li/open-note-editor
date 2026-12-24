@@ -2,7 +2,7 @@ export { createBlockAlignmentTransaction, createDeleteBlocksTransaction, createD
 export { NoteDocumentError, NoteOperationError, NoteProposalError, type NoteDocumentErrorCode, type NoteOperationErrorCode, type NoteProposalErrorCode, } from "./errors.ts";
 export { findNoteText, migrateNote, NOTE_FORMAT, NOTE_SCHEMA_VERSION, noteBlocks, openNote, type NoteBlock, type NoteFile, type NoteMigration, type NoteOpenReport, } from "./document.ts";
 export { noteToMarkdown } from "./markdown.ts";
-export { applyNoteOperations, createNoteOperationLedger, noteOperationIds, type NoteAuthor, type NoteOperation, type NoteOperationOptions, type NoteOperationResult, type NotePlace, } from "./operations.ts";
+export { applyNoteOperations, createNoteOperationLedger, appliedNoteOperations, type NoteAuthor, type NoteOperation, type NoteOperationOptions, type NoteOperationResult, type NotePlace, } from "./operations.ts";
 export { acceptNoteProposal, appendNoteProposalText, checkNoteProposal, createNoteFormatProposal, createNoteProposal, extendNoteProposal, finishNoteProposal, previewNoteProposal, rejectNoteProposal, type NoteHunk, type NoteHunkConflict, type NoteProposal, type NoteSource, } from "./proposals.ts";
 export { createNoteAnchor, mapNoteAnchor, resolveNoteAnchor, type NoteAnchor, } from "./anchors.ts";
 export { createNoteSession, type NoteSession, } from "./session.ts";

@@ -36,6 +36,13 @@ function createNoteAnchor(doc, pos, side = 1) {
 function mapNoteAnchor(anchor, transaction) {
   if (!anchor.valid) return anchor;
   if (!transaction.docChanged) return anchor;
+  const [start] = locateBlocks(transaction.before, [anchor.blockId]);
+  if (start) {
+    const size = start.node.firstChild?.content.size ?? 0;
+    const place = transaction.mapping.mapResult(start.pos + 2 + Math.max(0, Math.min(size, anchor.offset)), anchor.side);
+    const moved = place.deletedAcross ? null : createNoteAnchor(transaction.doc, place.pos, anchor.side);
+    if (moved) return moved;
+  }
   const afterMatches = locateBlocks(transaction.doc, [anchor.blockId]);
   if (!afterMatches.length) {
     return { ...anchor, valid: false };

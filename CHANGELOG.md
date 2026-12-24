@@ -8,9 +8,9 @@ A document engine without a page, optional sync, and long notes. Apps for 0.2.0 
 
 ### Added
 
-- **`./engine`.** Open, read, change and search a note in Node.js. Typed operations, also for one table cell, each call checked, applied once and undone in one step. A session that saves the ids of applied operations, and `noteOperationIds` for the editor. Schema versions with migrations in both directions. Markdown without a DOM. [Engine](docs/ENGINE.md)
+- **`./engine`.** Open, read, change and search a note in Node.js. Typed operations, also for one table cell, each call checked, applied once and undone in one step. A session that saves the ids of applied operations, and `appliedNoteOperations` for the editor. Schema versions with migrations in both directions. Markdown without a DOM. [Engine](docs/ENGINE.md)
 - **Proposals.** Changes as JSON beside the note, with an author and sources. Stream text into them, preview, accept a part. An edit in another block does not break them.
-- **`./sync`.** Offline edits, rebase, a saved queue, and a report of each text that lost its place. You write the server. [Sync](docs/SYNC.md)
+- **`./sync`.** Offline edits, rebase, a saved queue with the ids of applied operations, an undo that keeps the words of others, and a report of each text that lost its place. You write the server. [Sync](docs/SYNC.md)
 - **Unknown content is kept.** A block, inline item, style or property of another version opens, shows a label, and is saved as it was.
 - `NoteEditor`: the props `windowing`, `extensions` and `uploadFile`. Without `uploadFile`, a pasted or dropped file now gives a message. Before, nothing happened.
 - `./core`: the option `operationId` for voice and transcript builders, `expected`, `replaced` and `keptBlockIds` for `createVoiceReplaceBlocksTransaction`, and `OPERATION_META_KEY`.

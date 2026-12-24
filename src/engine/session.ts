@@ -12,7 +12,7 @@ import { noteToMarkdown } from "./markdown.ts"
 import {
   applyNoteOperations,
   createNoteOperationLedger,
-  noteOperationIds,
+  appliedNoteOperations,
   type NoteOperation,
   type NoteOperationOptions,
   type NoteOperationResult,
@@ -98,7 +98,7 @@ export function createNoteSession(
       return redo(currentState, dispatch)
     },
     toFile() {
-      const applied = noteOperationIds(currentState)
+      const applied = appliedNoteOperations(currentState)
       return {
         ...structuredClone(extraFileKeys),
         format: NOTE_FORMAT,

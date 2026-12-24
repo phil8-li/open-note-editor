@@ -295,7 +295,7 @@ function makeLedgerState(entries: readonly string[], limit: number): NoteOperati
 }
 
 /** The ids that the ledger of this state remembers, oldest first. Save them with the note, and pass them as `applied`. */
-export function noteOperationIds(state: EditorState): string[] {
+export function appliedNoteOperations(state: EditorState): string[] {
   return findOperationLedgerState(state)?.ids() ?? []
 }
 
@@ -545,7 +545,8 @@ export function applyNoteOperations(
   const assignNested = () => (operationId ? `${operationId}/n${nestedSeq++}` : fallbackNewId())
   const { schema } = state
   const blockSchema = getNoteBlockSchema()
-  const tr = closeHistory(state.tr)
+  // The time 0 also closes the undo step at its end, so that a letter typed right after it is a step of its own.
+  const tr = closeHistory(state.tr).setTime(0)
   const touched: string[] = []
   const touchedSet = new Set<string>()
   const addTouched = (id: string) => { if (!touchedSet.has(id)) { touchedSet.add(id); touched.push(id) } }

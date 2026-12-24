@@ -10,7 +10,7 @@
 
 1. Store `blocks` or a `NoteFile`, not Markdown.
 2. Change a note with `applyNoteOperations`, a proposal, or a builder of `./core`. Never write blocks of a model to a database.
-3. Give every commit that can be repeated an `operationId`. Install `createNoteOperationLedger({ applied })` in the editor, and save `noteOperationIds(state)` with the note.
+3. Give every commit that can be repeated an `operationId`. Install `createNoteOperationLedger({ applied })` in the editor, and save `appliedNoteOperations(state)` with the note.
 4. Pass `extendNoteProposal` the document that the assistant read, not the newest one.
 5. Check the permission on your server before each write. Nothing here does it.
 6. Do not dispatch a change while `view.composing` is true.
@@ -57,7 +57,7 @@ Run the first four before you say that a change is done, and the last one for a 
 | What | Limit | Guard |
 | --- | ---: | --- |
 | `./engine`, everything / the three main functions | 23,180 / 11,930 bytes after gzip | `test/package-size.test.mjs` |
-| `./sync`, everything / the client | 15,100 / 14,310 bytes | the same |
+| `./sync`, everything / the client | 18,020 / 17,210 bytes | the same |
 | Two format functions of `./core` | 3,500 bytes | the same |
 | An edit at 10,000 blocks, without a page, p95 | 8 ms | Measure: [PERFORMANCE.md](docs/PERFORMANCE.md) |
 | Key to screen at 10,000 blocks, p95 | 50 ms | Measure |

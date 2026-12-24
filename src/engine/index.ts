@@ -32,7 +32,7 @@ export { noteToMarkdown } from "./markdown.ts"
 export {
   applyNoteOperations,
   createNoteOperationLedger,
-  noteOperationIds,
+  appliedNoteOperations,
   type NoteAuthor,
   type NoteOperation,
   type NoteOperationOptions,

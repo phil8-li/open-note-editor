@@ -97,7 +97,7 @@ export declare function assignIdsAndCollect(blocks: readonly NoteBlock[], assign
 export declare function findOperationLedgerState(state: EditorState): NoteOperationLedgerState | null;
 export declare function hasOperationBlocks(doc: ProseMirrorNode, operationId: string): boolean;
 /** The ids that the ledger of this state remembers, oldest first. Save them with the note, and pass them as `applied`. */
-export declare function noteOperationIds(state: EditorState): string[];
+export declare function appliedNoteOperations(state: EditorState): string[];
 export declare function createNoteOperationLedger(options?: {
     limit?: number;
     applied?: readonly string[];

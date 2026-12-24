@@ -244,7 +244,7 @@ function makeLedgerState(entries, limit) {
     return set.size;
   } };
 }
-function noteOperationIds(state) {
+function appliedNoteOperations(state) {
   return findOperationLedgerState(state)?.ids() ?? [];
 }
 function createNoteOperationLedger(options) {
@@ -476,7 +476,7 @@ function applyNoteOperations(state, operations, options) {
   const assignNested = () => operationId ? `${operationId}/n${nestedSeq++}` : fallbackNewId();
   const { schema } = state;
   const blockSchema = getNoteBlockSchema();
-  const tr = closeHistory(state.tr);
+  const tr = closeHistory(state.tr).setTime(0);
   const touched = [];
   const touchedSet = /* @__PURE__ */ new Set();
   const addTouched = (id) => {
@@ -575,6 +575,7 @@ export {
   MAX_OPERATION_CHARS,
   MAX_OPERATION_ID_LENGTH,
   OPERATION_META_KEY,
+  appliedNoteOperations,
   applyNoteOperations,
   assignIdsAndCollect,
   createNoteOperationLedger,
@@ -585,7 +586,6 @@ export {
   isValidId,
   isValidOperationId,
   measureJsonChars,
-  noteOperationIds,
   textPlace,
   validateAuthor,
   validateOperationsStatic,

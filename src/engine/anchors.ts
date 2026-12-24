@@ -49,14 +49,23 @@ export function createNoteAnchor(doc: ProseMirrorNode, pos: number, side: -1 | 1
 
 /**
  * Maps a `NoteAnchor` through any ProseMirror transaction:
- * - follows the mapping of the whole transaction, so a rebase that undoes and repeats unsent text keeps the place
- * - tracks a moved block by ID, one step after the other
+ * - follows the mapping of the whole transaction: through a rebase that undoes and repeats unsent text, and into the
+ *   other block when someone divides the line or joins it to another one
+ * - when the position itself was deleted, looks for the block by its ID, one step after the other
  * - adjusts `offset` for edits inside the same block according to `side` (-1 left, 1 right)
  * - latches `valid: false` permanently once the anchored block is removed.
  */
 export function mapNoteAnchor(anchor: NoteAnchor, transaction: Transaction): NoteAnchor {
   if (!anchor.valid) return anchor
   if (!transaction.docChanged) return anchor
+
+  const [start] = locateBlocks(transaction.before, [anchor.blockId])
+  if (start) {
+    const size = start.node.firstChild?.content.size ?? 0
+    const place = transaction.mapping.mapResult(start.pos + 2 + Math.max(0, Math.min(size, anchor.offset)), anchor.side)
+    const moved = place.deletedAcross ? null : createNoteAnchor(transaction.doc, place.pos, anchor.side)
+    if (moved) return moved
+  }
 
   const afterMatches = locateBlocks(transaction.doc, [anchor.blockId])
   if (!afterMatches.length) {

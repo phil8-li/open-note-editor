@@ -7,7 +7,7 @@ import { EditorState } from "@tiptap/pm/state"
 import { Transform } from "@tiptap/pm/transform"
 import {
   acceptNoteProposal, appendNoteProposalText, applyNoteOperations, checkNoteProposal, createNoteAnchor, createNoteFormatProposal, createNoteOperationLedger, createNoteProposal,
-  createNoteSession, extendNoteProposal, findNoteText, finishNoteProposal, mapNoteAnchor, noteBlocks, noteOperationIds, openNote, previewNoteProposal, resolveNoteAnchor,
+  createNoteSession, extendNoteProposal, findNoteText, finishNoteProposal, mapNoteAnchor, noteBlocks, appliedNoteOperations, openNote, previewNoteProposal, resolveNoteAnchor,
 } from "../dist/engine/index.js"
 import { createNoteAuthority, nextNoteBatch, noteSyncPlugin, receiveNoteBatches } from "../dist/sync.js"
 import { noteFormatSources } from "../dist/auto-format.js"
@@ -32,15 +32,40 @@ test("an anchor in unsent text stays at its letter when sync receives an edit in
   }
 })
 
+test("an anchor goes with its text when someone divides the line or joins it to another one", () => {
+  const state = EditorState.create({ doc: openNote([paragraph("w", "Start."), paragraph("x", "First. Second. Third.")]).doc }), start = 13
+  const anchor = createNoteAnchor(state.doc, start + "First. Second.".length), { blockContainer, paragraph: line } = state.schema.nodes
+  const before = (doc, mapped) => { const pos = resolveNoteAnchor(doc, mapped); return [mapped.blockId, mapped.valid, doc.textBetween(pos - 7, pos)] }
+  const enter = state.tr.split(start + 6, 2, [{ type: blockContainer, attrs: { id: "y" } }, { type: line }]), join = state.tr.delete(9, start)
+  assert.deepEqual(before(enter.doc, mapNoteAnchor(anchor, enter)), ["y", true, "Second."])
+  assert.deepEqual(before(join.doc, mapNoteAnchor(anchor, join)), ["w", true, "Second."])
+  // Its block goes away: the anchor has no place, also when the block comes back.
+  const gone = applyNoteOperations(state, [{ type: "remove", ids: ["x"] }]).transaction
+  assert.equal(mapNoteAnchor(anchor, gone).valid, false)
+})
+
+test("one call is one undo step, also when the person types right after it", () => {
+  const session = createNoteSession([paragraph("x", "")]), text = "A sentence of an agent."
+  session.apply([at("x", 0, "", text)], { operationId: "agent/1" })
+  session.dispatch(session.state.tr.insertText("!", 3 + text.length))
+  session.undo()
+  assert.deepEqual(texts(session), [text])
+  const proposal = finishNoteProposal(extendNoteProposal(createNoteProposal({ id: "p", author: agent }), session.state.doc, [at("x", 0, "", "Now: ")]))
+  session.dispatch(acceptNoteProposal(session.state, proposal).transaction)
+  session.dispatch(session.state.tr.insertText("!", 8))
+  session.undo()
+  assert.deepEqual(texts(session), [`Now: ${text}`])
+})
+
 test("the applied operation ids of an editor state can be saved, and stop a repeat after a reload", () => {
   const open = (blocks, applied) => EditorState.create({ doc: openNote(blocks).doc, plugins: [createNoteOperationLedger({ applied })] })
   const change = [at("a", 0, "", "Approved: ")]
   let state = open([paragraph("a", "First note")])
   state = state.apply(applyNoteOperations(state, change, { operationId: "job-7" }).transaction)
-  const saved = JSON.parse(JSON.stringify({ blocks: noteBlocks(state.doc), applied: noteOperationIds(state) }))
+  const saved = JSON.parse(JSON.stringify({ blocks: noteBlocks(state.doc), applied: appliedNoteOperations(state) }))
   assert.deepEqual(saved.applied, ["job-7"])
   assert.equal(applyNoteOperations(open(saved.blocks, saved.applied), change, { operationId: "job-7" }).status, "duplicate")
-  assert.deepEqual(noteOperationIds(EditorState.create({ doc: state.doc })), [], "a state without the plugin remembers nothing")
+  assert.deepEqual(appliedNoteOperations(EditorState.create({ doc: state.doc })), [], "a state without the plugin remembers nothing")
 })
 
 test("new content that a person could not read is refused, and nothing changes", () => {

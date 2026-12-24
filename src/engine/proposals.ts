@@ -690,7 +690,7 @@ export function acceptNoteProposal(
 
   const ledger = findOperationLedgerState(state)
   const acceptedSet = new Set(valid.hunks.filter(h => h.status === "accepted" || ledger?.has(`${valid.id}/${h.id}`)).map(h => h.id))
-  const tr = closeHistory(state.tr)
+  const tr = closeHistory(state.tr).setTime(0)
   const acceptedNow: string[] = []
   const alreadyDone = new Set<string>()
   const conflicts: NoteHunkConflict[] = []

@@ -224,9 +224,9 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 
 | Name | Kind | Entries | About |
 | --- | --- | --- | --- |
+| `appliedNoteOperations` | function | `./engine` | The ids that the ledger of this state remembers, oldest first. |
 | `applyNoteOperations` | function | `./engine` | `(state: EditorState, operations: readonly NoteOperation[], options?: NoteOperationOptions): NoteOperationResult` |
 | `createNoteOperationLedger` | function | `./engine` | `(options?: { limit?: number; applied?: readonly string[]; }): Plugin` |
-| `noteOperationIds` | function | `./engine` | The ids that the ledger of this state remembers, oldest first. |
 | `NoteAuthor` | type | `./engine` |  |
 | `NoteOperation` | type | `./engine` |  |
 | `NoteOperationOptions` | type | `./engine` |  |

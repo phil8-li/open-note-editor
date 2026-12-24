@@ -22,7 +22,7 @@ import { noteToMarkdown } from "./markdown.js";
 import {
   applyNoteOperations,
   createNoteOperationLedger,
-  noteOperationIds
+  appliedNoteOperations
 } from "./operations.js";
 import {
   acceptNoteProposal,
@@ -51,6 +51,7 @@ export {
   NoteProposalError,
   acceptNoteProposal,
   appendNoteProposalText,
+  appliedNoteOperations,
   applyNoteOperations,
   checkNoteProposal,
   createBlockAlignmentTransaction,
@@ -68,7 +69,6 @@ export {
   mapNoteAnchor,
   migrateNote,
   noteBlocks,
-  noteOperationIds,
   noteToMarkdown,
   openNote,
   previewNoteProposal,

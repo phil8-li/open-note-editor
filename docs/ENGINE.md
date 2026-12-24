@@ -52,7 +52,7 @@ If you have your own `EditorState`, use the parts: `openNote`, `applyNoteOperati
 - `cell` is `[row, column]`, both from 0, as in `content.rows[row].cells[column]`. `from` and `to` then count in that cell. To add or remove a row, replace the table.
 - A list of operations runs in order. If one fails, `applyNoteOperations` throws a `NoteOperationError` with the `index` of the operation, and nothing changed.
 - `status` is `applied`, `duplicate` or `unchanged`. Only `applied` has a `transaction` and `blockIds`.
-- One call is one undo step.
+- One call is one undo step. A letter that the person types right after it is the next one.
 
 ### Blocks for `insert` and `replace`
 
@@ -82,7 +82,7 @@ Give an `operationId` to each commit that a network or a queue can repeat. Then:
 
 The list of ids is a ProseMirror plugin, `createNoteOperationLedger()`. A session has it. The editor does not, so add it there: see below. Without the plugin, a repeat after the person removed all new blocks inserts them again, and a repeated `replaceText` can only be stopped by its `expect`. The plugin remembers up to 10,000 ids, also after undo.
 
-**Save the ids with the note.** They are only in memory. `toFile()` has them. In the editor, `noteOperationIds(state)` gives them, and `createNoteOperationLedger({ applied })` takes them back after a reload. The list belongs to one note: give each note its own editor with `key={noteId}`. When one editor opens another note, the plugin starts again with the ids that it got at first.
+**Save the ids with the note.** They are only in memory. `toFile()` has them. In the editor, `appliedNoteOperations(state)` gives them, and `createNoteOperationLedger({ applied })` takes them back after a reload. The list belongs to one note: give each note its own editor with `key={noteId}`. When one editor opens another note, the plugin starts again with the ids that it got at first.
 
 ## Proposals
 
@@ -172,7 +172,7 @@ The functions take the state of the open editor. Install the ledger with the sav
 import { useRef, useState } from "react"
 import { createExtension, type BlockNoteEditor, type PartialBlock } from "@blocknote/core"
 import { NoteEditor } from "@phil8-li/open-note-editor"
-import { acceptNoteProposal, createNoteOperationLedger, noteOperationIds, type NoteHunkConflict, type NoteProposal } from "@phil8-li/open-note-editor/engine"
+import { acceptNoteProposal, createNoteOperationLedger, appliedNoteOperations, type NoteHunkConflict, type NoteProposal } from "@phil8-li/open-note-editor/engine"
 
 export type SavedNote = { blocks: PartialBlock[]; applied: string[] }
 
@@ -204,7 +204,7 @@ export function ReviewedNote({ noteId, saved, onSave, proposal }: {
         initialBlocks={saved.blocks}
         editorRef={editor}
         extensions={extensions}
-        onChange={({ blocks }) => onSave({ blocks, applied: noteOperationIds(editor.current!.prosemirrorView.state) })}
+        onChange={({ blocks }) => onSave({ blocks, applied: appliedNoteOperations(editor.current!.prosemirrorView.state) })}
       />
     </>
   )
@@ -290,7 +290,7 @@ console.log(anchor.offset, session.state.doc.textBetween(position, position + 3)
 
 `findNoteText` reads the whole document, also the blocks that a long note does not have in the page. It ignores case unless `caseSensitive` is true, and returns up to 10,000 hits. In a table, a hit also has `cell`, `from` and `to` count in that cell, and `pos` is the exact document position.
 
-An anchor is a block id and an offset. It is JSON, so you can store it or send it as a cursor. Map it through each transaction, also through those of sync: it stays at its letter when edits of others arrive before unsent text, and it moves with its block. After the block is removed, `valid` stays false.
+An anchor is a block id and an offset. It is JSON, so you can store it or send it as a cursor. Map it through each transaction, also through those of sync: it stays at its letter when edits of others arrive before unsent text, and it moves with its block. When someone divides the line or joins it to another one, it goes with its text into the other block. After its text and its block are removed, `valid` stays false.
 
 ## Markdown
 
@@ -308,7 +308,7 @@ An anchor is a block id and an offset. It is JSON, so you can store it or send i
 | `findNoteText(doc, query, options?)` | `{ blockId, from, to, pos, cell? }[]`. Options: `limit`, `caseSensitive` |
 | `applyNoteOperations(state, operations, options?)` | A result with a transaction. Options: `operationId`, `author`, `newId` |
 | `createNoteOperationLedger(options?)` | A ProseMirror plugin. Options: `limit`, `applied` |
-| `noteOperationIds(state)` | The ids that the plugin remembers, to save them with the note |
+| `appliedNoteOperations(state)` | The ids that the plugin remembers, to save them with the note |
 | `createNoteProposal`, `extendNoteProposal`, `appendNoteProposalText`, `finishNoteProposal`, `rejectNoteProposal`, `createNoteFormatProposal` | A new proposal. The old one does not change |
 | `checkNoteProposal(doc, proposal)` | Conflicts |
 | `previewNoteProposal(state, proposal, hunkIds?)` | `{ doc, conflicts }` |

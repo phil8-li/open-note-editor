@@ -10,7 +10,7 @@ import { noteToMarkdown } from "./markdown.js";
 import {
   applyNoteOperations,
   createNoteOperationLedger,
-  noteOperationIds
+  appliedNoteOperations
 } from "./operations.js";
 var RESERVED_FILE_KEYS = /* @__PURE__ */ new Set(["format", "schemaVersion", "blocks", "appliedOperations"]);
 function createNoteSession(input, options) {
@@ -77,7 +77,7 @@ function createNoteSession(input, options) {
       return redo(currentState, dispatch);
     },
     toFile() {
-      const applied = noteOperationIds(currentState);
+      const applied = appliedNoteOperations(currentState);
       return {
         ...structuredClone(extraFileKeys),
         format: NOTE_FORMAT,
