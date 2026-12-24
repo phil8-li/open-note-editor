@@ -50,7 +50,7 @@ Each layer imports only what is below it. The document layer imports no React an
 4. **A model or a program has no unchecked way to write.** Everything goes through a builder that checks.
 5. **A composed word is never interrupted:** no window move, no received edit, no format.
 6. **The caret, both ends of the selection and the focused block are always in the page.**
-7. **After a sync all devices have the document of the server.** An undo never removes words of another person.
+7. **After a sync all devices have the document of the server.** An undo never removes words of another person. [Rare cases that still break this](LIMITS.md#known-limits)
 8. **Internal state stays internal.** Window state is in no step, no undo and no saved note. `unknownBlock`, `unknownInline`, `preservedProps` and `preservedStyles` are never in `noteBlocks`, `onChange` or a file.
 9. **The same operation id never applies twice** while the ledger or one of its blocks is there. **No block id is there twice** after a sync.
 10. **No note text in an error or a log** of the engine and of sync.

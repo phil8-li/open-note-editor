@@ -86,7 +86,7 @@ The largest part was the BlockNote schema: each editor built it again for unknow
 
 After these values, sync got a check that counts the words after a rebase. When both people moved a block, a rebase then took 33 ms instead of about 12 ms at 10,000 paragraphs, and 340 ms instead of about 270 ms at 100,000 (median of 5, one more change of the check came after that).
 
-Random rounds, 3,000 of each test, with lost, repeated and late answers, a restart, undo and redo: 0 lost words, 0 repeated edits, and the same note on each device. With the first form of that check, 100,000 rounds of each of six mixes lost no word, and [four rounds](LIMITS.md#known-limits) of the mix with copied blocks repeated one. The code of now had 30,000 rounds of each of 14 mixes, 420,000 in all: no lost text, no block id twice, and [four repeated texts](LIMITS.md#known-limits). A run of 30 real minutes with 78,946 edits kept a heap of 17.1 to 17.5 MB.
+Random rounds, 3,000 of each test, with lost, repeated and late answers, a restart, undo and redo: 0 lost words, 0 repeated edits, and the same note on each device. With the first form of that check, 100,000 rounds of each of six mixes lost no word, and [four rounds](LIMITS.md#known-limits) of the mix with copied blocks repeated one. The code of now had 820,000 rounds of 15 mixes, at least 20,000 of each: no block id twice, [five texts lost after an undo or a redo, and nine repeated ones](LIMITS.md#known-limits). A run of 30 real minutes with 78,946 edits kept a heap of 17.1 to 17.5 MB.
 
 In the example with 200 devices in one process, one edit takes 0.53 ms, before 0.17 ms. The old example was faster and lost offline words in 801 of 1,000 rounds.
 
