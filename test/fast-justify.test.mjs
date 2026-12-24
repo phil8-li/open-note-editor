@@ -541,14 +541,14 @@ test("warm breakLines runs under 0.1ms on demo prose and sub-millisecond on 200-
     breakLines(longPrepared, 480)
   }
 
-  const ITERS = 500
-  const t0 = performance.now()
-  for (let i = 0; i < ITERS; i++) breakLines(demoPrepared, 448)
-  const demoAvgMs = (performance.now() - t0) / ITERS
-
-  const t1 = performance.now()
-  for (let i = 0; i < ITERS; i++) breakLines(longPrepared, 480)
-  const longAvgMs = (performance.now() - t1) / ITERS
+  // The best of 25 batches with 20 calls each. A slow function is slow in every batch, and a pause of the process is only in some.
+  const bestAverage = run => Math.min(...Array.from({ length: 25 }, () => {
+    const start = performance.now()
+    for (let i = 0; i < 20; i++) run()
+    return (performance.now() - start) / 20
+  }))
+  const demoAvgMs = bestAverage(() => breakLines(demoPrepared, 448))
+  const longAvgMs = bestAverage(() => breakLines(longPrepared, 480))
 
   assert.ok(demoAvgMs < 0.1, `Demo warm breakLines too slow: ${demoAvgMs.toFixed(4)}ms (target <0.1ms)`)
   assert.ok(longAvgMs < 0.5, `200-word warm breakLines too slow: ${longAvgMs.toFixed(4)}ms (target <0.5ms)`)
