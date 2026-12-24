@@ -82,5 +82,5 @@ Warm alabaster parchment (`#FCFBF8` desk ground, `#F4F1EA` toolbar surface, `#FF
 
 ## Settled trade-offs
 
-- **Install commands match `README.md`.** Both `#start` install commands and the hero tarball CTA match the pinned SHA documented in `README.md` (`afe68266...`, pushed `main` HEAD for v0.2.0) together with the pinned Open Design System and Open Icon Library archives enforced by `test/package-entrypoints.test.mjs`.
+- **Install commands match `README.md`.** Both `#start` install commands and the hero tarball CTA match the pinned SHA documented in `README.md` (`scripts/set-install-pin.mjs` sets all of them) together with the pinned Open Design System and Open Icon Library archives enforced by `test/package-entrypoints.test.mjs`.
 - **Toggling `html.dark` for editor Paper/Dark tone.** The landing page shell defaults to and stays warm alabaster parchment because it reads `--bg` / `--text` tokens exclusively. The live editor defaults to `Paper` (light) and toggles `.dark` on `<html>` only when a visitor switches the sheet rail to `Dark`, flipping Open Design System and BlockNote tokens across `.pg-host` and body-mounted portals together.
