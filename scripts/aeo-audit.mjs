@@ -454,6 +454,7 @@ function auditGeneratedTextArtifacts() {
     `${SITE_ORIGIN}compare/index.md`,
     `${SITE_ORIGIN}setup.md`,
     `${SITE_ORIGIN}llms.txt`,
+    `${SITE_ORIGIN}llms-full.txt`,
   ]
   const missingLocs = expectedLocs.filter((u) => !locs.includes(u))
   const badDates = lastmods.filter((d) => !/^\d{4}-\d{2}-\d{2}$/.test(d))
@@ -469,7 +470,7 @@ function auditGeneratedTextArtifacts() {
     missingLocs.length ? `missing: ${missingLocs.join(", ")}` : `${locs.length} URL(s)`
   )
 
-  for (const rel of ["llms.txt", "index.md", "compare/index.md", "setup.md"]) {
+  for (const rel of ["llms.txt", "llms-full.txt", "index.md", "compare/index.md", "setup.md"]) {
     const abs = path.join(SITE_DIR, rel)
     const text = existsFile(abs) ? fs.readFileSync(abs, "utf8") : ""
     const hasCore = text.length > 800 && /\bOpen Note Editor\b/.test(text)
@@ -478,10 +479,11 @@ function auditGeneratedTextArtifacts() {
 
   const llmsTxt = fs.readFileSync(path.join(SITE_DIR, "llms.txt"), "utf8")
   check(
-    "llms.txt links setup.md, index.md, compare/index.md, and names owner",
+    "llms.txt links setup.md, index.md, compare/index.md, llms-full.txt, and names owner",
     llmsTxt.includes(`${SITE_ORIGIN}setup.md`) &&
       llmsTxt.includes(`${SITE_ORIGIN}index.md`) &&
       llmsTxt.includes(`${SITE_ORIGIN}compare/index.md`) &&
+      llmsTxt.includes(`${SITE_ORIGIN}llms-full.txt`) &&
       llmsTxt.includes(ENTITY.owner.name)
   )
 
@@ -534,9 +536,9 @@ function auditHygieneAndFreshness() {
   check("zero forbidden strings or local paths in published/public files", hits.length === 0, hits.length ? hits.slice(0, 5).join(", ") : `${scanned} file(s) clean`)
 
   if (fs.existsSync(BUILT_DIR)) {
-    const requiredBuilt = ["compare/index.html", "compare/index.md", "index.md", "setup.md", "llms.txt", "robots.txt", "sitemap.xml", ".nojekyll"]
+    const requiredBuilt = ["compare/index.html", "compare/index.md", "index.md", "setup.md", "llms.txt", "llms-full.txt", "favicon.ico", "track.js", "robots.txt", "sitemap.xml", ".nojekyll"]
     const missingBuilt = requiredBuilt.filter((rel) => !existsFile(path.join(BUILT_DIR, rel)))
-    const forbiddenBuilt = ["aeo-gen.mjs", "aeo-audit.mjs", "entity.json", "scripts/aeo-gen.mjs", "scripts/aeo-audit.mjs", "scripts/entity.json"]
+    const forbiddenBuilt = ["aeo-gen.mjs", "aeo-audit.mjs", "entity.json", "track-smoke.mjs", "docs/growth-learnings.md", "scripts/aeo-gen.mjs", "scripts/aeo-audit.mjs", "scripts/entity.json", "scripts/track-smoke.mjs"]
       .filter((rel) => fs.existsSync(path.join(BUILT_DIR, rel)))
     check(
       ".site/ staging includes all AEO outputs and excludes generator scripts",
@@ -565,6 +567,7 @@ async function auditHttp(baseUrl) {
     ["/robots.txt", "text/plain"],
     ["/sitemap.xml", "application/xml"],
     ["/llms.txt", "text/plain"],
+    ["/llms-full.txt", "text/plain"],
     ["/index.md", "text/markdown"],
     ["/compare/index.md", "text/markdown"],
     ["/setup.md", "text/markdown"],

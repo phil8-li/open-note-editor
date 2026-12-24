@@ -422,3 +422,11 @@ if (heroCopyBtn) {
     }, 1800);
   });
 }
+
+// ---------- Deferred Cookieless Marketing Tracking (Post-Load) ----------
+const loadTrack = () => {
+  const mod = [".", "track.js"].join("/");
+  import(mod).then((m) => m.initTracking?.()).catch(() => {});
+};
+if (document.readyState === "complete") loadTrack();
+else window.addEventListener("load", loadTrack, { once: true });

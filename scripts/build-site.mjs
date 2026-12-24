@@ -18,10 +18,13 @@ const OUT_DIR = path.join(ROOT, ".site")
 const STATIC_FILES = [
   "index.html",
   "styles.css",
+  "favicon.ico",
   "favicon.svg",
+  "track.js",
   "index.md",
   "setup.md",
   "llms.txt",
+  "llms-full.txt",
   "robots.txt",
   "sitemap.xml",
   "demo/index.html",
@@ -66,7 +69,7 @@ async function main() {
     minify: true,
     format: "esm",
     target: "es2022",
-    external: ["./playground.js"],
+    external: ["./playground.js", "./track.js"],
     metafile: true,
   })
 

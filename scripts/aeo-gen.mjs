@@ -7,6 +7,7 @@
  *   - index.md
  *   - setup.md
  *   - llms.txt
+ *   - llms-full.txt
  *   - compare/index.html
  *   - compare/index.md
  *   - robots.txt
@@ -546,6 +547,7 @@ function buildLlmsTxt(entity) {
     `- [Coding-agent setup guide (setup.md)](${entity.url}setup.md): Ordered install, verification, headless core snippet, optional local voice server, and troubleshooting.`,
     `- [Homepage overview (index.md)](${entity.url}index.md): Flattened Markdown mirror of the landing page with all four subsystems, verified counts, and entry points.`,
     `- [Compare editors and FAQ (compare/index.md)](${entity.url}compare/index.md): Side-by-side comparison with BlockNote, Tiptap, Plate, Lexical, Editor.js, and hosted note apps, runtime support, and ${entity.faq.length} FAQs.`,
+    `- [Complete single-file docs (llms-full.txt)](${entity.url}llms-full.txt): Combined Markdown mirror of index.md, setup.md, and compare/index.md for one-shot context ingestion.`,
     `- [Interactive demo](${entity.demoUrl}): Full-screen client-side editor running deterministic formatting validation and bilingual voice samples.`,
     "",
     "## Core verified facts",
@@ -569,6 +571,32 @@ function buildLlmsTxt(entity) {
     `- [CONTRIBUTING.md](${entity.codeRepository}/blob/main/CONTRIBUTING.md)`,
     `- [LICENSE (MIT)](${entity.codeRepository}/blob/main/LICENSE)`,
     `- [Issues](${entity.issuesUrl})`,
+    "",
+  ].join("\n")
+}
+
+function buildLlmsFullTxt(entity, indexMd, setupMd, compareMd, dateModified) {
+  return [
+    `# ${entity.name} — Complete Documentation`,
+    "",
+    `> Single-file Markdown bundle combining \`index.md\`, \`setup.md\`, and \`compare/index.md\` for AI answer engines and coding agents.`,
+    "",
+    `- **Canonical website:** ${entity.url}`,
+    `- **LLM index:** ${entity.url}llms.txt`,
+    `- **Source repository (${entity.licenseName}):** ${entity.codeRepository}`,
+    `- **Last updated:** ${dateModified}`,
+    "",
+    "---",
+    "",
+    indexMd.trimEnd(),
+    "",
+    "---",
+    "",
+    setupMd.trimEnd(),
+    "",
+    "---",
+    "",
+    compareMd.trimEnd(),
     "",
   ].join("\n")
 }
@@ -684,6 +712,7 @@ function buildCompareHtml(entity, dateModified) {
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#000000">
   <link rel="canonical" href="${escapeHtml(entity.compareUrl)}">
+  <link rel="icon" href="../favicon.ico" sizes="any">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
   <link rel="alternate" type="text/markdown" href="./index.md" title="Compare Open Note Editor (Markdown)">
   <link rel="alternate" type="text/plain" href="../llms.txt" title="Open Note Editor (llms.txt)">
@@ -1277,6 +1306,7 @@ ${faqHtml}
       </div>
     </div>
   </footer>
+  <script type="module" src="../track.js"></script>
 </body>
 </html>
 `
@@ -1384,6 +1414,7 @@ function buildSitemapXml(entity, fallbackDate) {
     { loc: `${entity.url}compare/index.md`, srcs: [ENTITY_PATH] },
     { loc: `${entity.url}setup.md`, srcs: [ENTITY_PATH] },
     { loc: `${entity.url}llms.txt`, srcs: [ENTITY_PATH] },
+    { loc: `${entity.url}llms-full.txt`, srcs: [ENTITY_PATH, INDEX_PATH] },
   ]
 
   const rows = entries.map(({ loc, srcs }) => {
@@ -1406,13 +1437,17 @@ function run() {
   const dateModified = entity.updatedDate
 
   const nextIndex = injectHomeJsonLd(rawIndex, entity, dateModified)
+  const indexMd = buildIndexMd(entity, dateModified)
+  const setupMd = buildSetupMd(entity, dateModified)
+  const compareMd = buildCompareMd(entity, dateModified)
   const outputs = [
     [INDEX_PATH, nextIndex],
-    [path.join(SITE_DIR, "index.md"), buildIndexMd(entity, dateModified)],
-    [path.join(SITE_DIR, "setup.md"), buildSetupMd(entity, dateModified)],
+    [path.join(SITE_DIR, "index.md"), indexMd],
+    [path.join(SITE_DIR, "setup.md"), setupMd],
     [path.join(SITE_DIR, "llms.txt"), buildLlmsTxt(entity)],
+    [path.join(SITE_DIR, "llms-full.txt"), buildLlmsFullTxt(entity, indexMd, setupMd, compareMd, dateModified)],
     [path.join(SITE_DIR, "compare", "index.html"), buildCompareHtml(entity, dateModified)],
-    [path.join(SITE_DIR, "compare", "index.md"), buildCompareMd(entity, dateModified)],
+    [path.join(SITE_DIR, "compare", "index.md"), compareMd],
     [path.join(SITE_DIR, "robots.txt"), buildRobotsTxt(entity)],
     [path.join(SITE_DIR, "sitemap.xml"), buildSitemapXml(entity, dateModified)],
   ]
