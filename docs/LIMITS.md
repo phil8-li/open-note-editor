@@ -1,0 +1,121 @@
+# Limits and errors
+
+What the package bounds, what it does not promise, and what your app does for each error.
+
+## Known limits
+
+**Long notes**
+
+- Above 2,000 top-level blocks, the browser's own search and a screen reader's browse mode see only the blocks in the page: about one and a half screens on each side of the view, and the blocks near the caret. `findNoteText` reads the whole note. `windowing="off"` puts every block into the page, and is slow in long notes.
+- Only top-level blocks are left out of the page. One very large table, or thousands of blocks under one parent, is always complete.
+- To paste 5,000 paragraphs takes about 3 seconds on the development machine.
+
+**Sync**
+
+- A sentence can be there twice after one person moves a block and edits it, while another joins or splits it. No word is lost. In random tests with all kinds of edits this happened in 42 of 80,000 rounds, and in 164 of 80,000 with little else than moves, splits and joins.
+- When two people move blocks into each other, one of the moves is dropped and reported.
+- 10,000 unsent edits in 10,000 different blocks need several seconds and more than 1 GB of memory in one rebase. For phones, set `limits.pendingSteps` lower. Typing in one place is cheap at any length.
+- A full queue does not stop the person from writing. It warns, and new edits are then not saved on the device.
+- One open editor for each storage key. Two tabs are not coordinated.
+
+**Operation ids.** Without `createNoteOperationLedger()`, the note itself is the only memory. After the person removed or undid all blocks of a commit, the same id inserts them again.
+
+**Voice.** A recording that waits for a second try is only in memory.
+
+**Access.** `editable={false}`, a valid operation and a valid batch are no permission.
+
+## Bounds
+
+| What | Bound | Then |
+| --- | ---: | --- |
+| Operations in one call, hunks in one proposal, sources in one proposal | 1,000 | `too-large` |
+| Blocks inserted by one call or proposal | 2,000 | `too-large` |
+| JSON characters of one call or proposal | 1,000,000 | `too-large` |
+| Block id / operation id / proposal id | 200 / 180 / 160 characters | `invalid-operation`, `invalid-proposal` |
+| Remembered operation ids | 10,000 (`limit`) | The oldest is forgotten |
+| Hits of `findNoteText` | 10,000 (`limit`) | It stops |
+| One format | 300 blocks, 60,000 characters, 600 segments, 200,000 characters of answer | A sentence for the person |
+| Table columns | 50 | An error |
+| Sync: unsent edits / their JSON characters | 10,000 / 8,000,000 (`limits`) | `outbox-full` |
+| Sync: steps in one batch | 500 (`limits.batchSteps`) | The rest goes in the next batch |
+| Sync: open conflicts | 1,000 (`limits.conflicts`) | `outbox-full` |
+| Live speech window | 20 s (`interimWindowMs`) | A new window starts |
+| Wait for the microphone / for the end of a composed word | 30 s | An error, and nothing changed |
+
+## Errors of the engine
+
+Each error has a `code`, and a message with the cause. No message contains note text.
+
+`NoteDocumentError`, from `openNote`, `migrateNote` and `createNoteSession`:
+
+| Code | Cause | Your app |
+| --- | --- | --- |
+| `invalid-note` | Not an array of blocks and not a `NoteFile`, or a wrong version number | Load the note again. If it stays, the stored record is broken: keep it, and open a backup. |
+| `migration-missing` | No migration for one version step | Add the migration, or update the app |
+| `migration-failed` | Your `up` or `down` threw, or returned no array. `cause` has the error | Fix the function. The stored note did not change. |
+
+`NoteOperationError`, from operations. `index` is the operation, `blockId` the block. Nothing was changed:
+
+| Code | Cause | Your app |
+| --- | --- | --- |
+| `invalid-operation` | A wrong field, place, id or author, a second block with the same id, or a move into itself | Fix the caller. Do not repeat the same call. |
+| `block-missing` | The block, or the place, is gone | Read the note again, then decide |
+| `text-changed` | `expect` is not the text at `from` to `to` | Read the block again and compute the range new |
+| `grapheme-split` | `from` or `to` is inside an emoji or a combined character | Move the offset to the border of the character |
+| `too-large` | A bound of the table above | Send several smaller calls |
+| `schema-rejected` | The block type cannot hold this content, or a property has a wrong value | Choose another type or value |
+
+`NoteProposalError`, from proposals:
+
+| Code | Cause | Your app |
+| --- | --- | --- |
+| `invalid-proposal` | Broken JSON, a wrong field, or half of an emoji at the end of a stream | Drop the proposal and ask again |
+| `proposal-closed` | It is cancelled or ready, or the hunk is still open | Call `finishNoteProposal` before accept. Make a new proposal for new changes. |
+| `hunk-missing` | No hunk has this id | Read the ids from `proposal.hunks` |
+| `too-large` | A bound of the table above | Make several proposals |
+
+A conflict is no error. It is in the result: [reasons](ENGINE.md#proposals).
+
+## Sync errors
+
+`status().error` is a `NoteSyncError`. The edits stay in the editor and in the storage.
+
+| Code | Phase | Cause | Your app |
+| --- | --- | --- | --- |
+| `transport-failed` | `offline` | No network, or an answer that is not in the right form | Nothing for a lost network: it tries again after 1 to 30 seconds. If it stays, check your transport. |
+| `storage-failed` | any | This device could not save. The next edit tries again. | Tell the person that edits are not saved here. Free some space. |
+| `storage-failed` | `blocked` | The storage has unsent edits that nobody loaded, or a broken record | Open the note with `loadNoteSync` and its `pending` steps. If the record is broken, load the note from the server. Nothing was deleted. |
+| `version-gap` | `blocked` | The server no longer has the edits that this device needs, or another note is in the editor | Copy the unsent text if there is any, load the note again, mount a new editor |
+| `invalid-batch` | `blocked` | The server refused an edit, two devices use one `clientId`, or a plugin filters received edits | The same, and find the cause: it is an error in the setup or two versions of the schema |
+| `outbox-full` | `blocked` | Too many unsent edits, or too many open conflicts | Go online, or let the person decide the conflicts. Edits go on, but are not saved. |
+
+After the cause is gone, call `flush()`. `notify()` does not end `blocked`.
+
+## Voice errors
+
+From `onError` of a provider, and in `useVoiceNote().error`:
+
+| Code | Cause | Your app |
+| --- | --- | --- |
+| `permission-denied` | The microphone is not allowed, or the question had no answer | Show how to allow it |
+| `no-microphone` | None, or another program uses it | Connect one, or close the other program |
+| `unsupported` | This browser cannot record or recognize speech | Let the person type |
+| `server-unreachable` | The speech server does not answer | With `retry: "upload"`, the recording is in `audio`. Start the server, then call `resume()`. |
+| `transcription-failed` | The server or the recognizer failed | The same when `retry` is set. Else the words so far are in the draft. |
+| `format-failed` | The transcript could not be formatted | The raw text is there. Transform again, or insert the raw text. |
+| `anchor-stale` | The block where the recording started was removed | Call `reanchor()`, then insert. The draft is kept. |
+| `insert-failed` | The insert was refused, for example by a plugin | The draft is kept. Try again. |
+
+`LocalVoiceServerError` has `server-unreachable` or `transcription-failed`, and `loading: true` while the models load. `VoiceAnchorStaleError` has the code `anchor-stale`.
+
+## Format errors
+
+The format functions throw a normal `Error` whose message is a sentence for the person. The editor shows it. The note did not change.
+
+| Message | Meaning |
+| --- | --- |
+| "The note changed. Request a new format." | The blocks to format changed after the request. Ask again. |
+| "The format could not be checked. Try again. Your note has not changed." | The model changed words, left something out, or returned no valid JSON |
+| "This note is too long to format at once. Format a shorter note." | More than 300 blocks or 60,000 characters. Format a selection. |
+| "The format response is too large. Try again." | More than 200,000 characters |
+| "Finish the current word, then format." | An input method composes a word |

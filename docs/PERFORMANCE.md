@@ -1,0 +1,105 @@
+# Performance
+
+All values are from one development machine, not from a server or a phone. Measure your own notes on your own devices.
+
+## How it was measured
+
+| | |
+| --- | --- |
+| Before | `afe6826633284a389e6334014705b84dce8fab92`, version 0.2.0 |
+| After | version 0.3.0. Browser: `c0fdcf9333da3116ed7b612cd7180cedbec6e09c`. Without a browser: `2aaf31f8cc202d62c0a84def43d2a95dae3b873a`; the code that those rows measure is the same in both. Voice: `c510ff73b7b760616225ee0079dbcea21cb74cd7`, also the same code |
+| Machine | Apple M5 Pro, 15 cores, 48 GB, macOS 27.2.1 |
+| Runtimes | Node 24.24.0, Chromium 153 without a window |
+| Load | Other programs ran. The load average was 20 to 75 for the values before, and 30 to 132 for those after. The values marked † are from an earlier run at 165 to 171. So a ratio from this page is only a rough guide. Counts and sizes do not depend on the load. |
+
+`n` is the number of measured values. With fewer than 20 there is no p95. The harness mounts the shipped `NoteEditor` and is not part of this repository. What you can run here:
+
+```sh
+npm run test:performance                     # bundle sizes, and document work without a browser
+CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" node scripts/bench-long-doc.mjs --chrome
+```
+
+The second command types into a 10,000-block BlockNote editor in Chrome. It does not mount `NoteEditor`, so it does not show the effect of the window.
+
+## Long notes in the browser
+
+Mixed blocks: 1% tables, 5% code blocks of 16 lines, 10% short items, quotes, and paragraphs. Time to the frame after a key.
+
+| Case | n | Before | After |
+| --- | ---: | ---: | ---: |
+| Open 10,000 blocks, median | 5 | 2,088 ms | 135 ms |
+| Open 100,000 blocks | 1 | 488,368 ms † | 1,116 ms |
+| Type at 10,000, p95 | 100 | 27.7 ms | 14.9 ms |
+| Enter at 10,000, p95 | 30 | 32.5 ms | 15.2 ms |
+| Type at 10,000, processor slowed 4 times, p95 | 60 | 136 ms | 22.5 ms |
+| Enter at 10,000, processor slowed 4 times, p95 | 30 | 197 ms | 38.9 ms |
+| Type at 100,000, p95 | 30 | 469 ms † | 22.6 ms |
+| Enter at 100,000, p95 | 30 | 553 ms † | 55.6 ms |
+| Frames while scrolling at 100,000, p95 | 106 | 417 ms † | 33.3 ms |
+| JavaScript heap at 100,000 | 1 | 223 MB † | 112 MB |
+| Elements in the page at 100,000 | 1 | 760,197 | 100,480 |
+
+- The window starts above 2,000 top-level blocks. Below that nothing is left out, and typing is as fast as before.
+- A slowed processor is not a phone. No phone was measured.
+- The memory of the whole page process at 100,000 blocks was 360 MB. Two runs of the version before gave 1,683 and 264 MB, so it proves nothing.
+- A jump with the scrollbar to another place in 100,000 blocks showed text after 58 ms (median of 10).
+
+**Slower than before.** Opening a small note takes a little longer, because each block is checked for unknown content. 30 opens of each version in turns:
+
+| Blocks | Before, median | After, median |
+| ---: | ---: | ---: |
+| 50 | 23.9 ms | 26.7 ms |
+| 300 | 54.9 ms | 58.9 ms |
+| 1,000 | 153 ms | 160 ms |
+| 1,900 | 318 ms | 334 ms |
+
+## Changes without a browser
+
+10,000 paragraphs of about 65 characters, edits in the middle.
+
+| Case | n | Before | After |
+| --- | ---: | ---: | ---: |
+| Open the document, median | 10 | 23.2 ms | 20.7 ms |
+| Delete one block by its id, p95 | 200 | 8.85 ms | 0.99 ms |
+| Format one block, p95 | 200 | 7.33 ms | 1.56 ms |
+| Delete 5,000 blocks, median | 3 | 2,002 ms | 2.4 ms |
+| `replaceText`, p95 | 100 | | 0.33 ms |
+| Accept one hunk, p95 | 100 | | 0.60 ms |
+| `noteBlocks` after one edit, p95 | 100 | | 0.23 ms |
+
+## Sync
+
+| Case | n | After |
+| --- | ---: | ---: |
+| Rebase of 200 unsent inserts in 200 blocks on 50 others, 10,000 paragraphs, p95 | 40 | 27 ms |
+| The same in 100,000 paragraphs, p95 | 40 | 376 ms |
+| One typed letter: p95 with the plugin minus p95 without it | 1,000 | 0.03 ms |
+| Save 1,000 unsent inserts, p95 | 200 | 0.21 ms |
+
+Random rounds, 1,000 of each kind, with lost, repeated and late answers and a restart: 0 lost words, 0 repeated edits, and the same note on each device. Longer runs found a rare repeated sentence: [known limits](LIMITS.md#known-limits). A run of 30 real minutes with 78,946 edits kept a heap of 17.1 to 17.5 MB.
+
+In the example with 200 devices in one process, one edit takes 0.53 ms, before 0.17 ms. The old example was faster and lost offline words in 801 of 1,000 rounds.
+
+## Voice uploads
+
+A fake recorder and an instant server, 12 MB of audio for 25 minutes:
+
+| Recording | Before | After |
+| ---: | ---: | ---: |
+| 1 minute | 7.4 MB | 2.9 MB |
+| 5 minutes | 181 MB | 15.1 MB |
+| 25 minutes | 4,505 MB | 76.3 MB |
+
+## Size
+
+Bundles by esbuild 0.28.1, minified, after gzip, without the dependencies. A test fails when one grows by more than 3%.
+
+| What you import | Bytes |
+| --- | ---: |
+| `./engine`, everything | 21,021 |
+| `openNote`, `noteBlocks`, `applyNoteOperations` | 10,948 |
+| `./sync`, everything | 11,821 |
+| `createNoteSync`, `loadNoteSync`, `noteSyncPlugin` | 11,098 |
+| `proposeNoteFormat`, `createNoteFormatTransaction` from `./core` | 3,399 |
+
+The goals were 15 kB for the engine and 6 kB for sync. Both are missed. In the engine, the block commands and the format code are part of it. In sync, the rules for moved blocks, the reports and the storage checks take about half: each one stopped a loss that random tests had found.

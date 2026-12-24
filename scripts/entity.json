@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedDate": "2026-12-23",
+  "updatedDate": "2026-12-24",
   "name": "Open Note Editor",
   "packageName": "@phil8-li/open-note-editor",
   "siteName": "Open Note Editor",
@@ -11,13 +11,13 @@
   "ogImageAlt": "Open Note Editor landing page on warm alabaster parchment showing the headline 'Format notes. Keep every word.' above the peeking live NoteEditor sheet with a Format note button and the 0 words altered rejection check.",
   "title": "Open Note Editor — React 19 block editor for AI formatting",
   "description": "Open Note Editor by Haoyang (Phil) Li: open-source React 19 block editor with exact-text AI formatting, Fast-justify, bilingual voice notes, and a headless core.",
-  "githubDescription": "Open-source React 19 block editor built on BlockNote and ProseMirror with exact-text AI formatting, three content-only transitions, bilingual Fast-justify, voice notes, and a headless core.",
-  "disambiguatingDescription": "Open-source (MIT) React 19 block editor library (@phil8-li/open-note-editor) by Haoyang (Phil) Li (phil8-li), built on BlockNote 0.54.0 and ProseMirror via @tiptap/pm 3.31.3. It pairs a standalone and hosted React surface with a headless Node.js formatting and validation core, three content-only format transitions, bilingual Knuth-Plass justification, and local-first English/Chinese voice notes while keeping persistence, model routing, and speech capture behind host interfaces.",
+  "githubDescription": "Open-source React 19 block editor on BlockNote and ProseMirror, with AI formatting that keeps every word, a headless document engine with reviewable proposals, optional offline sync, and bilingual voice notes.",
+  "disambiguatingDescription": "Open-source (MIT) React 19 block editor library (@phil8-li/open-note-editor) by Haoyang (Phil) Li (phil8-li), built on BlockNote 0.54.0 and ProseMirror via @tiptap/pm 3.31.3. It pairs a standalone and hosted React surface with headless Node.js entries for formatting, checked document operations, reviewable proposals and optional offline sync, three content-only format transitions, bilingual Knuth-Plass justification, and local-first English/Chinese voice notes while keeping persistence, model routing, and speech capture behind host interfaces.",
   "applicationCategory": "DeveloperApplication",
   "applicationSubCategory": "React block editor",
   "operatingSystem": "Web, Node.js, macOS (optional local voice server)",
   "softwareRequirements": "Node.js 24+, React 19+ (for UI entry points)",
-  "softwareVersion": "0.2.0",
+  "softwareVersion": "0.3.0",
   "programmingLanguage": ["TypeScript", "JavaScript", "CSS", "Python"],
   "runtimePlatform": ["Web browser", "Node.js 24+", "React 19"],
   "license": "https://opensource.org/licenses/MIT",
@@ -61,11 +61,11 @@
     "featuredBlockTypes": 16,
     "convertibleBlockTypes": 10,
     "extraSlashMenuEntries": 7,
-    "packageExports": 25,
-    "jsExports": 16,
+    "packageExports": 27,
+    "jsExports": 18,
     "cssExports": 8,
     "metadataExports": 1,
-    "packageFilesEntries": 11,
+    "packageFilesEntries": 13,
     "runtimeDependencies": 4,
     "canonicalTransitions": 3,
     "legacyTransitionAliases": 2,
@@ -75,10 +75,10 @@
     "maxOutputSegments": 600,
     "maxResponseChars": 200000,
     "rootRuntimeExports": 127,
-    "coreRuntimeExports": 144,
+    "coreRuntimeExports": 145,
     "reactRuntimeExports": 178,
-    "jsTestFiles": 28,
-    "jsTestCases": 358,
+    "jsTestFiles": 39,
+    "jsTestCases": 491,
     "pythonTestFunctions": 51,
     "pythonTestCases": 61,
     "demoSampleNotes": 4,
@@ -86,13 +86,15 @@
   },
   "featureList": [
     "Exact-text-preserving AI formatting contract validated with segments.map(s => s.text).join(\"\") === source.text and Intl.Segmenter grapheme boundaries",
-    "Single atomic closeHistory ProseMirror transactions with snapshot revision checks and opt-in dialog review (inline mode default with snapshot-guarded Undo chip)",
+    "One undo step for each format. A block that the user changed while the model ran keeps the user's version. Opt-in dialog review (inline mode default with snapshot-guarded Undo chip)",
+    "Headless @phil8-li/open-note-editor/engine entry (29 runtime exports): checked operations that apply once, streamed proposals with partial acceptance, schema versions, search, and content of other versions kept as saved",
+    "Optional @phil8-li/open-note-editor/sync entry (8 runtime exports): offline edits, rebase, a saved queue and reported conflicts, with a server that you provide",
     "Four bilingual proactive format opportunity detectors (ordinal-steps, parallel-list, dense-paragraph, section-heading) covering note, block, and selection scopes",
     "Three zero-dependency, content-only format transitions (siri-wave default, gemini, blueprint) plus 160 ms reduced-motion crossfade",
     "Bilingual Fast-justify typography engine using Knuth-Plass dynamic line breaking, Latin/mixed/CJK script routing, CJK Kinsoku rules, and automatic fallback below 34em",
     "Bilingual voice mode and plain dictation for English, Chinese, and code-switching with persistent verbatim rawTranscript records across formatting and Undo",
     "Optional local Apple Silicon Python 3.12 FastAPI and MLX voice server (Qwen3-ASR 1.7B and Qwen3-4B-Instruct) plus Web Speech API and bilingual-heuristic-v1 browser fallbacks",
-    "Headless @phil8-li/open-note-editor/core entry (144 runtime exports) for Node.js, route handlers, and AI agents with zero React or UI peer dependencies",
+    "Headless @phil8-li/open-note-editor/core entry (145 runtime exports) for Node.js, route handlers, and AI agents with zero React or UI peer dependencies",
     "Hosted @phil8-li/open-note-editor/react entry (178 runtime exports) for apps supplying their own BlockNote schema and styles without design-system or icon peers",
     "16 featured block types, 7 extra slash-menu entries, 5 inline styles, 2x10 color swatch grid, 10 Turn into conversions, and keyboard-accessible menus"
   ],
@@ -104,7 +106,7 @@
         "Checks exact string concatenation and Intl.Segmenter grapheme-cluster boundaries before slicing native ProseMirror fragments with body.content.cut so links, colors, and inline marks stay intact.",
         "Limits per request: 300 source blocks, 60,000 total characters, 200-character block IDs, 200,000-character model JSON responses, and 600 output segments.",
         "Restricts headings to H2 and H3 (H3 cannot precede the first H2) and caps optional headingBefore labels at 100 characters.",
-        "Applies whole-note, single-block, or selection plans in one atomic closeHistory transaction; throws \"The note changed. Request a new format.\" if the document snapshot changed.",
+        "Applies whole-note, single-block, or selection plans in one atomic closeHistory transaction. An edit in another block does not refuse a plan for a block or a selection; when each target block changed, it throws \"The note changed. Request a new format.\"",
         "Defaults to inline review mode with a snapshot-guarded Formatted Undo chip that clears after subsequent edits; supports opt-in dialog review via formatReviewMode=\"dialog\".",
         "Includes 4 bilingual opportunity detectors (ordinal-steps, parallel-list, dense-paragraph, section-heading) that surface one floating suggestion pill at a time."
       ]
@@ -159,9 +161,23 @@
     {
       "path": "@phil8-li/open-note-editor/core",
       "kind": "JS/TS (Node/SSR)",
-      "runtimeExports": "144",
+      "runtimeExports": "145",
       "peers": "None",
       "role": "Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify"
+    },
+    {
+      "path": "@phil8-li/open-note-editor/engine",
+      "kind": "JS/TS (Node/SSR)",
+      "runtimeExports": "29",
+      "peers": "None",
+      "role": "Notes without a page: checked operations, proposals with partial acceptance, schema versions, search, and Markdown export"
+    },
+    {
+      "path": "@phil8-li/open-note-editor/sync",
+      "kind": "JS/TS (Node/browser)",
+      "runtimeExports": "8",
+      "peers": "None",
+      "role": "Optional offline edits and several devices, with a server that you provide"
     },
     {
       "path": "@phil8-li/open-note-editor/browser-speech",
@@ -234,7 +250,7 @@
       "role": "React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize)"
     }
   ],
-  "extraExportsNote": "Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (25 package.json exports total).",
+  "extraExportsNote": "Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (27 package.json exports total).",
   "runtimes": [
     {
       "environment": "React 19 and Next.js",
@@ -244,9 +260,9 @@
     },
     {
       "environment": "Node.js, route handlers, and AI agents",
-      "entryPoints": "./core, ./format-detector",
+      "entryPoints": "./engine, ./sync, ./core, ./format-detector",
       "requirements": "Node.js 24+, ESM",
-      "notes": "Zero React, ODS, or OIL runtime imports; strict TypeScript NodeNext compatible"
+      "notes": "Zero React, ODS, or OIL runtime imports; TypeScript with Bundler resolution, or NodeNext with skipLibCheck"
     },
     {
       "environment": "Modern web browsers (voice fallback)",
@@ -310,7 +326,7 @@
       },
       {
         "label": "Headless agent entry",
-        "one": "Yes (./core, snapshot-checked tr)",
+        "one": "Yes (./engine operations and proposals, ./core)",
         "blocknote": "Server helpers; no format contract",
         "tiptap": "Node helpers via @tiptap/pm",
         "plate": "Node Slate transforms",
@@ -350,7 +366,7 @@
       },
       {
         "label": "Real-time CRDT collab",
-        "one": "Not bundled (0 Yjs deps)",
+        "one": "No CRDT; optional ./sync with your own ordering server",
         "blocknote": "Yjs integration available",
         "tiptap": "Yjs and commercial collab",
         "plate": "Yjs plugin available",
@@ -388,7 +404,7 @@
     },
     {
       "title": "You want one atomic Undo and stale-snapshot safety",
-      "body": "Every validated plan applies through a single closeHistory ProseMirror transaction and rejects stale snapshots with an explicit error if the user edited the note while a model ran."
+      "body": "Every validated plan applies as one undo step. If the user edited a block while a model ran, that block keeps the user's version and the others are formatted. When every target block changed, the plan is refused with an explicit error."
     },
     {
       "title": "Your app serves English, Chinese, or mixed notes",
@@ -400,7 +416,7 @@
     },
     {
       "title": "You need a React 19 UI or a headless Node core",
-      "body": "Use the standalone root entry with Open Design System and Open Icon Library, drop into an existing BlockNote app via ./react without those peers, or run ./core directly in Node.js 24+."
+      "body": "Use the standalone root entry with Open Design System and Open Icon Library, drop into an existing BlockNote app via ./react without those peers, or run ./core and ./engine directly in Node.js 24+."
     },
     {
       "title": "You want calm content-only transition motion",
@@ -430,7 +446,7 @@
     },
     {
       "name": "Real-time multiplayer collaboration (Yjs / CRDT)",
-      "body": "Open Note Editor ships zero Yjs or collaboration dependencies. If multiplayer cursors and CRDT sync are required out of the box, wire them at the host layer or start from BlockNote, Tiptap, Plate, or Lexical."
+      "body": "Open Note Editor has an optional sync entry for offline edits and several devices, but you write the server, and it has no CRDT, no Yjs and no shared cursors. If you need those out of the box, start from BlockNote, Tiptap, Plate, or Lexical."
     },
     {
       "name": "Hosted note apps (category)",
@@ -440,7 +456,7 @@
   "faq": [
     {
       "q": "What is Open Note Editor?",
-      "a": "Open Note Editor (@phil8-li/open-note-editor, version 0.2.0) is an open-source React 19 block editor library created by Haoyang (Phil) Li and built on BlockNote 0.54.0 and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js validation core."
+      "a": "Open Note Editor (@phil8-li/open-note-editor, version 0.3.0) is an open-source React 19 block editor library created by Haoyang (Phil) Li and built on BlockNote 0.54.0 and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and headless Node.js entries for checked operations, proposals and optional sync."
     },
     {
       "q": "What problem does exact-text AI formatting solve?",
@@ -455,8 +471,8 @@
       "a": "Install it directly from its pinned GitHub codeload tarball URL with Node.js 24 or later. For the standalone React 19 editor, install the pinned open-note-editor tarball alongside its pinned open-design-system and open-icon-library peer tarballs. For headless Node.js formatting via ./core or hosted ./react, install only the open-note-editor tarball."
     },
     {
-      "q": "Which entry point should I import: root, ./react, or ./core?",
-      "a": "Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./core (144 runtime exports) in Node.js, route handlers, or AI agents with zero React or UI peer dependencies."
+      "q": "Which entry point should I import: root, ./react, ./engine, or ./core?",
+      "a": "Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./engine (29 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer."
     },
     {
       "q": "What license does Open Note Editor use?",
@@ -464,7 +480,7 @@
     },
     {
       "q": "What happens if a user edits a note while an AI model is generating a format plan?",
-      "a": "All three transaction builders (createNoteFormatTransaction, createScopedNoteFormatTransaction, and createSelectionNoteFormatTransaction) compare the live editor state against the original snapshot with state.doc.eq(snapshot). If the document changed, they throw 'The note changed. Request a new format.' instead of applying a stale plan. After an inline format applies, any later edit also clears the anchored Undo chip."
+      "a": "Blocks that the user changed keep the user's version, and the other blocks are formatted. If every target block changed, the editor says 'The note changed. Request a new format.' In code, createNoteFormatTransaction needs a note that did not change at all, while createScopedNoteFormatTransaction and createSelectionNoteFormatTransaction need only that their target blocks did not change. After an inline format applies, any later edit clears the anchored Undo chip."
     },
     {
       "q": "Does the live demo on GitHub Pages call a hosted LLM or upload audio?",
@@ -480,11 +496,11 @@
     },
     {
       "q": "Does Open Note Editor include real-time collaboration or cloud storage?",
-      "a": "No. It bundles zero Yjs or CRDT dependencies and runs no hosted backend. The host application owns persistence, note identity, authentication, model routing, consent checks, and any collaboration layer."
+      "a": "It has no cloud storage, no hosted backend, no CRDT and no shared cursors. The optional ./sync entry keeps a note the same on several devices: it saves offline edits, rebases them when the device is online again, and reports each text that lost its place. You provide the server that orders the edits, with its database, authentication and permission checks."
     },
     {
       "q": "How can I verify changes or contribute to the repository?",
-      "a": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 28 JavaScript test files / 358 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
+      "a": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 39 JavaScript test files / 491 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
     }
   ]
 }

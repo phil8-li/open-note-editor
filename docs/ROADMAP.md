@@ -1,15 +1,11 @@
 # Roadmap
 
-## P0 · Before integrating a change
+Ideas in the order of their use. None is promised, and none has a date.
 
-Check merged spans, duplicate table IDs, widths outside 24–2000 CSS pixels and disconnected panels. Reject a stale formatting proposal without changing the document.
+1. **Check on real devices:** Safari and Chrome on phones, a Chinese and a Japanese input method, a screen reader in a long note.
+2. **Remove the repeated sentence in sync** when a move meets a split or a join.
+3. **Buttons for single hunks inside the note.** The engine has everything for them. It needs a design and a second app that uses it.
+4. **Smaller `./engine` and `./sync`.**
+5. **Leave out parts of one large block,** such as a table with thousands of rows.
 
-## P1 · Before enabling by default
-
-Support composition and selection across touch menus and drag. Test delayed save replies after switching documents and revoking edit access.
-
-## P2 · Follow-up work
-
-Provide a long-document benchmark and collaboration examples with conflict handling, preserved unknown blocks and reversible changes.
-
-For each milestone, link the implementation, tests, and remaining limitations. The list describes targets and does not certify completion.
+Not planned: a CRDT, a hosted server, accounts, a model of its own. Shared cursors, a search bar and a ready IndexedDB storage stay in the app: `NoteAnchor`, `findNoteText` and three storage calls are enough to build them.

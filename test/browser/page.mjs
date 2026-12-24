@@ -60,13 +60,20 @@ host.bullets = async sources => ({ blocks: sources.map(source => ({ id: source.i
 host.ready = true
 `
 
-export async function openHost() {
+/** Opens a page with `source` as its script. `modules` are more files that it can import, for example `{ "sample:note.tsx": text }`. */
+export async function openHost(source = HOST, modules = {}) {
   const chromePath = places.find(path => path && existsSync(path))
   if (!chromePath) throw new Error("These tests need Google Chrome or Chromium. Install one, or set CHROME_BIN to its path.")
   const { outputFiles } = await build({
-    stdin: { contents: HOST, resolveDir: root, loader: "js" },
+    stdin: { contents: source, resolveDir: root, loader: "js" }, jsx: "automatic",
     outdir: "/bundle", bundle: true, write: false, splitting: true, format: "esm", target: "es2022", conditions: ["style"],
-    define: { "process.env.NODE_ENV": '"production"' }, plugins: [demoDependencies], logLevel: "error",
+    define: { "process.env.NODE_ENV": '"production"' }, plugins: [demoDependencies, {
+      name: "given-modules",
+      setup(build) {
+        build.onResolve({ filter: /^sample:/ }, ({ path }) => ({ path, namespace: "given" }))
+        build.onLoad({ filter: /.*/, namespace: "given" }, ({ path }) => ({ contents: modules[path], resolveDir: root, loader: "tsx" }))
+      },
+    }], logLevel: "error",
     loader: { ".woff": "dataurl", ".woff2": "dataurl", ".ttf": "dataurl", ".svg": "dataurl" },
   })
   const files = new Map(outputFiles.map(file => [file.path.replaceAll("\\", "/").replace(/^.*\/bundle/, ""), file.contents]))

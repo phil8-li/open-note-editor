@@ -1,7 +1,7 @@
 {
   "name": "@phil8-li/open-note-editor",
   "version": "0.3.0",
-  "description": "Open-source React 19 block editor built on BlockNote and ProseMirror with exact-text AI formatting, three content-only transitions, bilingual Fast-justify, voice notes, and a headless core.",
+  "description": "Open-source React 19 block editor on BlockNote and ProseMirror, with AI formatting that keeps every word, a headless document engine with reviewable proposals, optional offline sync, and bilingual voice notes.",
   "homepage": "https://phil8-li.github.io/open-note-editor/",
   "keywords": [
     "open-source",
@@ -162,7 +162,7 @@
     "check": "npm run typecheck && npm test",
     "test:smoke": "node scripts/build-js.mjs --ensure-types && node --test test/engine-document.test.mjs test/auto-format.test.mjs test/block-window.test.mjs",
     "test:regression": "npm run check",
-    "test:integration": "node scripts/build-js.mjs --ensure-types && node examples/headless-engine.mjs && node examples/offline-note.mjs && node examples/collab-three-peers.mjs && node --test test/collab-and-long-audio.test.mjs test/sync.test.mjs test/package-entrypoints.test.mjs test/browser/editor.test.mjs",
+    "test:integration": "node scripts/build-js.mjs --ensure-types && node examples/headless-engine.mjs && node examples/offline-note.mjs && node examples/collab-three-peers.mjs && node --test test/collab-and-long-audio.test.mjs test/sync.test.mjs test/package-entrypoints.test.mjs test/browser/editor.test.mjs test/browser/docs.test.mjs",
     "test:performance": "node scripts/build-js.mjs --ensure-types && node --test test/package-size.test.mjs && node scripts/bench-long-doc.mjs",
     "test:stress": "node scripts/build-js.mjs --ensure-types && NOTE_TEST_ROUNDS=${NOTE_TEST_ROUNDS:-10000} node --test test/engine-operations.test.mjs test/engine-proposals.test.mjs test/block-actions.test.mjs test/sync.test.mjs",
     "test:soak": "node scripts/build-js.mjs --ensure-types && NOTE_SOAK_MINUTES=${NOTE_SOAK_MINUTES:-5} node --test --test-name-pattern=\"long session\" test/sync.test.mjs",
