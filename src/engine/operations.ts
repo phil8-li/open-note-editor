@@ -11,7 +11,7 @@ import {
 import { blockToNodeLossless, extractBlockBodyText, getSchemaMeta, isValidKnownPropValue, type NoteBlock } from "./document.ts"
 import { hasOnlyKeys, isPlainObject, NoteOperationError, type NoteOperationErrorCode } from "./errors.ts"
 import { isOperationBlockId, OPERATION_META_KEY } from "../operation-id.ts"
-import { PRESERVED_PROPS_KEY, UNKNOWN_BLOCK_TYPE } from "./placeholders.ts"
+import { PRESERVED_PROPS_KEY, UNKNOWN_BLOCK_TYPE, UNKNOWN_INLINE_TYPE } from "./placeholders.ts"
 
 export { OPERATION_META_KEY }
 export const MAX_OPERATIONS = 1_000
@@ -27,7 +27,8 @@ export type NoteOperation =
   | { type: "insert"; place: NotePlace; blocks: NoteBlock[] }
   | { type: "replace"; id: string; blocks: NoteBlock[] }
   | { type: "update"; id: string; blockType?: string; props?: Record<string, unknown> }
-  | { type: "replaceText"; id: string; from: number; to: number; expect: string; text: string }
+  /** `cell` is the row and the column in a table, both from 0, as in `content.rows[row].cells[column]`. */
+  | { type: "replaceText"; id: string; cell?: [number, number]; from: number; to: number; expect: string; text: string }
   | { type: "remove"; ids: string[] }
   | { type: "move"; ids: string[]; place: NotePlace }
 
@@ -44,7 +45,7 @@ const OP_KEYS: Record<string, ReadonlySet<string>> = {
   insert: new Set(["type", "place", "blocks"]),
   replace: new Set(["type", "id", "blocks"]),
   update: new Set(["type", "id", "blockType", "props"]),
-  replaceText: new Set(["type", "id", "from", "to", "expect", "text"]),
+  replaceText: new Set(["type", "id", "cell", "from", "to", "expect", "text"]),
   remove: new Set(["type", "ids"]),
   move: new Set(["type", "ids", "place"]),
 }
@@ -200,6 +201,9 @@ export function validateOperationsStatic(
         if (!Number.isInteger(op.from) || !Number.isInteger(op.to) || (op.from as number) < 0 || (op.to as number) < (op.from as number) || typeof op.expect !== "string" || typeof op.text !== "string") {
           fail("invalid-operation", "Invalid replaceText fields: pass integer 0 <= from <= to and string expect/text.", i, op.id)
         }
+        if (op.cell !== undefined && !(Array.isArray(op.cell) && op.cell.length === 2 && op.cell.every(n => Number.isInteger(n) && n >= 0))) {
+          fail("invalid-operation", "Invalid replaceText cell: pass [row, column], both from 0.", i, op.id)
+        }
         counters.chars += op.text.length + op.expect.length
         break
       case "remove":
@@ -288,6 +292,11 @@ function makeLedgerState(entries: readonly string[], limit: number): NoteOperati
     if (entries[i]) set.add(entries[i])
   }
   return { has: id => set.has(id), ids: () => Array.from(set), get size() { return set.size } }
+}
+
+/** The ids that the ledger of this state remembers, oldest first. Save them with the note, and pass them as `applied`. */
+export function noteOperationIds(state: EditorState): string[] {
+  return findOperationLedgerState(state)?.ids() ?? []
 }
 
 export function createNoteOperationLedger(options?: { limit?: number; applied?: readonly string[] }): Plugin {
@@ -432,11 +441,53 @@ function applyUpdate(tr: Transaction, schema: Schema, op: Extract<NoteOperation,
   return true
 }
 
+/** The body that holds the text of a block or of one table cell, and where its text starts after the start of the block. */
+export function textPlace(block: ProseMirrorNode, cell?: readonly [number, number]): { body: ProseMirrorNode; start: number } | null {
+  const body = block.firstChild
+  if (!cell) return body?.isTextblock ? { body, start: 2 } : null
+  const row = body?.type.name === "table" ? body.maybeChild(cell[0]) : null, text = row?.maybeChild(cell[1])?.firstChild
+  if (!text?.isTextblock || row!.child(cell[1]).childCount !== 1) return null
+  let start = 5
+  for (let r = 0; r < cell[0]; r++) start += body!.child(r).nodeSize
+  for (let c = 0; c < cell[1]; c++) start += row!.child(c).nodeSize
+  return { body: text, start }
+}
+
+/**
+ * New content must be readable for the person: a block or an inline item that shows only as a placeholder, or a known
+ * property with a wrong value, is a mistake of the caller. Content that the note has already can be repeated.
+ */
+function refuseUnknown(nodes: readonly ProseMirrorNode[], doc: ProseMirrorNode, index: number): void {
+  const { blocks } = getSchemaMeta(getNoteBlockSchema())
+  const read = (json: unknown): unknown => { try { return JSON.parse(String(json)) } catch { return null } }
+  const find = (root: ProseMirrorNode, found: Map<string, string>) => root.descendants(node => {
+    const { payload, [PRESERVED_PROPS_KEY]: preserved } = node.attrs, item = payload ? read(payload) : null
+    if (node.type.name === UNKNOWN_BLOCK_TYPE) {
+      const type = isPlainObject(item) && typeof item.type === "string" ? item.type : ""
+      found.set(`${payload}`, blocks.has(type) ? `The content of a '${type}' block has a wrong form.`
+        : `${/^[\w-]{1,40}$/.test(type) ? `'${type}' is no block type` : "A block has no known type"}. Use one of: ${[...blocks.keys()].join(", ")}.`)
+    } else if (node.type.name === UNKNOWN_INLINE_TYPE) {
+      if (!(isPlainObject(item) && item.type === "text" && item.text === "")) found.set(`${payload}`, "An inline item has a wrong form. Use { type: \"text\", text, styles } or { type: \"link\", href, content }.")
+    } else if (preserved) {
+      const props = (read(preserved) as { props?: object } | null)?.props ?? {}, known = blocks.get(node.type.name)?.knownProps
+      const wrong = Object.keys(props).find(key => known?.has(key))
+      if (wrong) found.set(`${node.type.name}/${wrong}/${preserved}`, `The property '${wrong}' of a '${node.type.name}' block has a wrong value.`)
+    }
+  })
+  const found = new Map<string, string>()
+  for (const node of nodes) { find(node, found) }
+  if (!found.size) return
+  const present = new Map<string, string>()
+  find(doc, present)
+  for (const [key, message] of found) if (!present.has(key)) fail("schema-rejected", message, index)
+}
+
 function applyReplaceText(tr: Transaction, schema: Schema, op: Extract<NoteOperation, { type: "replaceText" }>, index: number): boolean {
   const target = locateBlocks(tr.doc, [op.id])[0]
   if (!target) fail("block-missing", `Block '${op.id}' not found.`, index, op.id)
-  const body = target.node.firstChild
-  if (!body || !body.isTextblock) fail("schema-rejected", `Block '${op.id}' is not editable text.`, index, op.id)
+  const place = textPlace(target.node, op.cell)
+  if (!place) fail("schema-rejected", target.node.firstChild?.type.name === "table" ? `Block '${op.id}' is a table. Pass 'cell' with a row and a column that it has.` : `Block '${op.id}' is not editable text.`, index, op.id)
+  const { body, start } = place
 
   const current = extractBlockBodyText(body)
   if (op.to > current.length) fail("text-changed", `Range exceeds length of block '${op.id}'. Re-read and retry.`, index, op.id)
@@ -448,8 +499,8 @@ function applyReplaceText(tr: Transaction, schema: Schema, op: Extract<NoteOpera
   }
   if (op.expect === op.text) return false
 
-  const docFrom = target.pos + 2 + op.from
-  const docTo = target.pos + 2 + op.to
+  const docFrom = target.pos + start + op.from
+  const docTo = target.pos + start + op.to
   const $start = tr.doc.resolve(docFrom)
   const primary = op.from < op.to ? $start.nodeAfter : $start.nodeBefore
   const fallback = op.from < op.to ? $start.nodeBefore : $start.nodeAfter
@@ -499,11 +550,15 @@ export function applyNoteOperations(
   const touchedSet = new Set<string>()
   const addTouched = (id: string) => { if (!touchedSet.has(id)) { touchedSet.add(id); touched.push(id) } }
 
-  const toNodes = (blocks: NoteBlock[], index: number) =>
-    blocks.map(block => {
-      try { return blockToNodeLossless(block, schema, undefined, assignNested, blockSchema) }
+  const toNodes = (blocks: NoteBlock[], index: number) => {
+    const report = { unknownBlockIds: [], unknownInline: 0, preservedPropBlockIds: [] }
+    const nodes = blocks.map(block => {
+      try { return blockToNodeLossless(block, schema, report, assignNested, blockSchema) }
       catch (cause) { fail("schema-rejected", "Schema rejected block.", index, typeof block.id === "string" ? block.id : null, cause) }
     })
+    if (report.unknownBlockIds.length || report.unknownInline || report.preservedPropBlockIds.length) refuseUnknown(nodes, tr.doc, index)
+    return nodes
+  }
 
   for (let i = 0; i < operations.length; i++) {
     const op = operations[i]

@@ -31,9 +31,12 @@ export type NoteOperation = {
     id: string;
     blockType?: string;
     props?: Record<string, unknown>;
-} | {
+}
+/** `cell` is the row and the column in a table, both from 0, as in `content.rows[row].cells[column]`. */
+ | {
     type: "replaceText";
     id: string;
+    cell?: [number, number];
     from: number;
     to: number;
     expect: string;
@@ -93,8 +96,15 @@ export declare function assignIdsAndCollect(blocks: readonly NoteBlock[], assign
 };
 export declare function findOperationLedgerState(state: EditorState): NoteOperationLedgerState | null;
 export declare function hasOperationBlocks(doc: ProseMirrorNode, operationId: string): boolean;
+/** The ids that the ledger of this state remembers, oldest first. Save them with the note, and pass them as `applied`. */
+export declare function noteOperationIds(state: EditorState): string[];
 export declare function createNoteOperationLedger(options?: {
     limit?: number;
     applied?: readonly string[];
 }): Plugin;
+/** The body that holds the text of a block or of one table cell, and where its text starts after the start of the block. */
+export declare function textPlace(block: ProseMirrorNode, cell?: readonly [number, number]): {
+    body: ProseMirrorNode;
+    start: number;
+} | null;
 export declare function applyNoteOperations(state: EditorState, operations: readonly NoteOperation[], options?: NoteOperationOptions): NoteOperationResult;

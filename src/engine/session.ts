@@ -12,7 +12,7 @@ import { noteToMarkdown } from "./markdown.ts"
 import {
   applyNoteOperations,
   createNoteOperationLedger,
-  findOperationLedgerState,
+  noteOperationIds,
   type NoteOperation,
   type NoteOperationOptions,
   type NoteOperationResult,
@@ -62,15 +62,14 @@ export function createNoteSession(
   })
 
   const listeners = new Set<() => void>()
-  const onListenerError = options?.onListenerError
+  // A listener often saves the note, so its error must reach somebody. It never stops the change or the next listener.
+  const onListenerError = options?.onListenerError ?? ((error: unknown) => { queueMicrotask(() => { throw error }) })
   const notify = () => {
     for (const listener of Array.from(listeners)) {
       try {
         listener()
       } catch (error) {
-        if (onListenerError) {
-          try { onListenerError(error) } catch { /* ignore handler errors */ }
-        }
+        try { onListenerError(error) } catch { /* ignore handler errors */ }
       }
     }
   }
@@ -99,8 +98,7 @@ export function createNoteSession(
       return redo(currentState, dispatch)
     },
     toFile() {
-      const ledger = findOperationLedgerState(currentState)
-      const applied = ledger ? ledger.ids() : []
+      const applied = noteOperationIds(currentState)
       return {
         ...structuredClone(extraFileKeys),
         format: NOTE_FORMAT,

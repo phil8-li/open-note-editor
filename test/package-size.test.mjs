@@ -1,6 +1,9 @@
 // The size of what a host imports: one minified ESM bundle for each import, without the dependencies, after gzip.
 // Each limit is the measured size plus 3%. A change that needs more room says so here.
-// ./sync grew by 2.6 kB: edits of two people in one word no longer mix, a block id is never there twice, and a text that
+// ./engine grew by 1.5 kB: 0.4 for the refusal of new content that nobody could read, 0.2 for streams that do not apply all
+// earlier changes again, and 0.9 for changes of one table cell, anchors that survive a rebase, saved operation ids, and
+// the conflict with an edit that a person made during a stream.
+// ./sync grew by 2.8 kB: edits of two people in one word no longer mix, a block id is never there twice, and a text that
 // two people moved to different places is there once. Random rounds lost or repeated a text without each of these parts.
 import assert from "node:assert/strict"
 import test from "node:test"
@@ -10,10 +13,10 @@ import { build } from "esbuild"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 const LIMITS = [
-  ["./engine", "*", 21650],
-  ["./engine", "{ openNote, noteBlocks, applyNoteOperations }", 11270],
-  ["./sync", "*", 14850],
-  ["./sync", "{ createNoteSync, loadNoteSync, noteSyncPlugin }", 14070],
+  ["./engine", "*", 23180],
+  ["./engine", "{ openNote, noteBlocks, applyNoteOperations }", 11930],
+  ["./sync", "*", 15100],
+  ["./sync", "{ createNoteSync, loadNoteSync, noteSyncPlugin }", 14310],
   ["./core", "{ proposeNoteFormat, createNoteFormatTransaction }", 3500],
 ]
 

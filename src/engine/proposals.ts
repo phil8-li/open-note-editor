@@ -19,6 +19,7 @@ import {
   hasUnpairedSurrogate,
   isGraphemeBoundary,
   isValidId,
+  textPlace,
   MAX_INSERTED_BLOCKS,
   MAX_OPERATION_CHARS,
   MAX_OPERATIONS,
@@ -74,9 +75,19 @@ type SimCacheEntry = {
   hunkCount: number
   counters: { blocks: number; chars: number }
   consumed: boolean
+  /** Text that arrived for open hunks after `simState`. The next extend adds it. */
+  tails: Map<string, string>
 }
 
 const proposalSimCache = new WeakMap<NoteProposal, SimCacheEntry>()
+/** The document that a streaming proposal read first. A block that a person changed after that must become a conflict. */
+const proposalRead = new WeakMap<NoteProposal, ProseMirrorNode>()
+
+function keepRead(from: NoteProposal, to: NoteProposal): NoteProposal {
+  const read = proposalRead.get(from)
+  if (read && to.status === "streaming") proposalRead.set(to, read)
+  return to
+}
 
 function isValidProposalId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_PROPOSAL_ID_LENGTH
@@ -127,6 +138,17 @@ function fingerprint(node: ProseMirrorNode, includeChildren: boolean): string {
   return hash53(canonicalJson(blockCanonicalData(node, includeChildren, false)))
 }
 
+/** The fingerprint of what an operation reads in a block. For a table cell: the cell, and the labels that say which cell it is. */
+function readFingerprint(op: NoteOperation, block: ProseMirrorNode): string {
+  if (op.type !== "replaceText" || !op.cell) return fingerprint(block, includesChildren(op))
+  const place = textPlace(block, op.cell)
+  if (!place) return ""
+  const [r, c] = op.cell, table = block.firstChild!, row = table.child(r)
+  const labels = [table.childCount, row.childCount, c ? row.firstChild!.textContent : "", r ? table.firstChild!.maybeChild(c)?.textContent ?? "" : ""]
+  return `${hash53(canonicalJson(place.body.toJSON()))}.${hash53(JSON.stringify(labels))}`
+}
+
+const cellKey = (id: string, cell: readonly number[] | string) => `${id}\n${cell}`
 const includesChildren = (op: NoteOperation) => op.type === "replace" || op.type === "remove" || op.type === "move"
 const placeAnchor = (p: NotePlace) => ("before" in p ? p.before : "after" in p ? p.after : "inside" in p ? p.inside : null)
 
@@ -246,7 +268,10 @@ function recordTouched(
     mark(op.blocks)
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
   } else if (op.type === "update" || op.type === "replaceText") {
-    touchedBy.set(op.id, hunkId)
+    if (op.type === "replaceText" && op.cell) {
+      touchedBy.set(cellKey(op.id, op.cell), hunkId)
+      addSubtreeTouch(subtreeTouchedBy, cellKey(op.id, ""), hunkId)
+    } else touchedBy.set(op.id, hunkId)
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
   } else if (op.type === "remove") {
     for (const id of op.ids) touchedBy.set(id, hunkId)
@@ -308,10 +333,12 @@ export function extendNoteProposal(
   let touchedBy: Map<string, string>
   let subtreeTouchedBy: Map<string, Set<string>>
   let existingIds: Set<string>
+  const read = proposalRead.get(valid) ?? doc
 
-  if (canReuseCache) {
+  const caughtUp = canReuseCache ? addTails(cached!, valid) : null
+  if (caughtUp) {
     cached!.consumed = true
-    simState = cached!.simState
+    simState = caughtUp
     touchedBy = cached!.touchedBy
     subtreeTouchedBy = cached!.subtreeTouchedBy
     existingIds = cached!.existingIds
@@ -330,10 +357,8 @@ export function extendNoteProposal(
       const beforeMatches = refs.length ? locateBlocks(simState.doc, refs) : []
       try {
         const applied = applyNoteOperations(simState, [h.operation])
-        if (applied.status === "applied") {
-          simState = simState.apply(applied.transaction)
-          recordTouched(h.operation, h.id, touchedBy, subtreeTouchedBy, beforeMatches, simState.doc)
-        }
+        if (applied.status === "applied") simState = simState.apply(applied.transaction)
+        recordTouched(h.operation, h.id, touchedBy, subtreeTouchedBy, beforeMatches, simState.doc)
       } catch {
         // Pending hunk no longer applies to the live document (user edited or removed its block);
         // skip it here so new hunks for untouched blocks can still stream in.
@@ -341,6 +366,8 @@ export function extendNoteProposal(
     }
   }
 
+  // The person or another device changed the note since the proposal began.
+  const changedByHunks = new Set(doc === read ? [] : valid.hunks.filter(h => h.status === "accepted").flatMap(h => referencedIds(h.operation).readIds))
   const nextHunks = [...valid.hunks]
   let seq = valid.hunks.length
   const openFlag = Boolean(options?.open)
@@ -375,7 +402,8 @@ export function extendNoteProposal(
     for (const id of readIds) {
       const found = byId.get(id)
       if (!found) throw new NoteOperationError("block-missing", `Block '${id}' not found.`, { index: i, blockId: id })
-      base[id] = fingerprint(found.node, withChildren)
+      const first = doc === read || changedByHunks.has(id) || touchedBy.has(id) || subtreeTouchedBy.has(id) || subtreeTouchedBy.has(cellKey(id, "")) ? undefined : locateBlocks(read, [id])[0]
+      base[id] = readFingerprint(preparedOp, (first ?? found).node)
     }
     for (const id of anchorIds) {
       if (!byId.has(id)) throw new NoteOperationError("block-missing", `Anchor '${id}' not found.`, { index: i, blockId: id })
@@ -387,6 +415,10 @@ export function extendNoteProposal(
       const direct = touchedBy.get(id)
       if (direct) needsSet.add(direct)
     }
+    if (preparedOp.type === "replaceText" && preparedOp.cell) {
+      const [r, c] = preparedOp.cell
+      for (const cell of [[r, c], [r, 0], [0, c]]) { const other = touchedBy.get(cellKey(preparedOp.id, cell)); if (other) needsSet.add(other) }
+    } else for (const id of readIds) for (const other of subtreeTouchedBy.get(cellKey(id, "")) ?? []) needsSet.add(other)
     if (withChildren) {
       for (const id of readIds) {
         const nested = subtreeTouchedBy.get(id)
@@ -412,8 +444,30 @@ export function extendNoteProposal(
     hunkCount: nextHunks.length,
     counters,
     consumed: false,
+    tails: new Map(),
   })
+  proposalRead.set(nextProposal, read)
   return nextProposal
+}
+
+/** The simulated note with the text that open hunks got meanwhile, or null when all hunks must be applied again. */
+function addTails({ simState, tails, touchedBy }: SimCacheEntry, proposal: NoteProposal): EditorState | null {
+  try {
+    for (const [hunkId, text] of tails) {
+      const { operation: op } = proposal.hunks.find(h => h.id === hunkId)!
+      let next: NoteOperation
+      if (op.type === "insert") next = { type: "replace", id: op.blocks.at(-1)!.id!, blocks: [op.blocks.at(-1)!] }
+      else if (op.type === "replaceText") { const at = op.from + op.text.length - text.length; next = { ...op, from: at, to: at, expect: "", text } }
+      else return null
+      if (touchedBy.get(op.type === "replaceText" && op.cell ? cellKey(op.id, op.cell) : next.id) !== hunkId) return null
+      const applied = applyNoteOperations(simState, [next])
+      if (applied.status === "applied") simState = simState.apply(applied.transaction)
+    }
+    return simState
+  } catch {
+    // For example half of an emoji. The hunks are applied again as they are now.
+    return null
+  }
 }
 
 function appendTextToBlock(block: NoteBlock, chunk: string): NoteBlock {
@@ -445,9 +499,13 @@ export function appendNoteProposalText(proposal: NoteProposal, hunkId: string, t
   }
 
   let nextOp: NoteOperation
+  const grown = { chars: text.length }
   if (hunk.operation.type === "insert") {
-    const blocks = hunk.operation.blocks.slice()
-    blocks[blocks.length - 1] = appendTextToBlock(blocks[blocks.length - 1], text)
+    const blocks = hunk.operation.blocks.slice(), last = blocks[blocks.length - 1], before = { chars: 0 }
+    blocks[blocks.length - 1] = appendTextToBlock(last, text)
+    measureJsonChars(last, before)
+    grown.chars = -before.chars
+    measureJsonChars(blocks[blocks.length - 1], grown)
     nextOp = { ...hunk.operation, blocks }
   } else if (hunk.operation.type === "replaceText") {
     nextOp = { ...hunk.operation, text: hunk.operation.text + text }
@@ -457,7 +515,13 @@ export function appendNoteProposalText(proposal: NoteProposal, hunkId: string, t
 
   const nextHunks = valid.hunks.slice()
   nextHunks[index] = { ...hunk, operation: nextOp }
-  return { ...valid, hunks: nextHunks }
+  const nextProposal = keepRead(valid, { ...valid, hunks: nextHunks }), cached = proposalSimCache.get(valid)
+  if (cached && !cached.consumed) {
+    cached.consumed = true
+    const { blocks, chars } = cached.counters
+    proposalSimCache.set(nextProposal, { ...cached, consumed: false, counters: { blocks, chars: chars + grown.chars }, tails: new Map(cached.tails).set(hunkId, (cached.tails.get(hunkId) ?? "") + text) })
+  }
+  return nextProposal
 }
 
 function assertCleanSurrogates(blocks: readonly unknown[], hunkId: string): void {
@@ -514,17 +578,19 @@ function evaluateHunk(
   if (!entries.length) return { ready: true, operation: hunk.operation }
 
   const byId = new Map(locateBlocks(doc, entries.map(([id]) => id)).map(m => [m.id, m]))
-  const withChildren = includesChildren(hunk.operation)
   let effectiveOp = hunk.operation
 
   for (const [blockId, expectedFp] of entries) {
     const found = byId.get(blockId)
     if (!found) return { ready: false, conflict: { hunkId: hunk.id, blockId, reason: "block-missing" } }
-    if (!expectedFp || fingerprint(found.node, withChildren) === expectedFp) continue
+    const now = expectedFp && readFingerprint(hunk.operation, found.node)
+    if (now === expectedFp) continue
 
     if (hunk.operation.type === "replaceText" && blockId === hunk.operation.id) {
-      const body = found.node.firstChild
-      if (body?.isTextblock && hunk.operation.expect.length > 0) {
+      const body = textPlace(found.node, hunk.operation.cell)?.body
+      // With other labels or another number of rows, the text can be in the wrong row.
+      const isSameCell = !hunk.operation.cell || now.split(".")[1] === expectedFp.split(".")[1]
+      if (body && isSameCell && hunk.operation.expect.length > 0) {
         const text = extractBlockBodyText(body)
         const first = text.indexOf(hunk.operation.expect)
         const end = first + hunk.operation.expect.length
@@ -654,7 +720,7 @@ export function acceptNoteProposal(
 
   const markDone = new Set([...acceptedNow, ...alreadyDone])
   const nextProposal: NoteProposal = markDone.size
-    ? { ...valid, hunks: valid.hunks.map(h => (markDone.has(h.id) ? { ...h, status: "accepted" as const } : h)) }
+    ? keepRead(valid, { ...valid, hunks: valid.hunks.map(h => (markDone.has(h.id) ? { ...h, status: "accepted" as const } : h)) })
     : valid
 
   if (!acceptedNow.length || !tr.docChanged) {
@@ -676,7 +742,7 @@ export function rejectNoteProposal(proposal: NoteProposal, hunkIds?: readonly st
   const { proposal: valid } = validateProposal(proposal)
   const rejectSet = new Set(selectHunks(valid, hunkIds).filter(h => h.status === "pending").map(h => h.id))
   if (!rejectSet.size) return valid
-  return { ...valid, hunks: valid.hunks.map(h => (rejectSet.has(h.id) ? { ...h, status: "rejected" as const } : h)) }
+  return keepRead(valid, { ...valid, hunks: valid.hunks.map(h => (rejectSet.has(h.id) ? { ...h, status: "rejected" as const } : h)) })
 }
 
 export function createNoteFormatProposal(

@@ -192,7 +192,7 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 
 | Name | Kind | Entries | About |
 | --- | --- | --- | --- |
-| `findNoteText` | function | `./engine` | `(doc: ProseMirrorNode, query: string, options?: { limit?: number; caseSensitive?: boolean; }): { blockId: string; from: number; to: number; pos: …` |
+| `findNoteText` | function | `./engine` | `(doc: ProseMirrorNode, query: string, options?: { limit?: number; caseSensitive?: boolean; }): NoteTextHit[]` |
 | `migrateNote` | function | `./engine` | `(file: NoteFile, to: number, migrations: readonly NoteMigration[]): NoteFile` |
 | `noteBlocks` | function | `./engine` | `(doc: ProseMirrorNode): NoteBlock[]` |
 | `openNote` | function | `./engine` | `(input: NoteFile \| readonly NoteBlock[], options?: { migrations?: readonly NoteMigration[]; schemaVersion?: number; newId?: () => string; }): { doc: …` |
@@ -226,6 +226,7 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | --- | --- | --- | --- |
 | `applyNoteOperations` | function | `./engine` | `(state: EditorState, operations: readonly NoteOperation[], options?: NoteOperationOptions): NoteOperationResult` |
 | `createNoteOperationLedger` | function | `./engine` | `(options?: { limit?: number; applied?: readonly string[]; }): Plugin` |
+| `noteOperationIds` | function | `./engine` | The ids that the ledger of this state remembers, oldest first. |
 | `NoteAuthor` | type | `./engine` |  |
 | `NoteOperation` | type | `./engine` |  |
 | `NoteOperationOptions` | type | `./engine` |  |

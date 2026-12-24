@@ -121,7 +121,7 @@ Ana owns the release.
 | --- | --- |
 | Block | One paragraph, heading, list item, table and so on. It has a stable `id` and can hold blocks below it. |
 | Operation | One typed change: insert, replace, update, replace text, remove, move. A list of operations is applied completely or not at all, as one undo step. |
-| Operation id | A name for one commit. The same id a second time answers `duplicate` and changes nothing. |
+| Operation id | A name for one commit. The same id a second time answers `duplicate` and changes nothing, as long as you save the list of applied ids with the note. |
 | Proposal | Changes as plain JSON outside the note. Each change is a hunk that a person accepts or rejects. An edit in another block does not break it. |
 | Unknown content | A block or property that this version does not know. It shows as a small label and is saved as it was. |
 | Conflict | A change that no longer fits. You get it back with a reason, and with its text when text would be lost. |

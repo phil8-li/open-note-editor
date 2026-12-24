@@ -12,7 +12,7 @@ import {
 import { blockToNodeLossless, extractBlockBodyText, getSchemaMeta, isValidKnownPropValue } from "./document.js";
 import { hasOnlyKeys, isPlainObject, NoteOperationError } from "./errors.js";
 import { isOperationBlockId, OPERATION_META_KEY } from "../operation-id.js";
-import { PRESERVED_PROPS_KEY, UNKNOWN_BLOCK_TYPE } from "./placeholders.js";
+import { PRESERVED_PROPS_KEY, UNKNOWN_BLOCK_TYPE, UNKNOWN_INLINE_TYPE } from "./placeholders.js";
 var MAX_OPERATIONS = 1e3;
 var MAX_INSERTED_BLOCKS = 2e3;
 var MAX_OPERATION_CHARS = 1e6;
@@ -23,7 +23,7 @@ var OP_KEYS = {
   insert: /* @__PURE__ */ new Set(["type", "place", "blocks"]),
   replace: /* @__PURE__ */ new Set(["type", "id", "blocks"]),
   update: /* @__PURE__ */ new Set(["type", "id", "blockType", "props"]),
-  replaceText: /* @__PURE__ */ new Set(["type", "id", "from", "to", "expect", "text"]),
+  replaceText: /* @__PURE__ */ new Set(["type", "id", "cell", "from", "to", "expect", "text"]),
   remove: /* @__PURE__ */ new Set(["type", "ids"]),
   move: /* @__PURE__ */ new Set(["type", "ids", "place"])
 };
@@ -162,6 +162,9 @@ function validateOperationsStatic(operations, counters = { blocks: 0, chars: 0 }
         if (!Number.isInteger(op.from) || !Number.isInteger(op.to) || op.from < 0 || op.to < op.from || typeof op.expect !== "string" || typeof op.text !== "string") {
           fail("invalid-operation", "Invalid replaceText fields: pass integer 0 <= from <= to and string expect/text.", i, op.id);
         }
+        if (op.cell !== void 0 && !(Array.isArray(op.cell) && op.cell.length === 2 && op.cell.every((n) => Number.isInteger(n) && n >= 0))) {
+          fail("invalid-operation", "Invalid replaceText cell: pass [row, column], both from 0.", i, op.id);
+        }
         counters.chars += op.text.length + op.expect.length;
         break;
       case "remove":
@@ -240,6 +243,9 @@ function makeLedgerState(entries, limit) {
   return { has: (id) => set.has(id), ids: () => Array.from(set), get size() {
     return set.size;
   } };
+}
+function noteOperationIds(state) {
+  return findOperationLedgerState(state)?.ids() ?? [];
 }
 function createNoteOperationLedger(options) {
   const limit = options?.limit && Number.isInteger(options.limit) && options.limit > 0 ? options.limit : DEFAULT_LEDGER_LIMIT;
@@ -377,11 +383,53 @@ function applyUpdate(tr, schema, op, index) {
   }
   return true;
 }
+function textPlace(block, cell) {
+  const body = block.firstChild;
+  if (!cell) return body?.isTextblock ? { body, start: 2 } : null;
+  const row = body?.type.name === "table" ? body.maybeChild(cell[0]) : null, text = row?.maybeChild(cell[1])?.firstChild;
+  if (!text?.isTextblock || row.child(cell[1]).childCount !== 1) return null;
+  let start = 5;
+  for (let r = 0; r < cell[0]; r++) start += body.child(r).nodeSize;
+  for (let c = 0; c < cell[1]; c++) start += row.child(c).nodeSize;
+  return { body: text, start };
+}
+function refuseUnknown(nodes, doc, index) {
+  const { blocks } = getSchemaMeta(getNoteBlockSchema());
+  const read = (json) => {
+    try {
+      return JSON.parse(String(json));
+    } catch {
+      return null;
+    }
+  };
+  const find = (root, found2) => root.descendants((node) => {
+    const { payload, [PRESERVED_PROPS_KEY]: preserved } = node.attrs, item = payload ? read(payload) : null;
+    if (node.type.name === UNKNOWN_BLOCK_TYPE) {
+      const type = isPlainObject(item) && typeof item.type === "string" ? item.type : "";
+      found2.set(`${payload}`, blocks.has(type) ? `The content of a '${type}' block has a wrong form.` : `${/^[\w-]{1,40}$/.test(type) ? `'${type}' is no block type` : "A block has no known type"}. Use one of: ${[...blocks.keys()].join(", ")}.`);
+    } else if (node.type.name === UNKNOWN_INLINE_TYPE) {
+      if (!(isPlainObject(item) && item.type === "text" && item.text === "")) found2.set(`${payload}`, 'An inline item has a wrong form. Use { type: "text", text, styles } or { type: "link", href, content }.');
+    } else if (preserved) {
+      const props = read(preserved)?.props ?? {}, known = blocks.get(node.type.name)?.knownProps;
+      const wrong = Object.keys(props).find((key) => known?.has(key));
+      if (wrong) found2.set(`${node.type.name}/${wrong}/${preserved}`, `The property '${wrong}' of a '${node.type.name}' block has a wrong value.`);
+    }
+  });
+  const found = /* @__PURE__ */ new Map();
+  for (const node of nodes) {
+    find(node, found);
+  }
+  if (!found.size) return;
+  const present = /* @__PURE__ */ new Map();
+  find(doc, present);
+  for (const [key, message] of found) if (!present.has(key)) fail("schema-rejected", message, index);
+}
 function applyReplaceText(tr, schema, op, index) {
   const target = locateBlocks(tr.doc, [op.id])[0];
   if (!target) fail("block-missing", `Block '${op.id}' not found.`, index, op.id);
-  const body = target.node.firstChild;
-  if (!body || !body.isTextblock) fail("schema-rejected", `Block '${op.id}' is not editable text.`, index, op.id);
+  const place = textPlace(target.node, op.cell);
+  if (!place) fail("schema-rejected", target.node.firstChild?.type.name === "table" ? `Block '${op.id}' is a table. Pass 'cell' with a row and a column that it has.` : `Block '${op.id}' is not editable text.`, index, op.id);
+  const { body, start } = place;
   const current = extractBlockBodyText(body);
   if (op.to > current.length) fail("text-changed", `Range exceeds length of block '${op.id}'. Re-read and retry.`, index, op.id);
   if (!isGraphemeBoundary(current, op.from) || !isGraphemeBoundary(current, op.to)) {
@@ -391,8 +439,8 @@ function applyReplaceText(tr, schema, op, index) {
     fail("text-changed", `Text of block '${op.id}' changed. Re-read and retry.`, index, op.id);
   }
   if (op.expect === op.text) return false;
-  const docFrom = target.pos + 2 + op.from;
-  const docTo = target.pos + 2 + op.to;
+  const docFrom = target.pos + start + op.from;
+  const docTo = target.pos + start + op.to;
   const $start = tr.doc.resolve(docFrom);
   const primary = op.from < op.to ? $start.nodeAfter : $start.nodeBefore;
   const fallback = op.from < op.to ? $start.nodeBefore : $start.nodeAfter;
@@ -437,13 +485,18 @@ function applyNoteOperations(state, operations, options) {
       touched.push(id);
     }
   };
-  const toNodes = (blocks, index) => blocks.map((block) => {
-    try {
-      return blockToNodeLossless(block, schema, void 0, assignNested, blockSchema);
-    } catch (cause) {
-      fail("schema-rejected", "Schema rejected block.", index, typeof block.id === "string" ? block.id : null, cause);
-    }
-  });
+  const toNodes = (blocks, index) => {
+    const report = { unknownBlockIds: [], unknownInline: 0, preservedPropBlockIds: [] };
+    const nodes = blocks.map((block) => {
+      try {
+        return blockToNodeLossless(block, schema, report, assignNested, blockSchema);
+      } catch (cause) {
+        fail("schema-rejected", "Schema rejected block.", index, typeof block.id === "string" ? block.id : null, cause);
+      }
+    });
+    if (report.unknownBlockIds.length || report.unknownInline || report.preservedPropBlockIds.length) refuseUnknown(nodes, tr.doc, index);
+    return nodes;
+  };
   for (let i = 0; i < operations.length; i++) {
     const op = operations[i];
     if (op.type === "insert") {
@@ -532,6 +585,8 @@ export {
   isValidId,
   isValidOperationId,
   measureJsonChars,
+  noteOperationIds,
+  textPlace,
   validateAuthor,
   validateOperationsStatic,
   validatePlace

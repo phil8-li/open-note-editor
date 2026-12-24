@@ -9,7 +9,8 @@ export type NoteAnchor = {
 export declare function createNoteAnchor(doc: ProseMirrorNode, pos: number, side?: -1 | 1): NoteAnchor | null;
 /**
  * Maps a `NoteAnchor` through any ProseMirror transaction:
- * - tracks the block by ID across remote insertions/deletions/moves
+ * - follows the mapping of the whole transaction, so a rebase that undoes and repeats unsent text keeps the place
+ * - tracks a moved block by ID, one step after the other
  * - adjusts `offset` for edits inside the same block according to `side` (-1 left, 1 right)
  * - latches `valid: false` permanently once the anchored block is removed.
  */

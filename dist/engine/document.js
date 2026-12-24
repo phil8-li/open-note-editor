@@ -590,7 +590,8 @@ function findNoteText(doc, query, options) {
   const needle = caseSensitive ? query : query.toLowerCase();
   if (!needle) return [];
   const results = [];
-  const search = (blockId, body, contentStart) => {
+  const search = (blockId, body, contentStart, cell) => {
+    const add = (from, to) => results.push({ blockId, from, to, pos: contentStart + from, ...cell ? { cell } : {} });
     const raw = extractBlockBodyText(body);
     if (!raw) return;
     const haystack = caseSensitive ? raw : raw.toLowerCase();
@@ -598,7 +599,7 @@ function findNoteText(doc, query, options) {
       for (let idx = 0; results.length < limit; ) {
         const found = haystack.indexOf(needle, idx);
         if (found === -1) break;
-        results.push({ blockId, from: found, to: found + needle.length, pos: contentStart + found });
+        add(found, found + needle.length);
         idx = found + needle.length;
       }
       return;
@@ -623,7 +624,7 @@ function findNoteText(doc, query, options) {
       const from = starts[found];
       const to = ends[found + needle.length - 1];
       if (to > from) {
-        results.push({ blockId, from, to, pos: contentStart + from });
+        add(from, to);
       }
       idx = found + needle.length;
     }
@@ -636,14 +637,9 @@ function findNoteText(doc, query, options) {
     if (blockId && body) {
       if (body.isTextblock) search(blockId, body, pos + 2);
       else if (body.type.name === "table") {
-        body.descendants((cell, relPos) => {
-          if (results.length >= limit) return false;
-          if (cell.isTextblock) {
-            search(blockId, cell, pos + 2 + relPos + 1);
-            return false;
-          }
-          return true;
-        });
+        body.forEach((row, rowPos, r) => row.forEach((cell, cellPos, c) => cell.forEach((text, textPos) => {
+          if (results.length < limit && text.isTextblock) search(blockId, text, pos + 2 + rowPos + 1 + cellPos + 1 + textPos + 1, [r, c]);
+        })));
       }
     }
     return node.childCount > 1;

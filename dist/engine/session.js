@@ -10,7 +10,7 @@ import { noteToMarkdown } from "./markdown.js";
 import {
   applyNoteOperations,
   createNoteOperationLedger,
-  findOperationLedgerState
+  noteOperationIds
 } from "./operations.js";
 var RESERVED_FILE_KEYS = /* @__PURE__ */ new Set(["format", "schemaVersion", "blocks", "appliedOperations"]);
 function createNoteSession(input, options) {
@@ -37,17 +37,19 @@ function createNoteSession(input, options) {
     ]
   });
   const listeners = /* @__PURE__ */ new Set();
-  const onListenerError = options?.onListenerError;
+  const onListenerError = options?.onListenerError ?? ((error) => {
+    queueMicrotask(() => {
+      throw error;
+    });
+  });
   const notify = () => {
     for (const listener of Array.from(listeners)) {
       try {
         listener();
       } catch (error) {
-        if (onListenerError) {
-          try {
-            onListenerError(error);
-          } catch {
-          }
+        try {
+          onListenerError(error);
+        } catch {
         }
       }
     }
@@ -75,8 +77,7 @@ function createNoteSession(input, options) {
       return redo(currentState, dispatch);
     },
     toFile() {
-      const ledger = findOperationLedgerState(currentState);
-      const applied = ledger ? ledger.ids() : [];
+      const applied = noteOperationIds(currentState);
       return {
         ...structuredClone(extraFileKeys),
         format: NOTE_FORMAT,

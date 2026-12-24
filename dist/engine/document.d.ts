@@ -67,14 +67,17 @@ export declare function openNote(input: NoteFile | readonly NoteBlock[], options
     report: NoteOpenReport;
 };
 export declare function noteBlocks(doc: ProseMirrorNode): NoteBlock[];
-export declare function extractBlockBodyText(body: ProseMirrorNode): string;
-export declare function findNoteText(doc: ProseMirrorNode, query: string, options?: {
-    limit?: number;
-    caseSensitive?: boolean;
-}): {
+/** A place where `findNoteText` found the text. `cell` is the row and the column in a table; `from` and `to` count in the cell. */
+export type NoteTextHit = {
     blockId: string;
     from: number;
     to: number;
     pos: number;
-}[];
+    cell?: [number, number];
+};
+export declare function extractBlockBodyText(body: ProseMirrorNode): string;
+export declare function findNoteText(doc: ProseMirrorNode, query: string, options?: {
+    limit?: number;
+    caseSensitive?: boolean;
+}): NoteTextHit[];
 export {};

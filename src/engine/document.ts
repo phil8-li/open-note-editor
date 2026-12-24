@@ -732,6 +732,9 @@ export function noteBlocks(doc: ProseMirrorNode): NoteBlock[] {
   return out
 }
 
+/** A place where `findNoteText` found the text. `cell` is the row and the column in a table; `from` and `to` count in the cell. */
+export type NoteTextHit = { blockId: string; from: number; to: number; pos: number; cell?: [number, number] }
+
 export function extractBlockBodyText(body: ProseMirrorNode): string {
   let text = ""
   body.content.forEach(inline => {
@@ -746,16 +749,17 @@ export function findNoteText(
   doc: ProseMirrorNode,
   query: string,
   options?: { limit?: number; caseSensitive?: boolean },
-): { blockId: string; from: number; to: number; pos: number }[] {
+): NoteTextHit[] {
   const limit = options?.limit !== undefined ? Math.max(0, options.limit) : 10_000
   if (!query || limit === 0) return []
   const caseSensitive = options?.caseSensitive === true
   const needle = caseSensitive ? query : query.toLowerCase()
   if (!needle) return []
 
-  const results: { blockId: string; from: number; to: number; pos: number }[] = []
+  const results: NoteTextHit[] = []
 
-  const search = (blockId: string, body: ProseMirrorNode, contentStart: number) => {
+  const search = (blockId: string, body: ProseMirrorNode, contentStart: number, cell?: [number, number]) => {
+    const add = (from: number, to: number) => results.push({ blockId, from, to, pos: contentStart + from, ...(cell ? { cell } : {}) })
     const raw = extractBlockBodyText(body)
     if (!raw) return
     const haystack = caseSensitive ? raw : raw.toLowerCase()
@@ -763,7 +767,7 @@ export function findNoteText(
       for (let idx = 0; results.length < limit; ) {
         const found = haystack.indexOf(needle, idx)
         if (found === -1) break
-        results.push({ blockId, from: found, to: found + needle.length, pos: contentStart + found })
+        add(found, found + needle.length)
         idx = found + needle.length
       }
       return
@@ -788,7 +792,7 @@ export function findNoteText(
       const from = starts[found]
       const to = ends[found + needle.length - 1]
       if (to > from) {
-        results.push({ blockId, from, to, pos: contentStart + from })
+        add(from, to)
       }
       idx = found + needle.length
     }
@@ -802,11 +806,9 @@ export function findNoteText(
     if (blockId && body) {
       if (body.isTextblock) search(blockId, body, pos + 2)
       else if (body.type.name === "table") {
-        body.descendants((cell, relPos) => {
-          if (results.length >= limit) return false
-          if (cell.isTextblock) { search(blockId, cell, pos + 2 + relPos + 1); return false }
-          return true
-        })
+        body.forEach((row, rowPos, r) => row.forEach((cell, cellPos, c) => cell.forEach((text, textPos) => {
+          if (results.length < limit && text.isTextblock) search(blockId, text, pos + 2 + rowPos + 1 + cellPos + 1 + textPos + 1, [r, c])
+        })))
       }
     }
     return node.childCount > 1

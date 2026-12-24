@@ -43,15 +43,35 @@ If you have your own `EditorState`, use the parts: `openNote`, `applyNoteOperati
 | `insert` | `place`, `blocks` | Adds blocks |
 | `replace` | `id`, `blocks` | Puts blocks in the place of one block and of all that is below it. The first new block without an id keeps the old id. |
 | `update` | `id`, `blockType` and/or `props` | Changes the type or the properties. The content and the blocks below stay. |
-| `replaceText` | `id`, `from`, `to`, `expect`, `text` | Changes a range in the block's own text. `expect` must be the text that is there now. |
+| `replaceText` | `id`, `from`, `to`, `expect`, `text`, and `cell` for a table | Changes a range in the block's own text, or in one cell. `expect` must be the text that is there now. |
 | `remove` | `ids` | Removes blocks and what is below them |
 | `move` | `ids`, `place` | Moves blocks |
 
 - `place` is one of `{ before: id }`, `{ after: id }`, `{ inside: id }`, `{ at: "start" }` or `{ at: "end" }`.
 - `from` and `to` count UTF-16 units, as `String.slice` does. A mention or a formula counts as one unit.
+- `cell` is `[row, column]`, both from 0, as in `content.rows[row].cells[column]`. `from` and `to` then count in that cell. To add or remove a row, replace the table.
 - A list of operations runs in order. If one fails, `applyNoteOperations` throws a `NoteOperationError` with the `index` of the operation, and nothing changed.
 - `status` is `applied`, `duplicate` or `unchanged`. Only `applied` has a `transaction` and `blockIds`.
 - One call is one undo step.
+
+### Blocks for `insert` and `replace`
+
+| `type` | `content` | Properties, besides the common ones |
+| --- | --- | --- |
+| `paragraph`, `bulletListItem`, `toggleListItem` | Inline | |
+| `numberedListItem` | Inline | `start`: number |
+| `checkListItem` | Inline | `checked`: boolean |
+| `heading` | Inline | `level`: 1 to 6, `isToggleable`: boolean |
+| `quote` | Inline | Only the two colors |
+| `codeBlock` | Text | `language`, no common ones |
+| `table` | `{ type: "tableContent", rows: [{ cells: ["A", "B"] }] }` | Only `textColor` |
+| `image`, `video` | None | `url`, `name`, `caption`, `showPreview`: boolean, `previewWidth`: number, `backgroundColor`, `textAlignment` |
+| `audio`, `file` | None | `url`, `name`, `caption`, `backgroundColor`, and `showPreview` for `audio` |
+| `divider` | None | |
+
+The common properties are `textColor`, `backgroundColor` and `textAlignment` (`left`, `center`, `right`, `justify`). Inline content is a string, or an array of `{ type: "text", text, styles: { bold: true } }` and `{ type: "link", href, content }`. Each block can have `children`.
+
+A type that is not in the table, an inline item in another form, or a wrong value of a property is refused with `schema-rejected`: a person could not read it. Unknown content that the note has already can be repeated. A property or a style that this version does not know is kept.
 
 ### Commit once
 
@@ -60,7 +80,9 @@ Give an `operationId` to each commit that a network or a queue can repeat. Then:
 - The new top-level block number `n` gets the id `<operationId>/<n>`, and a new block below one gets `<operationId>/n<k>`.
 - The same id again answers `duplicate`, when the list of applied ids has it or when such a block is in the note.
 
-The list of ids is a ProseMirror plugin, `createNoteOperationLedger()`. A session has it. The editor does not, so add it there: see below. Without the plugin, a repeat after the person removed all new blocks inserts them again, and a repeated `replaceText` can only be stopped by its `expect`. The plugin remembers an id also after undo, and `toFile()` saves up to 10,000 ids.
+The list of ids is a ProseMirror plugin, `createNoteOperationLedger()`. A session has it. The editor does not, so add it there: see below. Without the plugin, a repeat after the person removed all new blocks inserts them again, and a repeated `replaceText` can only be stopped by its `expect`. The plugin remembers up to 10,000 ids, also after undo.
+
+**Save the ids with the note.** They are only in memory. `toFile()` has them. In the editor, `noteOperationIds(state)` gives them, and `createNoteOperationLedger({ applied })` takes them back after a reload. The list belongs to one note: give each note its own editor with `key={noteId}`. When one editor opens another note, the plugin starts again with the ids that it got at first.
 
 ## Proposals
 
@@ -76,20 +98,22 @@ const session = createNoteSession([
   { id: "when", type: "paragraph", content: "We ship on Friday." },
   { id: "who", type: "paragraph", content: "Ana owns the release." },
 ])
+// The document that the assistant reads. Keep it until the last change has arrived.
+const read = session.state.doc
 
 let proposal = createNoteProposal({
   id: "p1",
   author: { kind: "agent", id: "writer", name: "Writer" },
   sources: [{ id: "s1", title: "Release plan", url: "https://example.com/plan" }],
 })
-proposal = extendNoteProposal(proposal, session.state.doc, [
+proposal = extendNoteProposal(proposal, read, [
   { type: "replaceText", id: "when", from: 11, to: 17, expect: "Friday", text: "Monday" },
   { type: "replaceText", id: "who", from: 0, to: 3, expect: "Ana", text: "Bo" },
 ])
 
 // Text that arrives in pieces: an open hunk grows until the proposal is finished.
 const note = [{ type: "insert", place: { at: "end" }, blocks: [{ type: "paragraph", content: "" }] }]
-proposal = extendNoteProposal(proposal, session.state.doc, note, { open: true })
+proposal = extendNoteProposal(proposal, read, note, { open: true })
 for (const piece of ["Tell ", "the ", "team."]) proposal = appendNoteProposalText(proposal, "h3", piece)
 proposal = finishNoteProposal(proposal)
 
@@ -123,10 +147,13 @@ Tell the team.
 
 The steps are `createNoteProposal`, `extendNoteProposal` (each operation becomes a hunk `h1`, `h2`, …), `appendNoteProposalText` for streamed text, `finishNoteProposal`. Then `checkNoteProposal` or `previewNoteProposal`, and `acceptNoteProposal` or `rejectNoteProposal`, for all hunks or for the ids that you name.
 
-- **An edit in another block does not matter.** Each hunk remembers a fingerprint of the blocks that it read. Only a change there is a conflict. A `replaceText` also survives an edit in its own block when the expected text is still there exactly once.
+- **Pass the document that the assistant read,** not the newest one. It cannot change, so keep it in a variable. If people edit while the changes arrive, their blocks then become conflicts and are never overwritten. As long as the proposal stays in memory, it also remembers its first document, and a block that changed after that is a conflict for `update`, `replace`, `remove` and `move`. After JSON it no longer knows. When the assistant reads the note again, start a new proposal.
+- **An edit in another block does not matter.** Each hunk remembers a fingerprint of the blocks that it read. Only a change there is a conflict. A `replaceText` also survives an edit in its own block when the expected text is still there exactly once. In a table, each cell is on its own: two people can change two cells. A change of the number of rows or columns, of the first cell of the row or of the first cell of the column is a conflict, because the cell could be another one now.
 - **`needs`.** A hunk that changes, or stands next to, a block of an earlier hunk needs that hunk. Accept them together. To keep hunks independent, use `{ at: "end" }` or a block that no other hunk touches.
 - **One accept is one undo step,** also with many hunks. The author and the operation ids `<proposal>/<hunk>` are in the transaction's meta `openNoteEditorOperation`.
 - **Cancel** with `finishNoteProposal(proposal, "cancelled")`. After that, nothing can be accepted.
+- **Stream a list** as one open hunk for each item, each with `{ at: "end" }` or after the item before it. `appendNoteProposalText` adds only text, to the last block of the hunk.
+- **Sources belong to the whole proposal.** To show which source is behind which change, keep your own list beside it, for example `{ h1: ["s1"] }`: the id of a new hunk is `proposal.hunks.at(-1).id`. A new field in the proposal is refused.
 - Streamed text can end in the middle of an emoji. `finishNoteProposal` refuses a half character.
 - `createNoteFormatProposal` makes a proposal from a format plan: [AI formatting](../INTEGRATION.md#ai-formatting).
 
@@ -139,17 +166,25 @@ The steps are `createNoteProposal`, `extendNoteProposal` (each operation becomes
 
 ### Proposals in the editor
 
-The functions take the state of the open editor. Install the ledger, so that a repeated accept changes nothing, and wait while an input method composes a word:
+The functions take the state of the open editor. Install the ledger with the saved ids, so that a repeated accept changes nothing, also after a reload. Wait while an input method composes a word:
 
 ```tsx
 import { useRef, useState } from "react"
-import { createExtension, type BlockNoteEditor } from "@blocknote/core"
+import { createExtension, type BlockNoteEditor, type PartialBlock } from "@blocknote/core"
 import { NoteEditor } from "@phil8-li/open-note-editor"
-import { acceptNoteProposal, createNoteOperationLedger, type NoteHunkConflict, type NoteProposal } from "@phil8-li/open-note-editor/engine"
+import { acceptNoteProposal, createNoteOperationLedger, noteOperationIds, type NoteHunkConflict, type NoteProposal } from "@phil8-li/open-note-editor/engine"
 
-export function ReviewedNote({ proposal }: { proposal: NoteProposal }) {
+export type SavedNote = { blocks: PartialBlock[]; applied: string[] }
+
+/** Render it with `key={noteId}`: the ids belong to one note. */
+export function ReviewedNote({ noteId, saved, onSave, proposal }: {
+  noteId: string
+  saved: SavedNote
+  onSave: (note: SavedNote) => void
+  proposal: NoteProposal
+}) {
   const editor = useRef<BlockNoteEditor<any, any, any>>(null)
-  const [extensions] = useState(() => [createExtension({ key: "ledger", prosemirrorPlugins: [createNoteOperationLedger()] })])
+  const [extensions] = useState(() => [createExtension({ key: "ledger", prosemirrorPlugins: [createNoteOperationLedger({ applied: saved.applied })] })])
   const [conflicts, setConflicts] = useState<NoteHunkConflict[]>([])
 
   const accept = () => {
@@ -164,7 +199,13 @@ export function ReviewedNote({ proposal }: { proposal: NoteProposal }) {
     <>
       <button type="button" onClick={accept}>Accept the changes</button>
       {conflicts.length > 0 && <p role="alert">{conflicts.length} changes no longer fit.</p>}
-      <NoteEditor noteId="plan" initialMarkdown="We ship on Friday." editorRef={editor} extensions={extensions} />
+      <NoteEditor
+        noteId={noteId}
+        initialBlocks={saved.blocks}
+        editorRef={editor}
+        extensions={extensions}
+        onChange={({ blocks }) => onSave({ blocks, applied: noteOperationIds(editor.current!.prosemirrorView.state) })}
+      />
     </>
   )
 }
@@ -247,9 +288,9 @@ console.log(anchor.offset, session.state.doc.textBetween(position, position + 3)
 11 two
 ```
 
-`findNoteText` reads the whole document, also the blocks that a long note does not have in the page. It ignores case unless `caseSensitive` is true, and returns up to 10,000 hits. In a table, `from` and `to` count in the cell, and `pos` is the exact document position.
+`findNoteText` reads the whole document, also the blocks that a long note does not have in the page. It ignores case unless `caseSensitive` is true, and returns up to 10,000 hits. In a table, a hit also has `cell`, `from` and `to` count in that cell, and `pos` is the exact document position.
 
-An anchor is a block id and an offset. It is JSON, so you can store it or send it as a cursor. It moves with its block. After the block is removed, `valid` stays false.
+An anchor is a block id and an offset. It is JSON, so you can store it or send it as a cursor. Map it through each transaction, also through those of sync: it stays at its letter when edits of others arrive before unsent text, and it moves with its block. After the block is removed, `valid` stays false.
 
 ## Markdown
 
@@ -259,14 +300,15 @@ An anchor is a block id and an offset. It is JSON, so you can store it or send i
 
 | Function | Returns |
 | --- | --- |
-| `createNoteSession(input?, options?)` | A session. Options: `migrations`, `schemaVersion`, `onListenerError` |
+| `createNoteSession(input?, options?)` | A session. Options: `migrations`, `schemaVersion`, `onListenerError`. An error in a listener does not stop the change. Without `onListenerError` it is thrown afterwards, as an uncaught error |
 | `openNote(input, options?)` | `{ doc, report }`. Options: `migrations`, `schemaVersion`, `newId` |
 | `noteBlocks(doc)` | The blocks. Unchanged blocks are the same objects as before, so do not change them |
 | `migrateNote(file, to, migrations)` | A new `NoteFile` |
 | `noteToMarkdown(blocks)` | Text |
-| `findNoteText(doc, query, options?)` | `{ blockId, from, to, pos }[]`. Options: `limit`, `caseSensitive` |
+| `findNoteText(doc, query, options?)` | `{ blockId, from, to, pos, cell? }[]`. Options: `limit`, `caseSensitive` |
 | `applyNoteOperations(state, operations, options?)` | A result with a transaction. Options: `operationId`, `author`, `newId` |
 | `createNoteOperationLedger(options?)` | A ProseMirror plugin. Options: `limit`, `applied` |
+| `noteOperationIds(state)` | The ids that the plugin remembers, to save them with the note |
 | `createNoteProposal`, `extendNoteProposal`, `appendNoteProposalText`, `finishNoteProposal`, `rejectNoteProposal`, `createNoteFormatProposal` | A new proposal. The old one does not change |
 | `checkNoteProposal(doc, proposal)` | Conflicts |
 | `previewNoteProposal(state, proposal, hunkIds?)` | `{ doc, conflicts }` |

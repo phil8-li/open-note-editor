@@ -125,12 +125,14 @@ The older builders in `./core` return a ProseMirror transaction directly. `creat
 
 1. Check that the agent may read the note. Load it with its revision.
 2. Open it: `createNoteSession(file)`.
-3. Build a proposal from typed operations, or a format proposal. Name the author and the sources. Store the proposal as JSON with the note id and the revision.
+3. Build a proposal from typed operations, or a format proposal. Always pass the document that the agent read, also when people edit meanwhile. Name the author and the sources. Store the proposal as JSON with the note id and the revision.
 4. Show a preview to a person: `previewNoteProposal`. For small, safe jobs you can skip this step, but keep the author.
 5. Check that the agent or the person may write now. Load the current note.
 6. Accept: `acceptNoteProposal`. Show the conflicts. Save with the expected revision. If the revision is old, load again and go back to step 5: the proposal stays usable.
 
-Never let a model write blocks to your database, and never give it a ProseMirror transaction. An operation is checked for known fields, sizes, ids, the schema and the text that it wants to replace.
+Never let a model write blocks to your database, and never give it a ProseMirror transaction. An operation is checked for known fields, sizes, ids, block types, the values of their properties and the text that it wants to replace. Give the model [the table of block types](docs/ENGINE.md#blocks-for-insert-and-replace).
+
+Printed, handwritten or scanned text comes in the same way: run your own text recognition, then make an `insert` operation or a proposal from its result. The package has no recognition.
 
 If the note is open in an editor, dispatch the transaction there and not in the database: [Proposals in the editor](docs/ENGINE.md#proposals-in-the-editor).
 
@@ -148,6 +150,6 @@ Load notes as blocks, not through Markdown. A block type that only your app has 
 
 - Import `@phil8-li/open-note-editor/style.css` once. Its `url()` import leaves BlockNote's styles in their own package. Keep that form when you edit `src/editor.css`.
 - With esbuild, set `conditions: ["style"]`, or BlockNote's stylesheet is not found.
-- TypeScript: use `moduleResolution: "Bundler"`, or `NodeNext` with `skipLibCheck`. BlockNote's own declarations do not pass `NodeNext`. `./sync`, `./table-layout`, `./format-detector`, `./fast-justify` and `./local-voice` do not use them, so they also work without `skipLibCheck`.
+- TypeScript: use `moduleResolution: "Bundler"` with `skipLibCheck` or with `ESNext` in `lib`, or `NodeNext` with `skipLibCheck`. With `lib: ["ES2023"]` alone, a declaration of a dependency fails with TS2550. BlockNote's own declarations do not pass `NodeNext`. `./sync`, `./table-layout`, `./format-detector`, `./fast-justify` and `./local-voice` do not use them, so they also work without `skipLibCheck`.
 - If TypeScript does not know CSS imports, add the client types of your bundler, for example `"types": ["vite/client"]`.
 - The samples of the editor with proposals and with sync import `@blocknote/core` and `@tiptap/pm`. They are dependencies of this package. A package manager that hides those needs them in your `package.json`, in the same versions.

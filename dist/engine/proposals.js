@@ -19,6 +19,7 @@ import {
   hasUnpairedSurrogate,
   isGraphemeBoundary,
   isValidId,
+  textPlace,
   MAX_INSERTED_BLOCKS,
   MAX_OPERATION_CHARS,
   MAX_OPERATIONS,
@@ -33,6 +34,12 @@ var SOURCE_KEYS = /* @__PURE__ */ new Set(["id", "title", "url", "blockId"]);
 var PROPOSAL_KEYS = /* @__PURE__ */ new Set(["version", "id", "author", "sources", "status", "hunks"]);
 var HUNK_KEYS = /* @__PURE__ */ new Set(["id", "operation", "base", "needs", "open", "status"]);
 var proposalSimCache = /* @__PURE__ */ new WeakMap();
+var proposalRead = /* @__PURE__ */ new WeakMap();
+function keepRead(from, to) {
+  const read = proposalRead.get(from);
+  if (read && to.status === "streaming") proposalRead.set(to, read);
+  return to;
+}
 function isValidProposalId(value) {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_PROPOSAL_ID_LENGTH;
 }
@@ -77,6 +84,16 @@ function blockCanonicalData(node, includeChildren, includeId) {
 function fingerprint(node, includeChildren) {
   return hash53(canonicalJson(blockCanonicalData(node, includeChildren, false)));
 }
+function readFingerprint(op, block) {
+  if (op.type !== "replaceText" || !op.cell) return fingerprint(block, includesChildren(op));
+  const place = textPlace(block, op.cell);
+  if (!place) return "";
+  const [r, c] = op.cell, table = block.firstChild, row = table.child(r);
+  const labels = [table.childCount, row.childCount, c ? row.firstChild.textContent : "", r ? table.firstChild.maybeChild(c)?.textContent ?? "" : ""];
+  return `${hash53(canonicalJson(place.body.toJSON()))}.${hash53(JSON.stringify(labels))}`;
+}
+var cellKey = (id, cell) => `${id}
+${cell}`;
 var includesChildren = (op) => op.type === "replace" || op.type === "remove" || op.type === "move";
 var placeAnchor = (p) => "before" in p ? p.before : "after" in p ? p.after : "inside" in p ? p.inside : null;
 function referencedIds(op) {
@@ -186,7 +203,10 @@ function recordTouched(op, hunkId, touchedBy, subtreeTouchedBy, beforeMatches, d
     mark(op.blocks);
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false);
   } else if (op.type === "update" || op.type === "replaceText") {
-    touchedBy.set(op.id, hunkId);
+    if (op.type === "replaceText" && op.cell) {
+      touchedBy.set(cellKey(op.id, op.cell), hunkId);
+      addSubtreeTouch(subtreeTouchedBy, cellKey(op.id, ""), hunkId);
+    } else touchedBy.set(op.id, hunkId);
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false);
   } else if (op.type === "remove") {
     for (const id of op.ids) touchedBy.set(id, hunkId);
@@ -238,9 +258,11 @@ function extendNoteProposal(proposal, doc, operations, options) {
   let touchedBy;
   let subtreeTouchedBy;
   let existingIds;
-  if (canReuseCache) {
+  const read = proposalRead.get(valid) ?? doc;
+  const caughtUp = canReuseCache ? addTails(cached, valid) : null;
+  if (caughtUp) {
     cached.consumed = true;
-    simState = cached.simState;
+    simState = caughtUp;
     touchedBy = cached.touchedBy;
     subtreeTouchedBy = cached.subtreeTouchedBy;
     existingIds = cached.existingIds;
@@ -257,14 +279,13 @@ function extendNoteProposal(proposal, doc, operations, options) {
       const beforeMatches = refs.length ? locateBlocks(simState.doc, refs) : [];
       try {
         const applied = applyNoteOperations(simState, [h.operation]);
-        if (applied.status === "applied") {
-          simState = simState.apply(applied.transaction);
-          recordTouched(h.operation, h.id, touchedBy, subtreeTouchedBy, beforeMatches, simState.doc);
-        }
+        if (applied.status === "applied") simState = simState.apply(applied.transaction);
+        recordTouched(h.operation, h.id, touchedBy, subtreeTouchedBy, beforeMatches, simState.doc);
       } catch {
       }
     }
   }
+  const changedByHunks = new Set(doc === read ? [] : valid.hunks.filter((h) => h.status === "accepted").flatMap((h) => referencedIds(h.operation).readIds));
   const nextHunks = [...valid.hunks];
   let seq = valid.hunks.length;
   const openFlag = Boolean(options?.open);
@@ -293,7 +314,8 @@ function extendNoteProposal(proposal, doc, operations, options) {
     for (const id of readIds) {
       const found = byId.get(id);
       if (!found) throw new NoteOperationError("block-missing", `Block '${id}' not found.`, { index: i, blockId: id });
-      base[id] = fingerprint(found.node, withChildren);
+      const first = doc === read || changedByHunks.has(id) || touchedBy.has(id) || subtreeTouchedBy.has(id) || subtreeTouchedBy.has(cellKey(id, "")) ? void 0 : locateBlocks(read, [id])[0];
+      base[id] = readFingerprint(preparedOp, (first ?? found).node);
     }
     for (const id of anchorIds) {
       if (!byId.has(id)) throw new NoteOperationError("block-missing", `Anchor '${id}' not found.`, { index: i, blockId: id });
@@ -304,6 +326,13 @@ function extendNoteProposal(proposal, doc, operations, options) {
       const direct = touchedBy.get(id);
       if (direct) needsSet.add(direct);
     }
+    if (preparedOp.type === "replaceText" && preparedOp.cell) {
+      const [r, c] = preparedOp.cell;
+      for (const cell of [[r, c], [r, 0], [0, c]]) {
+        const other = touchedBy.get(cellKey(preparedOp.id, cell));
+        if (other) needsSet.add(other);
+      }
+    } else for (const id of readIds) for (const other of subtreeTouchedBy.get(cellKey(id, "")) ?? []) needsSet.add(other);
     if (withChildren) {
       for (const id of readIds) {
         const nested = subtreeTouchedBy.get(id);
@@ -325,9 +354,30 @@ function extendNoteProposal(proposal, doc, operations, options) {
     existingIds,
     hunkCount: nextHunks.length,
     counters,
-    consumed: false
+    consumed: false,
+    tails: /* @__PURE__ */ new Map()
   });
+  proposalRead.set(nextProposal, read);
   return nextProposal;
+}
+function addTails({ simState, tails, touchedBy }, proposal) {
+  try {
+    for (const [hunkId, text] of tails) {
+      const { operation: op } = proposal.hunks.find((h) => h.id === hunkId);
+      let next;
+      if (op.type === "insert") next = { type: "replace", id: op.blocks.at(-1).id, blocks: [op.blocks.at(-1)] };
+      else if (op.type === "replaceText") {
+        const at = op.from + op.text.length - text.length;
+        next = { ...op, from: at, to: at, expect: "", text };
+      } else return null;
+      if (touchedBy.get(op.type === "replaceText" && op.cell ? cellKey(op.id, op.cell) : next.id) !== hunkId) return null;
+      const applied = applyNoteOperations(simState, [next]);
+      if (applied.status === "applied") simState = simState.apply(applied.transaction);
+    }
+    return simState;
+  } catch {
+    return null;
+  }
 }
 function appendTextToBlock(block, chunk) {
   if (!isPlainObject(block)) return block;
@@ -356,9 +406,13 @@ function appendNoteProposalText(proposal, hunkId, text) {
     throw new NoteProposalError("too-large", `Character limit (${MAX_OPERATION_CHARS}) exceeded.`);
   }
   let nextOp;
+  const grown = { chars: text.length };
   if (hunk.operation.type === "insert") {
-    const blocks = hunk.operation.blocks.slice();
-    blocks[blocks.length - 1] = appendTextToBlock(blocks[blocks.length - 1], text);
+    const blocks = hunk.operation.blocks.slice(), last = blocks[blocks.length - 1], before = { chars: 0 };
+    blocks[blocks.length - 1] = appendTextToBlock(last, text);
+    measureJsonChars(last, before);
+    grown.chars = -before.chars;
+    measureJsonChars(blocks[blocks.length - 1], grown);
     nextOp = { ...hunk.operation, blocks };
   } else if (hunk.operation.type === "replaceText") {
     nextOp = { ...hunk.operation, text: hunk.operation.text + text };
@@ -367,7 +421,13 @@ function appendNoteProposalText(proposal, hunkId, text) {
   }
   const nextHunks = valid.hunks.slice();
   nextHunks[index] = { ...hunk, operation: nextOp };
-  return { ...valid, hunks: nextHunks };
+  const nextProposal = keepRead(valid, { ...valid, hunks: nextHunks }), cached = proposalSimCache.get(valid);
+  if (cached && !cached.consumed) {
+    cached.consumed = true;
+    const { blocks, chars } = cached.counters;
+    proposalSimCache.set(nextProposal, { ...cached, consumed: false, counters: { blocks, chars: chars + grown.chars }, tails: new Map(cached.tails).set(hunkId, (cached.tails.get(hunkId) ?? "") + text) });
+  }
+  return nextProposal;
 }
 function assertCleanSurrogates(blocks, hunkId) {
   for (const raw of blocks) {
@@ -415,15 +475,16 @@ function evaluateHunk(doc, hunk, acceptedIds) {
   const entries = Object.entries(hunk.base);
   if (!entries.length) return { ready: true, operation: hunk.operation };
   const byId = new Map(locateBlocks(doc, entries.map(([id]) => id)).map((m) => [m.id, m]));
-  const withChildren = includesChildren(hunk.operation);
   let effectiveOp = hunk.operation;
   for (const [blockId, expectedFp] of entries) {
     const found = byId.get(blockId);
     if (!found) return { ready: false, conflict: { hunkId: hunk.id, blockId, reason: "block-missing" } };
-    if (!expectedFp || fingerprint(found.node, withChildren) === expectedFp) continue;
+    const now = expectedFp && readFingerprint(hunk.operation, found.node);
+    if (now === expectedFp) continue;
     if (hunk.operation.type === "replaceText" && blockId === hunk.operation.id) {
-      const body = found.node.firstChild;
-      if (body?.isTextblock && hunk.operation.expect.length > 0) {
+      const body = textPlace(found.node, hunk.operation.cell)?.body;
+      const isSameCell = !hunk.operation.cell || now.split(".")[1] === expectedFp.split(".")[1];
+      if (body && isSameCell && hunk.operation.expect.length > 0) {
         const text = extractBlockBodyText(body);
         const first = text.indexOf(hunk.operation.expect);
         const end = first + hunk.operation.expect.length;
@@ -524,7 +585,7 @@ function acceptNoteProposal(state, proposal, hunkIds) {
     }
   }
   const markDone = /* @__PURE__ */ new Set([...acceptedNow, ...alreadyDone]);
-  const nextProposal = markDone.size ? { ...valid, hunks: valid.hunks.map((h) => markDone.has(h.id) ? { ...h, status: "accepted" } : h) } : valid;
+  const nextProposal = markDone.size ? keepRead(valid, { ...valid, hunks: valid.hunks.map((h) => markDone.has(h.id) ? { ...h, status: "accepted" } : h) }) : valid;
   if (!acceptedNow.length || !tr.docChanged) {
     return { transaction: null, proposal: nextProposal, accepted: acceptedNow, conflicts };
   }
@@ -541,7 +602,7 @@ function rejectNoteProposal(proposal, hunkIds) {
   const { proposal: valid } = validateProposal(proposal);
   const rejectSet = new Set(selectHunks(valid, hunkIds).filter((h) => h.status === "pending").map((h) => h.id));
   if (!rejectSet.size) return valid;
-  return { ...valid, hunks: valid.hunks.map((h) => rejectSet.has(h.id) ? { ...h, status: "rejected" } : h) };
+  return keepRead(valid, { ...valid, hunks: valid.hunks.map((h) => rejectSet.has(h.id) ? { ...h, status: "rejected" } : h) });
 }
 function createNoteFormatProposal(doc, plan, input) {
   const base = createNoteProposal(input);

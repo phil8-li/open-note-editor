@@ -53,6 +53,11 @@ function mapNoteAnchor(anchor, transaction) {
   let blockPos = beforeMatches[0].pos;
   let bodySize = beforeMatches[0].node.firstChild ? beforeMatches[0].node.firstChild.content.size : 0;
   let offset = Math.max(0, Math.min(bodySize, anchor.offset));
+  const kept = transaction.mapping.mapResult(blockPos + 1, 1);
+  if (!kept.deleted && transaction.doc.nodeAt(kept.pos - 1)?.attrs.id === anchor.blockId) {
+    offset = transaction.mapping.map(blockPos + 2 + offset, anchor.side) - (kept.pos + 1);
+    return { ...anchor, offset: Math.max(0, Math.min(transaction.doc.nodeAt(kept.pos)?.content.size ?? 0, offset)) };
+  }
   const stepCount = transaction.steps.length;
   for (let i = 0; i < stepCount; i++) {
     const stepMap = transaction.mapping.maps[i];
