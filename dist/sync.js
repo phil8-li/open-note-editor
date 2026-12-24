@@ -824,7 +824,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
   };
   const placed = (pieces, doc) => pieces.filter(({ pos }) => pos !== null).map((piece) => ({ ...piece, id: blockAt(doc, piece.pos), offset: piece.pos - doc.resolve(piece.pos).start() }));
   const joined = (pieces, text, doc) => {
-    const whole = pieces.length > 1 ? findPiece(doc, { ...pieces[0], text, pos: null }, [pieces[0].id]) : null;
+    const whole = pieces.length && (pieces.length > 1 || pieces[0].text !== text) ? findPiece(doc, { ...pieces[0], text, pos: null }, [pieces[0].id]) : null;
     return whole && whole.pos !== null ? [whole] : pieces;
   };
   const through = (pieces, from, to, home) => {
@@ -837,7 +837,7 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
   };
   const locally = (pieces, i) => {
     for (; i < steps.length; i++) pieces = follow(pieces, steps[i], originals[i], originals[i + 1] ?? local);
-    return placed(pieces, local);
+    return placed(pieces.map((piece) => piece.pos === null ? findPiece(local, piece, [piece.id]) : piece), local);
   };
   const isCopy = (id) => id !== null && steps.some((step, i) => sliceIds(step).includes(id) && ![void 0, findBlock(originals[i + 1] ?? local, id)?.node.firstChild.textContent].includes(findBlock(originals[i], id)?.node.firstChild.textContent));
   const compare = (id, ours, theirs2, from) => {

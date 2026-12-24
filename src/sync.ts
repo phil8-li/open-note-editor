@@ -1047,9 +1047,12 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
   }
   /** The parts that are still there, each with its block and its place in it. */
   const placed = (pieces: Piece[], doc: ProseMirrorNode) => pieces.filter(({ pos }) => pos !== null).map(piece => ({ ...piece, id: blockAt(doc, piece.pos!), offset: piece.pos! - doc.resolve(piece.pos!).start() }))
-  /** A change next to equal letters can seem to be inside a text. When the whole text is still there, it is one piece. */
+  /**
+   * A change next to equal letters can seem to be inside a text, and a moved text can come back in several steps. When
+   * the whole text is there, it is one piece.
+   */
   const joined = (pieces: Piece[], text: string, doc: ProseMirrorNode) => {
-    const whole = pieces.length > 1 ? findPiece(doc, { ...pieces[0], text, pos: null }, [pieces[0].id!]) : null
+    const whole = pieces.length && (pieces.length > 1 || pieces[0].text !== text) ? findPiece(doc, { ...pieces[0], text, pos: null }, [pieces[0].id!]) : null
     return whole && whole.pos !== null ? [whole] : pieces
   }
   const through = (pieces: Piece[], from: number, to: number, home: boolean) => {
@@ -1064,7 +1067,8 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
   /** The way of one text through the edits of the user from `i` on. */
   const locally = (pieces: Piece[], i: number) => {
     for (; i < steps.length; i++) pieces = follow(pieces, steps[i], originals[i], originals[i + 1] ?? local)
-    return placed(pieces, local)
+    // A block that the user moved can get its text back in several steps, one for each edit of others that arrived since then.
+    return placed(pieces.map(piece => piece.pos === null ? findPiece(local, piece, [piece.id!]) : piece), local)
   }
   /** Did the user replace this block with a text that is not only its own? Then the text was copied into it, not moved. */
   const isCopy = (id: string | null) => id !== null && steps.some((step, i) => sliceIds(step).includes(id)

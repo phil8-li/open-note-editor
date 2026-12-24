@@ -89,6 +89,10 @@ test("rounds that lost or repeated a block before stay correct", async () => {
   ]) for (const seed of seeds) assert.deepEqual((await partsRound(seed, kinds, base)).issues, [], `${kinds.length} kinds, seed ${seed}`)
 })
 
+test("a moved block that got the edits of others one after another, and was joined by someone else, is there once", async () => {
+  assert.deepEqual((await clientRound(9831, { faults: true })).issues, [])
+})
+
 test("a table cell that two people edited and moved, over a restart, has each word once", async () => {
   // The second one also joined two blocks that another person split and moved.
   for (const seed of [649, 23526]) assert.deepEqual((await clientRound(seed, { faults: true, restart: true, kinds: MIXED_EDITS, base: mixedNote() })).issues, [], `seed ${seed}`)
