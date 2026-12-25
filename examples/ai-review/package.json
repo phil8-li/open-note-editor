@@ -14,8 +14,8 @@
     "start": "node src/server.mjs"
   },
   "dependencies": {
-    "@phil8-li/open-note-editor": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/0000000000000000000000000000000000000000",
-    "@phil8-li/open-resumable-chat-stream": "https://codeload.github.com/phil8-li/open-resumable-chat-stream/tar.gz/0000000000000000000000000000000000000000",
+    "@phil8-li/open-note-editor": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/1ddd7ec0943a513c3bf76493ff6f96b44f381ea5",
+    "@phil8-li/open-resumable-chat-stream": "https://codeload.github.com/phil8-li/open-resumable-chat-stream/tar.gz/8511afcdcb2410bea4273e28e391ff5ce6a9e564",
     "@tiptap/pm": "3.31.3"
   }
 }

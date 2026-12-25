@@ -1,0 +1,40 @@
+# Reference applications install sibling packages too, so a failure here does not block the tests of the library.
+name: Examples
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  voice-to-document:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: examples/voice-to-document
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: examples/voice-to-document/package-lock.json
+      - run: npm ci
+      - run: npm test
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+      - run: npm run stress -- --rounds 1000 --seed 1000
+  ai-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: examples/ai-review
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: examples/ai-review/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run stress -- --rounds 1000 --seed 1

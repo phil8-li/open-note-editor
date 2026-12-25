@@ -16,8 +16,8 @@
   },
   "dependencies": {
     "@blocknote/core": "0.54.0",
-    "@phil8-li/open-local-voice-runtime": "https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/0000000000000000000000000000000000000000",
-    "@phil8-li/open-note-editor": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/0000000000000000000000000000000000000000",
+    "@phil8-li/open-local-voice-runtime": "https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/209969835eaf08ac7134340f484bc2208cb7af8e",
+    "@phil8-li/open-note-editor": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/1ddd7ec0943a513c3bf76493ff6f96b44f381ea5",
     "@tiptap/pm": "3.31.3",
     "esbuild": "0.28.1"
   },

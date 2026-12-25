@@ -150,7 +150,7 @@ Ana owns the release.
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/HANDOFF.md](docs/HANDOFF.md), [docs/TESTING.md](docs/TESTING.md) | For people who change the package |
 | [AGENTS.md](AGENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md) | Rules for coding agents; how to contribute |
 
-Runnable files: [`examples/headless-engine.mjs`](examples/headless-engine.mjs), [`examples/offline-note.mjs`](examples/offline-note.mjs), [`examples/collab-three-peers.mjs`](examples/collab-three-peers.mjs) and the server handler [`examples/format-handler.mjs`](examples/format-handler.mjs).
+Runnable files: [`examples/headless-engine.mjs`](examples/headless-engine.mjs), [`examples/offline-note.mjs`](examples/offline-note.mjs), [`examples/collab-three-peers.mjs`](examples/collab-three-peers.mjs) and the server handler [`examples/format-handler.mjs`](examples/format-handler.mjs). Two complete applications with their own tests: [speech into a shared note](examples/voice-to-document/README.md) and [review of the changes of an assistant](examples/ai-review/README.md).
 
 ## Try the demo on your machine
 
