@@ -28,6 +28,15 @@ export type NoteHunkConflict = {
     blockId: string | null;
     reason: "block-missing" | "block-changed" | "text-changed" | "needs-hunk";
 };
+export declare function validateProposal(proposal: unknown, skipCachedOps?: boolean): {
+    proposal: NoteProposal;
+    counters: {
+        blocks: number;
+        chars: number;
+    };
+};
+/** Internal helper for `relocateNoteHunk` (not exported from `./engine`). Finds earlier accepted hunks whose blocks/cells/ancestors are referenced by `op`. */
+export declare function acceptedNeedsForOperation(doc: ProseMirrorNode, earlierHunks: readonly NoteHunk[], op: NoteOperation): string[];
 export declare function createNoteProposal(input: {
     id: string;
     author: NoteAuthor;

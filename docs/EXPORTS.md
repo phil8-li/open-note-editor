@@ -256,6 +256,22 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | `NoteProposal` | type | `./engine` |  |
 | `NoteSource` | type | `./engine` |  |
 
+## src/engine/provenance
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `bindNoteProvenance` | function | `./engine` | Binds proposal hunks to the source versions behind them in a companion JSON record. |
+| `readNoteProvenance` | function | `./engine` | Validates stored provenance JSON against its proposal and returns an owned copy. |
+| `relocateNoteHunk` | function | `./engine` | Relocates one pending hunk of a ready proposal to an explicit place chosen by the caller. |
+| `reviewNoteProposal` | function | `./engine` | Reviews every hunk against the current document and current source versions without mutating any input. |
+| `NoteHunkReview` | type | `./engine` | Read-only review row for one hunk: source status, backing entries, dependency drivers, and document conflict. |
+| `NoteHunkSource` | type | `./engine` | One companion link between a proposal hunk and the source version behind it. |
+| `NoteProvenance` | type | `./engine` | Companion per-hunk provenance kept beside a `NoteProposal` without changing the proposal JSON. |
+| `NoteRelocation` | type | `./engine` | Result of `relocateNoteHunk`. |
+| `NoteRelocationTarget` | type | `./engine` | Explicit place for `relocateNoteHunk`: a `NotePlace` for `insert`/`move`, or a text range for `replaceText`. |
+| `NoteSourcePlace` | type | `./engine` | Where in a source document a hunk draws from. |
+| `NoteSourceVersion` | type | `./engine` | Current version of one source passed into `reviewNoteProposal`. |
+
 ## src/engine/session
 
 | Name | Kind | Entries | About |

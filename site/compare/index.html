@@ -89,7 +89,7 @@
       "featureList": [
         "Exact-text-preserving AI formatting contract validated with segments.map(s => s.text).join(\"\") === source.text and Intl.Segmenter grapheme boundaries",
         "One undo step for each format. A block that the user changed while the model ran keeps the user's version. Opt-in dialog review (inline mode default with snapshot-guarded Undo chip)",
-        "Headless @phil8-li/open-note-editor/engine entry (31 runtime exports): checked operations that apply once, streamed proposals with partial acceptance, schema versions, search, and content of other versions kept as saved",
+        "Headless @phil8-li/open-note-editor/engine entry (35 runtime exports): checked operations that apply once, streamed proposals with partial acceptance and per-hunk provenance, schema versions, search, and content of other versions kept as saved",
         "Optional @phil8-li/open-note-editor/sync entry (8 runtime exports): offline edits, rebase, a saved queue and reported conflicts, with a server that you provide",
         "Four bilingual proactive format opportunity detectors (ordinal-steps, parallel-list, dense-paragraph, section-heading) covering note, block, and selection scopes",
         "Three zero-dependency, content-only format transitions (siri-wave default, gemini, blueprint) plus 160 ms reduced-motion crossfade",
@@ -188,7 +188,7 @@
           "name": "Which entry point should I import: root, ./react, ./engine, or ./core?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./engine (31 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer."
+            "text": "Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./engine (35 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer."
           }
         },
         {
@@ -244,7 +244,7 @@
           "name": "How can I verify changes or contribute to the repository?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 40 JavaScript test files / 547 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
+            "text": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 40 JavaScript test files / 554 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
           }
         }
       ]
@@ -690,7 +690,7 @@
         </div>
         <div class="meta-strip">
           <span>Updated <time datetime="2026-12-24">December 24, 2026</time></span>
-          <span>v0.3.0 · MIT repo (BlockNote deps MPL-2.0) · 547 JS tests</span>
+          <span>v0.3.0 · MIT repo (BlockNote deps MPL-2.0) · 554 JS tests</span>
           <a href="./index.md">Read as Markdown</a>
           <a href="../llms.txt">llms.txt</a>
         </div>
@@ -942,9 +942,9 @@
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/engine</code></th>
               <td>JS/TS (Node/SSR)</td>
-              <td class="num">31</td>
+              <td class="num">35</td>
               <td>None</td>
-              <td>Notes without a page: checked operations, proposals with partial acceptance, schema versions, search, and Markdown export</td>
+              <td>Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export</td>
             </tr>
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/sync</code></th>
@@ -1102,7 +1102,7 @@
         </article>
         <article class="qa-item">
           <h3>Which entry point should I import: root, ./react, ./engine, or ./core?</h3>
-          <p class="qa-a">Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./engine (31 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer.</p>
+          <p class="qa-a">Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./engine (35 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer.</p>
         </article>
         <article class="qa-item">
           <h3>What license does Open Note Editor use?</h3>
@@ -1130,7 +1130,7 @@
         </article>
         <article class="qa-item">
           <h3>How can I verify changes or contribute to the repository?</h3>
-          <p class="qa-a">Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 40 JavaScript test files / 547 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server &amp;&amp; uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.</p>
+          <p class="qa-a">Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 40 JavaScript test files / 554 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server &amp;&amp; uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.</p>
         </article>
         </div>
       </div>
@@ -1153,7 +1153,7 @@
         </ul>
       </div>
       <div class="footer-meta">
-        <span>Open Note Editor by Haoyang (Phil) Li · MIT License (BlockNote deps MPL-2.0) · 547 JS tests</span>
+        <span>Open Note Editor by Haoyang (Phil) Li · MIT License (BlockNote deps MPL-2.0) · 554 JS tests</span>
         <span>Updated <time datetime="2026-12-24">December 24, 2026</time></span>
       </div>
     </div>

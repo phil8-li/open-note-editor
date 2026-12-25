@@ -5,6 +5,7 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 ## Unreleased
 
 - **Optional [strict operation ledger](docs/ENGINE.md#strict-operation-ids).** Detect a changed payload or destination under one id. Report missing proof as `unknown` and refused proposal hunks in `refused`. Sessions save bounded evidence; editors can save `noteOperationLedgerRecord(state)`. The default id-only behavior and sync storage format are unchanged.
+- **Companion [per-hunk proposal provenance and relocation](docs/ENGINE.md#per-hunk-provenance-and-relocation).** `bindNoteProvenance`, `readNoteProvenance`, `reviewNoteProposal`, and `relocateNoteHunk` track source versions per hunk and transitive `needs` dependencies beside an unchanged `NoteProposal`, keep missing proof strictly `unknown`, and relocate pending `replaceText`/`insert`/`move` hunks explicitly without guessing duplicates or overwriting user edits.
 
 ## 0.3.0
 

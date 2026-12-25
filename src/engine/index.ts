@@ -73,3 +73,17 @@ export {
   type NoteSession,
   type NoteStrictSession,
 } from "./session.ts"
+
+export {
+  bindNoteProvenance,
+  readNoteProvenance,
+  relocateNoteHunk,
+  reviewNoteProposal,
+  type NoteHunkReview,
+  type NoteHunkSource,
+  type NoteProvenance,
+  type NoteRelocation,
+  type NoteRelocationTarget,
+  type NoteSourcePlace,
+  type NoteSourceVersion,
+} from "./provenance.ts"

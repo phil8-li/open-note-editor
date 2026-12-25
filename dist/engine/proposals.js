@@ -184,12 +184,17 @@ function markAncestors(matches, hunkId, subtreeTouchedBy, includeSelf = false) {
     }
   }
 }
-function recordTouched(op, hunkId, touchedBy, subtreeTouchedBy, beforeMatches, docAfter) {
+function collectBlockIds(blocks, out) {
+  for (const b of blocks) {
+    if (isPlainObject(b) && typeof b.id === "string" && b.id) out.push(b.id);
+    if (isPlainObject(b) && Array.isArray(b.children)) collectBlockIds(b.children, out);
+  }
+}
+function recordTouched(op, hunkId, markTouch, subtreeTouchedBy, beforeMatches, docAfter) {
   const mark = (blocks) => {
-    for (const b of blocks) {
-      if (isPlainObject(b) && typeof b.id === "string" && b.id) touchedBy.set(b.id, hunkId);
-      if (isPlainObject(b) && Array.isArray(b.children)) mark(b.children);
-    }
+    const ids = [];
+    collectBlockIds(blocks, ids);
+    for (const id of ids) markTouch(id);
   };
   if (op.type === "insert") {
     mark(op.blocks);
@@ -199,20 +204,20 @@ function recordTouched(op, hunkId, touchedBy, subtreeTouchedBy, beforeMatches, d
       markAncestors(targetMatches, hunkId, subtreeTouchedBy, "inside" in op.place);
     }
   } else if (op.type === "replace") {
-    touchedBy.set(op.id, hunkId);
+    markTouch(op.id);
     mark(op.blocks);
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false);
   } else if (op.type === "update" || op.type === "replaceText") {
     if (op.type === "replaceText" && op.cell) {
-      touchedBy.set(cellKey(op.id, op.cell), hunkId);
+      markTouch(cellKey(op.id, op.cell));
       addSubtreeTouch(subtreeTouchedBy, cellKey(op.id, ""), hunkId);
-    } else touchedBy.set(op.id, hunkId);
+    } else markTouch(op.id);
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false);
   } else if (op.type === "remove") {
-    for (const id of op.ids) touchedBy.set(id, hunkId);
+    for (const id of op.ids) markTouch(id);
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false);
   } else {
-    for (const id of op.ids) touchedBy.set(id, hunkId);
+    for (const id of op.ids) markTouch(id);
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false);
     const anchor = placeAnchor(op.place);
     if (anchor && docAfter) {
@@ -220,6 +225,47 @@ function recordTouched(op, hunkId, touchedBy, subtreeTouchedBy, beforeMatches, d
       markAncestors(destMatches, hunkId, subtreeTouchedBy, "inside" in op.place);
     }
   }
+}
+function collectNeeds(op, getDirect, subtreeTouchedBy) {
+  const { readIds, anchorIds } = referencedIds(op);
+  const needsSet = /* @__PURE__ */ new Set();
+  for (const id of /* @__PURE__ */ new Set([...readIds, ...anchorIds])) {
+    for (const dep of getDirect(id)) needsSet.add(dep);
+  }
+  if (op.type === "replaceText" && op.cell) {
+    const [r, c] = op.cell;
+    for (const cell of [[r, c], [r, 0], [0, c]]) {
+      for (const dep of getDirect(cellKey(op.id, cell))) needsSet.add(dep);
+    }
+  } else {
+    for (const id of readIds) {
+      for (const dep of subtreeTouchedBy.get(cellKey(id, "")) ?? []) needsSet.add(dep);
+    }
+  }
+  if (includesChildren(op)) {
+    for (const id of readIds) {
+      for (const dep of subtreeTouchedBy.get(id) ?? []) needsSet.add(dep);
+    }
+  }
+  return Array.from(needsSet);
+}
+function acceptedNeedsForOperation(doc, earlierHunks, op) {
+  const touchedBy = /* @__PURE__ */ new Map();
+  const subtreeTouchedBy = /* @__PURE__ */ new Map();
+  for (const h of earlierHunks) {
+    if (h.status !== "accepted") continue;
+    const { readIds, anchorIds } = referencedIds(h.operation);
+    const createdIds = [];
+    if (h.operation.type === "insert" || h.operation.type === "replace") collectBlockIds(h.operation.blocks, createdIds);
+    const refs = Array.from(/* @__PURE__ */ new Set([...readIds, ...anchorIds, ...createdIds]));
+    const matches = refs.length ? locateBlocks(doc, refs) : [];
+    recordTouched(h.operation, h.id, (key) => addSubtreeTouch(touchedBy, key, h.id), subtreeTouchedBy, matches, doc);
+    if (h.operation.type === "insert" && createdIds.length) {
+      const createdSet = new Set(createdIds);
+      markAncestors(matches.filter((m) => createdSet.has(m.id)), h.id, subtreeTouchedBy, false);
+    }
+  }
+  return collectNeeds(op, (key) => touchedBy.get(key) ?? [], subtreeTouchedBy);
 }
 function createNoteProposal(input) {
   if (!isPlainObject(input) || !isValidProposalId(input.id)) {
@@ -280,7 +326,7 @@ function extendNoteProposal(proposal, doc, operations, options) {
       try {
         const applied = applyNoteOperations(simState, [h.operation]);
         if (applied.status === "applied") simState = simState.apply(applied.transaction);
-        recordTouched(h.operation, h.id, touchedBy, subtreeTouchedBy, beforeMatches, simState.doc);
+        recordTouched(h.operation, h.id, (key) => touchedBy.set(key, h.id), subtreeTouchedBy, beforeMatches, simState.doc);
       } catch {
       }
     }
@@ -321,28 +367,13 @@ function extendNoteProposal(proposal, doc, operations, options) {
       if (!byId.has(id)) throw new NoteOperationError("block-missing", `Anchor '${id}' not found.`, { index: i, blockId: id });
       if (!(id in base)) base[id] = "";
     }
-    const needsSet = /* @__PURE__ */ new Set();
-    for (const id of allRefs) {
-      const direct = touchedBy.get(id);
-      if (direct) needsSet.add(direct);
-    }
-    if (preparedOp.type === "replaceText" && preparedOp.cell) {
-      const [r, c] = preparedOp.cell;
-      for (const cell of [[r, c], [r, 0], [0, c]]) {
-        const other = touchedBy.get(cellKey(preparedOp.id, cell));
-        if (other) needsSet.add(other);
-      }
-    } else for (const id of readIds) for (const other of subtreeTouchedBy.get(cellKey(id, "")) ?? []) needsSet.add(other);
-    if (withChildren) {
-      for (const id of readIds) {
-        const nested = subtreeTouchedBy.get(id);
-        if (nested) for (const depId of nested) needsSet.add(depId);
-      }
-    }
-    const needs = Array.from(needsSet);
+    const needs = collectNeeds(preparedOp, (key) => {
+      const dep = touchedBy.get(key);
+      return dep ? [dep] : [];
+    }, subtreeTouchedBy);
     const simResult = applyNoteOperations(simState, [preparedOp]);
     if (simResult.status === "applied") simState = simState.apply(simResult.transaction);
-    recordTouched(preparedOp, hunkId, touchedBy, subtreeTouchedBy, locatedMatches, simState.doc);
+    recordTouched(preparedOp, hunkId, (key) => touchedBy.set(key, hunkId), subtreeTouchedBy, locatedMatches, simState.doc);
     nextHunks.push({ id: hunkId, operation: preparedOp, base, needs, open: openFlag, status: "pending" });
   }
   const nextProposal = { ...valid, hunks: nextHunks };
@@ -684,6 +715,7 @@ function createNoteFormatProposal(doc, plan, input) {
 }
 export {
   acceptNoteProposal,
+  acceptedNeedsForOperation,
   appendNoteProposalText,
   checkNoteProposal,
   createNoteFormatProposal,
@@ -691,5 +723,6 @@ export {
   extendNoteProposal,
   finishNoteProposal,
   previewNoteProposal,
-  rejectNoteProposal
+  rejectNoteProposal,
+  validateProposal
 };

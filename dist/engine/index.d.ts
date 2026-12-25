@@ -6,3 +6,4 @@ export { applyNoteOperations, createNoteOperationLedger, appliedNoteOperations, 
 export { acceptNoteProposal, appendNoteProposalText, checkNoteProposal, createNoteFormatProposal, createNoteProposal, extendNoteProposal, finishNoteProposal, previewNoteProposal, rejectNoteProposal, type NoteHunk, type NoteHunkConflict, type NoteProposal, type NoteSource, } from "./proposals.ts";
 export { createNoteAnchor, mapNoteAnchor, resolveNoteAnchor, type NoteAnchor, } from "./anchors.ts";
 export { createNoteSession, type NoteSession, type NoteStrictSession, } from "./session.ts";
+export { bindNoteProvenance, readNoteProvenance, relocateNoteHunk, reviewNoteProposal, type NoteHunkReview, type NoteHunkSource, type NoteProvenance, type NoteRelocation, type NoteRelocationTarget, type NoteSourcePlace, type NoteSourceVersion, } from "./provenance.ts";

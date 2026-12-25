@@ -36,7 +36,7 @@ What the package bounds, what it does not promise, and what your app does for ea
 
 **Tables.** An operation can change the text of one cell. For a row, a column or a merge it must replace the table, and then an edit of another person in any cell is a conflict.
 
-**Proposals.** Sources belong to the whole proposal, not to single hunks.
+**Proposals and provenance.** `NoteProposal` JSON stays strict and stores sources at the proposal level. Keep per-hunk source versions beside it as a companion `NoteProvenance` record via `bindNoteProvenance` and `readNoteProvenance`. Missing provenance (`null`), omitted hunk entries, or missing current source versions stay `unknown` and are never guessed. `acceptNoteProposal` does not check provenance automatically; filter candidates using `reviewNoteProposal`. `relocateNoteHunk` requires an explicit target, never guesses among duplicate sentences, and refuses `replace`, `update`, and `remove` hunks.
 
 **Voice.** A recording that waits for a second try is only in memory.
 
@@ -49,7 +49,9 @@ What the package bounds, what it does not promise, and what your app does for ea
 | Operations in one call, hunks in one proposal, sources in one proposal | 1,000 | `too-large` |
 | Blocks inserted by one call or proposal | 2,000 | `too-large` |
 | JSON characters of one call or proposal | 1,000,000 | `too-large` |
-| Block id / operation id / proposal id | 200 / 180 / 160 characters | `invalid-operation`, `invalid-proposal` |
+| Provenance entries or `reviewNoteProposal` source items | 5,000 | `too-large` |
+| JSON characters of one provenance record | 1,000,000 | `too-large` |
+| Block id / operation id / proposal id / source version | 200 / 180 / 160 / 200 characters | `invalid-operation`, `invalid-proposal` |
 | Strict document id | 1 to 200 characters | `invalid-operation` |
 | Remembered operation ids | 10,000 by default (`limit`); max 100,000 imported entries, 512 characters per imported id | The oldest is forgotten; strict mode keeps a possible match in 32 KiB |
 | Hits of `findNoteText` | 10,000 (`limit`) | It stops |
@@ -86,14 +88,14 @@ Each error has a `code`, and a message with the cause. No message contains note 
 | `too-large` | A bound of the table above | Send several smaller calls |
 | `schema-rejected` | A block type or an inline item that does not exist, a property with a wrong value, a table cell that is not there, or a type that cannot hold this content | Choose another type or value: [all types](ENGINE.md#blocks-for-insert-and-replace) |
 
-`NoteProposalError`, from proposals:
+`NoteProposalError`, from proposals and provenance (no quote or note text in messages):
 
 | Code | Cause | Your app |
 | --- | --- | --- |
-| `invalid-proposal` | Broken JSON, a wrong field, or half of an emoji at the end of a stream | Drop the proposal and ask again |
-| `proposal-closed` | It is cancelled or ready, or the hunk is still open | Call `finishNoteProposal` before accept. Make a new proposal for new changes. |
+| `invalid-proposal` | Broken JSON, a wrong field, conflicting source versions, half of an emoji at the end of a stream, or duplicate hunk ids | Drop the proposal or provenance and ask again |
+| `proposal-closed` | It is cancelled or ready, or the hunk is still open (also when relocating a cancelled proposal) | Call `finishNoteProposal` before accept or relocate. Make a new proposal for new changes. |
 | `hunk-missing` | No hunk has this id | Read the ids from `proposal.hunks` |
-| `too-large` | A bound of the table above | Make several proposals |
+| `too-large` | A bound of the table above | Make several proposals or trim provenance entries |
 
 A conflict is no error. It is in the result: [reasons](ENGINE.md#proposals).
 

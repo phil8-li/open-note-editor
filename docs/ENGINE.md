@@ -201,16 +201,97 @@ The steps are `createNoteProposal`, `extendNoteProposal` (each operation becomes
 - **With a strict ledger**, inspect `refused` as well as `conflicts` on accept. Each refusal has `hunkId` and the [strict result](#strict-operation-ids). That hunk stays pending, and a dependent one gets `needs-hunk`. Prerequisites already marked `accepted` in a proposal are still verified against the local strict ledger before dependent hunks can apply. Other hunks can still be accepted. Retries compare the saved operation, not a range shifted by a later edit. `acceptNoteProposal` does not carry a target `documentId` override: verify the destination note id in your app before accepting.
 - **Cancel** with `finishNoteProposal(proposal, "cancelled")`. After that, nothing can be accepted.
 - **Stream a list** as one open hunk for each item, each with `{ at: "end" }` or after the item before it. `appendNoteProposalText` adds only text, to the last block of the hunk.
-- **Sources belong to the whole proposal.** To show which source is behind which change, keep your own list beside it, for example `{ h1: ["s1"] }`: the id of a new hunk is `proposal.hunks.at(-1).id`. A new field in the proposal is refused.
+- **Per-hunk provenance stays beside the proposal.** A new field inside `NoteProposal` or `NoteHunk` is refused. Use `bindNoteProvenance`, `readNoteProvenance`, `reviewNoteProposal`, and `relocateNoteHunk` below to track source versions per hunk without changing the proposal JSON.
 - Streamed text can end in the middle of an emoji. `finishNoteProposal` refuses a half character.
 - `createNoteFormatProposal` makes a proposal from a format plan: [AI formatting](../INTEGRATION.md#ai-formatting).
 
 | Conflict `reason` | Meaning | What to do |
 | --- | --- | --- |
-| `block-missing` | The block was removed | Drop the hunk, or propose again from the current note |
+| `block-missing` | The block was removed | Drop the hunk, relocate an `insert`/`move`, or propose again from the current note |
 | `block-changed` | The block is different now, or for `replace`, `remove` and `move` a block below it | Propose again from the current note |
-| `text-changed` | The expected text is not there, or is there more than once | Propose again from the current note |
+| `text-changed` | The expected text is not there, or is there more than once | Relocate a `replaceText` to an explicit range, or propose again from the current note |
 | `needs-hunk` | An earlier hunk was not accepted (or failed strict verification) | With a strict ledger, check `refused` first; otherwise accept the hunks in `needs` too |
+
+### Per-hunk provenance and relocation
+
+Keep per-hunk source versions in a companion `NoteProvenance` JSON object beside the proposal. `NoteProposal` stays unchanged and strict. `reviewNoteProposal` is strictly read-only: it checks both source versions and document conflicts for every hunk, including transitive `needs` dependencies.
+
+```js
+import {
+  acceptNoteProposal, bindNoteProvenance, createNoteProposal, createNoteSession, extendNoteProposal,
+  finishNoteProposal, readNoteProvenance, relocateNoteHunk, reviewNoteProposal,
+} from "@phil8-li/open-note-editor/engine"
+
+const session = createNoteSession([
+  { id: "p1", type: "paragraph", content: "Check pressure every 5 seconds." },
+  { id: "p2", type: "paragraph", content: "Record temperature every 5 seconds." },
+])
+const read = session.state.doc
+
+let proposal = createNoteProposal({
+  id: "rev-2",
+  author: { kind: "agent", id: "writer" },
+  sources: [{ id: "s1", title: "Pump spec" }, { id: "s2", title: "Sensor spec" }],
+})
+proposal = finishNoteProposal(extendNoteProposal(proposal, read, [
+  { type: "insert", place: { after: "p1" }, blocks: [{ type: "paragraph", content: "Calibrate at 25 C." }] },
+  { type: "insert", place: { after: "rev-2/h1/0" }, blocks: [{ type: "paragraph", content: "Log calibration." }] },
+  { type: "replaceText", id: "p1", from: 21, to: 30, expect: "5 seconds", text: "2 seconds" },
+]))
+
+const provenance = readNoteProvenance(proposal, JSON.parse(JSON.stringify(bindNoteProvenance(proposal, [
+  { hunkId: "h1", sourceId: "s1", sourceVersion: "v1" },
+  { hunkId: "h2", sourceId: "s2", sourceVersion: "v1" },
+  { hunkId: "h3", sourceId: "s2", sourceVersion: "v1" },
+]))))
+
+const review = reviewNoteProposal(session.state.doc, proposal, provenance, [
+  { id: "s1", version: "v2" },
+  { id: "s2", version: "v1" },
+])
+console.log(review.map(({ hunkId, source, through }) => [hunkId, source, through]))
+
+session.apply([{ type: "replaceText", id: "p1", from: 21, to: 30, expect: "5 seconds", text: "9 seconds" }])
+const moved = relocateNoteHunk(session.state.doc, proposal, "h3", { id: "p2", from: 25, to: 34 })
+console.log(moved.status, moved.hunkId)
+if (moved.status === "relocated") {
+  const { transaction, accepted } = acceptNoteProposal(session.state, moved.proposal, ["h3"])
+  if (transaction) session.dispatch(transaction)
+  console.log("accepted", accepted)
+}
+```
+
+```text
+[
+  [ 'h1', 'source-changed', [] ],
+  [ 'h2', 'dependency-affected', [ 'h1' ] ],
+  [ 'h3', 'valid', [] ]
+]
+relocated h3
+accepted [ 'h3' ]
+```
+
+Status precedence in `NoteHunkReview["source"]` is `source-changed` > `unknown` > `dependency-affected` > `valid`. Every row also exposes `changedSources`, `missingSources`, `through` (needed hunks driving the status across any cycle-safe `needs` chain), owned `entries`, and `conflict`.
+
+| `source` | Meaning |
+| --- | --- |
+| `source-changed` | At least one source bound to this hunk now has a different version |
+| `unknown` | Provenance is `null`, this hunk has no entry, a source is missing from `sources`, or a needed hunk is `unknown`. Missing proof is never guessed |
+| `dependency-affected` | This hunk's own sources match, but a hunk it needs directly or transitively is `source-changed` |
+| `valid` | Every bound source on this hunk and on every needed hunk still matches |
+
+`acceptNoteProposal` does not check sources automatically: choose which hunk ids to accept from `reviewNoteProposal`, or skip hunks with `rejectNoteProposal`. `reviewNoteProposal` rejects conflicting versions for the same source id in `sources` with `invalid-proposal`.
+
+`relocateNoteHunk(doc, proposal, hunkId, place)` moves one pending hunk of a ready proposal to an explicit target chosen by the caller (for example from `findNoteText`), preserving the hunk id, list order, and derived block ids so downstream `needs` stay valid. It never searches or guesses among duplicate sentences, and it refuses `replace`, `update`, and `remove` rather than overwriting user edits silently.
+
+| Relocation `reason` | Meaning |
+| --- | --- |
+| `proposal-open` | The proposal is still `streaming` or the hunk is still `open` |
+| `hunk-closed` | The hunk is already `accepted` or `rejected` |
+| `not-relocatable` | The hunk is `replace`, `update`, or `remove` |
+| `block-missing` | The target block, anchor, or moved block is not in the document |
+| `text-changed` | `expect` does not match at `[from, to]`, or a moved block changed since the proposal read it |
+| `invalid-place` | Wrong target shape, bad table cell, grapheme split, or move into itself |
 
 ### Proposals in the editor
 
@@ -362,6 +443,9 @@ An anchor is a block id and an offset. It is JSON, so you can store it or send i
 | `checkNoteProposal(doc, proposal)` | Conflicts |
 | `previewNoteProposal(state, proposal, hunkIds?)` | `{ doc, conflicts }` |
 | `acceptNoteProposal(state, proposal, hunkIds?)` | `{ transaction, proposal, accepted, conflicts, refused? }`. `transaction` is null when nothing is left to do |
+| `bindNoteProvenance(proposal, entries)`, `readNoteProvenance(proposal, json)` | A validated, owned companion `NoteProvenance` record without changing the proposal JSON |
+| `reviewNoteProposal(doc, proposal, provenance, sources)` | Read-only `NoteHunkReview[]` with source status, transitive `through` dependencies, owned `entries`, and document `conflict` |
+| `relocateNoteHunk(doc, proposal, hunkId, place)` | `{ status: "relocated", hunkId, proposal, needs }` or `{ status: "refused", hunkId, reason }` |
 | `createNoteAnchor(doc, pos, side?)`, `mapNoteAnchor(anchor, transaction)`, `resolveNoteAnchor(doc, anchor)` | An anchor or null; an anchor; a position or null |
 | `createDeleteBlocksTransaction`, `createDuplicateBlocksTransaction`, `createBlockAlignmentTransaction` | The commands of the block menu, as transactions on any state |
 | `getNoteBlockSchema()` | The BlockNote schema of the notes |

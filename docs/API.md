@@ -10,7 +10,7 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 | --- | ---: | --- | --- |
 | `.` | 127 | `NoteEditor` with its interface, voice panel, hooks | React 19, both UI packages |
 | `./react` | 178 | Your BlockNote interface: `NoteEditorSurface`, `NoteEditorBody`, `useCreateNoteEditor`, `useVoiceNote`, `useDictationDraft`, and all animations | React 19 |
-| `./engine` | 31 | Notes without a page: operations, proposals, versions, search | |
+| `./engine` | 35 | Notes without a page: operations, proposals, provenance, versions, search | |
 | `./sync` | 8 | Offline edits and several devices | |
 | `./core` | 145 | Format checks, format and voice transactions, transcript formatter, suggestions, Fast-justify | |
 | `./local-voice` | 9 | Client of the local speech server | |
