@@ -5,10 +5,27 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>Interactive Demo — Open Note Editor</title>
     <meta name="description" content="Try Open Note Editor full screen in your browser with four sample notes, deterministic formatting validation, three transitions, Fast-justify, and bilingual voice samples.">
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
     <meta name="color-scheme" content="dark light">
     <meta name="theme-color" content="#0a0a0a">
     <link rel="canonical" href="https://phil8-li.github.io/open-note-editor/demo/">
+    <link rel="icon" href="../favicon.ico" sizes="any">
     <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Open Note Editor">
+    <meta property="og:title" content="Interactive Demo — Open Note Editor">
+    <meta property="og:description" content="Try Open Note Editor full screen in your browser with four sample notes, deterministic formatting validation, three transitions, Fast-justify, and bilingual voice samples.">
+    <meta property="og:url" content="https://phil8-li.github.io/open-note-editor/demo/">
+    <meta property="og:image" content="https://phil8-li.github.io/open-note-editor/assets/og.jpg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Open Note Editor landing page on warm alabaster parchment showing the headline 'Format notes. Keep every word.' above the peeking live NoteEditor sheet.">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Interactive Demo — Open Note Editor">
+    <meta name="twitter:description" content="Try Open Note Editor full screen in your browser with four sample notes, deterministic formatting validation, three transitions, Fast-justify, and bilingual voice samples.">
+    <meta name="twitter:image" content="https://phil8-li.github.io/open-note-editor/assets/og.jpg">
+    <meta name="twitter:image:alt" content="Open Note Editor landing page on warm alabaster parchment showing the headline 'Format notes. Keep every word.' above the peeking live NoteEditor sheet.">
+    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Person","@id":"https://phil8-li.github.io/open-note-editor/#author","name":"Phil Li","alternateName":"Haoyang Li","url":"https://www.haoyangli.com","sameAs":["https://github.com/phil8-li","https://www.linkedin.com/in/haoyang-li/"]},{"@type":"WebSite","@id":"https://phil8-li.github.io/open-note-editor/#website","url":"https://phil8-li.github.io/open-note-editor/","name":"Open Note Editor","inLanguage":"en","publisher":{"@id":"https://phil8-li.github.io/open-note-editor/#author"}},{"@type":"WebPage","@id":"https://phil8-li.github.io/open-note-editor/demo/#webpage","url":"https://phil8-li.github.io/open-note-editor/demo/","name":"Interactive Demo — Open Note Editor","description":"Try Open Note Editor full screen in your browser with four sample notes, deterministic formatting validation, three transitions, Fast-justify, and bilingual voice samples.","isPartOf":{"@id":"https://phil8-li.github.io/open-note-editor/#website"},"author":{"@id":"https://phil8-li.github.io/open-note-editor/#author"},"inLanguage":"en","dateModified":"2026-12-25"},{"@type":"BreadcrumbList","@id":"https://phil8-li.github.io/open-note-editor/demo/#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"Open Note Editor","item":"https://phil8-li.github.io/open-note-editor/"},{"@type":"ListItem","position":2,"name":"Interactive Demo","item":"https://phil8-li.github.io/open-note-editor/demo/"}]}]}</script>
     <script>
       if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
         document.documentElement.classList.remove("dark");
@@ -20,10 +37,16 @@
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to editor</a>
-    <div id="app"></div>
+    <div id="app">
+      <main id="main" tabindex="-1" style="font-family: system-ui, sans-serif; padding: 2rem; max-width: 40rem; margin: 0 auto;">
+        <h1>Open Note Editor — Interactive Demo</h1>
+        <p>Loading the full-screen browser demo with four sample notes, exact-text AI formatting checks, three content-only transitions, Fast-justify, and bilingual voice samples.</p>
+        <p><a href="../">Return to the Open Note Editor overview</a> · <a href="../compare/">Compare editors</a></p>
+      </main>
+    </div>
     <noscript>
-      <p style="font-family: system-ui, sans-serif; padding: 2rem; max-width: 38rem; margin: 0 auto;">
-        JavaScript is required to run the interactive editor demo. <a href="../">Return to the Open Note Editor overview</a>.
+      <p style="font-family: system-ui, sans-serif; padding: 0 2rem 2rem; max-width: 40rem; margin: 0 auto;">
+        JavaScript is required to run the interactive editor demo.
       </p>
     </noscript>
     <script type="module" src="./demo-app.js"></script>

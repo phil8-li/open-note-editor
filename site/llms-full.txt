@@ -5,7 +5,7 @@
 - **Canonical website:** https://phil8-li.github.io/open-note-editor/
 - **LLM index:** https://phil8-li.github.io/open-note-editor/llms.txt
 - **Source repository (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-24
+- **Last updated:** 2026-12-25
 
 ---
 
@@ -13,7 +13,7 @@
 
 > Open-source React 19 block editor on BlockNote and ProseMirror, with AI formatting that keeps every word, a headless document engine with reviewable proposals, optional offline sync, and bilingual voice notes.
 
-Open Note Editor (`@phil8-li/open-note-editor`, v0.3.0) by Haoyang (Phil) Li (`phil8-li`) is an open-source (MIT) React 19 block editor built on BlockNote 0.54.0 and ProseMirror (`@tiptap/pm` 3.31.3). Persistence, model routing, and speech capture stay behind host interfaces.
+Open Note Editor (`@phil8-li/open-note-editor`, v0.3.0) by [Phil Li](https://www.haoyangli.com) (Haoyang (Phil) Li, `phil8-li`) is an open-source (MIT) React 19 block editor built on BlockNote 0.54.0 and ProseMirror (`@tiptap/pm` 3.31.3). Persistence, model routing, and speech capture stay behind host interfaces.
 
 - **Canonical website:** https://phil8-li.github.io/open-note-editor/
 - **Full-screen interactive demo:** https://phil8-li.github.io/open-note-editor/demo/
@@ -21,7 +21,7 @@ Open Note Editor (`@phil8-li/open-note-editor`, v0.3.0) by Haoyang (Phil) Li (`p
 - **Coding-agent setup guide:** [https://phil8-li.github.io/open-note-editor/setup.md](https://phil8-li.github.io/open-note-editor/setup.md)
 - **LLM index:** [https://phil8-li.github.io/open-note-editor/llms.txt](https://phil8-li.github.io/open-note-editor/llms.txt)
 - **Source repository (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-24
+- **Last updated:** 2026-12-25
 
 ## Live browser playground and demo
 
@@ -172,7 +172,7 @@ For AI coding agents and developers. Execute the steps in order and show each co
 - Repository (MIT): https://github.com/phil8-li/open-note-editor
 - Version: 0.3.0
 - Pinned `open-note-editor` commit: `1ddd7ec0943a513c3bf76493ff6f96b44f381ea5`
-- Last updated: 2026-12-24
+- Last updated: 2026-12-25
 
 ## 1. Check prerequisites
 
@@ -363,7 +363,7 @@ Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-w
 
 # Compare Open Note Editor with other React block editors
 
-> Open Note Editor by Haoyang (Phil) Li is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.
+> Open Note Editor by [Phil Li](https://www.haoyangli.com) (Haoyang (Phil) Li, `phil8-li`) is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.
 
 - **Canonical comparison page:** https://phil8-li.github.io/open-note-editor/compare/
 - **Homepage:** https://phil8-li.github.io/open-note-editor/
@@ -371,7 +371,7 @@ Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-w
 - **Coding-agent setup:** https://phil8-li.github.io/open-note-editor/setup.md
 - **LLM index:** https://phil8-li.github.io/open-note-editor/llms.txt
 - **GitHub (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-24
+- **Last updated:** 2026-12-25
 
 ## Side-by-side comparison
 

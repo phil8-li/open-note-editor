@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedDate": "2026-12-24",
+  "updatedDate": "2026-12-25",
   "name": "Open Note Editor",
   "packageName": "@phil8-li/open-note-editor",
   "siteName": "Open Note Editor",
@@ -47,15 +47,18 @@
   },
   "owner": {
     "type": "Person",
-    "name": "Haoyang (Phil) Li",
-    "alternateName": "phil8-li",
-    "url": "https://github.com/phil8-li",
+    "name": "Phil Li",
+    "alternateName": "Haoyang Li",
+    "handle": "phil8-li",
+    "url": "https://www.haoyangli.com",
     "sameAs": [
-      "https://github.com/phil8-li"
+      "https://github.com/phil8-li",
+      "https://www.linkedin.com/in/haoyang-li/"
     ]
   },
   "sameAs": [
-    "https://github.com/phil8-li/open-note-editor"
+    "https://github.com/phil8-li/open-note-editor",
+    "https://phil8-li.github.io/open-note-editor/"
   ],
   "counts": {
     "featuredBlockTypes": 16,

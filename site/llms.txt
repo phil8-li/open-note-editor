@@ -2,7 +2,7 @@
 
 > Open-source React 19 block editor on BlockNote and ProseMirror, with AI formatting that keeps every word, a headless document engine with reviewable proposals, optional offline sync, and bilingual voice notes.
 
-Created and maintained by Haoyang (Phil) Li (`phil8-li`). Package `@phil8-li/open-note-editor` v0.3.0. MIT License for repository code; Upstream runtime dependencies @blocknote/core, @blocknote/mantine, and @blocknote/react (0.54.0) are licensed under MPL-2.0.
+Created and maintained by [Phil Li](https://www.haoyangli.com) (Haoyang (Phil) Li, `phil8-li`). Package `@phil8-li/open-note-editor` v0.3.0. MIT License for repository code; Upstream runtime dependencies @blocknote/core, @blocknote/mantine, and @blocknote/react (0.54.0) are licensed under MPL-2.0.
 
 ## Start here
 
@@ -15,7 +15,7 @@ Created and maintained by Haoyang (Phil) Li (`phil8-li`). Package `@phil8-li/ope
 ## Core verified facts
 
 - **Stack:** React 19, TypeScript, Node.js >=24, ESM, BlockNote 0.54.0, ProseMirror via `@tiptap/pm` 3.31.3 (4 runtime deps, zero Yjs/CRDT deps).
-- **Distribution:** Pinned GitHub codeload tarballs (not published to npm yet). Pinned commit: `1ddd7ec0943a513c3bf76493ff6f96b44f381ea5`.
+- **Install (pinned GitHub tarball, not on npm):** `npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/1ddd7ec0943a513c3bf76493ff6f96b44f381ea5` (commit `1ddd7ec0943a513c3bf76493ff6f96b44f381ea5`). For standalone UI also install `https://codeload.github.com/phil8-li/open-design-system/tar.gz/36762a7c54f5110339369ff8755e227009a12ee2` and `https://codeload.github.com/phil8-li/open-icon-library/tar.gz/07d136d712383e7906f7e9004ca4657173cbf777`.
 - **Exact-text formatting:** Validates `segments.map(s => s.text).join("") === source.text` and `Intl.Segmenter` grapheme boundaries; up to 300 blocks / 60,000 chars / 600 output segments / 200,000-char response; single atomic `closeHistory` transaction; inline default with opt-in dialog mode.
 - **Transitions:** 3 canonical pure-TS content-only engines (`siri-wave` 980/680 ms, `gemini` 920/640 ms, `blueprint` 900/640 ms; 160 ms reduced motion) plus `siri` and `waves` aliases.
 - **Typography (`./fast-justify`):** Knuth-Plass dynamic line breaking, `latin`/`mixed`/`cjk` script routing, CJK Kinsoku rules, and automatic fallback to `left` below `34em`.

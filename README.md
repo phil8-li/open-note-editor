@@ -2,7 +2,7 @@
 
 A note editor for React 19, and the same notes without a browser. People write in the editor. Programs and AI agents read, check and change the same document in Node.js, through typed operations and proposals that a person can accept in parts.
 
-It is built on BlockNote and ProseMirror. MIT, version 0.3.0. [Landing page](https://phil8-li.github.io/open-note-editor/) · [Live demo](https://phil8-li.github.io/open-note-editor/demo/) · [Comparison with other editors](https://phil8-li.github.io/open-note-editor/compare/) · [Setup for coding agents](https://phil8-li.github.io/open-note-editor/setup.md)
+It is built on BlockNote and ProseMirror. MIT, version 0.3.0. By [Phil Li](https://www.haoyangli.com) (Haoyang Li, `phil8-li`). [Landing page](https://phil8-li.github.io/open-note-editor/) · [Live demo](https://phil8-li.github.io/open-note-editor/demo/) · [Comparison with other editors](https://phil8-li.github.io/open-note-editor/compare/) · [Setup for coding agents](https://phil8-li.github.io/open-note-editor/setup.md) · [llms.txt](https://phil8-li.github.io/open-note-editor/llms.txt)
 
 ## Who it is for
 
@@ -165,4 +165,4 @@ Open `http://127.0.0.1:8094`. The format button uses fixed rules, not a model. T
 
 ## License
 
-The code is [MIT](LICENSE), copyright 2026 Haoyang Li. The runtime dependencies `@blocknote/core`, `@blocknote/mantine` and `@blocknote/react` 0.54.0 are MPL-2.0. The optional UI packages are [Open Design System](https://github.com/phil8-li/open-design-system) and [Open Icon Library](https://github.com/phil8-li/open-icon-library). Icon paths follow Lucide (ISC). Fast-justify contains a part of the TeX hyphenation patterns for US English. Speech models are downloaded by you from Hugging Face and are not part of this repository. The names `siri-wave` and `gemini` only name two animations and imply no endorsement by Apple Inc. or Google LLC.
+The code is [MIT](LICENSE), copyright 2026 Haoyang Li. The runtime dependencies `@blocknote/core`, `@blocknote/mantine` and `@blocknote/react` 0.54.0 are MPL-2.0. The optional UI packages are [Open Design System](https://phil8-li.github.io/open-design-system/) and [Open Icon Library](https://phil8-li.github.io/open-icon-library/). Icon paths follow Lucide (ISC). Fast-justify contains a part of the TeX hyphenation patterns for US English. Speech models are downloaded by you from Hugging Face and are not part of this repository. The names `siri-wave` and `gemini` only name two animations and imply no endorsement by Apple Inc. or Google LLC.

@@ -363,6 +363,34 @@ function auditHtmlPage({ relPath, expectedCanonical, expectFaqPage, expectedGrap
     const fabricated = findFabricatedKeys(parsed)
     check("zero fabricated rating/review/download keys in JSON-LD", fabricated.length === 0, fabricated.join(", "))
 
+    const personNode = parsed["@graph"].find((n) => n["@type"] === "Person")
+    check(
+      "Person author metadata complete",
+      Boolean(
+        personNode &&
+          personNode.name === "Phil Li" &&
+          personNode.alternateName === "Haoyang Li" &&
+          personNode.url === "https://www.haoyangli.com" &&
+          Array.isArray(personNode.sameAs) &&
+          personNode.sameAs.includes("https://github.com/phil8-li") &&
+          personNode.sameAs.includes("https://www.linkedin.com/in/haoyang-li/")
+      )
+    )
+
+    const sourceNode = parsed["@graph"].find((n) => n["@type"] === "SoftwareSourceCode")
+    check(
+      "SoftwareSourceCode metadata complete",
+      Boolean(
+        sourceNode &&
+          sourceNode.codeRepository === ENTITY.codeRepository &&
+          sourceNode.license === ENTITY.license &&
+          sourceNode.version === ENTITY.softwareVersion &&
+          !("softwareVersion" in sourceNode) &&
+          Array.isArray(sourceNode.programmingLanguage) &&
+          sourceNode.programmingLanguage.length >= 2
+      )
+    )
+
     const appNode = parsed["@graph"].find((n) => n["@type"] === "SoftwareApplication")
     check(
       "SoftwareApplication metadata complete",
@@ -584,23 +612,76 @@ async function auditHttp(baseUrl) {
   }
 }
 
+function subpage(relPath, expectedCanonical) {
+  console.log(`\n[subpage: site/${relPath}]`)
+  const absPath = path.join(SITE_DIR, relPath)
+  if (!existsFile(absPath)) {
+    check(`site/${relPath} exists`, false, `missing: ${absPath}`)
+    return
+  }
+  const html = fs.readFileSync(absPath, "utf8")
+  const canonicals = extractLinksByRel(html, "canonical").map((l) => l.href)
+  check(`site/${relPath}: single exact canonical`, canonicals.length === 1 && canonicals[0] === expectedCanonical, canonicals.join(", "))
+  const ogUrl = extractMetaValues(html, "property", "og:url")
+  const ogTitle = extractMetaValues(html, "property", "og:title")
+  const ogDesc = extractMetaValues(html, "property", "og:description")
+  const ogImg = extractMetaValues(html, "property", "og:image")
+  const ogAlt = extractMetaValues(html, "property", "og:image:alt")
+  const twCard = extractMetaValues(html, "name", "twitter:card")
+  const twTitle = extractMetaValues(html, "name", "twitter:title")
+  const twDesc = extractMetaValues(html, "name", "twitter:description")
+  const twImg = extractMetaValues(html, "name", "twitter:image")
+  const twAlt = extractMetaValues(html, "name", "twitter:image:alt")
+  check(`site/${relPath}: complete OG + Twitter tags`, Boolean(
+    ogUrl[0] === expectedCanonical &&
+    ogTitle.length === 1 && ogDesc.length === 1 && ogImg.length === 1 && ogAlt.length === 1 &&
+    twCard[0] === "summary_large_image" && twTitle.length === 1 && twDesc.length === 1 && twImg.length === 1 && twAlt.length === 1
+  ))
+  const blocks = extractJsonLdBlocks(html)
+  let parsed = null
+  if (blocks.length === 1) {
+    try { parsed = JSON.parse(blocks[0]) } catch {}
+  }
+  const graph = Array.isArray(parsed?.["@graph"]) ? parsed["@graph"] : null
+  check(`site/${relPath}: single valid JSON-LD @graph`, Boolean(blocks.length === 1 && parsed?.["@context"] === "https://schema.org" && graph))
+  if (graph) {
+    const byType = (t) => graph.find((n) => n["@type"] === t)
+    const person = byType("Person")
+    const website = byType("WebSite")
+    const webpage = byType("WebPage")
+    const crumb = byType("BreadcrumbList")
+    check(`site/${relPath}: Person, WebSite, WebPage, BreadcrumbList complete`, Boolean(
+      person &&
+      person.name === ENTITY.owner.name &&
+      person.alternateName === ENTITY.owner.alternateName &&
+      person.url === ENTITY.owner.url &&
+      Array.isArray(person.sameAs) &&
+      ENTITY.owner.sameAs.every((u) => person.sameAs.includes(u)) &&
+      website && website["@id"] === `${SITE_ORIGIN}#website` && website.url === SITE_ORIGIN &&
+      webpage && webpage.url === expectedCanonical && webpage.isPartOf?.["@id"] === `${SITE_ORIGIN}#website` &&
+      crumb && Array.isArray(crumb.itemListElement) && crumb.itemListElement.length >= 2
+    ))
+  }
+}
+
 async function main() {
   console.log(`Open Note Editor AEO & SEO Audit — ${ROOT}`)
   auditHtmlPage({
     relPath: "index.html",
     expectedCanonical: SITE_ORIGIN,
     expectFaqPage: false,
-    expectedGraphTypes: ["Person", "WebSite", "SoftwareApplication", "WebPage"],
-    minTables: 0,
+    expectedGraphTypes: ["Person", "WebSite", "SoftwareApplication", "SoftwareSourceCode", "WebPage"],
+    minTables: 1,
   })
   auditHtmlPage({
     relPath: "compare/index.html",
     expectedCanonical: `${SITE_ORIGIN}compare/`,
     expectFaqPage: true,
-    expectedGraphTypes: ["Person", "WebSite", "SoftwareApplication", "WebPage", "BreadcrumbList", "FAQPage"],
+    expectedGraphTypes: ["Person", "WebSite", "SoftwareApplication", "SoftwareSourceCode", "WebPage", "BreadcrumbList", "FAQPage"],
     minTables: 3,
     checkInlineCssHex: true,
   })
+  subpage("demo/index.html", `${SITE_ORIGIN}demo/`)
   auditGeneratedTextArtifacts()
   auditHygieneAndFreshness()
   if (BASE_URL) await auditHttp(BASE_URL)

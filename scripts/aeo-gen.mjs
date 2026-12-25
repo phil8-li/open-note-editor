@@ -133,12 +133,14 @@ function buildCoreGraphNodes(entity, dateModified) {
   const authorId = `${base}#author`
   const siteId = `${base}#website`
   const appId = `${base}#software`
+  const sourceId = `${base}#source-code`
 
   return {
     base,
     authorId,
     siteId,
     appId,
+    sourceId,
     author: {
       "@type": entity.owner.type,
       "@id": authorId,
@@ -181,6 +183,21 @@ function buildCoreGraphNodes(entity, dateModified) {
       sameAs: entity.sameAs,
       dateModified,
     },
+    sourceCode: {
+      "@type": "SoftwareSourceCode",
+      "@id": sourceId,
+      name: entity.name,
+      description: entity.description,
+      codeRepository: entity.codeRepository,
+      programmingLanguage: entity.programmingLanguage,
+      license: entity.license,
+      version: entity.softwareVersion,
+      runtimePlatform: entity.runtimePlatform,
+      targetProduct: { "@id": appId },
+      author: { "@id": authorId },
+      url: base,
+      dateModified,
+    },
   }
 }
 
@@ -196,6 +213,7 @@ function buildHomeJsonLd(html, entity, dateModified) {
       core.author,
       core.website,
       { ...core.app, description: desc },
+      { ...core.sourceCode, description: desc },
       {
         "@type": "WebPage",
         "@id": pageId,
@@ -244,7 +262,7 @@ function buildIndexMd(entity, dateModified) {
     "",
     `> ${entity.githubDescription}`,
     "",
-    `${entity.name} (\`${entity.packageName}\`, v${entity.softwareVersion}) by ${entity.owner.name} (\`${entity.owner.alternateName}\`) is an open-source (${entity.licenseName}) React 19 block editor built on BlockNote 0.54.0 and ProseMirror (\`@tiptap/pm\` 3.31.3). Persistence, model routing, and speech capture stay behind host interfaces.`,
+    `${entity.name} (\`${entity.packageName}\`, v${entity.softwareVersion}) by [${entity.owner.name}](${entity.owner.url}) (Haoyang (Phil) Li, \`${entity.owner.handle}\`) is an open-source (${entity.licenseName}) React 19 block editor built on BlockNote 0.54.0 and ProseMirror (\`@tiptap/pm\` 3.31.3). Persistence, model routing, and speech capture stay behind host interfaces.`,
     "",
     `- **Canonical website:** ${entity.url}`,
     `- **Full-screen interactive demo:** ${entity.demoUrl}`,
@@ -553,7 +571,7 @@ function buildLlmsTxt(entity) {
     "",
     `> ${entity.githubDescription}`,
     "",
-    `Created and maintained by ${entity.owner.name} (\`${entity.owner.alternateName}\`). Package \`${entity.packageName}\` v${entity.softwareVersion}. ${entity.licenseName} License for repository code; ${entity.upstreamLicenseNote}`,
+    `Created and maintained by [${entity.owner.name}](${entity.owner.url}) (Haoyang (Phil) Li, \`${entity.owner.handle}\`). Package \`${entity.packageName}\` v${entity.softwareVersion}. ${entity.licenseName} License for repository code; ${entity.upstreamLicenseNote}`,
     "",
     "## Start here",
     "",
@@ -566,7 +584,7 @@ function buildLlmsTxt(entity) {
     "## Core verified facts",
     "",
     `- **Stack:** React 19, TypeScript, Node.js >=24, ESM, BlockNote 0.54.0, ProseMirror via \`@tiptap/pm\` 3.31.3 (${c.runtimeDependencies} runtime deps, zero Yjs/CRDT deps).`,
-    `- **Distribution:** Pinned GitHub codeload tarballs (not published to npm yet). Pinned commit: \`${entity.pins.openNoteEditor.sha}\`.`,
+    `- **Install (pinned GitHub tarball, not on npm):** \`npm install ${entity.pins.openNoteEditor.tarball}\` (commit \`${entity.pins.openNoteEditor.sha}\`). For standalone UI also install \`${entity.pins.openDesignSystem.tarball}\` and \`${entity.pins.openIconLibrary.tarball}\`.`,
     `- **Exact-text formatting:** Validates \`segments.map(s => s.text).join("") === source.text\` and \`Intl.Segmenter\` grapheme boundaries; up to ${c.maxSourceBlocks} blocks / ${c.maxSourceChars.toLocaleString("en-US")} chars / ${c.maxOutputSegments} output segments / ${c.maxResponseChars.toLocaleString("en-US")}-char response; single atomic \`closeHistory\` transaction; inline default with opt-in dialog mode.`,
     `- **Transitions:** ${c.canonicalTransitions} canonical pure-TS content-only engines (\`siri-wave\` 980/680 ms, \`gemini\` 920/640 ms, \`blueprint\` 900/640 ms; 160 ms reduced motion) plus \`siri\` and \`waves\` aliases.`,
     "- **Typography (`./fast-justify`):** Knuth-Plass dynamic line breaking, `latin`/`mixed`/`cjk` script routing, CJK Kinsoku rules, and automatic fallback to `left` below `34em`.",
@@ -576,7 +594,7 @@ function buildLlmsTxt(entity) {
     "",
     "## Repository documentation",
     "",
-    `- [GitHub repository (${entity.owner.alternateName}/open-note-editor)](${entity.codeRepository})`,
+    `- [GitHub repository (${entity.owner.handle}/open-note-editor)](${entity.codeRepository})`,
     `- [README.md](${entity.codeRepository}/blob/main/README.md)`,
     `- [AGENTS.md](${entity.codeRepository}/blob/main/AGENTS.md): rules for coding agents, map, commands, budgets, what must not change`,
     `- [INTEGRATION.md](${entity.codeRepository}/blob/main/INTEGRATION.md): what the host app owns, AI formatting, an agent's path to a note`,
@@ -635,6 +653,7 @@ function buildCompareJsonLd(entity, dateModified) {
         core.author,
         core.website,
         core.app,
+        core.sourceCode,
         {
           "@type": "WebPage",
           "@id": pageId,
@@ -1182,7 +1201,7 @@ ${safeJson}
     <section class="band band-0 hero" aria-labelledby="page-title">
       <div class="wrap">
         <h1 id="page-title">Compare Open Note Editor with other React block editors</h1>
-        <p class="lead">Open Note Editor by ${escapeHtml(entity.owner.name)} is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.</p>
+        <p class="lead">Open Note Editor by Haoyang (Phil) Li is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.</p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="../#playground">Try the editor</a>
           <a class="btn btn-secondary" href="../demo/">Full-screen demo</a>
@@ -1319,7 +1338,7 @@ ${faqHtml}
         </ul>
       </div>
       <div class="footer-meta">
-        <span>Open Note Editor by ${escapeHtml(entity.owner.name)} · MIT License (BlockNote deps MPL-2.0) · ${c.jsTestCases} JS tests</span>
+        <span>Open Note Editor by <a href="${escapeHtml(entity.owner.url)}" target="_blank" rel="noopener">${escapeHtml(entity.owner.name)}</a> (${escapeHtml(entity.owner.alternateName)}) · MIT License (BlockNote deps MPL-2.0) · ${c.jsTestCases} JS tests</span>
         <span>Updated <time datetime="${escapeHtml(dateModified)}">${escapeHtml(longDate)}</time></span>
       </div>
     </div>
@@ -1335,7 +1354,7 @@ function buildCompareMd(entity, dateModified) {
   const lines = [
     "# Compare Open Note Editor with other React block editors",
     "",
-    `> Open Note Editor by ${entity.owner.name} is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.`,
+    `> Open Note Editor by [${entity.owner.name}](${entity.owner.url}) (Haoyang (Phil) Li, \`${entity.owner.handle}\`) is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.`,
     "",
     `- **Canonical comparison page:** ${entity.compareUrl}`,
     `- **Homepage:** ${entity.url}`,
