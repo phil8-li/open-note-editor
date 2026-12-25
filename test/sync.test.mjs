@@ -1222,7 +1222,8 @@ test("a long session keeps its memory", { skip: !SOAK && "set NOTE_SOAK_MINUTES 
       const words = docWords(view.state.doc)
       if (words.length > 200) { const { from, to } = { from: 1, to: view.state.doc.content.size - 1 }; view.dispatch(view.state.tr.replaceWith(from, to, block(`r${edits}`, "reset"))) }
       randomEdit(view, next, [...EDITS, "undo", "redo"], `w${edits++}x0_`)
-      view.seen.clear()
+      // What the test view remembers of each word would look like a leak.
+      for (const words of [view.seen, view.once, view.own, view.back, view.parts]) words.clear()
       conflicts.length = 0
       for (const { id } of sync.conflicts()) sync.resolve(id, "discard")
     }
