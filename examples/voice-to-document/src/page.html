@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Voice to document</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/editor.css">
+<link rel="stylesheet" href="/page.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>Voice to document</h1>
+    <p class="quiet">Final sentences go into the note. A colleague can write in it at the same time.</p>
+  </header>
+  <section class="card mine" aria-labelledby="mine-title">
+    <div class="bar">
+      <h2 id="mine-title">Your note</h2>
+      <div class="row">
+        <button type="button" id="undo">Undo</button>
+        <button type="button" id="redo">Redo</button>
+        <button type="button" id="record" class="primary">Start dictation</button>
+      </div>
+    </div>
+    <p id="listening" class="listening" role="status"></p>
+    <div id="mine" class="editor"></div>
+    <section id="missing" class="list" hidden><h3>Missing audio</h3><ul></ul></section>
+    <section id="conflicts" class="list" hidden><h3>Text without a place</h3><ul></ul></section>
+    <p class="state"><span id="state" role="status"></span> <button type="button" id="retry" hidden>Try again</button></p>
+  </section>
+  <section class="card" aria-labelledby="other-title">
+    <div class="bar"><h2 id="other-title">The same note, on the screen of a colleague</h2></div>
+    <p class="quiet">Write here, or delete a line, while the dictation runs.</p>
+    <div id="other" class="editor"></div>
+  </section>
+  <section class="card" aria-labelledby="faults-title">
+    <div class="bar"><h2 id="faults-title">Test a failure</h2></div>
+    <div class="faults">
+      <label><input type="checkbox" id="offline"> Your device has no network</label>
+      <label><input type="checkbox" id="full"> Your device cannot save</label>
+      <label><input type="checkbox" id="mixed"> Events come twice and in the wrong order</label>
+    </div>
+    <button type="button" id="crash">Reload the page now</button>
+  </section>
+</main>
+<script type="module" src="/page.js"></script>
+</body>
+</html>

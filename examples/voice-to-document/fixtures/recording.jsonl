@@ -1,0 +1,325 @@
+{"type":"input","recordingId":"garden-open-day","endSample":6016}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":0,"startSample":0,"endSample":6016,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-96.3}
+{"type":"input","recordingId":"garden-open-day","endSample":14336}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"revision":0,"startSample":6016,"endSample":14336,"text":"Let's","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":18432}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"revision":1,"startSample":6016,"endSample":18432,"text":"Let's","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":22528}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"revision":2,"startSample":6016,"endSample":22528,"text":"Let's plan","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":26624}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"revision":3,"startSample":6016,"endSample":26624,"text":"Let's plan the","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":30720}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"revision":4,"startSample":6016,"endSample":30720,"text":"Let's plan the","isFinal":false,"stableText":"Let's","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":34816}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"revision":5,"startSample":6016,"endSample":34816,"text":"Let's plan the open","isFinal":false,"stableText":"Let's","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":38912}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"revision":6,"startSample":6016,"endSample":38912,"text":"Let's plan the open day","isFinal":false,"stableText":"Let's plan","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":43008}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"revision":7,"startSample":6016,"endSample":43008,"text":"Let's plan the open day","isFinal":false,"stableText":"Let's plan the","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":47104}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"revision":8,"startSample":6016,"endSample":47104,"text":"Let's plan the open day for","isFinal":false,"stableText":"Let's plan the","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":51200}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"revision":9,"startSample":6016,"endSample":51200,"text":"Let's plan the open day for the","isFinal":false,"stableText":"Let's plan the open","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":55296}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"revision":10,"startSample":6016,"endSample":55296,"text":"Let's plan the open day for the","isFinal":false,"stableText":"Let's plan the open day","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":59392}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"revision":11,"startSample":6016,"endSample":59392,"text":"Let's plan the open day for the garden.","isFinal":false,"stableText":"Let's plan the open day","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":61440}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":1,"startSample":6016,"endSample":61440,"revision":12,"text":"Let's plan the open day for the garden.","isFinal":true,"kind":"speech","forced":false,"revised":false,"language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":69504}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":2,"startSample":61440,"endSample":69504,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-96.3}
+{"type":"input","recordingId":"garden-open-day","endSample":77824}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":0,"startSample":69504,"endSample":77824,"text":"We","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":81920}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":1,"startSample":69504,"endSample":81920,"text":"We open","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":86016}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":2,"startSample":69504,"endSample":86016,"text":"We open","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":90112}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":3,"startSample":69504,"endSample":90112,"text":"We open the","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":94208}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":4,"startSample":69504,"endSample":94208,"text":"We open the gate","isFinal":false,"stableText":"We","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":98304}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":5,"startSample":69504,"endSample":98304,"text":"We open the gate","isFinal":false,"stableText":"We open","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":102400}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":6,"startSample":69504,"endSample":102400,"text":"We open the gate at","isFinal":false,"stableText":"We open","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":106496}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":7,"startSample":69504,"endSample":106496,"text":"We open the gate at then","isFinal":false,"stableText":"We open the","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":110592}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":8,"startSample":69504,"endSample":110592,"text":"We open the gate at then","isFinal":false,"stableText":"We open the gate","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":114688}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":9,"startSample":69504,"endSample":114688,"text":"We open the gate at ten and","isFinal":false,"stableText":"We open the gate","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":118784}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":10,"startSample":69504,"endSample":118784,"text":"We open the gate at ten and close","isFinal":false,"stableText":"We open the gate at","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":122880}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":11,"startSample":69504,"endSample":122880,"text":"We open the gate at ten and close","isFinal":false,"stableText":"We open the gate at ten","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":126976}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"revision":12,"startSample":69504,"endSample":126976,"text":"We open the gate at ten and close at","isFinal":false,"stableText":"We open the gate at ten","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":129024}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":3,"startSample":69504,"endSample":129024,"revision":13,"text":"We open the gate at ten and close at four.","isFinal":true,"kind":"speech","forced":false,"revised":false,"language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":141696}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":4,"startSample":129024,"endSample":141696,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-11.2}
+{"type":"input","recordingId":"garden-open-day","endSample":150016}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":5,"revision":0,"startSample":141696,"endSample":150016,"text":"Mira","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":154112}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":5,"revision":1,"startSample":141696,"endSample":154112,"text":"Mira","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":158208}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":5,"revision":2,"startSample":141696,"endSample":158208,"text":"Mira brings","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":162304}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":5,"revision":3,"startSample":141696,"endSample":162304,"text":"Mira brings the","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":166400}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":5,"revision":4,"startSample":141696,"endSample":166400,"text":"Mira brings the","isFinal":false,"stableText":"Mira","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":170496}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":5,"revision":5,"startSample":141696,"endSample":170496,"text":"Mira brings the tables","isFinal":false,"stableText":"Mira","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":174592}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":5,"revision":6,"startSample":141696,"endSample":174592,"text":"Mira brings the tables on","isFinal":false,"stableText":"Mira brings","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":178688}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":5,"revision":7,"startSample":141696,"endSample":178688,"text":"Mira brings the tables on","isFinal":false,"stableText":"Mira brings the","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":182784}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":5,"revision":8,"startSample":141696,"endSample":182784,"text":"Mira brings the tables on Friday","isFinal":false,"stableText":"Mira brings the","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":186880}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":5,"revision":9,"startSample":141696,"endSample":186880,"text":"Mira brings the tables on Friday evening.","isFinal":false,"stableText":"Mira brings the tables","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":190976}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":5,"revision":10,"startSample":141696,"endSample":190976,"text":"Mira brings the tables on Friday evening.","isFinal":false,"stableText":"Mira brings the tables on","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":191488}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":5,"startSample":141696,"endSample":191488,"revision":11,"text":"Mira brings the tables on Friday evening.","isFinal":true,"kind":"speech","forced":false,"revised":false,"language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":228736}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":6,"startSample":191488,"endSample":228736,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-96.3}
+{"type":"input","recordingId":"garden-open-day","endSample":237056}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":0,"startSample":228736,"endSample":237056,"text":"The","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":241152}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":1,"startSample":228736,"endSample":241152,"text":"The seat","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":245248}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":2,"startSample":228736,"endSample":245248,"text":"The seat","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":249344}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":3,"startSample":228736,"endSample":249344,"text":"The seed swap","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":253440}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":4,"startSample":228736,"endSample":253440,"text":"The seed swap needs","isFinal":false,"stableText":"The","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":257536}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":5,"startSample":228736,"endSample":257536,"text":"The seed swap needs","isFinal":false,"stableText":"The seed","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":261632}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":6,"startSample":228736,"endSample":261632,"text":"The seed swap needs two","isFinal":false,"stableText":"The seed","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":265728}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":7,"startSample":228736,"endSample":265728,"text":"The seed swap needs two people","isFinal":false,"stableText":"The seed swap","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":269824}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":8,"startSample":228736,"endSample":269824,"text":"The seed swap needs two people","isFinal":false,"stableText":"The seed swap needs","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":273920}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":9,"startSample":228736,"endSample":273920,"text":"The seed swap needs two people at","isFinal":false,"stableText":"The seed swap needs","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":278016}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":10,"startSample":228736,"endSample":278016,"text":"The seed swap needs two people at the","isFinal":false,"stableText":"The seed swap needs two","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":282112}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":11,"startSample":228736,"endSample":282112,"text":"The seed swap needs two people at the","isFinal":false,"stableText":"The seed swap needs two people","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":286208}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"revision":12,"startSample":228736,"endSample":286208,"text":"The seed swap needs two people at the door.","isFinal":false,"stableText":"The seed swap needs two people","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":288256}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":7,"startSample":228736,"endSample":288256,"revision":13,"text":"The seed swap needs two people at the door.","isFinal":true,"kind":"speech","forced":false,"revised":false,"language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":295296}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":8,"startSample":288256,"endSample":295296,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-96.3}
+{"type":"input","recordingId":"garden-open-day","endSample":303616}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":0,"startSample":295296,"endSample":303616,"text":"Please","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":307712}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":1,"startSample":295296,"endSample":307712,"text":"Please","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":311808}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":2,"startSample":295296,"endSample":311808,"text":"Please write","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":315904}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":3,"startSample":295296,"endSample":315904,"text":"Please write the","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":320000}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":4,"startSample":295296,"endSample":320000,"text":"Please write the names","isFinal":false,"stableText":"Please","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":324096}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":5,"startSample":295296,"endSample":324096,"text":"Please write the names","isFinal":false,"stableText":"Please write","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":328192}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":6,"startSample":295296,"endSample":328192,"text":"Please write the names of","isFinal":false,"stableText":"Please write","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":332288}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":7,"startSample":295296,"endSample":332288,"text":"Please write the names of the","isFinal":false,"stableText":"Please write the","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":336384}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":8,"startSample":295296,"endSample":336384,"text":"Please write the names of the","isFinal":false,"stableText":"Please write the names","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":340480}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":9,"startSample":295296,"endSample":340480,"text":"Please write the names of the plants","isFinal":false,"stableText":"Please write the names","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":344576}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":10,"startSample":295296,"endSample":344576,"text":"Please write the names of the plants on","isFinal":false,"stableText":"Please write the names of","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":348672}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":11,"startSample":295296,"endSample":348672,"text":"Please write the names of the plants on","isFinal":false,"stableText":"Please write the names of the","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":352768}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"revision":12,"startSample":295296,"endSample":352768,"text":"Please write the names of the plants on the","isFinal":false,"stableText":"Please write the names of the","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":354816}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":9,"startSample":295296,"endSample":354816,"revision":13,"text":"Please write the names of the plants on the cards.","isFinal":true,"kind":"speech","forced":false,"revised":false,"language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":372480}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":10,"startSample":354816,"endSample":372480,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-11.2}
+{"type":"input","recordingId":"garden-open-day","endSample":423680}
+{"type":"gap","recordingId":"garden-open-day","segmentIndex":11,"startSample":372480,"endSample":423680,"reason":"device-changed"}
+{"type":"input","recordingId":"garden-open-day","endSample":428800}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":12,"revision":0,"startSample":423680,"endSample":428800,"text":"So","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":432896}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":12,"revision":1,"startSample":423680,"endSample":432896,"text":"So we","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":436992}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":12,"revision":2,"startSample":423680,"endSample":436992,"text":"So we","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":441088}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":12,"revision":3,"startSample":423680,"endSample":441088,"text":"So we have","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":445184}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":12,"revision":4,"startSample":423680,"endSample":445184,"text":"So we have water","isFinal":false,"stableText":"So","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":449280}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":12,"revision":5,"startSample":423680,"endSample":449280,"text":"So we have water","isFinal":false,"stableText":"So we","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":453376}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":12,"revision":6,"startSample":423680,"endSample":453376,"text":"So we have water near","isFinal":false,"stableText":"So we","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":457472}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":12,"revision":7,"startSample":423680,"endSample":457472,"text":"So we have water near the","isFinal":false,"stableText":"So we have","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":461568}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":12,"revision":8,"startSample":423680,"endSample":461568,"text":"So we have water near the","isFinal":false,"stableText":"So we have water","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":465664}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":12,"revision":9,"startSample":423680,"endSample":465664,"text":"So we have water near the second","isFinal":false,"stableText":"So we have water","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":469760}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":12,"revision":10,"startSample":423680,"endSample":469760,"text":"So we have water near the second bed.","isFinal":false,"stableText":"So we have water near","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":473856}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":12,"startSample":423680,"endSample":473856,"revision":11,"text":"So we have water near the second bed.","isFinal":true,"kind":"speech","forced":false,"revised":false,"language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":510592}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":13,"startSample":473856,"endSample":510592,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-96.3}
+{"type":"input","recordingId":"garden-open-day","endSample":518912}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":0,"startSample":510592,"endSample":518912,"text":"下","isFinal":false,"stableText":"","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":523008}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":1,"startSample":510592,"endSample":523008,"text":"下午","isFinal":false,"stableText":"","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":527104}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":2,"startSample":510592,"endSample":527104,"text":"下午有","isFinal":false,"stableText":"","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":531200}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":3,"startSample":510592,"endSample":531200,"text":"下午有一","isFinal":false,"stableText":"下","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":535296}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":4,"startSample":510592,"endSample":535296,"text":"下午有一个","isFinal":false,"stableText":"下午","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":539392}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":5,"startSample":510592,"endSample":539392,"text":"下午有一个给孩","isFinal":false,"stableText":"下午有","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":543488}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":6,"startSample":510592,"endSample":543488,"text":"下午有一个给孩子","isFinal":false,"stableText":"下午有一个","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":547584}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":7,"startSample":510592,"endSample":547584,"text":"下午有一个给孩子的","isFinal":false,"stableText":"下午有一个给","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":551680}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":8,"startSample":510592,"endSample":551680,"text":"下午有一个给孩子的种","isFinal":false,"stableText":"下午有一个给孩","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":555776}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":9,"startSample":510592,"endSample":555776,"text":"下午有一个给孩子的种植","isFinal":false,"stableText":"下午有一个给孩子","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":559872}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":10,"startSample":510592,"endSample":559872,"text":"下午有一个给孩子的种植活","isFinal":false,"stableText":"下午有一个给孩子的","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":563968}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":11,"startSample":510592,"endSample":563968,"text":"下午有一个给孩子的种植活动","isFinal":false,"stableText":"下午有一个给孩子的种","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":568064}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"revision":12,"startSample":510592,"endSample":568064,"text":"下午有一个给孩子的种植活动。","isFinal":false,"stableText":"下午有一个给孩子的种植","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":570112}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":14,"startSample":510592,"endSample":570112,"revision":13,"text":"下午有一个给孩子的种植活动。","isFinal":true,"kind":"speech","forced":false,"revised":false,"language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":579200}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":15,"startSample":570112,"endSample":579200,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-96.3}
+{"type":"input","recordingId":"garden-open-day","endSample":587520}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":16,"revision":0,"startSample":579200,"endSample":587520,"text":"我","isFinal":false,"stableText":"","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":591616}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":16,"revision":1,"startSample":579200,"endSample":591616,"text":"我们","isFinal":false,"stableText":"","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":595712}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":16,"revision":2,"startSample":579200,"endSample":595712,"text":"我们需","isFinal":false,"stableText":"","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":599808}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":16,"revision":3,"startSample":579200,"endSample":599808,"text":"我们需要三","isFinal":false,"stableText":"我","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":603904}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":16,"revision":4,"startSample":579200,"endSample":603904,"text":"我们需要三十","isFinal":false,"stableText":"我们需","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":608000}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":16,"revision":5,"startSample":579200,"endSample":608000,"text":"我们需要三十个","isFinal":false,"stableText":"我们需要","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":612096}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":16,"revision":6,"startSample":579200,"endSample":612096,"text":"我们需要三十个小","isFinal":false,"stableText":"我们需要三","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":616192}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":16,"revision":7,"startSample":579200,"endSample":616192,"text":"我们需要三十个小花","isFinal":false,"stableText":"我们需要三十","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":620288}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":16,"revision":8,"startSample":579200,"endSample":620288,"text":"我们需要三十个小花盆","isFinal":false,"stableText":"我们需要三十个","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":624384}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":16,"revision":9,"startSample":579200,"endSample":624384,"text":"我们需要三十个小花盆。","isFinal":false,"stableText":"我们需要三十个小","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":627456}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":16,"startSample":579200,"endSample":627456,"revision":10,"text":"我们需要三十个小花盆。","isFinal":true,"kind":"speech","forced":false,"revised":false,"language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":633984}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":17,"startSample":627456,"endSample":633984,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-96.3}
+{"type":"input","recordingId":"garden-open-day","endSample":642304}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":18,"revision":0,"startSample":633984,"endSample":642304,"text":"请","isFinal":false,"stableText":"","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":646400}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":18,"revision":1,"startSample":633984,"endSample":646400,"text":"请大","isFinal":false,"stableText":"","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":650496}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":18,"revision":2,"startSample":633984,"endSample":650496,"text":"请大家","isFinal":false,"stableText":"","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":654592}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":18,"revision":3,"startSample":633984,"endSample":654592,"text":"请大家带","isFinal":false,"stableText":"请","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":658688}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":18,"revision":4,"startSample":633984,"endSample":658688,"text":"请大家带上自","isFinal":false,"stableText":"请大","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":662784}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":18,"revision":5,"startSample":633984,"endSample":662784,"text":"请大家带上自己","isFinal":false,"stableText":"请大家带","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":666880}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":18,"revision":6,"startSample":633984,"endSample":666880,"text":"请大家带上自己的","isFinal":false,"stableText":"请大家带上","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":670976}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":18,"revision":7,"startSample":633984,"endSample":670976,"text":"请大家带上自己的水","isFinal":false,"stableText":"请大家带上自","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":675072}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":18,"revision":8,"startSample":633984,"endSample":675072,"text":"请大家带上自己的水杯","isFinal":false,"stableText":"请大家带上自己","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":679168}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":18,"revision":9,"startSample":633984,"endSample":679168,"text":"请大家带上自己的水杯。","isFinal":false,"stableText":"请大家带上自己的","language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":682240}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":18,"startSample":633984,"endSample":682240,"revision":10,"text":"请大家带上自己的水杯。","isFinal":true,"kind":"speech","forced":false,"revised":false,"language":"zh"}
+{"type":"input","recordingId":"garden-open-day","endSample":716416}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":19,"startSample":682240,"endSample":716416,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-96.3}
+{"type":"input","recordingId":"garden-open-day","endSample":724736}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":0,"startSample":716416,"endSample":724736,"text":"If","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":728832}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":1,"startSample":716416,"endSample":728832,"text":"If it","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":732928}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":2,"startSample":716416,"endSample":732928,"text":"If it","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":737024}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":3,"startSample":716416,"endSample":737024,"text":"If it rains,","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":741120}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":4,"startSample":716416,"endSample":741120,"text":"If it rains, we","isFinal":false,"stableText":"If","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":745216}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":5,"startSample":716416,"endSample":745216,"text":"If it rains, we","isFinal":false,"stableText":"If it","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":749312}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":6,"startSample":716416,"endSample":749312,"text":"If it rains, we move","isFinal":false,"stableText":"If it","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":753408}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":7,"startSample":716416,"endSample":753408,"text":"If it rains, we move everything","isFinal":false,"stableText":"If it rains,","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":757504}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":8,"startSample":716416,"endSample":757504,"text":"If it rains, we move everything","isFinal":false,"stableText":"If it rains, we","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":761600}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":9,"startSample":716416,"endSample":761600,"text":"If it rains, we move everything into","isFinal":false,"stableText":"If it rains, we","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":765696}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":10,"startSample":716416,"endSample":765696,"text":"If it rains, we move everything into the","isFinal":false,"stableText":"If it rains, we move","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":769792}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":11,"startSample":716416,"endSample":769792,"text":"If it rains, we move everything into the","isFinal":false,"stableText":"If it rains, we move everything","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":773888}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"revision":12,"startSample":716416,"endSample":773888,"text":"If it rains, we move everything into the barn.","isFinal":false,"stableText":"If it rains, we move everything","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":775936}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":20,"startSample":716416,"endSample":775936,"revision":13,"text":"If it rains, we move everything into the barn.","isFinal":true,"kind":"speech","forced":false,"revised":false,"language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":782976}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":21,"startSample":775936,"endSample":782976,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-96.3}
+{"type":"input","recordingId":"garden-open-day","endSample":791296}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":22,"revision":0,"startSample":782976,"endSample":791296,"text":"Tomas","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":795392}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":22,"revision":1,"startSample":782976,"endSample":795392,"text":"Tomas","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":799488}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":22,"revision":2,"startSample":782976,"endSample":799488,"text":"Tomas checks","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":803584}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":22,"revision":3,"startSample":782976,"endSample":803584,"text":"Tomas checks the","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":807680}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":22,"revision":4,"startSample":782976,"endSample":807680,"text":"Tomas checks the","isFinal":false,"stableText":"Tomas","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":811776}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":22,"revision":5,"startSample":782976,"endSample":811776,"text":"Tomas checks the weather","isFinal":false,"stableText":"Tomas","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":815872}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":22,"revision":6,"startSample":782976,"endSample":815872,"text":"Tomas checks the weather on","isFinal":false,"stableText":"Tomas checks","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":819968}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":22,"revision":7,"startSample":782976,"endSample":819968,"text":"Tomas checks the weather on","isFinal":false,"stableText":"Tomas checks the","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":824064}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":22,"revision":8,"startSample":782976,"endSample":824064,"text":"Tomas checks the weather on Thursday.","isFinal":false,"stableText":"Tomas checks the","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":828160}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":22,"startSample":782976,"endSample":828160,"revision":9,"text":"Tomas checks the weather on Thursday.","isFinal":true,"kind":"speech","forced":false,"revised":false,"language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":836224}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":23,"startSample":828160,"endSample":836224,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-96.3}
+{"type":"input","recordingId":"garden-open-day","endSample":844544}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":24,"revision":0,"startSample":836224,"endSample":844544,"text":"That","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":848640}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":24,"revision":1,"startSample":836224,"endSample":848640,"text":"That","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":852736}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":24,"revision":2,"startSample":836224,"endSample":852736,"text":"That is","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":856832}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":24,"revision":3,"startSample":836224,"endSample":856832,"text":"That is all","isFinal":false,"stableText":"","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":860928}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":24,"revision":4,"startSample":836224,"endSample":860928,"text":"That is all","isFinal":false,"stableText":"That","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":865024}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":24,"revision":5,"startSample":836224,"endSample":865024,"text":"That is all for","isFinal":false,"stableText":"That","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":869120}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":24,"revision":6,"startSample":836224,"endSample":869120,"text":"That is all for","isFinal":false,"stableText":"That is","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":873216}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":24,"revision":7,"startSample":836224,"endSample":873216,"text":"That is all for today.","isFinal":false,"stableText":"That is","language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":876288}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":24,"startSample":836224,"endSample":876288,"revision":8,"text":"That is all for today.","isFinal":true,"kind":"speech","forced":false,"revised":false,"language":"en"}
+{"type":"input","recordingId":"garden-open-day","endSample":887680}
+{"type":"transcript","recordingId":"garden-open-day","segmentIndex":25,"startSample":876288,"endSample":887680,"revision":0,"text":"","isFinal":true,"kind":"silence","forced":false,"revised":false,"levelDbfs":-96.3}
+{"type":"end","recordingId":"garden-open-day","state":"completed","endSample":887680,"segments":26,"gaps":1}

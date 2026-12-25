@@ -1,0 +1,84 @@
+/* Names and values of Open Design System (css/palette.css and css/tokens.css), only the ones that this page uses. */
+:root {
+  --background: #ffffff; --foreground: #0c1014; --canvas: #ffffff; --card: #ffffff; --muted: #f8f9f9; --muted-foreground: #5f6670;
+  --primary: #0c1014; --primary-foreground: #ffffff; --secondary: #f0f2f5; --secondary-hover: #dce0e5;
+  --hairline: oklch(0 0 0 / 7%); --hairline-strong: oklch(0 0 0 / 26%); --ring: #3849da;
+  --warning-text: oklch(0.52 0.13 82); --alert-text: #b74a00; --record: oklch(0.58 0.2 25);
+  --space-2xs: 4px; --space-xs: 6px; --space-sm: 8px; --space-md: 12px; --space-lg: 16px; --space-xl: 20px; --space-2xl: 24px; --space-5xl: 40px;
+  --radius-lg: 0.75rem; --radius-3xl: 1rem; --radius-pill: 999px; --row-height: 36px; --touch-target: 44px; --min-target: 24px; --page-gutter: 16px;
+  /* The same sizes in rem, so that they follow the text size of the browser. */
+  --type-h3-size: 1.5rem; --type-h3-leading: 1.625rem; --type-h4-size: 1.25rem; --type-h4-leading: 1.375rem; --type-body-size: 1rem; --type-body-leading: 1.625rem;
+  --type-body-sm-size: 0.875rem; --type-body-sm-leading: 1.375rem; --type-body-sm-strong-weight: 600;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", ui-sans-serif, system-ui, sans-serif;
+  --duration-hover: 150ms;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: oklch(0.145 0 0); --foreground: oklch(0.985 0 0); --canvas: #141414; --card: oklch(0.205 0 0); --muted: oklch(0.269 0.008 254); --muted-foreground: oklch(0.708 0 0);
+    --primary: oklch(0.922 0 0); --primary-foreground: oklch(0.205 0 0); --secondary: #25292e; --secondary-hover: #363c44;
+    --hairline: oklch(1 0 0 / 8%); --hairline-strong: oklch(1 0 0 / 50%); --ring: oklch(0.62 0.19 274);
+    --warning-text: oklch(0.78 0.13 82); --alert-text: oklch(0.73 0.15 39); --record: oklch(0.64 0.21 25);
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--canvas); color: var(--foreground); font: 400 var(--type-body-sm-size) / var(--type-body-sm-leading) var(--font-sans); }
+h1, h2, h3, p, ul { margin: 0; padding: 0; }
+h1 { font-size: var(--type-h3-size); line-height: var(--type-h3-leading); font-weight: 650; letter-spacing: -0.025em; }
+h2 { font-size: var(--type-body-size); line-height: var(--type-h4-leading); font-weight: var(--type-body-sm-strong-weight); letter-spacing: -0.02em; }
+h3 { font-size: var(--type-body-sm-size); font-weight: var(--type-body-sm-strong-weight); }
+main { display: grid; gap: var(--space-lg); max-width: 1120px; margin-inline: auto; padding: var(--space-2xl) var(--page-gutter) var(--space-5xl); align-items: start; }
+header { display: grid; gap: var(--space-2xs); }
+.quiet { color: var(--muted-foreground); }
+.card { display: grid; gap: var(--space-md); min-width: 0; padding: var(--space-lg); border: 1px solid var(--hairline); border-radius: var(--radius-3xl); background: var(--card); }
+.bar, .row, .state { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.bar { justify-content: space-between; min-height: var(--row-height); }
+
+button { min-height: var(--row-height); padding: var(--space-xs) var(--space-md); border: 0; border-radius: var(--radius-pill); background: var(--secondary); color: var(--foreground); font: inherit; font-weight: 500; cursor: pointer; transition: background-color var(--duration-hover); }
+button:hover { background: var(--secondary-hover); }
+button.primary { background: var(--primary); color: var(--primary-foreground); }
+button.primary:hover { background: color-mix(in srgb, var(--primary) 88%, var(--card)); }
+button[aria-disabled="true"], button[aria-disabled="true"]:hover { background: var(--secondary); color: var(--muted-foreground); opacity: 0.6; cursor: default; }
+:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+#crash { justify-self: start; }
+
+.listening { display: flex; align-items: center; gap: var(--space-xs); min-height: var(--type-body-sm-leading); color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.listening[data-live="true"]::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--record); }
+.state { min-height: var(--row-height); color: var(--muted-foreground); }
+.state [data-tone="alert"] { color: var(--alert-text); }
+.list { display: grid; gap: var(--space-xs); padding: var(--space-md); border-radius: var(--radius-lg); background: var(--muted); }
+.list ul { display: grid; gap: var(--space-xs); list-style: none; }
+.list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-xs) var(--space-md); }
+.list li > span { flex: 1 1 12em; overflow-wrap: anywhere; white-space: pre-line; }
+.list button { background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline); }
+.list button:hover { background: var(--secondary-hover); }
+.faults { display: grid; gap: var(--space-2xs); }
+.faults label { display: flex; align-items: center; gap: var(--space-sm); min-height: 32px; cursor: pointer; }
+.faults input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
+
+/* The editor. Its own stylesheet has large headings and a wide left side for buttons that this page does not have. */
+.editor.bn-editor { min-height: 240px; padding: 0; font-family: var(--font-sans); font-size: var(--type-body-size); outline: none; }
+.editor:focus-within { outline: 2px solid var(--ring); outline-offset: 6px; border-radius: var(--space-2xs); }
+.editor [data-content-type="heading"] { --level: 1.25em; padding-top: var(--space-xs); }
+.editor [data-content-type="heading"][data-level="3"] { --level: 1em; padding-top: var(--space-md); }
+.editor .bn-inline-content { overflow-wrap: anywhere; line-height: var(--type-body-leading); }
+
+/* Text that can still change. It is a decoration of the view and never a part of the note. */
+.preview { color: var(--muted-foreground); }
+.preview .pending { text-decoration: underline dotted 1px; text-underline-offset: 4px; }
+.preview .dot { display: inline-block; width: 8px; height: 8px; margin-inline: var(--space-2xs); border-radius: var(--radius-pill); background: var(--record); vertical-align: 1px; }
+.preview[data-paragraph="true"] { display: block; padding-top: var(--space-xs); }
+.preview[data-paragraph="true"] .dot { margin-inline-start: 0; }
+/* The editor ends such a line with a line break of its own. */
+.preview[data-paragraph="true"] ~ .ProseMirror-trailingBreak, .preview[data-paragraph="true"] ~ .ProseMirror-separator { display: none !important; }
+
+@media (min-width: 900px) {
+  main { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: auto auto 1fr; }
+  header { grid-column: 1 / -1; }
+  .card { padding: var(--space-xl) var(--space-2xl); }
+  .mine { grid-row: 2 / span 2; }
+  .mine .bn-editor { min-height: 420px; }
+}
+@media (pointer: coarse) { button, .faults label { min-height: var(--touch-target); } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

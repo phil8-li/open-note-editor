@@ -1,0 +1,27 @@
+{
+  "name": "voice-to-document",
+  "private": true,
+  "type": "module",
+  "description": "Speech becomes text in a shared note, and no word is lost, repeated or put in the wrong place.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/scenarios.test.mjs tests/page.test.mjs && node tests/stress.mjs --rounds 300 --seed 1",
+    "stress": "node tests/stress.mjs",
+    "bench": "node --expose-gc tests/bench.mjs",
+    "screenshots": "node tests/screenshots.mjs"
+  },
+  "dependencies": {
+    "@blocknote/core": "0.54.0",
+    "@phil8-li/open-local-voice-runtime": "https://codeload.github.com/phil8-li/open-local-voice-runtime/tar.gz/0000000000000000000000000000000000000000",
+    "@phil8-li/open-note-editor": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/0000000000000000000000000000000000000000",
+    "@tiptap/pm": "3.31.3",
+    "esbuild": "0.28.1"
+  },
+  "devDependencies": {
+    "playwright-core": "1.63.0"
+  }
+}
