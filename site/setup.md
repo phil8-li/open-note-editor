@@ -126,7 +126,7 @@ node --input-type=module -e 'import * as core from "@phil8-li/open-note-editor/c
 
 Expected output: `function function`.
 
-- **In a cloned repository (Option C):** run the build and all JavaScript tests (`40` files, `536` test cases):
+- **In a cloned repository (Option C):** run the build and all JavaScript tests (`40` files, `547` test cases):
 
 ```sh
 npm test
@@ -163,7 +163,7 @@ cd server && uv run pytest test_server.py -q
 | `@phil8-li/open-note-editor` | 127 | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
 | `@phil8-li/open-note-editor/react` | 178 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
 | `@phil8-li/open-note-editor/core` | 145 | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
-| `@phil8-li/open-note-editor/engine` | 30 | Notes without a page: checked operations, proposals with partial acceptance, schema versions, search, and Markdown export |
+| `@phil8-li/open-note-editor/engine` | 31 | Notes without a page: checked operations, proposals with partial acceptance, schema versions, search, and Markdown export |
 | `@phil8-li/open-note-editor/sync` | 8 | Optional offline edits and several devices, with a server that you provide |
 | `@phil8-li/open-note-editor/browser-speech` | 1 | browserDictation adapter for the Web Speech API |
 | `@phil8-li/open-note-editor/local-voice` | 9 | Local MLX voice server client, health check, metering, and audio-blob transcription |

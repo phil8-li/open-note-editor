@@ -66,15 +66,56 @@ export type NoteOperationResult = {
 } | {
     status: "duplicate" | "unchanged";
 };
+/** A lasting id supplied by the app, not an editor or connection id. */
+export type NoteStrictScope = {
+    documentId: string;
+};
+export type NoteOperationRefusal = {
+    status: "conflict";
+    reason: "payload-mismatch";
+    operationId: string;
+    expectedDigest: string;
+    actualDigest: string;
+} | {
+    status: "conflict";
+    reason: "document-mismatch";
+    operationId: string;
+    expectedDocumentId: string;
+    actualDocumentId: string;
+} | {
+    status: "unknown";
+    reason: "legacy-id-only" | "ledger-evicted" | "no-evidence" | "no-ledger";
+    operationId: string;
+};
+export type NoteStrictOperationResult = NoteOperationResult | NoteOperationRefusal;
+/** Oldest first. Id alone for legacy writes; a third field keeps the original note when a file is copied. */
+export type NoteOperationLedgerRecord = {
+    version: 1;
+    documentId: string;
+    entries: ([id: string] | [id: string, digest: string] | [id: string, digest: string, documentId: string])[];
+    evicted?: string;
+};
+type Digests = Record<string, string>;
 export type NoteOperationMeta = {
     operationId?: string;
     operationIds?: string[];
     author?: NoteAuthor;
+    digests?: Digests;
 };
+type Verdict = {
+    status: "new";
+    digest: string;
+    operations: NoteOperation[];
+} | {
+    status: "duplicate";
+} | NoteOperationRefusal;
 export type NoteOperationLedgerState = {
     has(id: string): boolean;
     ids(): string[];
     readonly size: number;
+    judge?(id: string, operations: readonly NoteOperation[], doc: ProseMirrorNode, target?: string): Verdict;
+    record?(): NoteOperationLedgerRecord;
+    add?(ids: readonly string[], digests?: Digests): NoteOperationLedgerState;
 };
 export declare function isValidId(value: unknown): value is string;
 export declare function isValidOperationId(value: unknown): value is string;
@@ -98,13 +139,24 @@ export declare function findOperationLedgerState(state: EditorState): NoteOperat
 export declare function hasOperationBlocks(doc: ProseMirrorNode, operationId: string): boolean;
 /** The ids that the ledger of this state remembers, oldest first. Save them with the note, and pass them as `applied`. */
 export declare function appliedNoteOperations(state: EditorState): string[];
+/** A detached snapshot for editors without a session. Save it with the blocks and applied ids of this same state. */
+export declare function noteOperationLedgerRecord(state: EditorState): NoteOperationLedgerRecord | null;
+export declare function validateStrictScope(scope: unknown): NoteStrictScope;
 export declare function createNoteOperationLedger(options?: {
     limit?: number;
     applied?: readonly string[];
+    strict?: NoteStrictScope;
+    record?: NoteOperationLedgerRecord;
 }): Plugin;
 /** The body that holds the text of a block or of one table cell, and where its text starts after the start of the block. */
 export declare function textPlace(block: ProseMirrorNode, cell?: readonly [number, number]): {
     body: ProseMirrorNode;
     start: number;
 } | null;
-export declare function applyNoteOperations(state: EditorState, operations: readonly NoteOperation[], options?: NoteOperationOptions): NoteOperationResult;
+/** Validates and builds one transaction for the operations; pass `strict` to return `conflict` or `unknown` refusals instead of the legacy id-only result. */
+export declare function applyNoteOperations(state: EditorState, operations: readonly NoteOperation[], options: NoteOperationOptions & {
+    strict: NoteStrictScope | undefined;
+}): NoteStrictOperationResult;
+export declare function applyNoteOperations(state: EditorState, operations: readonly NoteOperation[], options?: NoteOperationOptions & {
+    strict?: never;
+}): NoteOperationResult;

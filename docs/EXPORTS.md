@@ -225,13 +225,18 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | Name | Kind | Entries | About |
 | --- | --- | --- | --- |
 | `appliedNoteOperations` | function | `./engine` | The ids that the ledger of this state remembers, oldest first. |
-| `applyNoteOperations` | function | `./engine` | `(state: EditorState, operations: readonly NoteOperation[], options?: NoteOperationOptions): NoteOperationResult` |
-| `createNoteOperationLedger` | function | `./engine` | `(options?: { limit?: number; applied?: readonly string[]; }): Plugin` |
+| `applyNoteOperations` | function | `./engine` | Validates and builds one transaction for the operations; pass `strict` to return `conflict` or `unknown` refusals instead of the legacy id-only result. |
+| `createNoteOperationLedger` | function | `./engine` | `(options?: { limit?: number; applied?: readonly string[]; strict?: NoteStrictScope; record?: NoteOperationLedgerRecord; }): Plugin` |
+| `noteOperationLedgerRecord` | function | `./engine` | A detached snapshot for editors without a session. |
 | `NoteAuthor` | type | `./engine` |  |
 | `NoteOperation` | type | `./engine` |  |
+| `NoteOperationLedgerRecord` | type | `./engine` | Oldest first. |
 | `NoteOperationOptions` | type | `./engine` |  |
+| `NoteOperationRefusal` | type | `./engine` |  |
 | `NoteOperationResult` | type | `./engine` |  |
 | `NotePlace` | type | `./engine` |  |
+| `NoteStrictOperationResult` | type | `./engine` |  |
+| `NoteStrictScope` | type | `./engine` | A lasting id supplied by the app, not an editor or connection id. |
 
 ## src/engine/proposals
 
@@ -255,8 +260,9 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 
 | Name | Kind | Entries | About |
 | --- | --- | --- | --- |
-| `createNoteSession` | function | `./engine` | `(input?: NoteFile \| readonly NoteBlock[], options?: { migrations?: readonly NoteMigration[]; schemaVersion?: number; onListenerError?: (error: …` |
+| `createNoteSession` | function | `./engine` | Opens a headless note session with history and an operation ledger; pass `strict` for payload and document-scope checks that return refusals. |
 | `NoteSession` | type | `./engine` |  |
+| `NoteStrictSession` | type | `./engine` | Opting in also opts in to handling refusals, without widening the existing NoteSession result. |
 
 ## src/external-voice-provider
 

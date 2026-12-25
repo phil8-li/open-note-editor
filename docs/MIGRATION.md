@@ -32,6 +32,16 @@ From 0.2.0 to 0.3.0 and back. There are no tags: a version is a commit, and the 
 - **Notes changed by programs:** store `session.toFile()` in place of the plain blocks. `NoteEditor` takes `file.blocks`.
 - **Format from a server:** use `createNoteFormatProposal`, so that an edit in another block does not refuse the result.
 
+## Opt into strict operation ids
+
+The default still checks only the id. To [check the payload and destination too](ENGINE.md#strict-operation-ids):
+
+1. Give each note a permanent id and open its existing file with `createNoteSession(file, { strict: { documentId } })`. Keep `schemaVersion` as it is. Continue saving the whole `toFile()` result in one write.
+2. Handle `conflict` and `unknown` before marking a job done. On an old file, even an exact retry of an id in `appliedOperations` returns `unknown` with `legacy-id-only`: the original operations cannot be inferred from the current note. Reconcile with the note and the job log, not an automatic retry. Check `refused` on proposal acceptance too.
+3. Upgrade every writer. A session without `strict` preserves `operationLedger` as an extra field but adds new ids only to `appliedOperations`. Reopening with `strict` keeps the earlier digests and treats the added ids as `legacy-id-only`. It cannot reconstruct ids forgotten before the upgrade.
+
+A strict reader rejects a malformed or newer ledger with `invalid-note`. Keep the original file. To read it without interpreting that field, leave out `strict`; do not overwrite it with a blocks-only save.
+
 ## Downgrade
 
 0.2.0 opens every note that it can write itself, also after 0.3.0 saved it. Two things to know:

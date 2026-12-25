@@ -28,7 +28,9 @@ var NoteProposalError = class extends Error {
   }
 };
 function isPlainObject(value) {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  if (!value || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 function hasOnlyKeys(obj, allowed) {
   for (const key of Object.keys(obj)) {

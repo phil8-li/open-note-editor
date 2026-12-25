@@ -10,7 +10,7 @@ Open:
 
 | Subject | State |
 | --- | --- |
-| Size of `./engine` and `./sync` | 22.6 and 19.3 kB. The goals were 15 and 6 |
+| Size of `./engine` and `./sync` | 26.1 and 19.3 kB. The goals were 15 and 6 |
 | Opening small notes | 1 to 2 ms slower at 50 blocks, 5 to 9%. The largest part was the BlockNote schema, which each editor built again (3.3 ms); now all editors share it. The rest is the wider schema for unknown content and the window plugin |
 | `engines.node` | Says `>=24`, although all tests pass on 22 |
 | One very large block | A table with thousands of rows is always completely in the page |
@@ -30,6 +30,7 @@ A push to `main` publishes the site. There is no npm release.
 
 ## Things that are easy to break
 
+- **Strict ledger version 1** compares the submitted JSON, not the final blocks. Keep its canonicalization, digest and filter layout stable across releases. Save the ledger and blocks together. Sync still stores ids only: [limits](LIMITS.md#known-limits).
 - **A new block needs decorations to notice the window.** ProseMirror redraws a block only when its node or its decorations change. When the window is off, the whole note still has one decoration. Without it, a note that gets shorter shows empty space.
 - **The window must not grow and move in one frame.** After an edit it grows by up to 40 blocks, and is placed again one frame later. Otherwise every 26th new line is drawn twice.
 - **`posAtCoords` outside of the page reads each hidden block.** Do not call it while scrolling.

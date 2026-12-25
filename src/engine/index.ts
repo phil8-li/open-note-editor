@@ -33,11 +33,16 @@ export {
   applyNoteOperations,
   createNoteOperationLedger,
   appliedNoteOperations,
+  noteOperationLedgerRecord,
   type NoteAuthor,
   type NoteOperation,
+  type NoteOperationLedgerRecord,
   type NoteOperationOptions,
+  type NoteOperationRefusal,
   type NoteOperationResult,
   type NotePlace,
+  type NoteStrictOperationResult,
+  type NoteStrictScope,
 } from "./operations.ts"
 
 export {
@@ -66,4 +71,5 @@ export {
 export {
   createNoteSession,
   type NoteSession,
+  type NoteStrictSession,
 } from "./session.ts"

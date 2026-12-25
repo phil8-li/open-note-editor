@@ -554,21 +554,73 @@ function acceptNoteProposal(state, proposal, hunkIds) {
     if (h.open) throw new NoteProposalError("proposal-closed", `Hunk '${h.id}' is open. Call finishNoteProposal first.`);
   }
   const ledger = findOperationLedgerState(state);
-  const acceptedSet = new Set(valid.hunks.filter((h) => h.status === "accepted" || ledger?.has(`${valid.id}/${h.id}`)).map((h) => h.id));
+  const refused = [];
+  const digests = {};
+  const acceptedSet = /* @__PURE__ */ new Set();
+  if (ledger?.judge) {
+    const byId = /* @__PURE__ */ new Map();
+    for (const h of valid.hunks) {
+      if (byId.has(h.id)) throw new NoteProposalError("invalid-proposal", "Hunk ids must be unique.");
+      byId.set(h.id, h);
+    }
+    const verified = /* @__PURE__ */ new Map();
+    const visiting = /* @__PURE__ */ new Set();
+    const isVerified = (id) => {
+      const cached = verified.get(id);
+      if (cached !== void 0) return cached;
+      if (visiting.has(id)) return false;
+      const h = byId.get(id);
+      if (!h) return false;
+      const opId = `${valid.id}/${h.id}`;
+      if (!ledger.has(opId)) {
+        verified.set(id, false);
+        return false;
+      }
+      visiting.add(id);
+      const ok = h.needs.every(isVerified) && ledger.judge(opId, [h.operation], state.doc).status === "duplicate";
+      visiting.delete(id);
+      verified.set(id, ok);
+      return ok;
+    };
+    for (const h of valid.hunks) {
+      if (isVerified(h.id)) acceptedSet.add(h.id);
+    }
+  } else {
+    for (const h of valid.hunks) {
+      if (h.status === "accepted" || ledger?.has(`${valid.id}/${h.id}`)) acceptedSet.add(h.id);
+    }
+  }
   const tr = closeHistory(state.tr).setTime(0);
   const acceptedNow = [];
   const alreadyDone = /* @__PURE__ */ new Set();
   const conflicts = [];
   for (const hunk of targets) {
-    if (hunk.status !== "pending") continue;
     const opId = `${valid.id}/${hunk.id}`;
+    if (hunk.status === "accepted") {
+      if (ledger?.judge) {
+        const verdict2 = ledger.judge(opId, [hunk.operation], tr.doc);
+        if (verdict2.status === "conflict" || verdict2.status === "unknown") refused.push({ hunkId: hunk.id, ...verdict2 });
+      }
+      continue;
+    }
+    if (hunk.status !== "pending") continue;
     const insertsBlocks = hunk.operation.type === "insert" || hunk.operation.type === "replace";
-    if (ledger?.has(opId) || insertsBlocks && hasOperationBlocks(tr.doc, opId)) {
+    if (ledger?.judge && hunk.needs.some((dep) => !acceptedSet.has(dep))) {
+      conflicts.push({ hunkId: hunk.id, blockId: null, reason: "needs-hunk" });
+      continue;
+    }
+    const verdict = ledger?.judge?.(opId, [hunk.operation], tr.doc);
+    if (verdict?.status === "conflict" || verdict?.status === "unknown") {
+      refused.push({ hunkId: hunk.id, ...verdict });
+      continue;
+    }
+    if (verdict ? verdict.status === "duplicate" : ledger?.has(opId) || insertsBlocks && hasOperationBlocks(tr.doc, opId)) {
       alreadyDone.add(hunk.id);
       acceptedSet.add(hunk.id);
       continue;
     }
-    const ev = evaluateHunk(tr.doc, hunk, acceptedSet);
+    const cleanHunk = verdict?.status === "new" ? { ...hunk, operation: verdict.operations[0] } : hunk;
+    const ev = evaluateHunk(tr.doc, cleanHunk, acceptedSet);
     if (!ev.ready) {
       conflicts.push(ev.conflict);
       continue;
@@ -578,6 +630,7 @@ function acceptNoteProposal(state, proposal, hunkIds) {
       if (applied.status === "applied") {
         for (const step of applied.transaction.steps) tr.step(step);
       }
+      if (verdict?.status === "new") digests[opId] = verdict.digest;
       acceptedNow.push(hunk.id);
       acceptedSet.add(hunk.id);
     } catch (err) {
@@ -586,17 +639,17 @@ function acceptNoteProposal(state, proposal, hunkIds) {
   }
   const markDone = /* @__PURE__ */ new Set([...acceptedNow, ...alreadyDone]);
   const nextProposal = markDone.size ? keepRead(valid, { ...valid, hunks: valid.hunks.map((h) => markDone.has(h.id) ? { ...h, status: "accepted" } : h) }) : valid;
-  if (!acceptedNow.length || !tr.docChanged) {
-    return { transaction: null, proposal: nextProposal, accepted: acceptedNow, conflicts };
-  }
+  const result = { proposal: nextProposal, accepted: acceptedNow, conflicts, ...ledger?.judge ? { refused } : {} };
+  if (!acceptedNow.length || !tr.docChanged) return { transaction: null, ...result };
   checkChangedRanges(tr);
   const opIds = acceptedNow.map((id) => `${valid.id}/${id}`);
   tr.setMeta(OPERATION_META_KEY, {
     operationId: opIds[0],
     ...opIds.length > 1 ? { operationIds: opIds } : {},
+    ...ledger?.judge ? { digests } : {},
     author: valid.author
   });
-  return { transaction: tr, proposal: nextProposal, accepted: acceptedNow, conflicts };
+  return { transaction: tr, ...result };
 }
 function rejectNoteProposal(proposal, hunkIds) {
   const { proposal: valid } = validateProposal(proposal);

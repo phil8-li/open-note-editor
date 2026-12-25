@@ -51,7 +51,7 @@ If you have your own `EditorState`, use the parts: `openNote`, `applyNoteOperati
 - `from` and `to` count UTF-16 units, as `String.slice` does. A mention or a formula counts as one unit.
 - `cell` is `[row, column]`, both from 0, as in `content.rows[row].cells[column]`. `from` and `to` then count in that cell. To add or remove a row, replace the table.
 - A list of operations runs in order. If one fails, `applyNoteOperations` throws a `NoteOperationError` with the `index` of the operation, and nothing changed.
-- `status` is `applied`, `duplicate` or `unchanged`. Only `applied` has a `transaction` and `blockIds`.
+- By default `status` is `applied`, `duplicate` or `unchanged`. Only `applied` has a `transaction` and `blockIds`.
 - One call is one undo step. A letter that the person types right after it is the next one.
 
 ### Blocks for `insert` and `replace`
@@ -78,11 +78,58 @@ A type that is not in the table, an inline item in another form, or a wrong valu
 Give an `operationId` to each commit that a network or a queue can repeat. Then:
 
 - The new top-level block number `n` gets the id `<operationId>/<n>`, and a new block below one gets `<operationId>/n<k>`.
-- The same id again answers `duplicate`, when the list of applied ids has it or when such a block is in the note.
+- By default the same id again answers `duplicate`, when the list of applied ids has it or when such a block is in the note.
 
 The list of ids is a ProseMirror plugin, `createNoteOperationLedger()`. A session has it. The editor does not, so add it there: see below. Without the plugin, a repeat after the person removed all new blocks inserts them again, and a repeated `replaceText` can only be stopped by its `expect`. The plugin remembers up to 10,000 ids, also after undo.
 
 **Save the ids with the note.** They are only in memory. `toFile()` has them. In the editor, `appliedNoteOperations(state)` gives them, and `createNoteOperationLedger({ applied })` takes them back after a reload. The list belongs to one note: give each note its own editor with `key={noteId}`. When one editor opens another note, the plugin starts again with the ids that it got at first.
+
+### Strict operation ids
+
+If two jobs accidentally share an id, the default ledger treats the second as a retry even when the text differs. To catch that, open the session with `strict` and a stable `documentId` from your app. Keep that id across restarts. When you receive a command, pass its intended document id too; otherwise the session assumes its own.
+
+```js
+import { createNoteSession } from "@phil8-li/open-note-editor/engine"
+
+const strict = { documentId: "list-3" }
+const session = createNoteSession([{ id: "a", type: "paragraph", content: "Colors" }], { strict })
+const add = content => [{ type: "insert", place: { after: "a" }, blocks: [{ type: "paragraph", content }] }]
+const command = { operationId: "job-7", strict }
+console.log(session.apply(add("red"), command).status)
+const saved = JSON.parse(JSON.stringify(session.toFile()))
+const reopened = createNoteSession(saved, { strict })
+console.log(reopened.apply(add("red"), command).status)
+const result = reopened.apply(add("blue"), command)
+console.log(result.status, result.reason)
+
+// Migration: an older file may have only the list of applied ids.
+const { blocks, appliedOperations, format, schemaVersion } = saved
+const upgraded = createNoteSession({ blocks, appliedOperations, format, schemaVersion }, { strict })
+const old = upgraded.apply(add("red"), command)
+console.log(old.status, old.reason)
+```
+
+```text
+applied
+duplicate
+conflict payload-mismatch
+unknown legacy-id-only
+```
+
+A strict ledger compares the submitted list of operations as JSON, with object keys in order. Array order matters, including in `ids` and table rows. A key with `undefined` is omitted, and `NaN`, `Infinity` and `null` serialize to JSON `null` and share a digest. Strict operations must be plain JSON data (no class instances, getters, non-enumerable properties or custom `toJSON`; `Date` serializes to ISO text). A block id or time you send inside a block counts; generated ids, execution time, `author` and `newId` do not. Resend the same representation: a string and an array of styled text are different. The ledger saves a digest (the first 128 bits of SHA-256), not the text.
+
+| Status | Reason | What to do |
+| --- | --- | --- |
+| `conflict` | `payload-mismatch` | Check which job used this id. Compare `expectedDigest` and `actualDigest` with the jobs you sent. |
+| `conflict` | `document-mismatch` | Check the destination and any copied file: `expectedDocumentId` and `actualDocumentId` differ. |
+| `unknown` | `legacy-id-only` | The id was saved without a digest. Check the earlier write. |
+| `unknown` | `ledger-evicted` | This id may have left the bounded ledger. Check the note before sending a new command. |
+| `unknown` | `no-evidence` | A block has an id from this operation, but there is no record of the payload. Recover the matching ledger. |
+| `unknown` | `no-ledger` | Install a strict ledger in this editor. |
+
+Neither `conflict` nor `unknown` makes a transaction, changes the history or notifies listeners. **Do not retry with a fresh id until you know the edit is missing.** Local edits without an id still work in a strict session; they have no retry protection.
+
+In an editor, install `createNoteOperationLedger({ strict, applied, record })`. Save `noteOperationLedgerRecord(state)` as `record`, `appliedNoteOperations(state)` as `applied` and the blocks from that same state together. Pass `{ operationId, strict }` to `applyNoteOperations`. With a strict ledger but no `strict` on that call, a refusal throws `invalid-operation` instead of returning a new status to older code. A strict call needs both ids. [Limits and sync](LIMITS.md#known-limits)
 
 ## Proposals
 
@@ -151,6 +198,7 @@ The steps are `createNoteProposal`, `extendNoteProposal` (each operation becomes
 - **An edit in another block does not matter.** Each hunk remembers a fingerprint of the blocks that it read. Only a change there is a conflict. A `replaceText` also survives an edit in its own block when the expected text is still there exactly once. In a table, each cell is on its own: two people can change two cells. A change of the number of rows or columns, of the first cell of the row or of the first cell of the column is a conflict, because the cell could be another one now.
 - **`needs`.** A hunk that changes, or stands next to, a block of an earlier hunk needs that hunk. Accept them together. To keep hunks independent, use `{ at: "end" }` or a block that no other hunk touches.
 - **One accept is one undo step,** also with many hunks. The author and the operation ids `<proposal>/<hunk>` are in the transaction's meta `openNoteEditorOperation`.
+- **With a strict ledger**, inspect `refused` as well as `conflicts` on accept. Each refusal has `hunkId` and the [strict result](#strict-operation-ids). That hunk stays pending, and a dependent one gets `needs-hunk`. Prerequisites already marked `accepted` in a proposal are still verified against the local strict ledger before dependent hunks can apply. Other hunks can still be accepted. Retries compare the saved operation, not a range shifted by a later edit. `acceptNoteProposal` does not carry a target `documentId` override: verify the destination note id in your app before accepting.
 - **Cancel** with `finishNoteProposal(proposal, "cancelled")`. After that, nothing can be accepted.
 - **Stream a list** as one open hunk for each item, each with `{ at: "end" }` or after the item before it. `appendNoteProposalText` adds only text, to the last block of the hunk.
 - **Sources belong to the whole proposal.** To show which source is behind which change, keep your own list beside it, for example `{ h1: ["s1"] }`: the id of a new hunk is `proposal.hunks.at(-1).id`. A new field in the proposal is refused.
@@ -162,7 +210,7 @@ The steps are `createNoteProposal`, `extendNoteProposal` (each operation becomes
 | `block-missing` | The block was removed | Drop the hunk, or propose again from the current note |
 | `block-changed` | The block is different now, or for `replace`, `remove` and `move` a block below it | Propose again from the current note |
 | `text-changed` | The expected text is not there, or is there more than once | Propose again from the current note |
-| `needs-hunk` | An earlier hunk was not accepted | Accept the hunks in `needs` too |
+| `needs-hunk` | An earlier hunk was not accepted (or failed strict verification) | With a strict ledger, check `refused` first; otherwise accept the hunks in `needs` too |
 
 ### Proposals in the editor
 
@@ -300,19 +348,20 @@ An anchor is a block id and an offset. It is JSON, so you can store it or send i
 
 | Function | Returns |
 | --- | --- |
-| `createNoteSession(input?, options?)` | A session. Options: `migrations`, `schemaVersion`, `onListenerError`. An error in a listener does not stop the change. Without `onListenerError` it is thrown afterwards, as an uncaught error |
+| `createNoteSession(input?, options?)` | A session. Options: `migrations`, `schemaVersion`, `onListenerError`, `strict`. An error in a listener does not stop the change. Without `onListenerError` it is thrown afterwards, as an uncaught error |
 | `openNote(input, options?)` | `{ doc, report }`. Options: `migrations`, `schemaVersion`, `newId` |
 | `noteBlocks(doc)` | The blocks. Unchanged blocks are the same objects as before, so do not change them |
 | `migrateNote(file, to, migrations)` | A new `NoteFile` |
 | `noteToMarkdown(blocks)` | Text |
 | `findNoteText(doc, query, options?)` | `{ blockId, from, to, pos, cell? }[]`. Options: `limit`, `caseSensitive` |
-| `applyNoteOperations(state, operations, options?)` | A result with a transaction. Options: `operationId`, `author`, `newId` |
-| `createNoteOperationLedger(options?)` | A ProseMirror plugin. Options: `limit`, `applied` |
+| `applyNoteOperations(state, operations, options?)` | A transaction only if applied. Options: `operationId`, `author`, `newId`, `strict` |
+| `createNoteOperationLedger(options?)` | A ProseMirror plugin. Options: `limit`, `applied`, `strict`, `record` |
+| `noteOperationLedgerRecord(state)` | A copy of the strict ledger for storage, or null |
 | `appliedNoteOperations(state)` | The ids that the plugin remembers, to save them with the note |
 | `createNoteProposal`, `extendNoteProposal`, `appendNoteProposalText`, `finishNoteProposal`, `rejectNoteProposal`, `createNoteFormatProposal` | A new proposal. The old one does not change |
 | `checkNoteProposal(doc, proposal)` | Conflicts |
 | `previewNoteProposal(state, proposal, hunkIds?)` | `{ doc, conflicts }` |
-| `acceptNoteProposal(state, proposal, hunkIds?)` | `{ transaction, proposal, accepted, conflicts }`. `transaction` is null when nothing is left to do |
+| `acceptNoteProposal(state, proposal, hunkIds?)` | `{ transaction, proposal, accepted, conflicts, refused? }`. `transaction` is null when nothing is left to do |
 | `createNoteAnchor(doc, pos, side?)`, `mapNoteAnchor(anchor, transaction)`, `resolveNoteAnchor(doc, anchor)` | An anchor or null; an anchor; a position or null |
 | `createDeleteBlocksTransaction`, `createDuplicateBlocksTransaction`, `createBlockAlignmentTransaction` | The commands of the block menu, as transactions on any state |
 | `getNoteBlockSchema()` | The BlockNote schema of the notes |

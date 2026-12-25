@@ -9,7 +9,8 @@ import {
   locateBlocks,
 } from "../block-actions.ts"
 import { blockToNodeLossless, extractBlockBodyText, getSchemaMeta, isValidKnownPropValue, type NoteBlock } from "./document.ts"
-import { hasOnlyKeys, isPlainObject, NoteOperationError, type NoteOperationErrorCode } from "./errors.ts"
+import { canonicalOperations, evictionBits, FILTER_BYTES } from "./digest.ts"
+import { hasOnlyKeys, isPlainObject, NoteDocumentError, NoteOperationError, type NoteOperationErrorCode } from "./errors.ts"
 import { isOperationBlockId, OPERATION_META_KEY } from "../operation-id.ts"
 import { PRESERVED_PROPS_KEY, UNKNOWN_BLOCK_TYPE, UNKNOWN_INLINE_TYPE } from "./placeholders.ts"
 
@@ -38,8 +39,33 @@ export type NoteOperationResult =
   | { status: "applied"; transaction: Transaction; blockIds: string[] }
   | { status: "duplicate" | "unchanged" }
 
-export type NoteOperationMeta = { operationId?: string; operationIds?: string[]; author?: NoteAuthor }
-export type NoteOperationLedgerState = { has(id: string): boolean; ids(): string[]; readonly size: number }
+/** A lasting id supplied by the app, not an editor or connection id. */
+export type NoteStrictScope = { documentId: string }
+export type NoteOperationRefusal =
+  | { status: "conflict"; reason: "payload-mismatch"; operationId: string; expectedDigest: string; actualDigest: string }
+  | { status: "conflict"; reason: "document-mismatch"; operationId: string; expectedDocumentId: string; actualDocumentId: string }
+  | { status: "unknown"; reason: "legacy-id-only" | "ledger-evicted" | "no-evidence" | "no-ledger"; operationId: string }
+export type NoteStrictOperationResult = NoteOperationResult | NoteOperationRefusal
+
+/** Oldest first. Id alone for legacy writes; a third field keeps the original note when a file is copied. */
+export type NoteOperationLedgerRecord = {
+  version: 1
+  documentId: string
+  entries: ([id: string] | [id: string, digest: string] | [id: string, digest: string, documentId: string])[]
+  evicted?: string
+}
+
+type Digests = Record<string, string>
+export type NoteOperationMeta = { operationId?: string; operationIds?: string[]; author?: NoteAuthor; digests?: Digests }
+type Verdict = { status: "new"; digest: string; operations: NoteOperation[] } | { status: "duplicate" } | NoteOperationRefusal
+export type NoteOperationLedgerState = {
+  has(id: string): boolean
+  ids(): string[]
+  readonly size: number
+  judge?(id: string, operations: readonly NoteOperation[], doc: ProseMirrorNode, target?: string): Verdict
+  record?(): NoteOperationLedgerRecord
+  add?(ids: readonly string[], digests?: Digests): NoteOperationLedgerState
+}
 
 const OP_KEYS: Record<string, ReadonlySet<string>> = {
   insert: new Set(["type", "place", "blocks"]),
@@ -299,17 +325,184 @@ export function appliedNoteOperations(state: EditorState): string[] {
   return findOperationLedgerState(state)?.ids() ?? []
 }
 
-export function createNoteOperationLedger(options?: { limit?: number; applied?: readonly string[] }): Plugin {
+/** A detached snapshot for editors without a session. Save it with the blocks and applied ids of this same state. */
+export function noteOperationLedgerRecord(state: EditorState): NoteOperationLedgerRecord | null {
+  return findOperationLedgerState(state)?.record?.() ?? null
+}
+
+type LedgerEntry = { digest?: string; documentId: string }
+const MAX_IMPORTED_LEDGER_ENTRIES = 100_000
+const MAX_LEDGER_ID_LENGTH = 512
+const RECORD_KEYS = new Set(["version", "documentId", "entries", "evicted"])
+
+const isValidLedgerId = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= MAX_LEDGER_ID_LENGTH
+
+export function validateStrictScope(scope: unknown): NoteStrictScope {
+  const keys = isPlainObject(scope) && !Object.getOwnPropertySymbols(scope).length ? Object.getOwnPropertyNames(scope) : null
+  const d = keys?.length === 1 && keys[0] === "documentId" ? Object.getOwnPropertyDescriptor(scope, "documentId") : null
+  if (!d?.enumerable || !isValidId(d.value)) fail("invalid-operation", "Strict mode needs operationId and documentId.")
+  return { documentId: d.value }
+}
+
+function invalidLedger(): never {
+  throw new NoteDocumentError("invalid-note", "Invalid or unsupported operation ledger. Open without strict mode to preserve it.")
+}
+
+function isStrictLedgerObject(value: unknown, allowed: ReadonlySet<string>): value is Record<string, unknown> {
+  if (!isPlainObject(value) || Object.getOwnPropertySymbols(value).length > 0) return false
+  const descs = Object.getOwnPropertyDescriptors(value)
+  for (const key of Object.keys(descs)) {
+    const d = descs[key]
+    if (!d.enumerable || d.get || d.set || !allowed.has(key)) return false
+  }
+  return true
+}
+
+function isStrictLedgerArray(value: unknown, maxLength: number): value is readonly unknown[] {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype || value.length > maxLength) return false
+  if (Object.getOwnPropertySymbols(value).length > 0) return false
+  if (Object.getOwnPropertyNames(value).length !== value.length + 1) return false
+  for (let i = 0; i < value.length; i++) {
+    const d = Object.getOwnPropertyDescriptor(value, i)
+    if (!d?.enumerable || d.get || d.set) return false
+  }
+  return true
+}
+
+function evictOverflow(
+  entries: Map<string, LedgerEntry>,
+  limit: number,
+  filter: Uint8Array | undefined,
+  copyFilter: boolean,
+  evictedIds?: Set<string>,
+): Uint8Array | undefined {
+  if (entries.size <= limit) return filter
+  filter = filter ? (copyFilter ? filter.slice() : filter) : new Uint8Array(FILTER_BYTES)
+  for (const id of entries.keys()) {
+    if (entries.size <= limit) break
+    for (const bit of evictionBits(id)) filter[bit >> 3] |= 1 << (bit & 7)
+    entries.delete(id)
+    evictedIds?.add(id)
+  }
+  return filter
+}
+
+function readRecord(
+  record: unknown,
+  entries: Map<string, LedgerEntry>,
+  limit: number,
+): { filter: Uint8Array | undefined; evictedIds: Set<string> } {
+  if (!isStrictLedgerObject(record, RECORD_KEYS)
+    || record.version !== 1 || !isValidId(record.documentId)
+    || !isStrictLedgerArray(record.entries, MAX_IMPORTED_LEDGER_ENTRIES)) invalidLedger()
+
+  let filter: Uint8Array | undefined
+  if (record.evicted !== undefined) {
+    if (typeof record.evicted !== "string" || record.evicted.length !== Math.ceil(FILTER_BYTES / 3) * 4) invalidLedger()
+    let raw: string
+    try { raw = atob(record.evicted) } catch { invalidLedger() }
+    if (raw.length !== FILTER_BYTES || btoa(raw) !== record.evicted) invalidLedger()
+    filter = Uint8Array.from(raw, char => char.charCodeAt(0))
+  }
+
+  const evictedIds = new Set<string>()
+  for (const entry of record.entries) {
+    if (!isStrictLedgerArray(entry, 3) || entry.length < 1) invalidLedger()
+    const [id, digest, origin] = entry
+    if (!isValidLedgerId(id) || entries.has(id) || evictedIds.has(id)
+      || (entry.length >= 2 && (typeof digest !== "string" || !/^[0-9a-f]{32}$/.test(digest)))
+      || (entry.length === 3 && !isValidId(origin))) invalidLedger()
+    entries.set(id, {
+      digest: entry.length >= 2 ? (digest as string) : undefined,
+      documentId: entry.length === 3 ? (origin as string) : record.documentId,
+    })
+    filter = evictOverflow(entries, limit, filter, false, evictedIds)
+  }
+  return { filter, evictedIds }
+}
+
+// Each state owns its entries. Share the filter until the first eviction in the next transaction.
+function strictLedger(documentId: string, entries: Map<string, LedgerEntry>, limit: number, filter?: Uint8Array): NoteOperationLedgerState {
+  filter = evictOverflow(entries, limit, filter, true)
+  return {
+    has: id => entries.has(id),
+    ids: () => Array.from(entries.keys()),
+    get size() { return entries.size },
+    judge(operationId, operations, doc, target = documentId) {
+      const { digest, operations: clean } = canonicalOperations(operations)
+      const entry = entries.get(operationId)
+      const expected = target !== documentId || !entry?.digest ? documentId : entry.documentId
+      if (target !== expected) return { status: "conflict", reason: "document-mismatch", operationId, expectedDocumentId: expected, actualDocumentId: target }
+      if (entry) {
+        if (!entry.digest) return { status: "unknown", reason: "legacy-id-only", operationId }
+        return digest === entry.digest ? { status: "duplicate" }
+          : { status: "conflict", reason: "payload-mismatch", operationId, expectedDigest: entry.digest, actualDigest: digest }
+      }
+      if (filter && evictionBits(operationId).every(bit => filter[bit >> 3] & (1 << (bit & 7)))) {
+        return { status: "unknown", reason: "ledger-evicted", operationId }
+      }
+      if (hasOperationBlocks(doc, operationId)) return { status: "unknown", reason: "no-evidence", operationId }
+      return { status: "new", digest, operations: clean }
+    },
+    record: () => ({
+      version: 1,
+      documentId,
+      entries: Array.from(entries, ([id, entry]) => !entry.digest ? [id]
+        : entry.documentId === documentId ? [id, entry.digest] : [id, entry.digest, entry.documentId]),
+      ...(filter ? { evicted: btoa(String.fromCharCode(...filter)) } : {}),
+    }),
+    add(ids, digests) {
+      const next = new Map(entries)
+      for (const id of ids) next.set(id, { documentId, digest: digests && Object.hasOwn(digests, id) ? digests[id] : undefined })
+      return strictLedger(documentId, next, limit, filter)
+    },
+  }
+}
+
+export function createNoteOperationLedger(options?: {
+  limit?: number
+  applied?: readonly string[]
+  strict?: NoteStrictScope
+  record?: NoteOperationLedgerRecord
+}): Plugin {
   const limit = options?.limit && Number.isInteger(options.limit) && options.limit > 0 ? options.limit : DEFAULT_LEDGER_LIMIT
+  let initial: NoteOperationLedgerState
+  if (options?.strict !== undefined) {
+    const { documentId } = validateStrictScope(options.strict)
+    const entries = new Map<string, LedgerEntry>()
+    let filter: Uint8Array | undefined
+    let evictedIds = new Set<string>()
+    if (options.record !== undefined) {
+      ({ filter, evictedIds } = readRecord(options.record, entries, limit))
+    }
+    if (options.applied !== undefined) {
+      if (!isStrictLedgerArray(options.applied, MAX_IMPORTED_LEDGER_ENTRIES)) invalidLedger()
+      // A legacy writer can append ids without updating the strict record. Never infer a digest from the current blocks.
+      for (const id of options.applied) {
+        if (typeof id !== "string") invalidLedger()
+        if (!id) continue
+        if (!isValidLedgerId(id)) invalidLedger()
+        if (entries.has(id) || evictedIds.has(id)) continue
+        entries.set(id, { documentId })
+        filter = evictOverflow(entries, limit, filter, false, evictedIds)
+      }
+    }
+    initial = strictLedger(documentId, entries, limit, filter)
+  } else {
+    if (options?.record !== undefined) fail("invalid-operation", "A ledger record requires strict mode.")
+    initial = makeLedgerState(options?.applied ?? [], limit)
+  }
   const spec: PluginSpec<NoteOperationLedgerState> & { noteOperationLedger: true } = {
     noteOperationLedger: true,
     state: {
-      init: () => makeLedgerState(options?.applied ?? [], limit),
+      init: () => initial,
       apply(tr, value) {
         const meta = tr.getMeta(OPERATION_META_KEY) as NoteOperationMeta | undefined
         if (!meta) return value
         const incoming = [...(meta.operationId ? [meta.operationId] : []), ...(meta.operationIds ?? [])].filter(id => id && !value.has(id))
-        return incoming.length ? makeLedgerState([...value.ids(), ...incoming], limit) : value
+        if (!incoming.length) return value
+        return value.add ? value.add(incoming, meta.digests) : makeLedgerState([...value.ids(), ...incoming], limit)
       },
     },
   }
@@ -522,22 +715,47 @@ function locateAllOrFail(doc: ProseMirrorNode, ids: readonly string[], index: nu
   return matches
 }
 
+/** Validates and builds one transaction for the operations; pass `strict` to return `conflict` or `unknown` refusals instead of the legacy id-only result. */
 export function applyNoteOperations(
   state: EditorState,
   operations: readonly NoteOperation[],
-  options?: NoteOperationOptions,
-): NoteOperationResult {
+  options: NoteOperationOptions & { strict: NoteStrictScope | undefined },
+): NoteStrictOperationResult
+export function applyNoteOperations(
+  state: EditorState,
+  operations: readonly NoteOperation[],
+  options?: NoteOperationOptions & { strict?: never },
+): NoteOperationResult
+export function applyNoteOperations(
+  state: EditorState,
+  operations: readonly NoteOperation[],
+  options?: NoteOperationOptions & { strict?: NoteStrictScope },
+): NoteStrictOperationResult {
   if (options?.operationId !== undefined && !isValidOperationId(options.operationId)) {
     fail("invalid-operation", `Invalid operationId: must be a non-empty string of at most ${MAX_OPERATION_ID_LENGTH} characters.`)
   }
   if (options?.author !== undefined) validateAuthor(options.author)
   validateOperationsStatic(operations)
-  if (!operations.length) return { status: "unchanged" }
-
   const operationId = options?.operationId
-  if (operationId && (findOperationLedgerState(state)?.has(operationId) || hasOperationBlocks(state.doc, operationId))) {
+  const strict = options?.strict === undefined ? undefined : validateStrictScope(options.strict)
+  if (strict !== undefined && !operationId) fail("invalid-operation", "Strict mode needs operationId and documentId.")
+  const ledger = operationId ? findOperationLedgerState(state) : null
+  let digests: Digests | undefined
+  if (operationId && (strict || ledger?.judge)) {
+    const verdict = ledger?.judge?.(operationId, operations, state.doc, strict?.documentId)
+    if (!verdict) return { status: "unknown", reason: "no-ledger", operationId }
+    if (verdict.status === "new") {
+      digests = { [operationId]: verdict.digest }
+      operations = verdict.operations
+      validateOperationsStatic(operations)
+    }
+    else if (strict || verdict.status === "duplicate") return verdict
+    // Legacy callers cannot handle a refusal status. Never silently downgrade a strict ledger.
+    else fail("invalid-operation", "Operation refused by strict ledger. Pass strict for details.")
+  } else if (operations.length && operationId && (ledger?.has(operationId) || hasOperationBlocks(state.doc, operationId))) {
     return { status: "duplicate" }
   }
+  if (!operations.length) return { status: "unchanged" }
 
   const fallbackNewId = options?.newId ?? defaultBlockId
   let topBase = 0
@@ -625,6 +843,7 @@ export function applyNoteOperations(
   if (operationId || options?.author) {
     tr.setMeta(OPERATION_META_KEY, {
       ...(operationId ? { operationId } : {}),
+      ...(digests ? { digests } : {}),
       ...(options?.author ? { author: options.author } : {}),
     } satisfies NoteOperationMeta)
   }

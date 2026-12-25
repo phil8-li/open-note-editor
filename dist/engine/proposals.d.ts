@@ -1,6 +1,6 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, type Transaction } from "@tiptap/pm/state";
-import { type NoteAuthor, type NoteOperation } from "./operations.ts";
+import { type NoteAuthor, type NoteOperation, type NoteOperationRefusal } from "./operations.ts";
 export type NoteSource = {
     id: string;
     title?: string;
@@ -52,6 +52,10 @@ export declare function acceptNoteProposal(state: EditorState, proposal: NotePro
     proposal: NoteProposal;
     accepted: string[];
     conflicts: NoteHunkConflict[];
+    /** Strict ledgers only. A refused hunk stays pending and cannot satisfy another hunk's needs. */
+    refused?: ({
+        hunkId: string;
+    } & NoteOperationRefusal)[];
 };
 export declare function rejectNoteProposal(proposal: NoteProposal, hunkIds?: readonly string[]): NoteProposal;
 export declare function createNoteFormatProposal(doc: ProseMirrorNode, plan: unknown, input: {

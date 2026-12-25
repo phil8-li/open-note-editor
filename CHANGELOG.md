@@ -2,6 +2,10 @@
 
 There are no tags and no npm releases. A version is a commit on `main`, and the README names the commit to install.
 
+## Unreleased
+
+- **Optional [strict operation ledger](docs/ENGINE.md#strict-operation-ids).** Detect a changed payload or destination under one id. Report missing proof as `unknown` and refused proposal hunks in `refused`. Sessions save bounded evidence; editors can save `noteOperationLedgerRecord(state)`. The default id-only behavior and sync storage format are unchanged.
+
 ## 0.3.0
 
 A document engine without a page, optional sync, and long notes. Apps for 0.2.0 run without a change. [How to upgrade and go back](docs/MIGRATION.md)

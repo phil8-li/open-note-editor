@@ -10,7 +10,8 @@ import {
   locateBlocks
 } from "../block-actions.js";
 import { blockToNodeLossless, extractBlockBodyText, getSchemaMeta, isValidKnownPropValue } from "./document.js";
-import { hasOnlyKeys, isPlainObject, NoteOperationError } from "./errors.js";
+import { canonicalOperations, evictionBits, FILTER_BYTES } from "./digest.js";
+import { hasOnlyKeys, isPlainObject, NoteDocumentError, NoteOperationError } from "./errors.js";
 import { isOperationBlockId, OPERATION_META_KEY } from "../operation-id.js";
 import { PRESERVED_PROPS_KEY, UNKNOWN_BLOCK_TYPE, UNKNOWN_INLINE_TYPE } from "./placeholders.js";
 var MAX_OPERATIONS = 1e3;
@@ -247,17 +248,152 @@ function makeLedgerState(entries, limit) {
 function appliedNoteOperations(state) {
   return findOperationLedgerState(state)?.ids() ?? [];
 }
+function noteOperationLedgerRecord(state) {
+  return findOperationLedgerState(state)?.record?.() ?? null;
+}
+var MAX_IMPORTED_LEDGER_ENTRIES = 1e5;
+var MAX_LEDGER_ID_LENGTH = 512;
+var RECORD_KEYS = /* @__PURE__ */ new Set(["version", "documentId", "entries", "evicted"]);
+var isValidLedgerId = (value) => typeof value === "string" && value.length > 0 && value.length <= MAX_LEDGER_ID_LENGTH;
+function validateStrictScope(scope) {
+  const keys = isPlainObject(scope) && !Object.getOwnPropertySymbols(scope).length ? Object.getOwnPropertyNames(scope) : null;
+  const d = keys?.length === 1 && keys[0] === "documentId" ? Object.getOwnPropertyDescriptor(scope, "documentId") : null;
+  if (!d?.enumerable || !isValidId(d.value)) fail("invalid-operation", "Strict mode needs operationId and documentId.");
+  return { documentId: d.value };
+}
+function invalidLedger() {
+  throw new NoteDocumentError("invalid-note", "Invalid or unsupported operation ledger. Open without strict mode to preserve it.");
+}
+function isStrictLedgerObject(value, allowed) {
+  if (!isPlainObject(value) || Object.getOwnPropertySymbols(value).length > 0) return false;
+  const descs = Object.getOwnPropertyDescriptors(value);
+  for (const key of Object.keys(descs)) {
+    const d = descs[key];
+    if (!d.enumerable || d.get || d.set || !allowed.has(key)) return false;
+  }
+  return true;
+}
+function isStrictLedgerArray(value, maxLength) {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype || value.length > maxLength) return false;
+  if (Object.getOwnPropertySymbols(value).length > 0) return false;
+  if (Object.getOwnPropertyNames(value).length !== value.length + 1) return false;
+  for (let i = 0; i < value.length; i++) {
+    const d = Object.getOwnPropertyDescriptor(value, i);
+    if (!d?.enumerable || d.get || d.set) return false;
+  }
+  return true;
+}
+function evictOverflow(entries, limit, filter, copyFilter, evictedIds) {
+  if (entries.size <= limit) return filter;
+  filter = filter ? copyFilter ? filter.slice() : filter : new Uint8Array(FILTER_BYTES);
+  for (const id of entries.keys()) {
+    if (entries.size <= limit) break;
+    for (const bit of evictionBits(id)) filter[bit >> 3] |= 1 << (bit & 7);
+    entries.delete(id);
+    evictedIds?.add(id);
+  }
+  return filter;
+}
+function readRecord(record, entries, limit) {
+  if (!isStrictLedgerObject(record, RECORD_KEYS) || record.version !== 1 || !isValidId(record.documentId) || !isStrictLedgerArray(record.entries, MAX_IMPORTED_LEDGER_ENTRIES)) invalidLedger();
+  let filter;
+  if (record.evicted !== void 0) {
+    if (typeof record.evicted !== "string" || record.evicted.length !== Math.ceil(FILTER_BYTES / 3) * 4) invalidLedger();
+    let raw;
+    try {
+      raw = atob(record.evicted);
+    } catch {
+      invalidLedger();
+    }
+    if (raw.length !== FILTER_BYTES || btoa(raw) !== record.evicted) invalidLedger();
+    filter = Uint8Array.from(raw, (char) => char.charCodeAt(0));
+  }
+  const evictedIds = /* @__PURE__ */ new Set();
+  for (const entry of record.entries) {
+    if (!isStrictLedgerArray(entry, 3) || entry.length < 1) invalidLedger();
+    const [id, digest, origin] = entry;
+    if (!isValidLedgerId(id) || entries.has(id) || evictedIds.has(id) || entry.length >= 2 && (typeof digest !== "string" || !/^[0-9a-f]{32}$/.test(digest)) || entry.length === 3 && !isValidId(origin)) invalidLedger();
+    entries.set(id, {
+      digest: entry.length >= 2 ? digest : void 0,
+      documentId: entry.length === 3 ? origin : record.documentId
+    });
+    filter = evictOverflow(entries, limit, filter, false, evictedIds);
+  }
+  return { filter, evictedIds };
+}
+function strictLedger(documentId, entries, limit, filter) {
+  filter = evictOverflow(entries, limit, filter, true);
+  return {
+    has: (id) => entries.has(id),
+    ids: () => Array.from(entries.keys()),
+    get size() {
+      return entries.size;
+    },
+    judge(operationId, operations, doc, target = documentId) {
+      const { digest, operations: clean } = canonicalOperations(operations);
+      const entry = entries.get(operationId);
+      const expected = target !== documentId || !entry?.digest ? documentId : entry.documentId;
+      if (target !== expected) return { status: "conflict", reason: "document-mismatch", operationId, expectedDocumentId: expected, actualDocumentId: target };
+      if (entry) {
+        if (!entry.digest) return { status: "unknown", reason: "legacy-id-only", operationId };
+        return digest === entry.digest ? { status: "duplicate" } : { status: "conflict", reason: "payload-mismatch", operationId, expectedDigest: entry.digest, actualDigest: digest };
+      }
+      if (filter && evictionBits(operationId).every((bit) => filter[bit >> 3] & 1 << (bit & 7))) {
+        return { status: "unknown", reason: "ledger-evicted", operationId };
+      }
+      if (hasOperationBlocks(doc, operationId)) return { status: "unknown", reason: "no-evidence", operationId };
+      return { status: "new", digest, operations: clean };
+    },
+    record: () => ({
+      version: 1,
+      documentId,
+      entries: Array.from(entries, ([id, entry]) => !entry.digest ? [id] : entry.documentId === documentId ? [id, entry.digest] : [id, entry.digest, entry.documentId]),
+      ...filter ? { evicted: btoa(String.fromCharCode(...filter)) } : {}
+    }),
+    add(ids, digests) {
+      const next = new Map(entries);
+      for (const id of ids) next.set(id, { documentId, digest: digests && Object.hasOwn(digests, id) ? digests[id] : void 0 });
+      return strictLedger(documentId, next, limit, filter);
+    }
+  };
+}
 function createNoteOperationLedger(options) {
   const limit = options?.limit && Number.isInteger(options.limit) && options.limit > 0 ? options.limit : DEFAULT_LEDGER_LIMIT;
+  let initial;
+  if (options?.strict !== void 0) {
+    const { documentId } = validateStrictScope(options.strict);
+    const entries = /* @__PURE__ */ new Map();
+    let filter;
+    let evictedIds = /* @__PURE__ */ new Set();
+    if (options.record !== void 0) {
+      ({ filter, evictedIds } = readRecord(options.record, entries, limit));
+    }
+    if (options.applied !== void 0) {
+      if (!isStrictLedgerArray(options.applied, MAX_IMPORTED_LEDGER_ENTRIES)) invalidLedger();
+      for (const id of options.applied) {
+        if (typeof id !== "string") invalidLedger();
+        if (!id) continue;
+        if (!isValidLedgerId(id)) invalidLedger();
+        if (entries.has(id) || evictedIds.has(id)) continue;
+        entries.set(id, { documentId });
+        filter = evictOverflow(entries, limit, filter, false, evictedIds);
+      }
+    }
+    initial = strictLedger(documentId, entries, limit, filter);
+  } else {
+    if (options?.record !== void 0) fail("invalid-operation", "A ledger record requires strict mode.");
+    initial = makeLedgerState(options?.applied ?? [], limit);
+  }
   const spec = {
     noteOperationLedger: true,
     state: {
-      init: () => makeLedgerState(options?.applied ?? [], limit),
+      init: () => initial,
       apply(tr, value) {
         const meta = tr.getMeta(OPERATION_META_KEY);
         if (!meta) return value;
         const incoming = [...meta.operationId ? [meta.operationId] : [], ...meta.operationIds ?? []].filter((id) => id && !value.has(id));
-        return incoming.length ? makeLedgerState([...value.ids(), ...incoming], limit) : value;
+        if (!incoming.length) return value;
+        return value.add ? value.add(incoming, meta.digests) : makeLedgerState([...value.ids(), ...incoming], limit);
       }
     }
   };
@@ -465,11 +601,24 @@ function applyNoteOperations(state, operations, options) {
   }
   if (options?.author !== void 0) validateAuthor(options.author);
   validateOperationsStatic(operations);
-  if (!operations.length) return { status: "unchanged" };
   const operationId = options?.operationId;
-  if (operationId && (findOperationLedgerState(state)?.has(operationId) || hasOperationBlocks(state.doc, operationId))) {
+  const strict = options?.strict === void 0 ? void 0 : validateStrictScope(options.strict);
+  if (strict !== void 0 && !operationId) fail("invalid-operation", "Strict mode needs operationId and documentId.");
+  const ledger = operationId ? findOperationLedgerState(state) : null;
+  let digests;
+  if (operationId && (strict || ledger?.judge)) {
+    const verdict = ledger?.judge?.(operationId, operations, state.doc, strict?.documentId);
+    if (!verdict) return { status: "unknown", reason: "no-ledger", operationId };
+    if (verdict.status === "new") {
+      digests = { [operationId]: verdict.digest };
+      operations = verdict.operations;
+      validateOperationsStatic(operations);
+    } else if (strict || verdict.status === "duplicate") return verdict;
+    else fail("invalid-operation", "Operation refused by strict ledger. Pass strict for details.");
+  } else if (operations.length && operationId && (ledger?.has(operationId) || hasOperationBlocks(state.doc, operationId))) {
     return { status: "duplicate" };
   }
+  if (!operations.length) return { status: "unchanged" };
   const fallbackNewId = options?.newId ?? defaultBlockId;
   let topBase = 0;
   let nestedSeq = 0;
@@ -562,6 +711,7 @@ function applyNoteOperations(state, operations, options) {
   if (operationId || options?.author) {
     tr.setMeta(OPERATION_META_KEY, {
       ...operationId ? { operationId } : {},
+      ...digests ? { digests } : {},
       ...options?.author ? { author: options.author } : {}
     });
   }
@@ -586,8 +736,10 @@ export {
   isValidId,
   isValidOperationId,
   measureJsonChars,
+  noteOperationLedgerRecord,
   textPlace,
   validateAuthor,
   validateOperationsStatic,
-  validatePlace
+  validatePlace,
+  validateStrictScope
 };

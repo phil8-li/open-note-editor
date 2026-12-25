@@ -3,6 +3,8 @@
 // ./engine grew by 1.5 kB: 0.4 for the refusal of new content that nobody could read, 0.2 for streams that do not apply all
 // earlier changes again, and 0.9 for changes of one table cell, anchors that survive a rebase, saved operation ids, and
 // the conflict with an edit that a person made during a stream.
+// The opt-in strict ledger adds 3,486 bytes for payload and scope checks, strict JSON canonicalization, synchronous SHA-256 and bounded eviction.
+// Only the full engine budget changes: 26,065 measured bytes plus 3%, rounded up. The three-function limit stays.
 // ./sync grew by 7.2 kB. 2.9 of them: an undo keeps the words of others and follows a moved block. 1.4: a last check that
 // counts the words after a rebase or an undo, and reports or keeps each one that would be lost. The other 2.8: edits of two people in one word no longer mix, a
 // block id is never there twice, and a text that two people moved to different places is there once. Random rounds lost
@@ -16,7 +18,7 @@ import { build } from "esbuild"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 const LIMITS = [
-  ["./engine", "*", 23180],
+  ["./engine", "*", 26847],
   ["./engine", "{ openNote, noteBlocks, applyNoteOperations }", 11930],
   ["./sync", "*", 19575],
   ["./sync", "{ createNoteSync, loadNoteSync, noteSyncPlugin }", 18816],

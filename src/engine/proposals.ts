@@ -30,6 +30,7 @@ import {
   type NoteAuthor,
   type NoteOperation,
   type NoteOperationMeta,
+  type NoteOperationRefusal,
   type NotePlace,
 } from "./operations.ts"
 
@@ -680,7 +681,14 @@ export function acceptNoteProposal(
   state: EditorState,
   proposal: NoteProposal,
   hunkIds?: readonly string[],
-): { transaction: Transaction | null; proposal: NoteProposal; accepted: string[]; conflicts: NoteHunkConflict[] } {
+): {
+  transaction: Transaction | null
+  proposal: NoteProposal
+  accepted: string[]
+  conflicts: NoteHunkConflict[]
+  /** Strict ledgers only. A refused hunk stays pending and cannot satisfy another hunk's needs. */
+  refused?: ({ hunkId: string } & NoteOperationRefusal)[]
+} {
   const { proposal: valid } = validateProposal(proposal)
   if (valid.status === "cancelled") throw new NoteProposalError("proposal-closed", "Cannot accept a cancelled proposal.")
   const targets = selectHunks(valid, hunkIds)
@@ -689,28 +697,80 @@ export function acceptNoteProposal(
   }
 
   const ledger = findOperationLedgerState(state)
-  const acceptedSet = new Set(valid.hunks.filter(h => h.status === "accepted" || ledger?.has(`${valid.id}/${h.id}`)).map(h => h.id))
+  const refused: ({ hunkId: string } & NoteOperationRefusal)[] = []
+  const digests: Record<string, string> = {}
+  const acceptedSet = new Set<string>()
+  if (ledger?.judge) {
+    // Never trust `h.status === "accepted"` blindly on a strict ledger: verify every prerequisite and its chain against local proof.
+    const byId = new Map<string, NoteHunk>()
+    for (const h of valid.hunks) {
+      if (byId.has(h.id)) throw new NoteProposalError("invalid-proposal", "Hunk ids must be unique.")
+      byId.set(h.id, h)
+    }
+    const verified = new Map<string, boolean>()
+    const visiting = new Set<string>()
+    const isVerified = (id: string): boolean => {
+      const cached = verified.get(id)
+      if (cached !== undefined) return cached
+      if (visiting.has(id)) return false
+      const h = byId.get(id)
+      if (!h) return false
+      const opId = `${valid.id}/${h.id}`
+      if (!ledger.has(opId)) { verified.set(id, false); return false }
+      visiting.add(id)
+      const ok = h.needs.every(isVerified) && ledger.judge!(opId, [h.operation], state.doc).status === "duplicate"
+      visiting.delete(id)
+      verified.set(id, ok)
+      return ok
+    }
+    for (const h of valid.hunks) {
+      if (isVerified(h.id)) acceptedSet.add(h.id)
+    }
+  } else {
+    for (const h of valid.hunks) {
+      if (h.status === "accepted" || ledger?.has(`${valid.id}/${h.id}`)) acceptedSet.add(h.id)
+    }
+  }
   const tr = closeHistory(state.tr).setTime(0)
   const acceptedNow: string[] = []
   const alreadyDone = new Set<string>()
   const conflicts: NoteHunkConflict[] = []
 
   for (const hunk of targets) {
-    if (hunk.status !== "pending") continue
     const opId = `${valid.id}/${hunk.id}`
+    if (hunk.status === "accepted") {
+      if (ledger?.judge) {
+        const verdict = ledger.judge(opId, [hunk.operation], tr.doc)
+        if (verdict.status === "conflict" || verdict.status === "unknown") refused.push({ hunkId: hunk.id, ...verdict })
+      }
+      continue
+    }
+    if (hunk.status !== "pending") continue
     const insertsBlocks = hunk.operation.type === "insert" || hunk.operation.type === "replace"
-    if (ledger?.has(opId) || (insertsBlocks && hasOperationBlocks(tr.doc, opId))) {
+    if (ledger?.judge && hunk.needs.some(dep => !acceptedSet.has(dep))) {
+      conflicts.push({ hunkId: hunk.id, blockId: null, reason: "needs-hunk" })
+      continue
+    }
+    // Judge the saved operation, not a range shifted to account for another person's edit.
+    const verdict = ledger?.judge?.(opId, [hunk.operation], tr.doc)
+    if (verdict?.status === "conflict" || verdict?.status === "unknown") {
+      refused.push({ hunkId: hunk.id, ...verdict })
+      continue
+    }
+    if (verdict ? verdict.status === "duplicate" : ledger?.has(opId) || (insertsBlocks && hasOperationBlocks(tr.doc, opId))) {
       alreadyDone.add(hunk.id)
       acceptedSet.add(hunk.id)
       continue
     }
-    const ev = evaluateHunk(tr.doc, hunk, acceptedSet)
+    const cleanHunk = verdict?.status === "new" ? { ...hunk, operation: verdict.operations[0] } : hunk
+    const ev = evaluateHunk(tr.doc, cleanHunk, acceptedSet)
     if (!ev.ready) { conflicts.push(ev.conflict); continue }
     try {
       const applied = applyNoteOperations(EditorState.create({ schema: state.schema, doc: tr.doc }), [ev.operation])
       if (applied.status === "applied") {
         for (const step of applied.transaction.steps) tr.step(step)
       }
+      if (verdict?.status === "new") digests[opId] = verdict.digest
       acceptedNow.push(hunk.id)
       acceptedSet.add(hunk.id)
     } catch (err) {
@@ -723,19 +783,19 @@ export function acceptNoteProposal(
     ? keepRead(valid, { ...valid, hunks: valid.hunks.map(h => (markDone.has(h.id) ? { ...h, status: "accepted" as const } : h)) })
     : valid
 
-  if (!acceptedNow.length || !tr.docChanged) {
-    return { transaction: null, proposal: nextProposal, accepted: acceptedNow, conflicts }
-  }
+  const result = { proposal: nextProposal, accepted: acceptedNow, conflicts, ...(ledger?.judge ? { refused } : {}) }
+  if (!acceptedNow.length || !tr.docChanged) return { transaction: null, ...result }
 
   checkChangedRanges(tr)
   const opIds = acceptedNow.map(id => `${valid.id}/${id}`)
   tr.setMeta(OPERATION_META_KEY, {
     operationId: opIds[0],
     ...(opIds.length > 1 ? { operationIds: opIds } : {}),
+    ...(ledger?.judge ? { digests } : {}),
     author: valid.author,
   } satisfies NoteOperationMeta)
 
-  return { transaction: tr, proposal: nextProposal, accepted: acceptedNow, conflicts }
+  return { transaction: tr, ...result }
 }
 
 export function rejectNoteProposal(proposal: NoteProposal, hunkIds?: readonly string[]): NoteProposal {
