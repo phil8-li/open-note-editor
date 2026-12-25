@@ -14,7 +14,7 @@ Created and maintained by Haoyang (Phil) Li (`phil8-li`). Package `@phil8-li/ope
 ## Core verified facts
 
 - **Stack:** React 19, TypeScript, Node.js >=24, ESM, BlockNote 0.54.0, ProseMirror via `@tiptap/pm` 3.31.3 (4 runtime deps, zero Yjs/CRDT deps).
-- **Distribution:** Pinned GitHub codeload tarballs (not published to npm yet). Pinned commit: `afe6826633284a389e6334014705b84dce8fab92`.
+- **Distribution:** Pinned GitHub codeload tarballs (not published to npm yet). Pinned commit: `1ddd7ec0943a513c3bf76493ff6f96b44f381ea5`.
 - **Exact-text formatting:** Validates `segments.map(s => s.text).join("") === source.text` and `Intl.Segmenter` grapheme boundaries; up to 300 blocks / 60,000 chars / 600 output segments / 200,000-char response; single atomic `closeHistory` transaction; inline default with opt-in dialog mode.
 - **Transitions:** 3 canonical pure-TS content-only engines (`siri-wave` 980/680 ms, `gemini` 920/640 ms, `blueprint` 900/640 ms; 160 ms reduced motion) plus `siri` and `waves` aliases.
 - **Typography (`./fast-justify`):** Knuth-Plass dynamic line breaking, `latin`/`mixed`/`cjk` script routing, CJK Kinsoku rules, and automatic fallback to `left` below `34em`.

@@ -25,12 +25,12 @@
   "upstreamLicenseNote": "Upstream runtime dependencies @blocknote/core, @blocknote/mantine, and @blocknote/react (0.54.0) are licensed under MPL-2.0.",
   "codeRepository": "https://github.com/phil8-li/open-note-editor",
   "issuesUrl": "https://github.com/phil8-li/open-note-editor/issues",
-  "downloadUrl": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92",
+  "downloadUrl": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/1ddd7ec0943a513c3bf76493ff6f96b44f381ea5",
   "pins": {
     "openNoteEditor": {
       "repo": "phil8-li/open-note-editor",
-      "sha": "afe6826633284a389e6334014705b84dce8fab92",
-      "tarball": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92"
+      "sha": "1ddd7ec0943a513c3bf76493ff6f96b44f381ea5",
+      "tarball": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/1ddd7ec0943a513c3bf76493ff6f96b44f381ea5"
     },
     "openDesignSystem": {
       "package": "@phil8-li/open-design-system",

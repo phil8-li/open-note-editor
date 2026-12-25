@@ -8,7 +8,7 @@ For AI coding agents and developers. Execute the steps in order and show each co
 - Interactive demo: https://phil8-li.github.io/open-note-editor/demo/
 - Repository (MIT): https://github.com/phil8-li/open-note-editor
 - Version: 0.3.0
-- Pinned `open-note-editor` commit: `afe6826633284a389e6334014705b84dce8fab92`
+- Pinned `open-note-editor` commit: `1ddd7ec0943a513c3bf76493ff6f96b44f381ea5`
 - Last updated: 2026-12-24
 
 ## 1. Check prerequisites
@@ -34,7 +34,7 @@ Install the editor together with its two pinned optional UI peers (`open-design-
 
 ```sh
 npm install \
-  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92 \
+  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/1ddd7ec0943a513c3bf76493ff6f96b44f381ea5 \
   https://codeload.github.com/phil8-li/open-design-system/tar.gz/36762a7c54f5110339369ff8755e227009a12ee2 \
   https://codeload.github.com/phil8-li/open-icon-library/tar.gz/07d136d712383e7906f7e9004ca4657173cbf777
 ```
@@ -76,7 +76,7 @@ For dark mode, add the `dark` class on `document.documentElement` and pass `them
 Neither `./core`, `./engine`, `./sync` nor `./react` imports the optional UI peers. Install only the editor package:
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92
+npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/1ddd7ec0943a513c3bf76493ff6f96b44f381ea5
 ```
 
 Minimal headless validation pattern (for TypeScript, use `Bundler` resolution, or `NodeNext` with `skipLibCheck`):
