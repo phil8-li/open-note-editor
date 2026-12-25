@@ -1,5 +1,6 @@
 // The mounted editor in a real browser: the wiring between the engine, the window, voice, formats and sync.
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { after, afterEach, before, test } from "node:test"
 import { openHost } from "./page.mjs"
 
@@ -325,4 +326,25 @@ test("a jump into the hidden part of a long note reads no box of a hidden block 
     return hidden
   }, long(6000))
   assert.ok(boxes < 100, `${boxes} hidden boxes were read`)
+})
+
+test("mounted strict ledger agrees with Node SHA-256 on UTF-8 and rejects a changed retry", async () => {
+  const words = ["", "abc", "水泵状态", "🧑🏽‍🔧", "a".repeat(128)]
+  const result = await page.run(async words => {
+    const { createNoteOperationLedger, applyNoteOperations, noteOperationLedgerRecord } = host.engine
+    const strict = { documentId: "colors" }
+    await host.mount({ initialBlocks: [{ id: "base", type: "paragraph" }], extensions: [
+      { key: "ledger", prosemirrorPlugins: [createNoteOperationLedger({ strict })] },
+    ] })
+    const view = host.view()
+    const insert = (operationId, content) => applyNoteOperations(view.state,
+      [{ type: "insert", place: { at: "end" }, blocks: [{ type: "paragraph", content }] }], { strict, operationId })
+    for (const [i, word] of words.entries()) view.dispatch(insert(String(i), word).transaction)
+    return { entries: noteOperationLedgerRecord(view.state).entries, reason: insert("0", "different").reason }
+  }, words)
+  assert.equal(result.reason, "payload-mismatch")
+  assert.deepEqual(result.entries, words.map((content, i) => {
+    const json = JSON.stringify([{ blocks: [{ content, type: "paragraph" }], place: { at: "end" }, type: "insert" }])
+    return [String(i), createHash("sha256").update(json).digest("hex").slice(0, 32)]
+  }))
 })

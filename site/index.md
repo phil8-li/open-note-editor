@@ -72,7 +72,7 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | Format transitions | 3 canonical (`siri-wave`, `gemini`, `blueprint`) + 2 aliases (`siri`, `waves`); 160 ms reduced motion |
 | Format opportunity detectors | 4 (`ordinal-steps`, `parallel-list`, `dense-paragraph`, `section-heading`) |
 | Formatting request limits | 300 blocks, 60,000 chars, 600 output segments, 200,000-char response |
-| JavaScript tests | 40 files, 535 test cases (`npm test`) |
+| JavaScript tests | 40 files, 554 test cases (`npm test`) |
 | Python voice-server tests | 1 file, 51 functions, 61 static cases (`pytest`) |
 
 ## Package entry points
@@ -82,7 +82,7 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | `@phil8-li/open-note-editor` | JS/TS (client) | 127 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
 | `@phil8-li/open-note-editor/react` | JS/TS (client) | 178 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
 | `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 145 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
-| `@phil8-li/open-note-editor/engine` | JS/TS (Node/SSR) | 30 | None | Notes without a page: checked operations, proposals with partial acceptance, schema versions, search, and Markdown export |
+| `@phil8-li/open-note-editor/engine` | JS/TS (Node/SSR) | 35 | None | Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export |
 | `@phil8-li/open-note-editor/sync` | JS/TS (Node/browser) | 8 | None | Optional offline edits and several devices, with a server that you provide |
 | `@phil8-li/open-note-editor/browser-speech` | JS/TS (browser) | 1 | None | browserDictation adapter for the Web Speech API |
 | `@phil8-li/open-note-editor/local-voice` | JS/TS (browser/Node) | 9 | None | Local MLX voice server client, health check, metering, and audio-blob transcription |

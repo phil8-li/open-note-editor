@@ -211,6 +211,8 @@ If your app switches `editable` while the sync runs, the editor makes a new view
 
 **When programs write to the note too,** add the operation ledger to the same `extensions`: `createNoteOperationLedger({ applied: start.appliedOperations })`. The sync saves its ids with the note, so a commit that arrives again after a reload is still a duplicate.
 
+**Strict ledgers:** sync storage saves only the ids, not the digests or eviction filter. With only `loadNoteSync`, a strict retry of a saved id returns `unknown / legacy-id-only`. To retain the proof, your app must save `noteOperationLedgerRecord(state)` with the corresponding note and restore it with `createNoteOperationLedger({ strict, applied: start.appliedOperations, record })`. Other devices do not receive this proof. [Limits](LIMITS.md#known-limits)
+
 Use sync in place of saving `blocks` from `onChange`, not beside it. The server has the note.
 
 `notify()` asks the server at once: call it when your own channel (WebSocket, server-sent events, a push message) says that something changed. The package does not poll by itself. A device that never calls `notify` gets the edits of others with its next own edit.

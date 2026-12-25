@@ -22,7 +22,8 @@ import { noteToMarkdown } from "./markdown.js";
 import {
   applyNoteOperations,
   createNoteOperationLedger,
-  appliedNoteOperations
+  appliedNoteOperations,
+  noteOperationLedgerRecord
 } from "./operations.js";
 import {
   acceptNoteProposal,
@@ -43,6 +44,12 @@ import {
 import {
   createNoteSession
 } from "./session.js";
+import {
+  bindNoteProvenance,
+  readNoteProvenance,
+  relocateNoteHunk,
+  reviewNoteProposal
+} from "./provenance.js";
 export {
   NOTE_FORMAT,
   NOTE_SCHEMA_VERSION,
@@ -53,6 +60,7 @@ export {
   appendNoteProposalText,
   appliedNoteOperations,
   applyNoteOperations,
+  bindNoteProvenance,
   checkNoteProposal,
   createBlockAlignmentTransaction,
   createDeleteBlocksTransaction,
@@ -69,9 +77,13 @@ export {
   mapNoteAnchor,
   migrateNote,
   noteBlocks,
+  noteOperationLedgerRecord,
   noteToMarkdown,
   openNote,
   previewNoteProposal,
+  readNoteProvenance,
   rejectNoteProposal,
-  resolveNoteAnchor
+  relocateNoteHunk,
+  resolveNoteAnchor,
+  reviewNoteProposal
 };

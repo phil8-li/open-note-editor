@@ -36,7 +36,7 @@ Each layer imports only what is below it. The document layer imports no React an
 
 **Format.** Sources, your model, `readNoteFormatPlan`, then slices of the original nodes. The model's text is only compared, never inserted, except a new heading.
 
-**Proposal.** Each hunk is an operation with a fingerprint of the blocks that it read. Accept checks these blocks again, on the current document, and puts all accepted hunks into one transaction.
+**Proposal.** Each hunk is an operation with a fingerprint of the blocks that it read. Accept checks these blocks again, on the current document, and puts all accepted hunks into one transaction. Optional per-hunk provenance stays in a companion JSON record beside the proposal so `NoteProposal` remains strict and compatible with older readers.
 
 **Long note.** The document is complete. A node view gives each block outside the window one empty, hidden element, and the first one of a hidden run has the height of the run. The range follows the scroll position, both ends of the selection and the focused block. It does not move while an input method composes a word.
 
@@ -52,7 +52,7 @@ Each layer imports only what is below it. The document layer imports no React an
 6. **The caret, both ends of the selection and the focused block are always in the page.**
 7. **After a sync all devices have the document of the server.** An undo never removes words of another person. [Rare cases that still break this](LIMITS.md#known-limits)
 8. **Internal state stays internal.** Window state is in no step, no undo and no saved note. `unknownBlock`, `unknownInline`, `preservedProps` and `preservedStyles` are never in `noteBlocks`, `onChange` or a file.
-9. **The same operation id never applies twice** while the ledger or one of its blocks is there. **No block id is there twice** after a sync.
+9. **The same operation id never applies twice** while the ledger or one of its blocks is there. In strict mode only a matching document and payload prove a duplicate. A conflict or missing proof changes nothing. **No block id is there twice** after a sync.
 10. **No note text in an error or a log** of the engine and of sync.
 
 ## Decisions
@@ -70,7 +70,7 @@ Each layer imports only what is below it. The document layer imports no React an
 
 | Path | Content |
 | --- | --- |
-| `src/engine/` | `document.ts` open, save, migrate, find; `operations.ts` operations and the ledger; `proposals.ts`; `anchors.ts`; `markdown.ts`; `placeholders.ts` unknown content; `session.ts`; `errors.ts` |
+| `src/engine/` | `document.ts` open, save, migrate, find; `operations.ts` operations and the ledger; `digest.ts` canonical JSON, SHA-256 and eviction bits; `proposals.ts`; `provenance.ts` companion per-hunk provenance, read-only review and hunk relocation; `anchors.ts`; `markdown.ts`; `placeholders.ts` unknown content; `session.ts`; `errors.ts` |
 | `src/sync.ts` | Plugin, rebase, server for tests, storage, loop |
 | `src/block-actions.ts` | The schema, and delete, duplicate, align, move |
 | `src/transactions.ts`, `src/auto-format.ts`, `src/operation-id.ts` | Format and voice builders, plan check, the rule for operation ids |

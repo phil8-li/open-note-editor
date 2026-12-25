@@ -1,6 +1,6 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, type Transaction } from "@tiptap/pm/state";
-import { type NoteAuthor, type NoteOperation } from "./operations.ts";
+import { type NoteAuthor, type NoteOperation, type NoteOperationRefusal } from "./operations.ts";
 export type NoteSource = {
     id: string;
     title?: string;
@@ -28,6 +28,15 @@ export type NoteHunkConflict = {
     blockId: string | null;
     reason: "block-missing" | "block-changed" | "text-changed" | "needs-hunk";
 };
+export declare function validateProposal(proposal: unknown, skipCachedOps?: boolean): {
+    proposal: NoteProposal;
+    counters: {
+        blocks: number;
+        chars: number;
+    };
+};
+/** Internal helper for `relocateNoteHunk` (not exported from `./engine`). Finds earlier accepted hunks whose blocks/cells/ancestors are referenced by `op`. */
+export declare function acceptedNeedsForOperation(doc: ProseMirrorNode, earlierHunks: readonly NoteHunk[], op: NoteOperation): string[];
 export declare function createNoteProposal(input: {
     id: string;
     author: NoteAuthor;
@@ -52,6 +61,10 @@ export declare function acceptNoteProposal(state: EditorState, proposal: NotePro
     proposal: NoteProposal;
     accepted: string[];
     conflicts: NoteHunkConflict[];
+    /** Strict ledgers only. A refused hunk stays pending and cannot satisfy another hunk's needs. */
+    refused?: ({
+        hunkId: string;
+    } & NoteOperationRefusal)[];
 };
 export declare function rejectNoteProposal(proposal: NoteProposal, hunkIds?: readonly string[]): NoteProposal;
 export declare function createNoteFormatProposal(doc: ProseMirrorNode, plan: unknown, input: {

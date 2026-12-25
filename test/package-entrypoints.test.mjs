@@ -193,6 +193,7 @@ test("the ./engine entry stays free of React, Mantine and UI peers and ships the
   assert.ok(manifest.files.includes("examples/headless-engine.mjs"))
 
   const engineImports = await externalImports("./engine")
+  assert.deepEqual(engineImports.filter(path => path.startsWith("node:")), [], "./engine also runs in a browser")
   for (const forbidden of ["react", "react-dom", "@blocknote/react", "@blocknote/mantine", ...uiPeers]) {
     assert.ok(
       engineImports.every(path => path !== forbidden && !path.startsWith(`${forbidden}/`)),
@@ -215,6 +216,7 @@ test("the ./engine entry stays free of React, Mantine and UI peers and ships the
     "findNoteText",
     "applyNoteOperations",
     "createNoteOperationLedger",
+    "noteOperationLedgerRecord",
     "createNoteProposal",
     "extendNoteProposal",
     "appendNoteProposalText",
@@ -224,6 +226,10 @@ test("the ./engine entry stays free of React, Mantine and UI peers and ships the
     "previewNoteProposal",
     "acceptNoteProposal",
     "rejectNoteProposal",
+    "bindNoteProvenance",
+    "readNoteProvenance",
+    "reviewNoteProposal",
+    "relocateNoteHunk",
     "createNoteAnchor",
     "mapNoteAnchor",
     "resolveNoteAnchor",

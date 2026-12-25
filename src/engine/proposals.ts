@@ -30,6 +30,7 @@ import {
   type NoteAuthor,
   type NoteOperation,
   type NoteOperationMeta,
+  type NoteOperationRefusal,
   type NotePlace,
 } from "./operations.ts"
 
@@ -196,7 +197,7 @@ function validateOpsAsProposal(ops: readonly NoteOperation[], counters: { blocks
   }
 }
 
-function validateProposal(proposal: unknown, skipCachedOps = false): { proposal: NoteProposal; counters: { blocks: number; chars: number } } {
+export function validateProposal(proposal: unknown, skipCachedOps = false): { proposal: NoteProposal; counters: { blocks: number; chars: number } } {
   if (!isPlainObject(proposal) || !hasOnlyKeys(proposal, PROPOSAL_KEYS) || proposal.version !== 1 || !isValidProposalId(proposal.id)
     || (proposal.status !== "streaming" && proposal.status !== "ready" && proposal.status !== "cancelled")
     || !Array.isArray(proposal.hunks)) {
@@ -242,19 +243,25 @@ function markAncestors(matches: readonly LocatedBlockPosition[], hunkId: string,
   }
 }
 
+function collectBlockIds(blocks: readonly NoteBlock[], out: string[]): void {
+  for (const b of blocks) {
+    if (isPlainObject(b) && typeof b.id === "string" && b.id) out.push(b.id)
+    if (isPlainObject(b) && Array.isArray(b.children)) collectBlockIds(b.children, out)
+  }
+}
+
 function recordTouched(
   op: NoteOperation,
   hunkId: string,
-  touchedBy: Map<string, string>,
+  markTouch: (key: string) => void,
   subtreeTouchedBy: Map<string, Set<string>>,
   beforeMatches: readonly LocatedBlockPosition[],
   docAfter?: ProseMirrorNode,
 ): void {
   const mark = (blocks: readonly NoteBlock[]) => {
-    for (const b of blocks) {
-      if (isPlainObject(b) && typeof b.id === "string" && b.id) touchedBy.set(b.id, hunkId)
-      if (isPlainObject(b) && Array.isArray(b.children)) mark(b.children)
-    }
+    const ids: string[] = []
+    collectBlockIds(blocks, ids)
+    for (const id of ids) markTouch(id)
   }
   if (op.type === "insert") {
     mark(op.blocks)
@@ -264,20 +271,20 @@ function recordTouched(
       markAncestors(targetMatches, hunkId, subtreeTouchedBy, "inside" in op.place)
     }
   } else if (op.type === "replace") {
-    touchedBy.set(op.id, hunkId)
+    markTouch(op.id)
     mark(op.blocks)
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
   } else if (op.type === "update" || op.type === "replaceText") {
     if (op.type === "replaceText" && op.cell) {
-      touchedBy.set(cellKey(op.id, op.cell), hunkId)
+      markTouch(cellKey(op.id, op.cell))
       addSubtreeTouch(subtreeTouchedBy, cellKey(op.id, ""), hunkId)
-    } else touchedBy.set(op.id, hunkId)
+    } else markTouch(op.id)
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
   } else if (op.type === "remove") {
-    for (const id of op.ids) touchedBy.set(id, hunkId)
+    for (const id of op.ids) markTouch(id)
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
   } else {
-    for (const id of op.ids) touchedBy.set(id, hunkId)
+    for (const id of op.ids) markTouch(id)
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
     const anchor = placeAnchor(op.place)
     if (anchor && docAfter) {
@@ -285,6 +292,58 @@ function recordTouched(
       markAncestors(destMatches, hunkId, subtreeTouchedBy, "inside" in op.place)
     }
   }
+}
+
+function collectNeeds(
+  op: NoteOperation,
+  getDirect: (key: string) => Iterable<string>,
+  subtreeTouchedBy: Map<string, Set<string>>,
+): string[] {
+  const { readIds, anchorIds } = referencedIds(op)
+  const needsSet = new Set<string>()
+  for (const id of new Set([...readIds, ...anchorIds])) {
+    for (const dep of getDirect(id)) needsSet.add(dep)
+  }
+  if (op.type === "replaceText" && op.cell) {
+    const [r, c] = op.cell
+    for (const cell of [[r, c], [r, 0], [0, c]]) {
+      for (const dep of getDirect(cellKey(op.id, cell))) needsSet.add(dep)
+    }
+  } else {
+    for (const id of readIds) {
+      for (const dep of subtreeTouchedBy.get(cellKey(id, "")) ?? []) needsSet.add(dep)
+    }
+  }
+  if (includesChildren(op)) {
+    for (const id of readIds) {
+      for (const dep of subtreeTouchedBy.get(id) ?? []) needsSet.add(dep)
+    }
+  }
+  return Array.from(needsSet)
+}
+
+/** Internal helper for `relocateNoteHunk` (not exported from `./engine`). Finds earlier accepted hunks whose blocks/cells/ancestors are referenced by `op`. */
+export function acceptedNeedsForOperation(
+  doc: ProseMirrorNode,
+  earlierHunks: readonly NoteHunk[],
+  op: NoteOperation,
+): string[] {
+  const touchedBy = new Map<string, Set<string>>()
+  const subtreeTouchedBy = new Map<string, Set<string>>()
+  for (const h of earlierHunks) {
+    if (h.status !== "accepted") continue
+    const { readIds, anchorIds } = referencedIds(h.operation)
+    const createdIds: string[] = []
+    if (h.operation.type === "insert" || h.operation.type === "replace") collectBlockIds(h.operation.blocks, createdIds)
+    const refs = Array.from(new Set([...readIds, ...anchorIds, ...createdIds]))
+    const matches = refs.length ? locateBlocks(doc, refs) : []
+    recordTouched(h.operation, h.id, key => addSubtreeTouch(touchedBy, key, h.id), subtreeTouchedBy, matches, doc)
+    if (h.operation.type === "insert" && createdIds.length) {
+      const createdSet = new Set(createdIds)
+      markAncestors(matches.filter(m => createdSet.has(m.id)), h.id, subtreeTouchedBy, false)
+    }
+  }
+  return collectNeeds(op, key => touchedBy.get(key) ?? [], subtreeTouchedBy)
 }
 
 export function createNoteProposal(input: { id: string; author: NoteAuthor; sources?: readonly NoteSource[] }): NoteProposal {
@@ -358,7 +417,7 @@ export function extendNoteProposal(
       try {
         const applied = applyNoteOperations(simState, [h.operation])
         if (applied.status === "applied") simState = simState.apply(applied.transaction)
-        recordTouched(h.operation, h.id, touchedBy, subtreeTouchedBy, beforeMatches, simState.doc)
+        recordTouched(h.operation, h.id, key => touchedBy.set(key, h.id), subtreeTouchedBy, beforeMatches, simState.doc)
       } catch {
         // Pending hunk no longer applies to the live document (user edited or removed its block);
         // skip it here so new hunks for untouched blocks can still stream in.
@@ -410,26 +469,11 @@ export function extendNoteProposal(
       if (!(id in base)) base[id] = ""
     }
 
-    const needsSet = new Set<string>()
-    for (const id of allRefs) {
-      const direct = touchedBy.get(id)
-      if (direct) needsSet.add(direct)
-    }
-    if (preparedOp.type === "replaceText" && preparedOp.cell) {
-      const [r, c] = preparedOp.cell
-      for (const cell of [[r, c], [r, 0], [0, c]]) { const other = touchedBy.get(cellKey(preparedOp.id, cell)); if (other) needsSet.add(other) }
-    } else for (const id of readIds) for (const other of subtreeTouchedBy.get(cellKey(id, "")) ?? []) needsSet.add(other)
-    if (withChildren) {
-      for (const id of readIds) {
-        const nested = subtreeTouchedBy.get(id)
-        if (nested) for (const depId of nested) needsSet.add(depId)
-      }
-    }
-    const needs = Array.from(needsSet)
+    const needs = collectNeeds(preparedOp, key => { const dep = touchedBy.get(key); return dep ? [dep] : [] }, subtreeTouchedBy)
 
     const simResult = applyNoteOperations(simState, [preparedOp])
     if (simResult.status === "applied") simState = simState.apply(simResult.transaction)
-    recordTouched(preparedOp, hunkId, touchedBy, subtreeTouchedBy, locatedMatches, simState.doc)
+    recordTouched(preparedOp, hunkId, key => touchedBy.set(key, hunkId), subtreeTouchedBy, locatedMatches, simState.doc)
 
     nextHunks.push({ id: hunkId, operation: preparedOp, base, needs, open: openFlag, status: "pending" })
   }
@@ -680,7 +724,14 @@ export function acceptNoteProposal(
   state: EditorState,
   proposal: NoteProposal,
   hunkIds?: readonly string[],
-): { transaction: Transaction | null; proposal: NoteProposal; accepted: string[]; conflicts: NoteHunkConflict[] } {
+): {
+  transaction: Transaction | null
+  proposal: NoteProposal
+  accepted: string[]
+  conflicts: NoteHunkConflict[]
+  /** Strict ledgers only. A refused hunk stays pending and cannot satisfy another hunk's needs. */
+  refused?: ({ hunkId: string } & NoteOperationRefusal)[]
+} {
   const { proposal: valid } = validateProposal(proposal)
   if (valid.status === "cancelled") throw new NoteProposalError("proposal-closed", "Cannot accept a cancelled proposal.")
   const targets = selectHunks(valid, hunkIds)
@@ -689,28 +740,80 @@ export function acceptNoteProposal(
   }
 
   const ledger = findOperationLedgerState(state)
-  const acceptedSet = new Set(valid.hunks.filter(h => h.status === "accepted" || ledger?.has(`${valid.id}/${h.id}`)).map(h => h.id))
+  const refused: ({ hunkId: string } & NoteOperationRefusal)[] = []
+  const digests: Record<string, string> = {}
+  const acceptedSet = new Set<string>()
+  if (ledger?.judge) {
+    // Never trust `h.status === "accepted"` blindly on a strict ledger: verify every prerequisite and its chain against local proof.
+    const byId = new Map<string, NoteHunk>()
+    for (const h of valid.hunks) {
+      if (byId.has(h.id)) throw new NoteProposalError("invalid-proposal", "Hunk ids must be unique.")
+      byId.set(h.id, h)
+    }
+    const verified = new Map<string, boolean>()
+    const visiting = new Set<string>()
+    const isVerified = (id: string): boolean => {
+      const cached = verified.get(id)
+      if (cached !== undefined) return cached
+      if (visiting.has(id)) return false
+      const h = byId.get(id)
+      if (!h) return false
+      const opId = `${valid.id}/${h.id}`
+      if (!ledger.has(opId)) { verified.set(id, false); return false }
+      visiting.add(id)
+      const ok = h.needs.every(isVerified) && ledger.judge!(opId, [h.operation], state.doc).status === "duplicate"
+      visiting.delete(id)
+      verified.set(id, ok)
+      return ok
+    }
+    for (const h of valid.hunks) {
+      if (isVerified(h.id)) acceptedSet.add(h.id)
+    }
+  } else {
+    for (const h of valid.hunks) {
+      if (h.status === "accepted" || ledger?.has(`${valid.id}/${h.id}`)) acceptedSet.add(h.id)
+    }
+  }
   const tr = closeHistory(state.tr).setTime(0)
   const acceptedNow: string[] = []
   const alreadyDone = new Set<string>()
   const conflicts: NoteHunkConflict[] = []
 
   for (const hunk of targets) {
-    if (hunk.status !== "pending") continue
     const opId = `${valid.id}/${hunk.id}`
+    if (hunk.status === "accepted") {
+      if (ledger?.judge) {
+        const verdict = ledger.judge(opId, [hunk.operation], tr.doc)
+        if (verdict.status === "conflict" || verdict.status === "unknown") refused.push({ hunkId: hunk.id, ...verdict })
+      }
+      continue
+    }
+    if (hunk.status !== "pending") continue
     const insertsBlocks = hunk.operation.type === "insert" || hunk.operation.type === "replace"
-    if (ledger?.has(opId) || (insertsBlocks && hasOperationBlocks(tr.doc, opId))) {
+    if (ledger?.judge && hunk.needs.some(dep => !acceptedSet.has(dep))) {
+      conflicts.push({ hunkId: hunk.id, blockId: null, reason: "needs-hunk" })
+      continue
+    }
+    // Judge the saved operation, not a range shifted to account for another person's edit.
+    const verdict = ledger?.judge?.(opId, [hunk.operation], tr.doc)
+    if (verdict?.status === "conflict" || verdict?.status === "unknown") {
+      refused.push({ hunkId: hunk.id, ...verdict })
+      continue
+    }
+    if (verdict ? verdict.status === "duplicate" : ledger?.has(opId) || (insertsBlocks && hasOperationBlocks(tr.doc, opId))) {
       alreadyDone.add(hunk.id)
       acceptedSet.add(hunk.id)
       continue
     }
-    const ev = evaluateHunk(tr.doc, hunk, acceptedSet)
+    const cleanHunk = verdict?.status === "new" ? { ...hunk, operation: verdict.operations[0] } : hunk
+    const ev = evaluateHunk(tr.doc, cleanHunk, acceptedSet)
     if (!ev.ready) { conflicts.push(ev.conflict); continue }
     try {
       const applied = applyNoteOperations(EditorState.create({ schema: state.schema, doc: tr.doc }), [ev.operation])
       if (applied.status === "applied") {
         for (const step of applied.transaction.steps) tr.step(step)
       }
+      if (verdict?.status === "new") digests[opId] = verdict.digest
       acceptedNow.push(hunk.id)
       acceptedSet.add(hunk.id)
     } catch (err) {
@@ -723,19 +826,19 @@ export function acceptNoteProposal(
     ? keepRead(valid, { ...valid, hunks: valid.hunks.map(h => (markDone.has(h.id) ? { ...h, status: "accepted" as const } : h)) })
     : valid
 
-  if (!acceptedNow.length || !tr.docChanged) {
-    return { transaction: null, proposal: nextProposal, accepted: acceptedNow, conflicts }
-  }
+  const result = { proposal: nextProposal, accepted: acceptedNow, conflicts, ...(ledger?.judge ? { refused } : {}) }
+  if (!acceptedNow.length || !tr.docChanged) return { transaction: null, ...result }
 
   checkChangedRanges(tr)
   const opIds = acceptedNow.map(id => `${valid.id}/${id}`)
   tr.setMeta(OPERATION_META_KEY, {
     operationId: opIds[0],
     ...(opIds.length > 1 ? { operationIds: opIds } : {}),
+    ...(ledger?.judge ? { digests } : {}),
     author: valid.author,
   } satisfies NoteOperationMeta)
 
-  return { transaction: tr, proposal: nextProposal, accepted: acceptedNow, conflicts }
+  return { transaction: tr, ...result }
 }
 
 export function rejectNoteProposal(proposal: NoteProposal, hunkIds?: readonly string[]): NoteProposal {

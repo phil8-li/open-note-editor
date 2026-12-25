@@ -27,6 +27,7 @@ export type NoteFile = {
   schemaVersion: number
   blocks: NoteBlock[]
   appliedOperations?: string[]
+  operationLedger?: unknown
   [extra: string]: unknown
 }
 

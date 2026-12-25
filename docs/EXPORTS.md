@@ -225,13 +225,18 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | Name | Kind | Entries | About |
 | --- | --- | --- | --- |
 | `appliedNoteOperations` | function | `./engine` | The ids that the ledger of this state remembers, oldest first. |
-| `applyNoteOperations` | function | `./engine` | `(state: EditorState, operations: readonly NoteOperation[], options?: NoteOperationOptions): NoteOperationResult` |
-| `createNoteOperationLedger` | function | `./engine` | `(options?: { limit?: number; applied?: readonly string[]; }): Plugin` |
+| `applyNoteOperations` | function | `./engine` | Validates and builds one transaction for the operations; pass `strict` to return `conflict` or `unknown` refusals instead of the legacy id-only result. |
+| `createNoteOperationLedger` | function | `./engine` | `(options?: { limit?: number; applied?: readonly string[]; strict?: NoteStrictScope; record?: NoteOperationLedgerRecord; }): Plugin` |
+| `noteOperationLedgerRecord` | function | `./engine` | A detached snapshot for editors without a session. |
 | `NoteAuthor` | type | `./engine` |  |
 | `NoteOperation` | type | `./engine` |  |
+| `NoteOperationLedgerRecord` | type | `./engine` | Oldest first. |
 | `NoteOperationOptions` | type | `./engine` |  |
+| `NoteOperationRefusal` | type | `./engine` |  |
 | `NoteOperationResult` | type | `./engine` |  |
 | `NotePlace` | type | `./engine` |  |
+| `NoteStrictOperationResult` | type | `./engine` |  |
+| `NoteStrictScope` | type | `./engine` | A lasting id supplied by the app, not an editor or connection id. |
 
 ## src/engine/proposals
 
@@ -251,12 +256,29 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | `NoteProposal` | type | `./engine` |  |
 | `NoteSource` | type | `./engine` |  |
 
+## src/engine/provenance
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `bindNoteProvenance` | function | `./engine` | Binds proposal hunks to the source versions behind them in a companion JSON record. |
+| `readNoteProvenance` | function | `./engine` | Validates stored provenance JSON against its proposal and returns an owned copy. |
+| `relocateNoteHunk` | function | `./engine` | Relocates one pending hunk of a ready proposal to an explicit place chosen by the caller. |
+| `reviewNoteProposal` | function | `./engine` | Reviews every hunk against the current document and current source versions without mutating any input. |
+| `NoteHunkReview` | type | `./engine` | Read-only review row for one hunk: source status, backing entries, dependency drivers, and document conflict. |
+| `NoteHunkSource` | type | `./engine` | One companion link between a proposal hunk and the source version behind it. |
+| `NoteProvenance` | type | `./engine` | Companion per-hunk provenance kept beside a `NoteProposal` without changing the proposal JSON. |
+| `NoteRelocation` | type | `./engine` | Result of `relocateNoteHunk`. |
+| `NoteRelocationTarget` | type | `./engine` | Explicit place for `relocateNoteHunk`: a `NotePlace` for `insert`/`move`, or a text range for `replaceText`. |
+| `NoteSourcePlace` | type | `./engine` | Where in a source document a hunk draws from. |
+| `NoteSourceVersion` | type | `./engine` | Current version of one source passed into `reviewNoteProposal`. |
+
 ## src/engine/session
 
 | Name | Kind | Entries | About |
 | --- | --- | --- | --- |
-| `createNoteSession` | function | `./engine` | `(input?: NoteFile \| readonly NoteBlock[], options?: { migrations?: readonly NoteMigration[]; schemaVersion?: number; onListenerError?: (error: …` |
+| `createNoteSession` | function | `./engine` | Opens a headless note session with history and an operation ledger; pass `strict` for payload and document-scope checks that return refusals. |
 | `NoteSession` | type | `./engine` |  |
+| `NoteStrictSession` | type | `./engine` | Opting in also opts in to handling refusals, without widening the existing NoteSession result. |
 
 ## src/external-voice-provider
 
