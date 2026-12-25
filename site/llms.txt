@@ -9,6 +9,7 @@ Created and maintained by Haoyang (Phil) Li (`phil8-li`). Package `@phil8-li/ope
 - [Coding-agent setup guide (setup.md)](https://phil8-li.github.io/open-note-editor/setup.md): Ordered install, verification, headless core snippet, optional local voice server, and troubleshooting.
 - [Homepage overview (index.md)](https://phil8-li.github.io/open-note-editor/index.md): Flattened Markdown mirror of the landing page with all four subsystems, verified counts, and entry points.
 - [Compare editors and FAQ (compare/index.md)](https://phil8-li.github.io/open-note-editor/compare/index.md): Side-by-side comparison with BlockNote, Tiptap, Plate, Lexical, Editor.js, and hosted note apps, runtime support, and 12 FAQs.
+- [Complete single-file docs (llms-full.txt)](https://phil8-li.github.io/open-note-editor/llms-full.txt): Combined Markdown mirror of index.md, setup.md, and compare/index.md for one-shot context ingestion.
 - [Interactive demo](https://phil8-li.github.io/open-note-editor/demo/): Full-screen client-side editor running deterministic formatting validation and bilingual voice samples.
 
 ## Core verified facts
