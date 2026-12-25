@@ -21,17 +21,17 @@ Durable marketing, conversion, and distribution ledger for [Open Note Editor](ht
 ## 2. Standardized UTM Link Matrix
 
 Base URL: `https://phil8-li.github.io/open-note-editor/`
-Campaign naming pattern: `open-note-editor-launch-v1` (bump suffix per release or campaign). Replace `<post-id>` / `<hook-variant>` with a short lowercase slug (`<= 32` chars).
+Campaign naming pattern: `one-launch-v1` (bump suffix per release or campaign). Replace `<post-id>` / `<hook-variant>` with a short lowercase slug (`<= 32` chars).
 
 | Channel (`utm_source`) | `utm_medium` | `utm_campaign` | `utm_content` example | Ready-to-Use URL |
 | --- | --- | --- | --- | --- |
-| `x` | `social` | `open-note-editor-launch-v1` | `exact-text-rejection-clip` | `https://phil8-li.github.io/open-note-editor/?utm_source=x&utm_medium=social&utm_campaign=open-note-editor-launch-v1&utm_content=exact-text-rejection-clip` |
-| `linkedin` | `social` | `open-note-editor-launch-v1` | `react19-block-editor-post` | `https://phil8-li.github.io/open-note-editor/?utm_source=linkedin&utm_medium=social&utm_campaign=open-note-editor-launch-v1&utm_content=react19-block-editor-post` |
-| `hn` | `community` | `open-note-editor-launch-v1` | `show-hn-thread` | `https://phil8-li.github.io/open-note-editor/?utm_source=hn&utm_medium=community&utm_campaign=open-note-editor-launch-v1&utm_content=show-hn-thread` |
-| `reddit` | `community` | `open-note-editor-launch-v1` | `reactjs-post` | `https://phil8-li.github.io/open-note-editor/?utm_source=reddit&utm_medium=community&utm_campaign=open-note-editor-launch-v1&utm_content=reactjs-post` |
-| `ruanyifeng` | `newsletter` | `open-note-editor-launch-v1` | `weekly-issue` | `https://phil8-li.github.io/open-note-editor/?utm_source=ruanyifeng&utm_medium=newsletter&utm_campaign=open-note-editor-launch-v1&utm_content=weekly-issue` |
-| `github_readme` | `referral` | `open-note-editor-launch-v1` | `readme-live-demo` | `https://phil8-li.github.io/open-note-editor/?utm_source=github_readme&utm_medium=referral&utm_campaign=open-note-editor-launch-v1&utm_content=readme-live-demo` |
-| `directory` | `referral` | `open-note-editor-launch-v1` | `awesome-react-listing` | `https://phil8-li.github.io/open-note-editor/?utm_source=directory&utm_medium=referral&utm_campaign=open-note-editor-launch-v1&utm_content=awesome-react-listing` |
+| `x` | `social` | `one-launch-v1` | `exact-text-rejection-clip` | `https://phil8-li.github.io/open-note-editor/?utm_source=x&utm_medium=social&utm_campaign=one-launch-v1&utm_content=exact-text-rejection-clip` |
+| `linkedin` | `social` | `one-launch-v1` | `react19-block-editor-post` | `https://phil8-li.github.io/open-note-editor/?utm_source=linkedin&utm_medium=social&utm_campaign=one-launch-v1&utm_content=react19-block-editor-post` |
+| `hn` | `community` | `one-launch-v1` | `show-hn-thread` | `https://phil8-li.github.io/open-note-editor/?utm_source=hn&utm_medium=community&utm_campaign=one-launch-v1&utm_content=show-hn-thread` |
+| `reddit` | `community` | `one-launch-v1` | `reactjs-post` | `https://phil8-li.github.io/open-note-editor/?utm_source=reddit&utm_medium=community&utm_campaign=one-launch-v1&utm_content=reactjs-post` |
+| `ruanyifeng` | `newsletter` | `one-launch-v1` | `weekly-issue` | `https://phil8-li.github.io/open-note-editor/?utm_source=ruanyifeng&utm_medium=newsletter&utm_campaign=one-launch-v1&utm_content=weekly-issue` |
+| `github_readme` | `referral` | `one-launch-v1` | `readme-live-demo` | `https://phil8-li.github.io/open-note-editor/?utm_source=github_readme&utm_medium=referral&utm_campaign=one-launch-v1&utm_content=readme-live-demo` |
+| `directory` | `referral` | `one-launch-v1` | `awesome-react-listing` | `https://phil8-li.github.io/open-note-editor/?utm_source=directory&utm_medium=referral&utm_campaign=one-launch-v1&utm_content=awesome-react-listing` |
 
 Comparison deep link template: append the same query string to `https://phil8-li.github.io/open-note-editor/compare/`.
 
@@ -98,6 +98,6 @@ Scored 1–10 on **Impact (I)**, **Confidence (C)**, and **Ease (E)** (`ICE = I 
 7. **Output a numbers-first weekly brief** (visits, intent rates, activation rate, deltas, verdict changes, and the new draft PR link).
 
 ### Manual Owner Setup Checklist
-- [ ] **Enable GoatCounter:** Create a GoatCounter site for `open-note-editor` (or shared portfolio site), set `export const GOATCOUNTER_SITE_CODE = "<your-site-code>"` in `site/track.js`, and verify **"ignore query strings" is turned OFF** in GoatCounter Settings so UTM parameters are preserved in page paths. *(Privacy note: while `GOATCOUNTER_SITE_CODE` is `""`, `site/track.js` performs zero network requests and zero storage access. Before enabling, review GoatCounter's public `count.js` defaults — it sends `location.search`, `document.referrer`, `window.screen.width`, and reads `localStorage.skipgc` — and never place sensitive data in landing-page URL query strings.)*
+- [ ] **Enable GoatCounter:** Create a GoatCounter site for `open-note-editor` (or shared portfolio site), set `export const GOATCOUNTER_SITE_CODE = "<your-site-code>"` in `site/track.js`, and verify **"ignore query strings" is turned OFF** in GoatCounter Settings so UTM parameters are preserved in page paths. *(Privacy note: first-party `site/track.js` sets zero cookies, reads/writes zero Web Storage, and stays 100% network- and storage-free while `GOATCOUNTER_SITE_CODE === ""`; once enabled, upstream `gc.zgo.at/count.js` sends standard GoatCounter cookieless telemetry — including referrer, screen width, query string, and checks `localStorage.skipgc` for owner opt-out — strictly on the marketing site, never the product runtime. Never place sensitive data in landing-page URL query strings.)*
 - [ ] **Upload GitHub Social Preview:** In GitHub repository `Settings -> General -> Social preview`, upload `site/assets/og.jpg` (`1200x630`).
 - [ ] **Connect Google Search Console:** Verify ownership of `https://phil8-li.github.io/open-note-editor/` (add the `google-site-verification` meta tag in `site/index.html` if using HTML-tag verification) and submit `https://phil8-li.github.io/open-note-editor/sitemap.xml`.
