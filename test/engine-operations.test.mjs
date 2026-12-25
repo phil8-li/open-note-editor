@@ -7,6 +7,7 @@ import { NOTE_FORMAT, noteBlocks, openNote } from "../dist/engine/document.js"
 import { NoteOperationError } from "../dist/engine/errors.js"
 import { noteToMarkdown } from "../dist/engine/markdown.js"
 import { applyNoteOperations, createNoteOperationLedger } from "../dist/engine/operations.js"
+import { acceptNoteProposal, createNoteProposal, extendNoteProposal, finishNoteProposal } from "../dist/engine/proposals.js"
 import { createNoteSession } from "../dist/engine/session.js"
 import { createVoiceBlocksTransaction } from "../dist/transactions.js"
 
@@ -599,4 +600,95 @@ test("createNoteSession preserves file version, unknown top-level keys, subscrip
   unsub()
   session.undo()
   assert.equal(notifications, 3)
+})
+
+const ledgerBlocks = ["a", "b", "c"].map(id => ({ id, type: "paragraph", content: "start" }))
+const paragraph = content => ({ type: "paragraph", content })
+const insertBlocks = (...blocks) => ({ type: "insert", place: { after: "a" }, blocks })
+const insertWord = word => insertBlocks(paragraph(word))
+const prefix = id => ({ type: "replaceText", id, from: 0, to: 0, expect: "", text: "+" })
+const roundTrip = value => JSON.parse(JSON.stringify(value))
+const retry = { operationId: "one" }
+
+function wordProposal(doc, word, ...more) {
+  const proposal = createNoteProposal({ id: "colors", author: { kind: "agent", id: "painter" } })
+  return finishNoteProposal(extendNoteProposal(proposal, doc, [insertWord(word), ...more]))
+}
+
+function changedOperations() {
+  const [a, b] = [paragraph("red"), paragraph("blue")]
+  const table = (...words) => insertBlocks({ type: "table", content: { type: "tableContent", rows: words.map(word => ({ cells: [word] })) } })
+  const move = (...ids) => ({ type: "move", ids, place: { at: "end" } })
+  const remove = (...ids) => ({ type: "remove", ids })
+  return [
+    [insertWord("red"), insertWord("blue")],
+    [prefix("a"), prefix("b")],
+    [insertBlocks(a, b), insertBlocks(b, a)],
+    [move("a", "b"), move("b", "a")],
+    [remove("a", "b"), remove("b", "a")],
+    [table("red", "blue"), table("blue", "red")],
+    [insertBlocks({ ...a, createdAt: 1 }), insertBlocks({ ...a, createdAt: 2 })],
+    [insertBlocks({ ...a, id: "first" }), insertBlocks({ ...a, id: "second" })],
+  ]
+}
+
+function retryOptions(random) {
+  const n = Math.floor(random() * 1_000_000)
+  return { ...retry, author: { kind: "agent", id: `writer-${n}`, name: `Writer ${n}` }, newId: () => `block-${n}`, timestamp: n }
+}
+
+test("without strict, the operation id alone decides (kept for existing apps)", () => {
+  // Existing contract: identical retries, different key order and execution details, even after undo.
+  const random = rng(0x1d2026), red = insertWord("red"), blue = insertWord("blue")
+  const session = createNoteSession(ledgerBlocks)
+  assert.equal(session.apply([], retry).status, "unchanged")
+  assert.equal(session.apply([{ ...prefix("a"), text: "" }], retry).status, "unchanged")
+  assert.equal(session.apply([red], retryOptions(random)).status, "applied")
+  assert.equal(session.apply([red], retry).status, "duplicate")
+  assert.equal(session.apply([{ blocks: [{ content: "red", type: "paragraph" }], place: red.place, type: red.type }], retryOptions(random)).status, "duplicate")
+  const saved = roundTrip(session.toFile())
+  assert.equal(session.undo(), true)
+  assert.equal(session.apply([red], retry).status, "duplicate")
+  assert.doesNotMatch(session.toMarkdown(), /red/)
+
+  // Reproduced defect: another edit is silently lost, including changes of array order and saved metadata.
+  for (const [first, changed] of changedOperations()) {
+    const note = createNoteSession(ledgerBlocks)
+    assert.equal(note.apply([first], retry).status, "applied")
+    const before = note.state
+    assert.equal(note.apply([changed], retry).status, "duplicate")
+    assert.equal(note.state, before)
+    assert.equal(createNoteSession(roundTrip(note.toFile())).apply([changed], retry).status, "duplicate")
+  }
+  // Reproduced defect: a hunk can even be marked accepted without the edit ever appearing.
+  const note = createNoteSession(ledgerBlocks), base = note.state.doc
+  note.dispatch(acceptNoteProposal(note.state, wordProposal(base, "red")).transaction)
+  const result = acceptNoteProposal(note.state, wordProposal(base, "blue"))
+  assert.equal(result.proposal.hunks[0].status, "accepted")
+  assert.deepEqual(result.conflicts, [])
+  assert.equal(result.transaction, null)
+  assert.doesNotMatch(note.toMarkdown(), /blue/)
+
+  // Capability gap: no payload evidence in an id-only file; a copied note has no separate delivery scope.
+  const legacy = createNoteSession({ format: NOTE_FORMAT, schemaVersion: 1, appliedOperations: ["one"], blocks: ledgerBlocks })
+  for (const op of [red, blue]) assert.equal(legacy.apply([op], retry).status, "duplicate")
+  assert.equal(createNoteSession(saved).apply([red], retry).status, "duplicate")
+  // Existing contract: delivery to a different, unrelated note cannot be distinguished from a new commit.
+  assert.equal(createNoteSession(ledgerBlocks).apply([red], retry).status, "applied")
+
+  // Capability gap: at eviction, a surviving block suffices for duplicate, but a text edit is made twice.
+  for (const op of [red, prefix("a")]) {
+    let state = EditorState.create({ doc: base, plugins: [createNoteOperationLedger({ limit: 2 })] })
+    const apply = (operationId, operation) => {
+      const res = applyNoteOperations(state, [operation], { operationId })
+      if (res.transaction) state = state.apply(res.transaction)
+      return res.status
+    }
+    assert.equal(apply("one", op), "applied")
+    assert.equal(apply("two", prefix("b")), "applied")
+    assert.equal(apply("one", op), "duplicate")
+    assert.equal(apply("three", prefix("c")), "applied")
+    assert.equal(apply("one", op), op === red ? "duplicate" : "applied")
+    if (op !== red) assert.equal(noteBlocks(state.doc)[0].content[0].text, "++start")
+  }
 })
