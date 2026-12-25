@@ -1,0 +1,21 @@
+{
+  "name": "open-note-editor-example-ai-review",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Reference application joining open-resumable-chat-stream and open-note-editor (./engine, ./sync) for streaming AI review with partial acceptance, undo/redo, and collaborative sync.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node test/scenarios.test.mjs",
+    "stress": "node test/stress.mjs",
+    "bench": "node test/bench.mjs",
+    "start": "node src/server.mjs"
+  },
+  "dependencies": {
+    "@phil8-li/open-note-editor": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/0000000000000000000000000000000000000000",
+    "@phil8-li/open-resumable-chat-stream": "https://codeload.github.com/phil8-li/open-resumable-chat-stream/tar.gz/0000000000000000000000000000000000000000",
+    "@tiptap/pm": "3.31.3"
+  }
+}

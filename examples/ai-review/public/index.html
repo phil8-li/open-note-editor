@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI Note Review</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-title">
+      <div class="topbar-brand">
+        <h1>AI Note Review</h1>
+        <button id="btn-theme" type="button" class="btn btn-sm btn-ghost theme-toggle" aria-pressed="false">Dark</button>
+      </div>
+      <div class="topbar-pills">
+        <span id="status-pill" class="pill">Idle</span>
+        <span id="sync-pill" class="pill pill-muted">Synced</span>
+      </div>
+    </div>
+    <div class="topbar-actions" role="toolbar" aria-label="Review actions">
+      <button id="btn-start" type="button" class="btn btn-primary">Start review</button>
+      <button id="btn-accept-all" type="button" class="btn">Accept all</button>
+      <button id="btn-undo" type="button" class="btn">Undo</button>
+      <button id="btn-redo" type="button" class="btn">Redo</button>
+    </div>
+  </header>
+
+  <div class="summary-bar">
+    <p id="sr-status" role="status" aria-live="polite">Ready to review assistant changes.</p>
+    <details class="sim-drawer">
+      <summary>Peer &amp; fault controls</summary>
+      <div class="sim-actions">
+        <button id="btn-fault-stream" type="button" class="btn btn-sm">Stream with drop + dup</button>
+        <button id="btn-cancel" type="button" class="btn btn-sm">Cancel stream</button>
+        <button id="btn-peer-safe" type="button" class="btn btn-sm">Peer edit (other block)</button>
+        <button id="btn-peer-conflict" type="button" class="btn btn-sm">Peer edit (same words)</button>
+        <button id="btn-peer-online" type="button" class="btn btn-sm">Peer: Online</button>
+        <button id="btn-reload" type="button" class="btn btn-sm">Reload state</button>
+        <button id="btn-reset" type="button" class="btn btn-sm">Reset</button>
+      </div>
+    </details>
+  </div>
+
+  <nav class="mobile-tabs" aria-label="View switch">
+    <button id="tab-changes" type="button" class="seg-btn active" aria-pressed="true">Changes</button>
+    <button id="tab-note" type="button" class="seg-btn" aria-pressed="false">Note</button>
+  </nav>
+
+  <main class="workspace" data-mobile-pane="changes">
+    <section class="pane pane-note" aria-labelledby="note-heading">
+      <div class="pane-head">
+        <h2 id="note-heading">Note</h2>
+        <div class="seg" role="group" aria-label="Note display mode">
+          <button id="mode-preview" type="button" class="seg-btn active" aria-pressed="true">Live preview</button>
+          <button id="mode-saved" type="button" class="seg-btn" aria-pressed="false">Saved note</button>
+        </div>
+      </div>
+      <article id="note-doc" class="doc-sheet" tabindex="0" aria-label="Note document"></article>
+    </section>
+
+    <section class="pane pane-changes" aria-labelledby="changes-heading">
+      <div class="pane-head">
+        <h2 id="changes-heading">Proposed changes</h2>
+        <span id="changes-count" class="count-label">0 changes</span>
+      </div>
+      <div id="stream-errors" class="stream-errors" hidden></div>
+      <ol id="hunk-list" class="hunk-list" aria-label="Proposed changes list"></ol>
+    </section>
+  </main>
+
+  <script type="module" src="/client.js"></script>
+</body>
+</html>
