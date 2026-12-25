@@ -6,14 +6,16 @@ import { NoteEditorSurface, useCreateNoteEditor } from "./surface.js";
 import { NOTE_DROP_CURSOR, NoteSideMenuController, NoteTableHandlesController } from "./block-controls.js";
 import { NoteBlockMenuHost, NoteSlashMenuController, NoteLinkToolbarController, NoteFormattingToolbarController } from "./menu-controllers.js";
 import { getNoteBlockSchema } from "./block-actions.js";
+import { BLOCK_WINDOW_KEY, compositionSettled, createBlockWindowPlugin } from "./block-window.js";
+import { windowedNoteSchema } from "./window-schema.js";
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.js";
 import { measureFirstLine } from "./first-line.js";
 import { getEditorSurfaceStore, getCachedFormatOpportunities, isSurfaceBlockingAiForEditor, resolveSafeSelectionBookmark, useEditorSurfaceState } from "./editor-surface-state.js";
 import { noteKeyboardExtension } from "./keyboard.js";
 import { NoteActionsContext } from "./note-actions.js";
 import { Button } from "@phil8-li/open-design-system/react/button";
-import { noteSnapshot } from "./note-snapshot.js";
-import { freshNoteState } from "./note-state.js";
+import { lastNoteBlocks, noteSnapshot } from "./note-snapshot.js";
+import { directBlocks, freshNoteState } from "./note-state.js";
 import { LoaderCircle, SparklesIcon, X } from "@phil8-li/open-icon-library/react";
 import { undo } from "@tiptap/pm/history";
 import {
@@ -185,7 +187,7 @@ function getEditorView(editor) {
 }
 function blockOuterOf(root, id) {
   if (!root || !id) return null;
-  return root.querySelector(`[data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`);
+  return root.querySelector(`[data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]:not([data-one-far])`);
 }
 function sanitizeBlockClone(outer, theme) {
   const clone = outer.cloneNode(true);
@@ -255,6 +257,35 @@ function precedingHeadingContext(doc, blockId) {
   if (body.type.name === "paragraph" && text.length <= 48 && !/[\r\n.!?。！？]/u.test(text)) return { precedingHeading: text };
   return {};
 }
+function isWindowed(state) {
+  return Boolean(BLOCK_WINDOW_KEY.getState(state)?.on);
+}
+function canReplay(snapshot, state) {
+  return isSnapshotReplayable(snapshot, state.doc) && Boolean(snapshot?.scope || !isWindowed(state));
+}
+function noteFormatCandidate(state, original, plan) {
+  if (state.doc.eq(original)) {
+    const transaction = createNoteFormatTransaction(state, original, plan);
+    return transaction && { transaction, changedBlocks: 0 };
+  }
+  const now = /* @__PURE__ */ new Map();
+  state.doc.firstChild?.forEach((block) => {
+    now.set(block.attrs.id, block);
+  });
+  const same = /* @__PURE__ */ new Set();
+  original.firstChild?.forEach((block) => {
+    if (now.get(block.attrs.id)?.eq(block)) same.add(block.attrs.id);
+  });
+  const blocks = plan.blocks.filter((block) => same.has(block.id));
+  if (!blocks.length) throw new Error("The note changed. Request a new format.");
+  const result = createScopedNoteFormatTransaction(state, original, blocks.map((block) => block.id), { blocks });
+  return result && {
+    transaction: result.transaction,
+    changedBlocks: plan.blocks.filter((block) => !same.has(block.id) && now.has(block.id)).length
+  };
+}
+var FINISH_WORD = "Finish the current word, then format.";
+var keptBlocksMessage = (count) => new Intl.PluralRules("en").select(count) === "one" ? `Note formatted. ${count} block changed while formatting and was left as it is.` : `Note formatted. ${count} blocks changed while formatting and were left as they are.`;
 function refreshJustify(view) {
   if (!view) return;
   try {
@@ -455,10 +486,14 @@ function EditorSession(props) {
     voiceHandleRef,
     editorRootRef,
     editorRef,
-    collabHistory
+    collabHistory,
+    windowing = "auto",
+    extensions,
+    uploadFile
   } = props;
   const transitionStyle = normalizeFormatTransitionStyle(formatTransition);
-  const noteSchema = useMemo(() => getNoteBlockSchema(), []);
+  const [windowed] = useState(windowing !== "off");
+  const noteSchema = useMemo(() => windowed ? windowedNoteSchema(getNoteBlockSchema()) : getNoteBlockSchema(), [windowed]);
   const fastJustifyExtension = useMemo(
     () => createExtension({
       key: "one-fast-justify",
@@ -467,16 +502,32 @@ function EditorSession(props) {
     []
     // eslint-disable-line react-hooks/exhaustive-deps -- mode updates live via setFastJustifyMode
   );
+  const windowExtension = useMemo(
+    () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin()] }),
+    []
+  );
+  const [direct] = useState(() => directBlocks(initialBlocks));
+  const uploadRef = useRef({ upload: uploadFile, fail: () => {
+  } });
+  uploadRef.current.upload = uploadFile ?? uploadRef.current.upload;
+  const [upload] = useState(() => uploadFile && (async (file, blockId) => {
+    try {
+      return await uploadRef.current.upload(file, blockId);
+    } catch (error) {
+      uploadRef.current.fail();
+      throw error;
+    }
+  }));
   const editor = useCreateNoteEditor({
     schema: noteSchema,
     // eslint-disable-line @typescript-eslint/no-explicit-any
-    initialContent: initialBlocks?.length ? initialBlocks : void 0,
+    initialContent: direct,
+    ...upload ? { uploadFile: upload } : {},
     ...noteContentOptions({ label, editable }),
     ...NOTE_DROP_CURSOR ? { dropCursor: NOTE_DROP_CURSOR } : {},
-    extensions: [fastJustifyExtension, noteKeyboardExtension]
+    extensions: [...windowed ? [windowExtension] : [], fastJustifyExtension, noteKeyboardExtension, ...extensions ?? []]
   });
   useContentSemantics(editor, { editable, textJustify });
-  useImperativeHandle(editorRef, () => editor, [editor]);
   const uid = useId();
   const voiceOn = editable && voiceIsOn(props);
   const voiceOptions = voice && typeof voice === "object" && !isVoiceProvider(voice) ? voice : {};
@@ -514,8 +565,7 @@ function EditorSession(props) {
       closeFormatChip();
     }
     if (lastFormatSnapshotRef.current) {
-      const replayable = isSnapshotReplayable(lastFormatSnapshotRef.current, document2);
-      reportCanReplay(replayable);
+      reportCanReplay(canReplay(lastFormatSnapshotRef.current, editor.prosemirrorState));
     }
     if (editable && editor.isEditable) callbacks.current.onChange?.(snapshot());
   }, [editor, editable, recordsRef, keepsRecords]);
@@ -612,7 +662,7 @@ function EditorSession(props) {
     }, () => {
     });
   };
-  const installedNote = useRef(initialMarkdown === void 0 ? noteId : null);
+  const installedNote = useRef(direct || initialBlocks === void 0 && initialMarkdown === void 0 ? noteId : null);
   useLayoutEffect(() => {
     const view = getEditorView(editor);
     if (!view || view.isDestroyed) return;
@@ -659,6 +709,7 @@ function EditorSession(props) {
     if (FAST_JUSTIFY_PLUGIN_KEY.getState(view.state)?.mode !== mode) setFastJustifyMode(view, mode);
     else if (mode !== "left" && !isFastJustifyCurrent(view)) refreshFastJustify(view);
   }, [editor, noteId, label]);
+  useImperativeHandle(editorRef, () => editor, [editor]);
   useLayoutEffect(() => {
     let cancelled = false;
     const applyJustifyMode = () => {
@@ -738,6 +789,26 @@ function EditorSession(props) {
     setNotice({ source, message });
     noticeTimer.current = setTimeout(() => setNotice(null), 4500);
   };
+  uploadRef.current.fail = () => announce("The file was not uploaded. Try again from its block.", "file");
+  const refuseFile = useRef(announce);
+  refuseFile.current = announce;
+  useEffect(() => {
+    const dom = getEditorView(editor)?.dom;
+    if (!dom) return;
+    const onFile = (event) => {
+      const types = [...("clipboardData" in event ? event.clipboardData : event.dataTransfer)?.types ?? []];
+      if (!editor.isEditable || editor.uploadFile || !types.includes("Files") || types.some((type) => type.startsWith("text/") || type.startsWith("blocknote/"))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      refuseFile.current("This note cannot take files. Add a link to the file instead.", "file");
+    };
+    dom.addEventListener("paste", onFile, true);
+    dom.addEventListener("drop", onFile, true);
+    return () => {
+      dom.removeEventListener("paste", onFile, true);
+      dom.removeEventListener("drop", onFile, true);
+    };
+  }, [editor]);
   const announceVoice = (message, priority = "polite") => {
     const text = message.replace("Raw transcript saved below.", "Raw transcript kept in the Raw transcript view.");
     const set = priority === "assertive" ? setVoiceAlert : setVoiceStatus;
@@ -839,7 +910,7 @@ function EditorSession(props) {
     defaultLanguage: voiceOptions.defaultLanguage,
     defaultAutoFormat: voiceOptions.defaultAutoFormat,
     hotwords: voiceOptions.hotwords,
-    existingNoteContext: () => editor.blocksToMarkdownLossy().slice(-1500),
+    existingNoteContext: () => editor.blocksToMarkdownLossy(lastNoteBlocks(editor.prosemirrorState.doc, 1500)).slice(-1500),
     onBeforeCaptureStart: captureVoiceInsertionAnchor,
     onReanchor: reanchorVoiceInsertion,
     onInsertFormatted: (blocks, record) => {
@@ -868,10 +939,11 @@ function EditorSession(props) {
         return false;
       }
     },
-    onReplaceBlocks: (ids, next) => {
+    onReplaceBlocks: (ids, next, context) => {
       if (!editable || !editor.isEditable) return null;
-      const applied = dispatchVoice(createVoiceReplaceBlocksTransaction(editor.prosemirrorView.state, ids, next));
-      return applied && applied.length > 0 ? applied : null;
+      const change = createVoiceReplaceBlocksTransaction(editor.prosemirrorView.state, ids, next, void 0, { expected: context?.expected });
+      const applied = dispatchVoice(change);
+      return applied && applied.length > 0 ? { blockIds: applied, keptBlockIds: change?.keptBlockIds ?? [] } : null;
     },
     onRecordsChange: (next) => {
       const previous = recordsRef.current;
@@ -977,7 +1049,7 @@ function EditorSession(props) {
     const editorEl = editor.domElement;
     const body = bodyRef.current;
     if (!editorEl || !body || !landing.ids.length) return;
-    const find = (id) => editorEl.querySelector(`[data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`) ?? editorEl.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    const find = (id) => blockOuterOf(editorEl, id) ?? editorEl.querySelector(`[data-id="${CSS.escape(id)}"]:not([data-one-far])`);
     const elements = landing.ids.map(find);
     const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     elements.at(-1)?.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
@@ -1267,7 +1339,8 @@ function EditorSession(props) {
     postFormatDocRef.current = null;
     pendingUndoAnchorRef.current = null;
     setFormatChip(null);
-    const rawContainerTemplate = cloneEditorContainer(body, theme);
+    const windowed2 = isWindowed(view.state);
+    const rawContainerTemplate = windowed2 ? null : cloneEditorContainer(body, theme);
     const premounted = body && rawContainerTemplate ? premountWholeFormatShield(body, rawContainerTemplate, style, theme) : void 0;
     try {
       const docBefore = view.state.doc;
@@ -1286,6 +1359,13 @@ function EditorSession(props) {
     }
     lastDocument.current = view.state.doc;
     postFormatDocRef.current = view.state.doc;
+    if (windowed2 || isWindowed(view.state)) {
+      premounted?.teardown();
+      lastFormatSnapshotRef.current = null;
+      reportCanReplay(false);
+      revealFormatChip({ scope: "note", blockIds: [] });
+      return true;
+    }
     const formattedBlocks = extractFormatTransitionBlocks(view.state.doc);
     const detectedLanguages = detectVoiceLanguages(rawTranscript).detectedLanguages;
     const nextSnapshot = { rawContainerTemplate, rawTranscript, formattedBlocks, detectedLanguages };
@@ -1359,6 +1439,10 @@ function EditorSession(props) {
   };
   const request = async (options) => {
     if (!editable || !editor.isEditable || !requestFormat || pending.current || phase.kind !== "idle") return false;
+    if (getEditorView(editor)?.composing) {
+      announce(FINISH_WORD);
+      return false;
+    }
     const effectiveStyle = normalizeFormatTransitionStyle(options?.style ?? transitionStyle);
     const handoff = options?.handoff ?? takeHandoff();
     const origin = options?.origin ?? handoff?.origin ?? originFromElement(formatButton.current);
@@ -1379,9 +1463,10 @@ function EditorSession(props) {
     try {
       const sources = readNoteFormatSources(input);
       const [result] = await Promise.all([requestFormat(sources, controller.signal, { scope: "note" }), loadTransition(effectiveStyle)]);
+      await compositionSettled(editor.prosemirrorView, controller.signal);
       if (controller.signal.aborted || pending.current !== controller) return false;
       const plan = readNoteFormatPlan(result, sources);
-      const candidate = createNoteFormatTransaction(editor.prosemirrorState, original, plan);
+      const candidate = noteFormatCandidate(editor.prosemirrorState, original, plan);
       if (!candidate) {
         announce("The note is already formatted.");
         setPhase({ kind: "idle" });
@@ -1389,14 +1474,15 @@ function EditorSession(props) {
       }
       if (formatReviewMode === "dialog") {
         dialogContextRef.current = { rawTranscript, origin, handoff, style: effectiveStyle };
-        setPhase({ kind: "review", original, plan, preview: docToBlocks(candidate.doc) });
+        setPhase({ kind: "review", original, plan, preview: docToBlocks(candidate.transaction.doc) });
         announce("Format ready for review.");
         return true;
       }
-      const committed = commitFormatWithTransition(candidate, rawTranscript, effectiveStyle, origin, pressure, handoff);
+      const committed = commitFormatWithTransition(candidate.transaction, rawTranscript, effectiveStyle, origin, pressure, handoff);
       setPhase({ kind: "idle" });
       if (!committed) return false;
-      setNotice(null);
+      if (candidate.changedBlocks) announce(keptBlocksMessage(candidate.changedBlocks));
+      else setNotice(null);
       return true;
     } catch {
       if (controller.signal.aborted || pending.current !== controller) return false;
@@ -1411,6 +1497,10 @@ function EditorSession(props) {
     if (!editable || !editor.isEditable || !requestFormat || pending.current || phase.kind !== "idle") return false;
     const view = getEditorView(editor);
     if (!view) return false;
+    if (view.composing) {
+      announce(FINISH_WORD);
+      return false;
+    }
     const style = transitionStyle;
     const handoff = takeHandoff();
     const origin = (target.kind === "selection" ? target.origin : void 0) ?? originFromElement(target.trigger) ?? handoff?.origin ?? selectionOrigin(view);
@@ -1455,12 +1545,10 @@ function EditorSession(props) {
     try {
       const checked = readNoteFormatSources(sources);
       const [result] = await Promise.all([requestFormat(checked, controller.signal, context), loadTransition(style)]);
+      await compositionSettled(view, controller.signal);
       if (controller.signal.aborted || pending.current !== controller) return false;
       const current = getEditorView(editor);
-      if (!current || !current.state.doc.eq(snapshotDoc)) {
-        announce("The note changed. Try again.");
-        return false;
-      }
+      if (!current) return false;
       const scoped = target.kind === "block" ? createScopedNoteFormatTransaction(current.state, snapshotDoc, target.opportunity.blockIds, result) : createSelectionNoteFormatTransaction(current.state, snapshotDoc, range.from, range.to, result);
       if (!scoped) {
         announce(target.kind === "selection" ? "Selection is already formatted." : "This block is already formatted.");
@@ -1486,6 +1574,10 @@ function EditorSession(props) {
     if (!selectionFormatOn || !editor.isEditable || pending.current || phase.kind !== "idle") return false;
     const view = getEditorView(editor);
     if (!view) return false;
+    if (view.composing) {
+      announce(FINISH_WORD);
+      return false;
+    }
     if (!view.state.selection.empty) {
       if (!detectExecutableSelectionFormat(view.state).eligible) return false;
       void requestScoped({ kind: "selection", trigger: null, origin: selectionOrigin(view) });
@@ -1503,6 +1595,10 @@ function EditorSession(props) {
   };
   noteShortcutRef.current = () => {
     if (!selectionFormatOn || !editor.isEditable || pending.current || phase.kind !== "idle" || scopedBusy !== null || showRaw) return false;
+    if (getEditorView(editor)?.composing) {
+      announce(FINISH_WORD);
+      return false;
+    }
     void request();
     return true;
   };
@@ -1570,19 +1666,24 @@ function EditorSession(props) {
     clearReleasedHandoff();
     dialogContextRef.current = null;
     setPhase({ kind: "idle" });
-    formatButton.current?.focus();
-    requestAnimationFrame(() => formatButton.current?.focus());
+    const focusButton = () => {
+      if (!getEditorView(editor)?.composing) formatButton.current?.focus();
+    };
+    focusButton();
+    requestAnimationFrame(focusButton);
   };
   const apply = () => {
     if (phase.kind !== "review" || !editable || !editor.isEditable) return;
     const view = editor.prosemirrorView;
     const ctx = dialogContextRef.current;
     dialogContextRef.current = null;
+    let changedBlocks = 0;
     try {
-      const transaction = createNoteFormatTransaction(view.state, phase.original, phase.plan);
-      if (transaction) {
+      const candidate = noteFormatCandidate(view.state, phase.original, phase.plan);
+      if (candidate) {
+        changedBlocks = candidate.changedBlocks;
         commitFormatWithTransition(
-          transaction,
+          candidate.transaction,
           ctx?.rawTranscript ?? noteFormatSources(phase.original).map((s) => s.text).join("\n"),
           ctx?.style ?? transitionStyle,
           ctx?.origin,
@@ -1596,7 +1697,8 @@ function EditorSession(props) {
       return;
     }
     setPhase({ kind: "idle" });
-    setNotice(null);
+    if (changedBlocks) announce(keptBlocksMessage(changedBlocks));
+    else setNotice(null);
     focusNote();
   };
   const undoFormat = () => {
@@ -1616,7 +1718,7 @@ function EditorSession(props) {
   const replayLastTransition = (options) => {
     const snap = lastFormatSnapshotRef.current;
     const doc = editor.prosemirrorState.doc;
-    if (!snap || !isSnapshotReplayable(snap, doc)) return false;
+    if (!snap || !canReplay(snap, editor.prosemirrorState)) return false;
     setNoteView("formatted");
     settleActiveRuns();
     const style = normalizeFormatTransitionStyle(options?.style ?? transitionStyle);
@@ -1650,7 +1752,7 @@ function EditorSession(props) {
     replayLastTransition,
     undoFormat,
     get canReplay() {
-      return isSnapshotReplayable(lastFormatSnapshotRef.current, editor.prosemirrorState.doc);
+      return canReplay(lastFormatSnapshotRef.current, editor.prosemirrorState);
     }
   }));
   const insert = (text) => {
@@ -2004,7 +2106,17 @@ function EditorSession(props) {
         onDelete: deleteRecord
       }
     ),
-    phase.kind === "review" && editable && requestFormat && /* @__PURE__ */ jsx(FormatReview, { blocks: phase.preview, theme, textJustify, onApply: apply, onDismiss: dismiss }),
+    phase.kind === "review" && editable && requestFormat && /* @__PURE__ */ jsx(
+      FormatReview,
+      {
+        blocks: phase.preview,
+        theme,
+        textJustify,
+        isComposing: () => Boolean(getEditorView(editor)?.composing),
+        onApply: apply,
+        onDismiss: dismiss
+      }
+    ),
     /* @__PURE__ */ jsxs(
       "div",
       {
@@ -2072,7 +2184,7 @@ var NoteEditorSurfaceHost = memo(function NoteEditorSurfaceHost2({ noteId, edito
     }
   ) });
 });
-var WHOLE_TRANSITION_HIDE_CSS = ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}.one-body[data-format-transition] .bn-block-outer,.one-body[data-format-transition] .bn-block-content,.one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}";
+var WHOLE_TRANSITION_HIDE_CSS = ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}.one-body[data-format-transition] > .one-note-live .bn-editor{visibility:visible}.one-body[data-format-transition] .bn-block-outer,.one-body[data-format-transition] .bn-block-content,.one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}";
 function scopedTransitionHideCss(ids) {
   const hideRule = ids.length ? `${ids.map((id) => `.one-body[data-format-scope] > .one-note-live [data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`).join(",")}{visibility:hidden;opacity:0}` : "";
   return `${hideRule}.one-body[data-format-scope] .bn-block-outer,.one-body[data-format-scope] .bn-block-content,.one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}`;
@@ -2498,7 +2610,7 @@ function FormatUndoChip({ closing, anchor, style, onUndo, onRequestClose, onUnmo
     }
   );
 }
-function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, onDismiss }) {
+function FormatReview({ blocks, theme, textJustify = "fast-justify", isComposing, onApply, onDismiss }) {
   const fastJustifyExtension = useMemo(
     () => createExtension({
       key: "one-fast-justify",
@@ -2512,6 +2624,7 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
   const dialog = useRef(null);
   const [closing, setClosing] = useState(null);
   const closingRef = useRef(null);
+  const [message, setMessage] = useState("");
   const exitTimer = useRef(void 0);
   useEffect(() => {
     dialog.current?.showModal();
@@ -2533,15 +2646,26 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
     resize?.observe(view.dom);
     return () => resize?.disconnect();
   }, [editor, textJustify]);
+  const waitsForWord = (action) => {
+    const waits = action === "apply" && isComposing();
+    setMessage(waits ? FINISH_WORD : "");
+    return waits;
+  };
   const finishClose = (action) => {
+    if (!closingRef.current) return;
+    closingRef.current = null;
     clearTimeout(exitTimer.current);
     exitTimer.current = void 0;
+    if (waitsForWord(action)) {
+      setClosing(null);
+      return;
+    }
     if (dialog.current?.open) dialog.current.close();
     if (action === "apply") onApply();
     else onDismiss();
   };
   const beginClose = (action) => {
-    if (closingRef.current) return;
+    if (closingRef.current || waitsForWord(action)) return;
     closingRef.current = action;
     setClosing(action);
     const wait = prefersReducedMotion() ? MOTION.out + 20 : MOTION.exit + 30;
@@ -2582,6 +2706,7 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
           }
         ) }),
         /* @__PURE__ */ jsxs("footer", { className: "one-actions", children: [
+          message && /* @__PURE__ */ jsx("span", { role: "alert", children: message }),
           /* @__PURE__ */ jsx(Button, { type: "button", variant: "ghost", disabled: Boolean(closing), onClick: () => beginClose("dismiss"), autoFocus: true, children: "Cancel" }),
           /* @__PURE__ */ jsx(Button, { type: "button", disabled: Boolean(closing), onClick: () => beginClose("apply"), children: "Apply format" })
         ] })
@@ -2685,7 +2810,7 @@ function resolveBlockIdAtPointer(body, target, clientX, clientY) {
     if (hitOuter && live.contains(hitOuter)) return hitOuter.getAttribute("data-id");
   }
   const group = live.querySelector(".bn-block-group");
-  const candidates = group ? Array.from(group.children) : [];
+  const candidates = group ? Array.from(group.querySelectorAll(":scope > .bn-block-outer")) : [];
   for (const child of candidates) {
     if (child.getAttribute?.("data-node-type") !== "blockOuter") continue;
     const rect = child.getBoundingClientRect();

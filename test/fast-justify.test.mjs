@@ -1167,6 +1167,52 @@ test("initialMode fast-justify decorates synchronously when the view mounts, so 
   }
 })
 
+test("a view far from the caret justifies only its own paragraphs, not every one between them", () => {
+  const blocks = Array.from({ length: 1000 }, (_, i) => pmBlock(`p${i}`, "paragraph", `${i} ${LONG_EDITORIAL_PROSE.slice(0, 260)}`))
+  const doc = pmSchema.nodes.doc.create(null, pmSchema.nodes.blockGroup.create(null, blocks))
+  const start = index => 1 + blocks.slice(0, index).reduce((sum, block) => sum + block.nodeSize, 0)
+  const view = createMockEditorView(EditorState.create({ schema: pmSchema, doc, plugins: [createFastJustifyPlugin({ initialMode: "fast-justify" })] }), 420)
+  try {
+    view.dom.isConnected = true
+    view.dom.getBoundingClientRect = () => ({ left: 0, top: -30000, bottom: 30000, width: 420, height: 60000 })
+    // The caret stays in the first block. The view shows the 40 blocks after `first`.
+    const justifiedAt = first => {
+      view.posAtCoords = ({ top }) => ({ pos: start(top < 0 ? first : first + 40) + 5 })
+      refreshFastJustify(view)
+      const found = FAST_JUSTIFY_PLUGIN_KEY.getState(view.state).decorations.find().filter(deco => deco.type.attrs?.class === "one-fj-block")
+      return found.map(deco => view.state.doc.resolve(deco.from).index(1))
+    }
+    const far = justifiedAt(800)
+    assert.deepEqual([far[0], far.at(-1), far.length], [800, 840, 41])
+    const near = justifiedAt(30)
+    assert.deepEqual([near[0], near.at(-1), near.length], [0, 70, 71], "a view that touches the blocks around the caret joins them")
+    assert.ok(view.state.doc.eq(doc))
+  } finally {
+    view.destroy()
+  }
+})
+
+test("over a hidden run of a windowed note no block is asked for its place", () => {
+  const blocks = Array.from({ length: 1000 }, (_, i) => pmBlock(`p${i}`, "paragraph", `${i} ${LONG_EDITORIAL_PROSE.slice(0, 260)}`))
+  const doc = pmSchema.nodes.doc.create(null, pmSchema.nodes.blockGroup.create(null, blocks))
+  const view = createMockEditorView(EditorState.create({ schema: pmSchema, doc, plugins: [createFastJustifyPlugin({ initialMode: "fast-justify" })] }), 420)
+  try {
+    view.dom.isConnected = true
+    view.dom.dataset = { oneWindowed: "true" }
+    view.dom.querySelectorAll = () => []
+    view.dom.getBoundingClientRect = () => ({ left: 0, top: -30000, bottom: 30000, width: 420, height: 60000 })
+    // For a point outside of the mounted blocks, `posAtCoords` reads the box of each hidden one.
+    let asked = 0
+    view.posAtCoords = () => { asked++; return { pos: 5 } }
+    refreshFastJustify(view)
+    assert.equal(asked, 0)
+    const found = FAST_JUSTIFY_PLUGIN_KEY.getState(view.state).decorations.find().filter(deco => deco.type.attrs?.class === "one-fj-block")
+    assert.ok(found.length > 0 && found.length < 200, "the blocks around the caret are justified")
+  } finally {
+    view.destroy()
+  }
+})
+
 test("the plugin's own fallback stays left; every Open Note Editor surface opts into fast-justify by default", async () => {
   const state = EditorState.create({
     schema: pmSchema,

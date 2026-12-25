@@ -238,7 +238,7 @@ export function formatNoteBlockSegments(
       ))
     }
     const nextBody = schema.nodes[segment.kind].create({
-      ...body.attrs, textAlignment: "left", textColor: "default", backgroundColor: "default",
+      ...body.attrs,
       ...(segment.kind === "heading" ? { level: segment.level, isToggleable: false } : {}),
     }, body.content.cut(offset, offset + segment.text.length), body.marks)
     offset += segment.text.length
@@ -302,7 +302,7 @@ export function formatNoteBlockPartialSelection(
     const segContent = body.content.cut(relStart + offset, relStart + offset + segment.text.length)
     offset += segment.text.length
     const nextBody = schema.nodes[segment.kind].create({
-      ...body.attrs, textAlignment: "left", textColor: "default", backgroundColor: "default",
+      ...body.attrs,
       ...(segment.kind === "heading" ? { level: segment.level, isToggleable: false } : {}),
     }, segContent, body.marks)
     nodes.push(node.type.create({ ...node.attrs, id: takeId() }, Fragment.from(nextBody), node.marks))

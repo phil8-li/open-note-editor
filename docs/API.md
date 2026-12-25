@@ -1,0 +1,107 @@
+# API
+
+What each entry is for, and the contract of the editor. The engine, sync and voice have their own pages: [ENGINE.md](ENGINE.md), [SYNC.md](SYNC.md), [VOICE.md](VOICE.md). Every public name, with the entries that have it, is in [EXPORTS.md](EXPORTS.md).
+
+## Entries
+
+`package.json` has 27 entries: 18 with JavaScript, 8 stylesheets, and `./package.json`.
+
+| Entry | Names | Use | Needs |
+| --- | ---: | --- | --- |
+| `.` | 127 | `NoteEditor` with its interface, voice panel, hooks | React 19, both UI packages |
+| `./react` | 178 | Your BlockNote interface: `NoteEditorSurface`, `NoteEditorBody`, `useCreateNoteEditor`, `useVoiceNote`, `useDictationDraft`, and all animations | React 19 |
+| `./engine` | 30 | Notes without a page: operations, proposals, versions, search | |
+| `./sync` | 8 | Offline edits and several devices | |
+| `./core` | 145 | Format checks, format and voice transactions, transcript formatter, suggestions, Fast-justify | |
+| `./local-voice` | 9 | Client of the local speech server | |
+| `./browser-speech` | 1 | `browserDictation` | A browser |
+| `./format-detector` | 6 | Suggestions: `ordinal-steps`, `parallel-list`, `dense-paragraph`, `section-heading` | |
+| `./fast-justify` | 19 | Line breaking for English, Chinese and mixed text | |
+| `./table-layout` | 8 | Column count and widths of a table, with merged cells | |
+| `./mobile-posture` | 18 | Phone and foldable layouts, on-screen keyboard | React 19 |
+| `./transitions` | 12 | Runs one of the format animations | A browser |
+| `./siri-wave`, `./gemini`, `./blueprint` | 27, 16, 16 | One animation alone | A browser |
+| `./siri`, `./waves` | 11, 21 | Old names. Both run `siri-wave` | A browser |
+| `./content-transform` | 45 | The shared parts of the animations | A browser |
+
+Stylesheets: `./style.css` for the editor. Alone, if you use only that part: `./fast-justify.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./siri.css`, `./waves.css`, `./mobile-glass.css`.
+
+`.` and `./react` start with `"use client"`. Import `./mobile-posture` from a client component of yours. Every entry can be imported on a server; those that need a browser use it only when you call them.
+
+## NoteEditor
+
+| Prop | Type, default | Contract |
+| --- | --- | --- |
+| `noteId` | string, required | The identity of the note. A new value opens another note: new content, new undo history, and open format and voice work is stopped. |
+| `initialBlocks` or `initialMarkdown` | blocks, or text | The first content of this `noteId`. A later change of the prop alone does nothing. Unknown blocks are kept. |
+| `label` | string, `"Note"` | The accessible name |
+| `editable` | boolean, `true` | `false` gives a reader. It is no access control. A change makes a new `prosemirrorView`, so read the view from `editorRef` each time. |
+| `theme` | `"light"` or `"dark"`, `"light"` | The theme of the text area. Set the class `dark` on `<html>` too. |
+| `onChange` | `(snapshot) => void` | After each change: `{ blocks, markdown, voiceRecords? }`. Both contents are computed when you read them. |
+| `editorRef` | ref | The live BlockNote editor. `editorRef.current.prosemirrorView` is the ProseMirror view. |
+| `extensions` | BlockNote extensions | Your ProseMirror plugins. Wrap them with `createExtension` from `@blocknote/core`. Read at mount. An extension that owns the content must be used without initial content. |
+| `uploadFile` | `(file, blockId?) => Promise<string or update>` | Stores a file that the person pastes, drops or picks, and returns its address. Check type and size in it. Without it the editor takes no files and says so. When it fails, the person reads that, and the empty block stays for another try. Give it at mount. |
+| `windowing` | `"auto"` or `"off"`, `"auto"` | Above 2,000 top-level blocks only the blocks near the view and the selection are in the page. Read at mount. |
+| `requestFormat` | `(sources, signal, context?) => Promise<unknown>` | Turns on formatting. [How it is checked](../INTEGRATION.md#ai-formatting). `context.scope` is `note`, `block` or `selection`. |
+| `formatReviewMode` | `"inline"` or `"dialog"`, `"inline"` | Apply at once with "Undo", or show a preview first |
+| `formatTransition` | `"siri-wave"`, `"gemini"`, `"blueprint"`; `"siri-wave"` | The animation of a format. With reduced motion, each is a cross-fade of 160 ms. |
+| `formatHandleRef`, `onCanReplayChange` | ref, callback | `format()`, `replayLastTransition()`, `undoFormat()`, `canReplay` |
+| `textJustify` | `"fast-justify"`, `"native-justify"`, `"left"`; `"fast-justify"` | Paragraph lines. Below 34 em of width the text is left aligned. |
+| `dictation`, `voice`, `voiceCapture`, `formatVoice`, `voiceServerUrl`, `voiceSamples`, `voiceLanding` | see [VOICE.md](VOICE.md) | Speech |
+| `initialVoiceRecords`, `onVoiceRecordSave`, `voiceHandleRef` | records, callback, ref | Saved transcripts, and control from code |
+| `collabHistory` | hooks | Your own undo, for a host whose history is not ProseMirror's |
+
+**Keyboard.** Mod is Command on a Mac, else Control. Mod+/ opens the block menu, Mod+Shift+Up and Down move a block, Mod+D duplicates it, Mod+Enter toggles a to-do, Tab and Shift+Tab nest, Alt+F10 goes to the toolbar. With `requestFormat`, Mod+Shift+F formats the selection and Mod+Shift+Enter the note.
+
+**A long note** has some differences while its window is on. A format of the whole note has no animation and no replay. Printing has all blocks up to 10,000, above that only those in the page. The browser's own search sees only the blocks in the page: use `findNoteText`.
+
+## ./core
+
+| Function | Contract |
+| --- | --- |
+| `noteFormatSources(doc)`, `noteSelectionFormatSources(doc, from, to)` | The text that a model may see, with block ids |
+| `proposeNoteFormat(sources, run)` | Calls your model once and returns a checked plan. Throws a sentence for the person. |
+| `readNoteFormatSources(value)`, `readNoteFormatPlan(value, sources)` | The checks alone, for untrusted JSON |
+| `createNoteFormatTransaction(state, snapshot, plan)` | Formats the whole note. The note must not have changed since `snapshot`. |
+| `createScopedNoteFormatTransaction(state, snapshot, blockIds, plan)`, `createSelectionNoteFormatTransaction(state, snapshot, from, to, plan)` | Format some blocks. Only these blocks must not have changed. |
+| `detectFormatOpportunities(doc)` | Blocks that look like steps, lists, headings or long paragraphs, found without a model |
+| `captureVoiceInsertionAnchor`, `mapVoiceInsertionAnchor`, `resolveVoiceInsertionAnchor` | The place of a voice note while others edit |
+| `dispatchWithCollabIsolation` | Dispatches, and says if the document really changed |
+
+A builder returns `null` when nothing would change. Voice builders: [VOICE.md](VOICE.md#insert-from-code).
+
+## ./table-layout
+
+`fitNoteTableColumns(content, availableWidth)` gives one equal width for each column. It throws a sentence for the person when a column would be under 24 or over 2,000 px, or when there are more than 50 columns. `noteTableColumnCount` understands merged cells. `measureNoteTableFit(element, content)` reads the content width of the page element. `uniqueNoteTable(blocks, id)` returns null when the id is missing or is there twice. These functions change nothing and give no right to edit.
+
+```js
+import { fitNoteTableColumns } from "@phil8-li/open-note-editor/table-layout"
+
+const table = { rows: [{ cells: ["Name", { type: "tableCell", props: { colspan: 2 }, content: "Dates" }] }] }
+console.log(fitNoteTableColumns(table, 600))
+```
+
+```text
+[ 200, 200, 200 ]
+```
+
+## ./fast-justify
+
+It breaks the lines of a whole paragraph together, so that the spaces stay even. It knows three kinds of text: Latin, Chinese, and mixed. In the editor it only adds decorations: the text, the caret and undo do not change. For your own page:
+
+```tsx
+import "@phil8-li/open-note-editor/fast-justify.css"
+import { applyFastJustify } from "@phil8-li/open-note-editor/fast-justify"
+
+export function JustifiedArticle({ children }: { children: React.ReactNode }) {
+  return <article ref={element => { const text = applyFastJustify(element!); return () => text.destroy() }}>{children}</article>
+}
+```
+
+## ./mobile-posture
+
+`useDevicePosture()` answers `iphone-18-pro`, `duo-closed`, `duo-open` or `desktop`, and writes it to `<html data-device-posture>`. The names describe sizes of 402 × 874, 466 × 678 and 890 × 626 points, not a check of the device. `useVisualKeyboard()` writes the height of the on-screen keyboard to `--mobile-keyboard-inset`. `useScrollMinimize()` says when a bar at the bottom can shrink. `hydratePostureFromQuery()` reads `?posture=…` for previews. `./mobile-glass.css` has styles for floating controls. No real phone was tested.
+
+## What stays the same
+
+Entries, names, props and the JSON of a note keep working in minor versions. New parameters are optional and last. A test compares every name with version 0.2.0.

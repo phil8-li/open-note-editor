@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { Schema } from "@tiptap/pm/model"
+import { Fragment, Schema, Slice } from "@tiptap/pm/model"
 import { EditorState, TextSelection } from "@tiptap/pm/state"
+import { ReplaceStep } from "@tiptap/pm/transform"
 import { history, redo, undo } from "@tiptap/pm/history"
 import { BlockNoteEditor } from "@blocknote/core"
 import {
@@ -11,6 +12,7 @@ import {
   canNestBlocksInDoc,
   canTurnIntoBlocks,
   canUnnestBlocksInDoc,
+  checkChangedRanges,
   clonePartialBlockWithFreshIds,
   clonePmBlockWithFreshIds,
   computeBlockMenuCapabilities,
@@ -451,4 +453,234 @@ test("ASTRA-F24: computeBlockMenuCapabilities computes full menu flags in one pa
   assert.equal(capNested.exists, true)
   assert.equal(capNested.canNest, false)
   assert.equal(capNested.canUnnest, true)
+})
+
+test("toggleCheckItemsTransaction toggles nested check items even when their parent is also selected", () => {
+  const doc = makeDoc(
+    check("parent-check", "Parent task", false, [
+      check("child-check", "Nested task", false),
+      para("child-para", "Nested note", [check("grandchild-check", "Deep task", true)]),
+    ]),
+    para("parent-para", "Parent note", [check("under-para", "Task under paragraph", false)]),
+  )
+  const state = EditorState.create({ schema, doc })
+  const tr = toggleCheckItemsTransaction(state, [
+    "parent-check",
+    "child-check",
+    "child-para",
+    "grandchild-check",
+    "parent-para",
+    "under-para",
+  ])
+  assert.ok(tr)
+  const next = state.apply(tr)
+  const pCheck = next.doc.firstChild.child(0)
+  assert.equal(pCheck.firstChild.attrs.checked, true)
+  const nestedGroup = pCheck.child(1)
+  assert.equal(nestedGroup.child(0).firstChild.attrs.checked, true)
+  assert.equal(nestedGroup.child(1).child(1).child(0).firstChild.attrs.checked, false)
+  const pPara = next.doc.firstChild.child(1)
+  assert.equal(pPara.child(1).child(0).firstChild.attrs.checked, true)
+})
+
+test("bulk non-adjacent deletion (>200 ranges) and bulk alignment (>100 blocks) preserve surviving blocks, peer edits, selection, and 1-step Undo", () => {
+  const count = 420
+  const blocks = Array.from({ length: count }, (_, i) => para(`b${i}`, `Line ${i}`))
+  const initialDoc = makeDoc(...blocks)
+  let state = EditorState.create({ schema, doc: initialDoc, plugins: [history()] })
+
+  // Contiguous deletion collapses adjacent ranges into a single step.
+  const contigDel = createDeleteBlocksTransaction(state, Array.from({ length: 210 }, (_, i) => `b${i}`))
+  assert.ok(contigDel)
+  assert.equal(contigDel.transaction.steps.length, 1, "contiguous block deletions merge into one step")
+
+  // Non-adjacent deletion (>200 separate ranges) preserves a concurrent peer's edit in a surviving block.
+  let b51Pos = -1
+  state.doc.descendants((node, pos) => { if (node.attrs.id === "b51") b51Pos = pos })
+  const peerTyping = state.tr.insertText("TYPED ", b51Pos + 2).steps[0]
+
+  const evenIds = Array.from({ length: count / 2 }, (_, i) => `b${i * 2}`)
+  const delRes = createDeleteBlocksTransaction(state, evenIds)
+  assert.ok(delRes)
+  assert.equal(delRes.deletedCount, count / 2)
+  const mappedAfterDel = peerTyping.map(delRes.transaction.mapping)
+  assert.ok(mappedAfterDel, "peer typing in surviving block survives bulk non-adjacent deletion")
+  assert.ok(mappedAfterDel.apply(delRes.transaction.doc).doc.textContent.includes("TYPED Line 51"))
+
+  state = state.apply(delRes.transaction)
+  state.doc.check()
+  assert.equal(state.doc.firstChild.childCount, count / 2)
+  assert.equal(state.doc.firstChild.child(0).attrs.id, "b1")
+  assert.equal(state.doc.firstChild.child(count / 2 - 1).attrs.id, `b${count - 1}`)
+  assert.equal(undo(state, tr => { state = state.apply(tr) }), true)
+  assert.ok(state.doc.eq(initialDoc))
+
+  // Bulk alignment (>100 blocks) preserves selection, positions, and concurrent peer typing.
+  let b1Pos = -1
+  let b150Pos = -1
+  state.doc.descendants((node, pos) => {
+    if (node.attrs.id === "b1") b1Pos = pos
+    if (node.attrs.id === "b150") b150Pos = pos
+  })
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, b1Pos + 3, b150Pos + 4)))
+  const selBefore = [state.selection.from, state.selection.to]
+  const alignIds = Array.from({ length: 180 }, (_, i) => `b${i}`)
+  const alignTr = createBlockAlignmentTransaction(state, alignIds, "center", "left")
+  assert.ok(alignTr)
+  assert.deepEqual([alignTr.selection.from, alignTr.selection.to], selBefore, "bulk alignment keeps selection")
+  assert.equal(alignTr.mapping.map(b51Pos + 2), b51Pos + 2, "bulk alignment keeps interior positions")
+  const mappedAfterAlign = peerTyping.map(alignTr.mapping)
+  assert.ok(mappedAfterAlign?.apply(alignTr.doc).doc.textContent.includes("TYPED Line 51"))
+
+  state = state.apply(alignTr)
+  state.doc.check()
+  assert.equal(state.doc.firstChild.child(0).firstChild.attrs.textAlignment, "center")
+  assert.equal(state.doc.firstChild.child(179).firstChild.attrs.textAlignment, "center")
+  assert.equal(state.doc.firstChild.child(180).firstChild.attrs.textAlignment, "left")
+  assert.equal(undo(state, tr => { state = state.apply(tr) }), true)
+  assert.ok(state.doc.eq(initialDoc))
+})
+
+test("checkChangedRanges matches full doc.check() across 10,000 random block commands", () => {
+  const rounds = Number(process.env.NOTE_TEST_ROUNDS ?? 10000)
+  let seed = 0x51a7c0de
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed / 0x100000000
+  }
+  let seq = 0
+  const nextId = () => `r${++seq}`
+  const makeInitial = () => makeDoc(
+    para(nextId(), "One", [check(nextId(), "C1", false), para(nextId(), "N1")]),
+    check(nextId(), "Two", true),
+    para(nextId(), "Three"),
+    para(nextId(), "Four", [para(nextId(), "N2")]),
+    check(nextId(), "Five", false),
+  )
+
+  let state = EditorState.create({ schema, doc: makeInitial(), plugins: [history()] })
+  const allIds = doc => {
+    const out = []
+    doc.descendants(n => {
+      if (n.type.name === "blockContainer" && typeof n.attrs.id === "string") out.push(n.attrs.id)
+    })
+    return out
+  }
+
+  for (let i = 0; i < rounds; i++) {
+    const ids = allIds(state.doc)
+    if (ids.length > 40 || ids.length < 3) {
+      state = EditorState.create({ schema, doc: makeInitial(), plugins: [history()] })
+      continue
+    }
+    const pickCount = 1 + Math.floor(rand() * Math.min(4, ids.length))
+    const picked = []
+    for (let k = 0; k < pickCount; k++) picked.push(ids[Math.floor(rand() * ids.length)])
+    const action = Math.floor(rand() * 4)
+    let tr = null
+    if (action === 0) {
+      tr = createDeleteBlocksTransaction(state, picked, nextId)?.transaction ?? null
+    } else if (action === 1) {
+      tr = createDuplicateBlocksTransaction(state, picked, nextId)?.transaction ?? null
+    } else if (action === 2) {
+      const choices = ["left", "center", "right", "justify"]
+      tr = createBlockAlignmentTransaction(state, picked, choices[Math.floor(rand() * 4)], "left")
+    } else {
+      tr = toggleCheckItemsTransaction(state, picked)
+    }
+    if (tr) {
+      let fullThrows = false
+      let rangedThrows = false
+      try { tr.doc.check() } catch { fullThrows = true }
+      try { checkChangedRanges(tr) } catch { rangedThrows = true }
+      assert.equal(rangedThrows, fullThrows, `round ${i} checkChangedRanges must agree with tr.doc.check()`)
+      state = state.apply(tr)
+    }
+  }
+
+  // Invalid transactions (both small and >32-child blockGroups): checkChangedRanges must reject every invalid doc that tr.doc.check() rejects.
+  const strictSchema = new Schema({
+    nodes: {
+      doc: { content: "blockGroup" },
+      blockGroup: { content: "blockContainer+" },
+      blockContainer: { group: "blockGroupChild bnBlock", content: "blockContent blockGroup?", attrs: { id: { default: "" } } },
+      paragraph: { group: "blockContent", content: "inline*" },
+      codeBlock: { group: "blockContent", content: "text*", marks: "" },
+      table: { group: "blockContent", content: "tableRow+" },
+      tableRow: { content: "text*" },
+      text: { group: "inline" },
+    },
+    marks: {
+      bold: {},
+      code: { excludes: "_" },
+    },
+  })
+  const mkP = (id, text = "ok") => strictSchema.nodes.blockContainer.create(
+    { id },
+    strictSchema.nodes.paragraph.create(null, text ? strictSchema.text(text) : null),
+  )
+  const mkDoc = count => strictSchema.nodes.doc.createChecked(
+    null,
+    strictSchema.nodes.blockGroup.createChecked(null, Array.from({ length: count }, (_, i) => mkP(`p${i}`))),
+  )
+  const invalidCases = [
+    ["empty blockGroup", () => {
+      const tr = EditorState.create({ schema: strictSchema, doc: mkDoc(1) }).tr
+      const emptyGroup = strictSchema.nodes.blockGroup.create(null, Fragment.empty)
+      tr.step(new ReplaceStep(0, tr.doc.content.size, new Slice(Fragment.from(emptyGroup), 0, 0)))
+      return tr
+    }],
+    ["bare paragraph inside small blockGroup", () => {
+      const tr = EditorState.create({ schema: strictSchema, doc: mkDoc(3) }).tr
+      const bare = strictSchema.nodes.paragraph.create(null, strictSchema.text("bad"))
+      const badGroup = strictSchema.nodes.blockGroup.create(null, Fragment.from([bare, mkP("p0"), mkP("p1")]))
+      tr.step(new ReplaceStep(0, tr.doc.content.size, new Slice(Fragment.from(badGroup), 0, 0)))
+      return tr
+    }],
+    ["bare paragraph inside large (>32) blockGroup (sharedDepth=blockGroup)", () => {
+      const base = mkDoc(45)
+      const tr = EditorState.create({ schema: strictSchema, doc: base }).tr
+      tr.insert(1, mkP("temp"))
+      const bare = strictSchema.nodes.paragraph.create(null, strictSchema.text("bad"))
+      const children = [bare]
+      base.firstChild.forEach(c => children.push(c))
+      const badDoc = strictSchema.nodes.doc.create(null, strictSchema.nodes.blockGroup.create(null, children))
+      return { doc: badDoc, steps: tr.steps, mapping: tr.mapping }
+    }],
+    ["empty blockContainer (missing body)", () => {
+      const tr = EditorState.create({ schema: strictSchema, doc: mkDoc(40) }).tr
+      const badContainer = strictSchema.nodes.blockContainer.create({ id: "bad" }, Fragment.empty)
+      tr.step(new ReplaceStep(1, 1, new Slice(Fragment.from(badContainer), 0, 0)))
+      return tr
+    }],
+    ["incompatible bold+code marks on text node", () => {
+      const tr = EditorState.create({ schema: strictSchema, doc: mkDoc(40) }).tr
+      const badText = strictSchema.text("oops", [strictSchema.marks.bold.create(), strictSchema.marks.code.create()])
+      const badBlock = strictSchema.nodes.blockContainer.create({ id: "bad" }, strictSchema.nodes.paragraph.create(null, badText))
+      tr.step(new ReplaceStep(1, 1, new Slice(Fragment.from(badBlock), 0, 0)))
+      return tr
+    }],
+    ["disallowed mark inside codeBlock", () => {
+      const tr = EditorState.create({ schema: strictSchema, doc: mkDoc(40) }).tr
+      const badText = strictSchema.text("x", [strictSchema.marks.bold.create()])
+      const badCode = strictSchema.nodes.blockContainer.create({ id: "bad" }, strictSchema.nodes.codeBlock.create(null, badText))
+      tr.step(new ReplaceStep(1, 1, new Slice(Fragment.from(badCode), 0, 0)))
+      return tr
+    }],
+    ["empty table inside blockContainer", () => {
+      const tr = EditorState.create({ schema: strictSchema, doc: mkDoc(40) }).tr
+      const emptyTable = strictSchema.nodes.blockContainer.create({ id: "bad" }, strictSchema.nodes.table.create(null, Fragment.empty))
+      tr.step(new ReplaceStep(1, 1, new Slice(Fragment.from(emptyTable), 0, 0)))
+      return tr
+    }],
+  ]
+  for (const [label, buildTr] of invalidCases) {
+    const tr = buildTr()
+    let fullErr = null
+    let rangedErr = null
+    try { tr.doc.check() } catch (e) { fullErr = e }
+    try { checkChangedRanges(tr) } catch (e) { rangedErr = e }
+    assert.ok(fullErr instanceof RangeError, `${label}: full doc.check() must reject`)
+    assert.ok(rangedErr instanceof RangeError, `${label}: checkChangedRanges must reject`)
+  }
 })

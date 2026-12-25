@@ -1,71 +1,54 @@
-# Open Note Editor handoff
+# Handoff for maintainers
 
-The `/table-layout` export offers pure column counting, width planning, nested table lookup and an optional DOM measurement helper. It understands colspan and uses the content box.
+Read [AGENTS.md](../AGENTS.md) for the rules and [ARCHITECTURE.md](ARCHITECTURE.md) for the design first. This page has the state of the work, the release steps and the places that break easily.
 
-## Start here
+## State of 0.3.0
 
-Read [requirements](REQUIREMENTS.md) and [architecture](ARCHITECTURE.md). Exercise `fitNoteTableColumns(content, availableWidth)` before changing the implementation.
+Works and is tested: the editor, the engine, proposals, sync with a server that you write, voice with a second try, long notes. [What was tested](COMPATIBILITY.md)
 
-An editor fits a merged-cell table into a narrow panel, undoes the operation and reopens it without losing marks or block IDs.
+Open:
 
-## Hardening summary (`feat/hardening-20261223`)
+| Subject | State |
+| --- | --- |
+| Size of `./engine` and `./sync` | 22.6 and 19.3 kB. The goals were 15 and 6 |
+| Opening small notes | 1 to 2 ms slower at 50 blocks, 5 to 9%. The largest part was the BlockNote schema, which each editor built again (3.3 ms); now all editors share it. The rest is the wider schema for unknown content and the window plugin |
+| `engines.node` | Says `>=24`, although all tests pass on 22 |
+| One very large block | A table with thousands of rows is always completely in the page |
+| Checks by hand on a phone, in Safari or with a screen reader | None yet |
 
-- **ProseMirror inline selection positions**: Fixed `blockContainer` TextSelection positions in `test/auto-format.test.mjs` (`3 .. doc.content.size - 3`) and verified zero `blockContainer` inline-content warnings across `npm run check` (`test/hardening-regressions.test.mjs`).
-- **Local voice finalization race**: Added a synchronous `finalizing` guard and detached recorder handlers at entry to `transcribeFinal()` in `src/local-voice-provider.ts` so `recorder.stop()` throwing plus a late `onstop` can never double-upload or double-fire `onFinal`.
-- **`useVoiceNote` isolation, remote cancellation & draft preservation**: Cleared `deletedRef` and `discardedRef` on `noteId` switches (blocking cross-note record/draft restores), preserved drafts with explicit error codes (`"insert-failed"`, `"anchor-stale"`, `"format-failed"`) when `commit()` fails or returns `[]`, handled remote `progress.state === "cancelled"` (and premature `onEnd`) by stopping timers, clearing active capture, and preventing cancelled draft insertion, and guarded `toggleRecordMode()` against empty insertions.
-- **Collaboration, stable anchors & isolated undo**:
-  - Added `VoiceInsertionAnchor`, `VoiceAnchorStaleError`, `captureVoiceInsertionAnchor`, `mapVoiceInsertionAnchor`, `resolveVoiceInsertionAnchor`, `dispatchWithCollabIsolation`, `finalizeCollabHistoryBoundary`, and `findAppliedBlockIds` (`src/transactions.ts`).
-  - Stale anchors stay latched `valid: false` even if a peer later reuses the deleted block's ID, requiring explicit `reanchor()`.
-  - `src/note-editor.tsx` checks actual document application (`view.state.doc !== docBefore` and `findAppliedBlockIds`) so filtered transactions never wipe drafts, isolates post-dispatch `isolateAfter`/`closeHistory` errors after blocks are committed so retries never duplicate blocks, and applies `collabHistory` isolation consistently across voice inserts, whole-note format, scoped/selection format, and transcript inserts.
-  - Switched `createNoteFormatTransaction` to minimal block-run diffs and added a runnable 3-peer collaboration example (`examples/collab-three-peers.mjs`) and test suite (`test/collab-and-long-audio.test.mjs`).
-- **External / long-audio voice provider**: Separated optional external/long-audio providers (`src/external-voice-provider.ts`, `createExternalVoiceProvider`, additive `VoiceLongAudioProgress` contract structurally compatible with `@phil8-li/open-local-voice-runtime` `createLongAudioSession`) from the built-in local ASR adapter (`src/local-voice-provider.ts`) with zero sibling runtime dependency. Preserves opaque `recordingId` exact string bytes (using `trim()` only to reject blank IDs and rejecting explicitly invalid `captureOptions.recordingId` rather than switching to first seen), latches terminal states (`failed`/`cancelled`/`completed`) before callbacks with post-callback `aborted`/`ended` rechecks, forwards remote `cancelled` to `onProgress` + `onEnd`, and runs bound `session.cancel()` + `conn.abort()`/`conn.cancel()` in independent try/catch blocks on both sync abort and late async `connect()` resolution.
-- **10,000-block document performance**:
-  - `src/format-detector.ts` & `src/note-editor.tsx`: O(K) index-hinted `WeakMap` `isSnapshotReplayable`, O(changed blocks) `hasStructuralBlockChange` and WeakMap-cached incremental `updateFormatOpportunities` (handling empty-`StepMap` attribute/mark steps in both standalone and mixed transactions), and lazy single-block `formatOpportunityExcerpt`.
-  - `src/fast-justify.ts` & `src/fast-justify.css`: O(1) transaction dirty-range tracking (including empty-`StepMap` attribute/mark steps), incremental `DecorationSet` dirty-range patching deferred off the large-doc input-to-paint frame, debounced scroll windowing above `largeDocBlockThreshold` (default 250 blocks), and `contain: content; overflow-clip-margin: 32px;` on top-level `.bn-block-outer` for large docs (`data-one-large-doc="true"`).
-  - Benchmark (`node scripts/bench-long-doc.mjs --chrome`) on a synthetic 10,000-block mixed document (100 6x5 tables, 500 16-line code blocks, 1,000 voice blocks, 500 nested comment quotes, 7,900 paragraphs; 62,435 DOM nodes) reports BOTH:
-    - **Real mounted `BlockNoteEditor` + real CDP `Input.dispatchKeyEvent`** (BEFORE `86436b2` -> AFTER):
-      - Real CDP typing (`N=100`): `keydown -> rAF + timer` paint estimate p50 `138.1 -> 36.4 ms`, p95 `160.5 -> 48.2 ms` (3.33x faster); Chrome `PerformanceEventTiming` `keydown` duration (`N=96`, per-event 8ms-quantized duration, not a page-level INP score) p50 `136 -> 40 ms`, **p95 `160 -> 56 ms` (misses `<= 50 ms`)**.
-      - Real CDP `Enter` block-split (`N=25`, verified `30` real splits): `keydown -> rAF + timer` paint estimate p50 `832.4 -> 65.0 ms`, p95 `860.1 -> 77.5 ms` (11.1x faster); Chrome `PerformanceEventTiming` `keydown` duration (`N=24`) p50 `808 -> 64 ms`, **p95 `832 -> 80 ms` (misses `<= 50 ms`)**. Note: neither Chrome `EventTiming` `keydown` p95 meets `<= 50 ms` on 10,000 simultaneously mounted `@blocknote/core` blocks because `open-note-editor` JS hotspots now take `< 1 ms` while Blink C++ `Selection.collapse()` (~28% CPU), native `contenteditable` `textInput`, and `Layout`/`PrePaint`/`Paint` (~31% CPU) over the non-virtualized 62,435-node `contenteditable` tree account for the remaining latency.
-    - **Programmatic ProseMirror `EditorView` dispatch proxy** (distinct from real keyboard/Enter EventTiming): `tr.insertText` p95 `51.6 -> 36.4 ms` (`N=100`), `tr.insert` block p95 `716.5 -> 57.2 ms` (`N=25`).
-- **Deterministic build output**: Explicit return union annotation on `formatVoiceLanguages` (`src/voice-mode.tsx`) keeps `dist/voice-mode.d.ts` byte-stable across fresh `npm run build` runs.
+## Release
 
-## Verification recorded (Linux x86_64, Node v24.23.0, Google Chrome 159.0.8154.112)
+1. Set the version in `package.json` and `package-lock.json`, and in `scripts/entity.json` (`softwareVersion`, `updatedDate`). Add a section to `CHANGELOG.md`.
+2. Run `npm run build` and `node scripts/export-index.mjs`. Commit `dist/` and `docs/EXPORTS.md` with the source.
+3. If the number of tests changed, write it to `scripts/entity.json` (`jsTestFiles`, `jsTestCases`) and to `site/index.html`. Run `node scripts/aeo-gen.mjs`.
+4. Run `npm run check` on Node.js 22, 24 and 26, then `npm run test:integration`, `npm run test:stress`, `npm run build:site`, `npm run check:site` and `node scripts/aeo-audit.mjs`.
+5. Commit. Push, and wait for CI.
+6. Set the install address to that commit: `node scripts/set-install-pin.mjs <commit>`. It changes the README, the facts and each page of the site that names it. Commit that alone.
+7. Check: `node scripts/set-install-pin.mjs <commit> --check`, then install with the command of the README in an empty folder.
 
-Commands run from the repository root:
+A push to `main` publishes the site. There is no npm release.
 
-```sh
-npm run build
-npm run check          # tsc --noEmit + 358/358 tests pass, 0 TextSelection warnings
-npm run build:demo
-npm run check:site
-npm pack --dry-run
-node scripts/aeo-gen.mjs --check
-node scripts/aeo-audit.mjs
-node examples/collab-three-peers.mjs
-node scripts/bench-long-doc.mjs --chrome
-```
+## Things that are easy to break
 
-- **Clean external consumers**: Verified installing the packed tarball into isolated temp directories both **without** optional UI peers (`./core`, `./react`, `./table-layout`, `./local-voice`) and **with** the approved `@phil8-li/open-design-system` (`6f2f6f15`), `@phil8-li/open-icon-library` (`7a5bd004`), and `@phil8-li/open-local-voice-runtime` (`f1cfde55`) tarballs (live `createLongAudioSession` -> `createExternalVoiceProvider` -> `useVoiceNote` -> ProseMirror insert & 1-step Undo, plus strict `tsc --noEmit --strict --exactOptionalPropertyTypes --noUncheckedIndexedAccess`).
-- **Python server static syntax check**: `python3 -m py_compile server/*.py` passed; runtime `server/test_server.py` skipped on Linux because `pydantic`, `numpy`, `fastapi`, `pytest`, `uv`, and Apple Silicon `mlx-audio`/`mlx-lm` are unavailable on this host.
+- **A new block needs decorations to notice the window.** ProseMirror redraws a block only when its node or its decorations change. When the window is off, the whole note still has one decoration. Without it, a note that gets shorter shows empty space.
+- **The window must not grow and move in one frame.** After an edit it grows by up to 40 blocks, and is placed again one frame later. Otherwise every 26th new line is drawn twice.
+- **`posAtCoords` outside of the page reads each hidden block.** Do not call it while scrolling.
+- **The sync plugin sets `historyPreserveItems`.** Without it, undo loses its place after a rebase.
+- **The rebase of moved text is checked by random rounds, not by reading.** After a change in `rebase`, `mergeMoved` or `repeats`, run `NOTE_TEST_ROUNDS=10000 node --test test/sync.test.mjs`. A lost, mixed or repeated text fails with its seed. Add that seed to the test of fixed rounds. Known and open: the seeds 27440 and 33008 of `REWRITE_EDITS`, and 14376 and 23770 of `clientRound` with faults and 38159 with a restart too, repeat a text. So do 117743, 124302 and 125190 of `REWRITE_EDITS`, and 111199 of `clientRound` with faults and only typing, moves, splits and joins. The same for 503284, 511658, 527864 and 534267 of the first, and 528004 of the second. A text is lost at the seeds 1121, 334051, 501276, 518185 and 538474 of the rewrite edits with phrases and undo, and at 518815 of the mixed edits with phrases and undo.
+- **Sync reads and completes the state of `prosemirror-history`:** its items, their links and `addMaps`. An undo must remove only what its edit inserted, and that is written nowhere else. After an update of `@tiptap/pm`, run the sync tests with 10,000 rounds.
+- **An id can also arrive as an attribute.** `setNodeAttribute` makes an `AttrStep` without a slice. Every check of ids goes through `stepIds`, which reads both. A redo gives a copy its old id back for one step, because the words of others are found by it, so `renameCopies` runs after each undo, redo and rebase.
+- **Keep the two last checks, `keepWords` and `losesWords`.** They catch what the rules for moved blocks miss: in 1 to 2 of 1,000 random rounds with undo, a word was gone without them.
+- **A batch must stay the same after `nextNoteBatch` returned it,** until edits of others arrive. A second try sends the same steps, and the server recognizes them by `clientId` and `seq`. After a rebase the server can never take the old batch, so a new one is made. It never ends inside a change, except when one change is larger than a batch.
+- **`head` is written last.** Never write a value that the current `head` names.
+- **Two copies of Tiptap.** `@blocknote/core` and `@blocknote/react` each install one. Bundles of this repository use `scripts/demo-dependencies.mjs` to keep one. A normal app works with both.
+- **A change of `editable` makes a new `EditorView`.** BlockNote mounts the editor again. Never keep a view: sync asks its plugin for the current one.
+- **A note of up to 150 blocks is opened by the new editor itself,** a longer one is put into an empty editor. The first way renders the note twice, the second builds the plugin views twice (`src/note-state.ts`).
+- **BlockNote is pinned.** The lossless opening uses its schema objects, and the window has its own list numbers. After an update, run every test and the browser tests.
+- **`.bn-block-group` is needed in each copied editor,** or list and heading styles are missing (`src/inert-editor-shell.ts`).
+- **`overflow` and `contain` on blocks.** `contain: content` made opening a long note grow with the square of its length. Now it is `contain: layout style`.
+- **The dates in `site/sitemap.xml` come from Git.** Before a commit, the generator uses the date of the file in UTC; after it, the date of the commit. If `aeo-gen.mjs --check` fails right after a commit, run it again and commit the change.
+- **`server/uv.lock` and `package-lock.json` must name only the public registries.** On a machine with a package mirror, the tools write the mirror's address into them.
 
-## Pending Apple Silicon / Machine B verification
+## Hand over
 
-Run on macOS Apple Silicon (with `uv` and Python 3.12 installed):
-
-```sh
-uv sync --project server --group dev
-uv run --project server pytest server/test_server.py -v
-npm run voice:server
-```
-
-Also verify live microphone Web Speech API, Safari/iOS mobile posture, and WebGL2 Siri Wave visual playback on macOS/iOS devices.
-
-## Next change
-
-Check merged spans, duplicate table IDs, widths outside 24–2000 CSS pixels and disconnected panels. Reject a stale formatting proposal without changing the document.
-
-See [the roadmap](ROADMAP.md) and [verification steps](TESTING.md). Record the commit, operating system, exact command and any unverified case when handing work to the next maintainer. Pass only public, reproducible examples between projects.
-
-## Related library
-
-[Open Local Voice Runtime](https://github.com/phil8-li/open-local-voice-runtime) — Keep capture independent of the editor document and undo history.
+Write down the commit, the system, the exact commands with their last lines, and what you did not check. Keep test data synthetic.

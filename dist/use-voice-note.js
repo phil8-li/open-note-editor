@@ -269,10 +269,17 @@ function useVoiceNote(options) {
       } else update({ phase: active.base ? "review" : "error", interimText: "", error });
       announce(error.message, error.code === "permission-denied" || error.code === "no-microphone" || error.code === "server-unreachable" ? "assertive" : "polite");
     };
+    const hasPendingUpload = (state2) => Boolean(
+      state2.phase === "error" && state2.error?.recoverable && state2.error.retry === "upload" && activeRef.current?.session?.resume
+    );
     const startRecording = () => {
       if (!isEnabled()) return;
       const state2 = read();
       if (state2.phase === "connecting" || state2.phase === "recording" || state2.phase === "finishing" || state2.phase === "transforming") return;
+      if (hasPendingUpload(state2)) {
+        announce("Your last recording is not transcribed yet. Try again or discard it.", "assertive");
+        return;
+      }
       abortAll();
       optionsRef.current.onBeforeCaptureStart?.();
       const active = { kind: "mic", noteId: state2.noteId, base: state2.rawOriginal, baseEdited: state2.rawEdited };
@@ -435,12 +442,22 @@ function useVoiceNote(options) {
       const active = activeRef.current;
       const current = read();
       if (!active?.session?.resume || !current.error?.recoverable) return;
-      update({ phase: "recording", error: null });
-      startClock();
+      const isUploadRetry = current.error.retry === "upload";
+      if (isUploadRetry) {
+        update({ phase: "finishing", error: null });
+        announce("Transcribing your recording again.");
+      } else {
+        update({ phase: "recording", error: null });
+        startClock();
+      }
       try {
         active.session.resume();
       } catch {
-        failTake(active, { code: "transcription-failed", message: "Could not resume recording.", recoverable: false });
+        failTake(active, {
+          code: "transcription-failed",
+          message: isUploadRetry ? "Could not retry transcribing your recording." : "Could not resume recording.",
+          recoverable: false
+        });
       }
     };
     const reanchor = () => {
@@ -448,27 +465,56 @@ function useVoiceNote(options) {
       update((current) => current.error?.code === "anchor-stale" ? { error: null } : {});
       announce("Insertion target updated. You can insert your voice note now.");
     };
-    const snapshot = (state2) => ({
-      rawOriginal: state2.rawOriginal || state2.interimText,
-      rawEdited: state2.rawEdited || state2.interimText,
-      interimText: "",
-      formattedFrom: state2.formattedFrom,
-      formattedBlocks: state2.formattedBlocks,
-      corrections: state2.corrections,
-      detectedLanguages: state2.detectedLanguages,
-      formatMode: state2.formatMode,
-      formatModel: state2.formatModel,
-      inferenceMs: state2.inferenceMs,
-      error: null,
-      longAudioProgress: null,
-      engine: state2.engine,
-      durationMs: state2.durationMs,
-      reviewTab: state2.reviewTab,
-      checkOverrides: { ...state2.checkOverrides }
-    });
+    const partialOf = (state2) => state2.longAudioProgress?.finalText.trim() || state2.interimText.trim();
+    const mergeKeptDraft = (state2) => {
+      const partial = partialOf(state2);
+      const rawOriginal = partial ? joinVoiceTranscripts(state2.rawOriginal, partial) : state2.rawOriginal;
+      const rawEdited = partial ? state2.rawEdited !== state2.rawOriginal ? joinVoiceTranscripts(state2.rawEdited, partial) : rawOriginal : state2.rawEdited || state2.rawOriginal;
+      return { partial, rawOriginal, rawEdited };
+    };
+    const snapshot = (state2) => {
+      const { partial, rawOriginal, rawEdited } = mergeKeptDraft(state2);
+      return {
+        rawOriginal,
+        rawEdited,
+        interimText: "",
+        formattedFrom: state2.formattedFrom,
+        formattedBlocks: state2.formattedBlocks,
+        corrections: state2.corrections,
+        detectedLanguages: partial ? languagesOf(rawOriginal) : state2.detectedLanguages,
+        formatMode: state2.formatMode,
+        formatModel: state2.formatModel,
+        inferenceMs: state2.inferenceMs,
+        error: null,
+        longAudioProgress: null,
+        engine: state2.engine,
+        durationMs: state2.durationMs,
+        reviewTab: partial ? "raw" : state2.reviewTab,
+        checkOverrides: { ...state2.checkOverrides }
+      };
+    };
+    const reviewKeptText = () => {
+      const state2 = read();
+      const { partial, rawOriginal, rawEdited } = mergeKeptDraft(state2);
+      if (!partial && !rawOriginal.trim() && !rawEdited.trim()) return;
+      abortAll();
+      update({
+        rawOriginal,
+        rawEdited,
+        ...partial ? { detectedLanguages: languagesOf(rawOriginal) } : {},
+        interimText: "",
+        longAudioProgress: null,
+        error: null,
+        isConnectionSlow: false,
+        phase: "review",
+        reviewTab: "raw",
+        isOpen: true
+      });
+      announce("Kept text ready to review.");
+    };
     const discardDraft = () => {
       const state2 = read();
-      const hadDraft = Boolean(state2.rawOriginal.trim() || state2.interimText.trim());
+      const hadDraft = Boolean(state2.rawOriginal.trim() || state2.rawEdited.trim() || partialOf(state2));
       abortAll();
       discardedRef.current = hadDraft ? snapshot(state2) : null;
       update({ ...EMPTY_DRAFT, phase: "idle", isOpen: false, elapsedMs: 0, canUndoDiscard: hadDraft });
@@ -483,7 +529,7 @@ function useVoiceNote(options) {
     };
     const close = () => {
       const state2 = read();
-      if (state2.phase === "finishing" || state2.phase === "transforming") {
+      if (state2.phase === "finishing" || state2.phase === "transforming" || hasPendingUpload(state2)) {
         update({ isOpen: false });
         return;
       }
@@ -513,22 +559,32 @@ function useVoiceNote(options) {
     };
     const disableAndCleanup = () => {
       const state2 = read();
-      const partial = state2.interimText.trim();
+      const { partial, rawOriginal, rawEdited } = mergeKeptDraft(state2);
+      const wasResumableError = state2.phase === "error" && Boolean(state2.error?.recoverable);
       abortAll();
-      if (state2.phase === "connecting" || state2.phase === "recording" || state2.phase === "finishing") {
-        if (partial || state2.rawOriginal) {
-          const rawOriginal = joinVoiceTranscripts(state2.rawOriginal, partial);
+      if (state2.phase === "connecting" || state2.phase === "recording" || state2.phase === "finishing" || wasResumableError) {
+        if (partial || rawOriginal.trim() || rawEdited.trim()) {
           update({
             rawOriginal,
-            rawEdited: state2.rawEdited !== state2.rawOriginal ? joinVoiceTranscripts(state2.rawEdited, partial) : rawOriginal,
+            rawEdited,
+            ...partial ? { detectedLanguages: languagesOf(rawOriginal) } : {},
             interimText: "",
+            longAudioProgress: null,
+            error: null,
             isConnectionSlow: false,
             phase: "review",
             reviewTab: "raw",
             isOpen: false
           });
         } else {
-          update({ interimText: "", isConnectionSlow: false, phase: "idle", isOpen: false });
+          update({
+            interimText: "",
+            longAudioProgress: null,
+            error: null,
+            isConnectionSlow: false,
+            phase: "idle",
+            isOpen: false
+          });
         }
         return;
       }
@@ -565,6 +621,10 @@ function useVoiceNote(options) {
     };
     const loadSampleTranscript = (text, sampleOptions = {}) => {
       if (!isEnabled()) return;
+      if (hasPendingUpload(read())) {
+        announce("Your last recording is not transcribed yet. Try again or discard it.", "assertive");
+        return;
+      }
       const sample = text.trim();
       if (!sample) return;
       abortAll();
@@ -689,6 +749,10 @@ function useVoiceNote(options) {
       return commit(record, () => optionsRef.current.onInsertRaw(raw, record));
     };
     const reopenRecord = (id) => {
+      if (hasPendingUpload(read())) {
+        announce("Your last recording is not transcribed yet. Try again or discard it.", "assertive");
+        return;
+      }
       const record = read().records.find((entry) => entry.id === id);
       if (!record) return;
       abortAll();
@@ -734,15 +798,25 @@ function useVoiceNote(options) {
       if (target === "formatted" && !record.formattedBlocks.length) return "unavailable";
       if (target === "raw" && !raw) return "unavailable";
       const host = optionsRef.current;
+      const expected = current === "raw" ? raw : [...record.formattedBlocks];
       let ids = null;
+      let keptBlockIds = [];
       let outcome = "replaced";
       try {
         if (live.blockIds.length && host.onReplaceBlocks) {
-          ids = host.onReplaceBlocks([...live.blockIds], target === "raw" ? raw : [...record.formattedBlocks]);
+          const result = host.onReplaceBlocks([...live.blockIds], target === "raw" ? raw : [...record.formattedBlocks], { expected });
+          if (Array.isArray(result)) {
+            ids = result;
+          } else if (result) {
+            ids = result.blockIds;
+            keptBlockIds = result.keptBlockIds ?? [];
+          }
         }
         if (!ids) {
           outcome = "inserted-copy";
           ids = target === "raw" ? host.onInsertRaw(raw, record) : host.onInsertFormatted([...record.formattedBlocks], record);
+        } else if (keptBlockIds.length > 0) {
+          outcome = "inserted-copy";
         }
       } catch {
         announce("Could not change the voice blocks. The note is unchanged.", "assertive");
@@ -764,7 +838,7 @@ function useVoiceNote(options) {
       };
       if (next[index][currentKey] === void 0) delete next[index][currentKey];
       setRecords(next);
-      announce(target === "raw" ? outcome === "replaced" ? "Reverted voice blocks to raw transcript. Use Undo to restore." : "Inserted a raw copy of the transcript. Use Undo to remove it." : outcome === "replaced" ? "Restored formatted voice blocks. Use Undo to revert." : "Inserted the formatted voice note. Use Undo to remove it.");
+      announce(keptBlockIds.length > 0 ? "You edited this text, so your version stays. The other version was added below it. Use Undo to remove it." : target === "raw" ? outcome === "replaced" ? "Reverted voice blocks to raw transcript. Use Undo to restore." : "Inserted a raw copy of the transcript. Use Undo to remove it." : outcome === "replaced" ? "Restored formatted voice blocks. Use Undo to revert." : "Inserted the formatted voice note. Use Undo to remove it.");
       return outcome;
     };
     const deleteRecord = (id) => {
@@ -789,6 +863,10 @@ function useVoiceNote(options) {
     const transformNow = () => {
       const state2 = read();
       if (busy(state2.phase)) return;
+      if (hasPendingUpload(state2)) {
+        announce("Your last recording is not transcribed yet. Try again or discard it.", "assertive");
+        return;
+      }
       void transform(state2.rawEdited.trim() ? state2.rawEdited : state2.rawOriginal);
     };
     const commitAs = (mode) => mode === "formatted" ? commitFormatted() : commitRaw();
@@ -798,6 +876,7 @@ function useVoiceNote(options) {
       startRecording,
       stopRecording,
       resumeRecording,
+      reviewKeptText,
       reanchor,
       discardDraft,
       undoDiscard,
@@ -868,7 +947,7 @@ function useVoiceNote(options) {
     rawOriginal: state.rawOriginal,
     rawEdited: state.rawEdited,
     interimText: state.interimText,
-    liveTranscript: state.phase === "connecting" || state.phase === "recording" || state.phase === "finishing" ? joinVoiceTranscripts(state.rawOriginal, state.interimText) : state.rawOriginal,
+    liveTranscript: state.phase === "connecting" || state.phase === "recording" || state.phase === "finishing" || state.phase === "error" && Boolean(state.error?.recoverable) ? joinVoiceTranscripts(state.rawOriginal, state.interimText) : state.rawOriginal,
     isRawDirty: state.rawEdited !== state.rawOriginal,
     isFormatStale: state.formattedBlocks.length > 0 && state.formattedFrom !== state.rawEdited,
     formattedBlocks: state.formattedBlocks,

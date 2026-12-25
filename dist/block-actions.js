@@ -1,10 +1,6 @@
 // src/block-actions.ts
-import {
-  BlockNoteSchema,
-  defaultBlockSpecs
-} from "@blocknote/core";
 import { closeHistory } from "@tiptap/pm/history";
-import { Fragment } from "@tiptap/pm/model";
+import { Fragment, Mark } from "@tiptap/pm/model";
 import { EditorState, NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
 import {
   TableMap,
@@ -19,6 +15,7 @@ import {
   splitCell
 } from "@tiptap/pm/tables";
 import { formatShortcut, isApplePlatform, NOTE_BLOCK_TYPES } from "./editor-ui.js";
+import { createNoteBlockSchema } from "./engine/placeholders.js";
 var TURN_INTO_COMPATIBLE_TYPES = /* @__PURE__ */ new Set([
   "paragraph",
   "heading",
@@ -29,7 +26,7 @@ var TURN_INTO_COMPATIBLE_TYPES = /* @__PURE__ */ new Set([
   "toggleListItem",
   "codeBlock"
 ]);
-var TURN_INTO_BLOCK_TYPES = NOTE_BLOCK_TYPES.filter((entry) => entry.turnInto);
+var TURN_INTO_BLOCK_TYPES = /* @__PURE__ */ NOTE_BLOCK_TYPES.filter((entry) => entry.turnInto);
 function defaultBlockId() {
   const random = globalThis.crypto;
   if (random && typeof random.randomUUID === "function") return random.randomUUID();
@@ -75,25 +72,7 @@ function anyBlockHasAlignment(blocks) {
 var cachedNoteBlockSchema;
 function getNoteBlockSchema() {
   if (cachedNoteBlockSchema) return cachedNoteBlockSchema;
-  const blockSpecs = {};
-  for (const [key, spec] of Object.entries(defaultBlockSpecs)) {
-    const raw = spec;
-    if ("textAlignment" in (raw.config?.propSchema ?? {})) {
-      blockSpecs[key] = {
-        ...raw,
-        config: {
-          ...raw.config,
-          propSchema: {
-            ...raw.config.propSchema,
-            textAlignOverride: { default: false }
-          }
-        }
-      };
-    } else {
-      blockSpecs[key] = raw;
-    }
-  }
-  cachedNoteBlockSchema = BlockNoteSchema.create({ blockSpecs });
+  cachedNoteBlockSchema = createNoteBlockSchema();
   return cachedNoteBlockSchema;
 }
 function isExplicitLeftAligned(block, doc) {
@@ -130,12 +109,11 @@ function resolveAlignmentState(blocks, noteTextJustify, doc) {
 function createBlockAlignmentTransaction(state, targetBlockIds, choice, noteTextJustify) {
   const uniqueIds = Array.from(new Set(targetBlockIds.filter(Boolean)));
   if (!uniqueIds.length) return null;
-  const located = uniqueIds.map((id) => findBlockInDoc(state.doc, id));
-  if (located.some((item) => !item)) return null;
+  const located = locateBlocks(state.doc, uniqueIds);
+  if (located.length !== uniqueIds.length) return null;
   const nextAlignment = choice === "justify" ? "left" : choice;
   const nextOverride = choice === "left" && noteTextJustify !== "left";
-  const tr = closeHistory(state.tr);
-  let changed = false;
+  const updates = [];
   for (const item of located) {
     const body = item.node.firstChild;
     if (!body || !("textAlignment" in body.attrs)) continue;
@@ -145,11 +123,21 @@ function createBlockAlignmentTransaction(state, targetBlockIds, choice, noteText
       ..."textAlignOverride" in body.attrs ? { textAlignOverride: nextOverride } : {}
     };
     if (body.attrs.textAlignment !== nextAttrs.textAlignment || body.attrs.textAlignOverride !== nextAttrs.textAlignOverride) {
-      tr.setNodeMarkup(item.pos + 1, void 0, nextAttrs);
-      changed = true;
+      updates.push({ item, nextAttrs });
     }
   }
-  return changed ? tr : null;
+  if (!updates.length) return null;
+  const tr = closeHistory(state.tr);
+  for (const { item, nextAttrs } of updates) {
+    const body = item.node.firstChild;
+    if (body.attrs.textAlignment !== nextAttrs.textAlignment) {
+      tr.setNodeAttribute(item.pos + 1, "textAlignment", nextAttrs.textAlignment);
+    }
+    if ("textAlignOverride" in body.attrs && body.attrs.textAlignOverride !== nextAttrs.textAlignOverride) {
+      tr.setNodeAttribute(item.pos + 1, "textAlignOverride", nextAttrs.textAlignOverride);
+    }
+  }
+  return tr;
 }
 function executeTurnIntoBlocks(editor, targetBlockIds, update) {
   if (!editor.isEditable) return false;
@@ -208,31 +196,198 @@ function formatTurnIntoTooltip(entry, apple = isApplePlatform()) {
 function isBlockNode(node) {
   return node.type.name === "blockContainer" || node.type.isInGroup("bnBlock");
 }
+function isBlockParentContainer(node) {
+  const name = node.type.name;
+  return name === "blockGroup" || name === "columnList" || name === "column";
+}
 function findBlockInDoc(doc, blockId) {
   if (!blockId) return null;
   let found = null;
   doc.descendants((node, pos) => {
     if (found) return false;
-    if (isBlockNode(node) && node.attrs.id === blockId) {
-      found = { id: blockId, node, pos, $pos: doc.resolve(pos) };
-      return false;
+    if (isBlockNode(node)) {
+      if (node.attrs.id === blockId) {
+        found = { id: blockId, node, pos, $pos: doc.resolve(pos) };
+        return false;
+      }
+      if (node.type.name === "blockContainer" && node.childCount <= 1) return false;
+      return true;
     }
-    return true;
+    return isBlockParentContainer(node);
   });
   return found;
 }
-function locateTargetsTopMost(doc, targetBlockIds) {
-  const wanted = new Set(targetBlockIds);
+function locateBlocks(doc, ids, options) {
+  const wanted = /* @__PURE__ */ new Set();
+  for (const id of ids) {
+    if (id) wanted.add(id);
+  }
   if (!wanted.size) return [];
+  const topMost = options?.topMost ?? false;
+  const foundIds = options?.foundIds ?? /* @__PURE__ */ new Set();
   const matches = [];
-  doc.descendants((node, pos) => {
-    if (isBlockNode(node) && typeof node.attrs.id === "string" && wanted.has(node.attrs.id)) {
-      matches.push({ id: node.attrs.id, node, pos, $pos: doc.resolve(pos) });
-      return false;
+  const stack = [{ node: doc, pos: -1, depth: 0, located: null }];
+  const collectDescendantIds = (subtree) => {
+    if (foundIds.size === wanted.size) return;
+    subtree.descendants((child) => {
+      if (foundIds.size === wanted.size) return false;
+      if (isBlockNode(child)) {
+        const cid = typeof child.attrs.id === "string" ? child.attrs.id : "";
+        if (cid && wanted.has(cid)) foundIds.add(cid);
+        if (child.type.name === "blockContainer" && child.childCount <= 1) return false;
+        return true;
+      }
+      return isBlockParentContainer(child);
+    });
+  };
+  doc.descendants((node, pos, parent, index) => {
+    if (foundIds.size === wanted.size) return false;
+    while (stack.length > 1 && stack[stack.length - 1].node !== parent) {
+      stack.pop();
     }
-    return true;
+    const parentEntry = stack[stack.length - 1];
+    if (isBlockNode(node)) {
+      const id = typeof node.attrs.id === "string" ? node.attrs.id : "";
+      const isMatch = Boolean(id && wanted.has(id));
+      const hasChildren = node.type.name !== "blockContainer" || node.childCount > 1;
+      if (!isMatch && !hasChildren) return false;
+      let parentBlock = null;
+      for (let i = stack.length - 1; i >= 1; i--) {
+        if (stack[i].located) {
+          parentBlock = stack[i].located;
+          break;
+        }
+      }
+      const entryInfo = {
+        id,
+        node,
+        pos,
+        parent: parentEntry.node,
+        parentPos: parentEntry.pos,
+        index,
+        depth: parentEntry.depth,
+        parentBlock
+      };
+      if (isMatch) {
+        matches.push(entryInfo);
+        foundIds.add(id);
+        if (topMost) {
+          if (node.childCount > 1 && foundIds.size < wanted.size) {
+            collectDescendantIds(node);
+          }
+          return false;
+        }
+      }
+      if (!hasChildren) return false;
+      stack.push({ node, pos, depth: parentEntry.depth + 1, located: entryInfo });
+      return true;
+    }
+    if (isBlockParentContainer(node)) {
+      stack.push({ node, pos, depth: parentEntry.depth + 1, located: null });
+      return true;
+    }
+    return false;
   });
   return matches;
+}
+function checkNodeMarks(node) {
+  if (!node.marks.length) return;
+  let copy = Mark.none;
+  for (let i = 0; i < node.marks.length; i++) {
+    copy = node.marks[i].addToSet(copy);
+  }
+  if (!Mark.sameSet(copy, node.marks)) {
+    throw new RangeError(`Invalid collection of marks for node ${node.type.name}`);
+  }
+}
+function checkChangedRanges(tr) {
+  const { doc, steps, mapping } = tr;
+  if (!steps.length) return;
+  const docSize = doc.content.size;
+  const ranges = [];
+  for (let i = 0; i < steps.length; i++) {
+    const map = mapping.maps[i];
+    const tail = mapping.slice(i + 1);
+    let sawRange = false;
+    map.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      sawRange = true;
+      const from = Math.max(0, Math.min(docSize, tail.map(newStart, -1)));
+      const to = Math.max(from, Math.min(docSize, tail.map(newEnd, 1)));
+      ranges.push([from, to]);
+    });
+    if (!sawRange) {
+      const rawStep = steps[i];
+      if (typeof rawStep.pos === "number") {
+        const from = Math.max(0, Math.min(docSize, tail.map(rawStep.pos, -1)));
+        const to = Math.max(from, Math.min(docSize, tail.map(rawStep.pos + 1, 1)));
+        ranges.push([from, to]);
+      } else if (typeof rawStep.from === "number" && typeof rawStep.to === "number") {
+        const from = Math.max(0, Math.min(docSize, tail.map(rawStep.from, -1)));
+        const to = Math.max(from, Math.min(docSize, tail.map(rawStep.to, 1)));
+        ranges.push([from, to]);
+      }
+    }
+  }
+  if (!ranges.length) return;
+  const checkedNodes = /* @__PURE__ */ new Set();
+  const checkSubtree = (node) => {
+    if (checkedNodes.has(node)) return;
+    checkedNodes.add(node);
+    node.check();
+  };
+  for (const [from, to] of ranges) {
+    const $from = doc.resolve(from);
+    const $to = doc.resolve(to);
+    const sharedDepth = $from.sharedDepth(to);
+    for (let d = sharedDepth; d >= 0; d--) {
+      const ancestor = $from.node(d);
+      if (checkedNodes.has(ancestor)) continue;
+      if (ancestor.type.name === "doc") {
+        if (!ancestor.type.validContent(ancestor.content)) {
+          throw new RangeError(`Invalid content for node ${ancestor.type.name}`);
+        }
+        checkNodeMarks(ancestor);
+        if (d === sharedDepth) {
+          const startIdx = Math.max(0, $from.index(d) - 1);
+          const endIdx = Math.min(ancestor.childCount - 1, $to.indexAfter(d));
+          for (let idx = startIdx; idx <= endIdx; idx++) {
+            checkSubtree(ancestor.child(idx));
+          }
+        }
+        checkedNodes.add(ancestor);
+        continue;
+      }
+      if (ancestor.type.name === "blockGroup" && ancestor.childCount > 32) {
+        checkNodeMarks(ancestor);
+        const startIdx = Math.max(0, $from.index(d) - 1);
+        const endIdx = Math.min(ancestor.childCount - 1, $to.indexAfter(d));
+        for (let idx = startIdx; idx <= endIdx; idx++) {
+          const child = ancestor.child(idx);
+          if (!ancestor.type.contentMatch.matchType(child.type)) {
+            throw new RangeError(`Invalid content for node ${ancestor.type.name}: ${child.type.name}`);
+          }
+          if (!ancestor.type.allowsMarks(child.marks)) {
+            throw new RangeError(`Invalid mark for node ${ancestor.type.name}`);
+          }
+          checkSubtree(child);
+        }
+        continue;
+      }
+      if (d === sharedDepth && ancestor.childCount <= 32) {
+        checkSubtree(ancestor);
+      } else {
+        if (!ancestor.type.validContent(ancestor.content)) {
+          throw new RangeError(`Invalid content for node ${ancestor.type.name}`);
+        }
+        checkNodeMarks(ancestor);
+        const startIdx = Math.max(0, $from.index(d) - 1);
+        const endIdx = Math.min(ancestor.childCount - 1, $to.indexAfter(d));
+        for (let idx = startIdx; idx <= endIdx; idx++) {
+          checkSubtree(ancestor.child(idx));
+        }
+      }
+    }
+  }
 }
 function clonePmBlockWithFreshIds(node, newId = defaultBlockId) {
   const cloneContent = (fragment) => {
@@ -270,13 +425,13 @@ function selectionAtBlockEnd(doc, blockPos, blockNode) {
   return TextSelection.near(doc.resolve(blockPos + 1 + body.nodeSize - 1), -1);
 }
 function createDuplicateBlocksTransaction(state, targetBlockIds, newId = defaultBlockId) {
-  const matches = locateTargetsTopMost(state.doc, targetBlockIds);
+  const matches = locateBlocks(state.doc, targetBlockIds, { topMost: true });
   if (!matches.length) return null;
   const clones = matches.map((match) => clonePmBlockWithFreshIds(match.node, newId));
   const lastMatch = matches[matches.length - 1];
   const insertPos = lastMatch.pos + lastMatch.node.nodeSize;
   const tr = closeHistory(state.tr).insert(insertPos, clones);
-  tr.doc.check();
+  checkChangedRanges(tr);
   let lastClonePos = insertPos;
   for (let i = 0; i < clones.length - 1; i++) {
     lastClonePos += clones[i].nodeSize;
@@ -289,10 +444,13 @@ function createDuplicateBlocksTransaction(state, targetBlockIds, newId = default
   };
 }
 function canNestBlocksInDoc(doc, targetBlockIds) {
-  const matches = locateTargetsTopMost(doc, targetBlockIds);
+  const matches = locateBlocks(doc, targetBlockIds, { topMost: true });
   if (!matches.length) return false;
   const first = matches[0];
   const last = matches[matches.length - 1];
+  if (first.parent === last.parent && (first.parent.type.name === "blockGroup" || first.parent.type.name === "column")) {
+    return first.index > 0 && first.parent.child(first.index - 1).type.name === "blockContainer";
+  }
   const $from = doc.resolve(first.pos + 1);
   const $to = doc.resolve(last.pos + last.node.nodeSize - 1);
   const range = $from.blockRange(
@@ -304,10 +462,13 @@ function canNestBlocksInDoc(doc, targetBlockIds) {
   return nodeBefore.type.name === "blockContainer";
 }
 function canUnnestBlocksInDoc(doc, targetBlockIds) {
-  const matches = locateTargetsTopMost(doc, targetBlockIds);
+  const matches = locateBlocks(doc, targetBlockIds, { topMost: true });
   if (!matches.length) return false;
   const first = matches[0];
   const last = matches[matches.length - 1];
+  if (first.parent === last.parent && (first.parent.type.name === "blockGroup" || first.parent.type.name === "column")) {
+    return Boolean(first.parentBlock && first.parentBlock.node.type.name === "blockContainer");
+  }
   const $from = doc.resolve(first.pos + 1);
   const $to = doc.resolve(last.pos + last.node.nodeSize - 1);
   const range = $from.blockRange(
@@ -317,136 +478,184 @@ function canUnnestBlocksInDoc(doc, targetBlockIds) {
   if (!range || range.depth < 1) return false;
   return range.$from.node(range.depth - 1).type.name === "blockContainer";
 }
-function parentBlockOf(located) {
-  const { $pos } = located;
-  if ($pos.depth <= 1) return null;
-  for (let d = $pos.depth - 1; d >= 1; d--) {
-    const ancestor = $pos.node(d);
-    if (isBlockNode(ancestor) && typeof ancestor.attrs.id === "string") {
-      return {
-        id: ancestor.attrs.id,
-        node: ancestor,
-        pos: $pos.before(d),
-        $pos: $pos.doc.resolve($pos.before(d))
-      };
-    }
-  }
-  return null;
-}
-function canPlaceAbove(doc, block) {
-  const prev = block.$pos.nodeBefore;
-  const parent = parentBlockOf(block);
-  if (!prev) {
+function canPlaceAboveLocated(block) {
+  const hasPrev = block.index > 0;
+  const parent = block.parentBlock;
+  if (!hasPrev) {
     if (!parent) return false;
-    const grandParent = parentBlockOf(parent);
+    const grandParent = parent.parentBlock;
     if (!grandParent || grandParent.node.type.name !== "columnList") return true;
-    return canPlaceAbove(doc, parent);
+    return canPlaceAboveLocated(parent);
   }
   if (parent && parent.node.type.name === "columnList") {
-    return canPlaceAbove(doc, isBlockNode(prev) ? { id: String(prev.attrs.id ?? ""), node: prev, pos: block.pos - prev.nodeSize, $pos: doc.resolve(block.pos - prev.nodeSize) } : parent);
+    const prev = block.parent.child(block.index - 1);
+    if (isBlockNode(prev)) {
+      return canPlaceAboveLocated({
+        id: String(prev.attrs.id ?? ""),
+        node: prev,
+        pos: block.pos - prev.nodeSize,
+        parent: block.parent,
+        parentPos: block.parentPos,
+        index: block.index - 1,
+        depth: block.depth,
+        parentBlock: block.parentBlock
+      });
+    }
+    return canPlaceAboveLocated(parent);
   }
   return true;
 }
-function canPlaceBelow(doc, block) {
-  const afterPos = block.pos + block.node.nodeSize;
-  const next = doc.resolve(afterPos).nodeAfter;
-  const parent = parentBlockOf(block);
-  if (!next) {
+function canPlaceBelowLocated(block) {
+  const hasNext = block.index + 1 < block.parent.childCount;
+  const parent = block.parentBlock;
+  if (!hasNext) {
     if (!parent) return false;
-    const grandParent = parentBlockOf(parent);
+    const grandParent = parent.parentBlock;
     if (!grandParent || grandParent.node.type.name !== "columnList") return true;
-    return canPlaceBelow(doc, parent);
+    return canPlaceBelowLocated(parent);
   }
   if (parent && parent.node.type.name === "columnList") {
-    return canPlaceBelow(doc, isBlockNode(next) ? { id: String(next.attrs.id ?? ""), node: next, pos: afterPos, $pos: doc.resolve(afterPos) } : parent);
+    const next = block.parent.child(block.index + 1);
+    if (isBlockNode(next)) {
+      return canPlaceBelowLocated({
+        id: String(next.attrs.id ?? ""),
+        node: next,
+        pos: block.pos + block.node.nodeSize,
+        parent: block.parent,
+        parentPos: block.parentPos,
+        index: block.index + 1,
+        depth: block.depth,
+        parentBlock: block.parentBlock
+      });
+    }
+    return canPlaceBelowLocated(parent);
   }
   return true;
 }
 function canMoveBlocksUpInDoc(doc, targetBlockIds) {
-  const matches = locateTargetsTopMost(doc, targetBlockIds);
+  const matches = locateBlocks(doc, targetBlockIds, { topMost: true });
   if (!matches.length) return false;
-  return canPlaceAbove(doc, matches[0]);
+  return canPlaceAboveLocated(matches[0]);
 }
 function canMoveBlocksDownInDoc(doc, targetBlockIds) {
-  const matches = locateTargetsTopMost(doc, targetBlockIds);
+  const matches = locateBlocks(doc, targetBlockIds, { topMost: true });
   if (!matches.length) return false;
-  return canPlaceBelow(doc, matches[matches.length - 1]);
+  return canPlaceBelowLocated(matches[matches.length - 1]);
 }
 function toggleCheckItemsTransaction(state, targetBlockIds) {
-  const targets = new Set(targetBlockIds);
-  if (!targets.size) return null;
+  const located = locateBlocks(state.doc, targetBlockIds);
+  if (!located.length) return null;
   const tr = state.tr;
   let changed = false;
-  state.doc.descendants((node, pos) => {
-    if (node.type.name !== "blockContainer") return true;
-    const id = typeof node.attrs.id === "string" ? node.attrs.id : "";
-    if (!targets.has(id)) return true;
-    const body = node.firstChild;
+  for (const item of located) {
+    if (item.node.type.name !== "blockContainer") continue;
+    const body = item.node.firstChild;
     if (body?.type.name === "checkListItem") {
-      tr.setNodeAttribute(pos + 1, "checked", !body.attrs.checked);
+      tr.setNodeAttribute(item.pos + 1, "checked", !body.attrs.checked);
       changed = true;
     }
-    return false;
-  });
+  }
   return changed ? tr : null;
 }
-function findDeletionFallbackBlockId(doc, targetBlockIds) {
-  const matches = locateTargetsTopMost(doc, targetBlockIds);
+function findDeletionFallbackFromLocated(doc, matches, deleted) {
   if (!matches.length) return null;
-  const deleted = new Set(targetBlockIds);
   const last = matches[matches.length - 1];
-  const nextSibling = doc.resolve(last.pos + last.node.nodeSize).nodeAfter;
-  if (nextSibling && isBlockNode(nextSibling) && typeof nextSibling.attrs.id === "string" && !deleted.has(nextSibling.attrs.id)) {
-    return nextSibling.attrs.id;
+  if (last.index + 1 < last.parent.childCount) {
+    const nextSibling = last.parent.child(last.index + 1);
+    if (isBlockNode(nextSibling) && typeof nextSibling.attrs.id === "string" && !deleted.has(nextSibling.attrs.id)) {
+      return { id: nextSibling.attrs.id, pos: last.pos + last.node.nodeSize, node: nextSibling };
+    }
   }
   const first = matches[0];
-  const prevSibling = first.$pos.nodeBefore;
-  if (prevSibling && isBlockNode(prevSibling) && typeof prevSibling.attrs.id === "string" && !deleted.has(prevSibling.attrs.id)) {
-    return prevSibling.attrs.id;
+  if (first.index > 0) {
+    const prevSibling = first.parent.child(first.index - 1);
+    if (isBlockNode(prevSibling) && typeof prevSibling.attrs.id === "string" && !deleted.has(prevSibling.attrs.id)) {
+      return { id: prevSibling.attrs.id, pos: first.pos - prevSibling.nodeSize, node: prevSibling };
+    }
   }
-  const parent = parentBlockOf(first);
-  if (parent && !deleted.has(parent.id)) return parent.id;
+  const parent = first.parentBlock;
+  if (parent && !deleted.has(parent.id)) {
+    return { id: parent.id, pos: parent.pos, node: parent.node };
+  }
   let fallback = null;
-  doc.descendants((node) => {
+  doc.descendants((node, pos) => {
     if (fallback) return false;
     if (isBlockNode(node)) {
       const id = typeof node.attrs.id === "string" ? node.attrs.id : "";
       if (deleted.has(id)) return false;
       if (id) {
-        fallback = id;
+        fallback = { id, pos, node };
         return false;
       }
+      return node.childCount > 1;
     }
-    return true;
+    return isBlockParentContainer(node);
   });
   return fallback;
+}
+function findDeletionFallbackBlockId(doc, targetBlockIds) {
+  const matches = locateBlocks(doc, targetBlockIds, { topMost: true });
+  if (!matches.length) return null;
+  const deleted = new Set(targetBlockIds);
+  return findDeletionFallbackFromLocated(doc, matches, deleted)?.id ?? null;
+}
+function applyBlockDeletions(tr, matches) {
+  const byGroupPos = /* @__PURE__ */ new Map();
+  for (const match of matches) {
+    let bucket = byGroupPos.get(match.parentPos);
+    if (!bucket) {
+      bucket = { groupDepth: match.depth, groupNode: match.parent, items: [] };
+      byGroupPos.set(match.parentPos, bucket);
+    }
+    bucket.items.push(match);
+  }
+  const ops = [];
+  for (const [groupPos, { groupDepth, groupNode, items }] of byGroupPos) {
+    if (groupDepth > 1 && groupNode.type.name === "blockGroup" && items.length === groupNode.childCount) {
+      ops.push({ from: groupPos, to: groupPos + groupNode.nodeSize });
+      continue;
+    }
+    const merged = [];
+    for (const item of items) {
+      const from = item.pos;
+      const to = item.pos + item.node.nodeSize;
+      const prev = merged[merged.length - 1];
+      if (prev && prev.to === from) {
+        prev.to = to;
+      } else {
+        merged.push({ from, to });
+      }
+    }
+    for (const span of merged) {
+      ops.push({ from: span.from, to: span.to });
+    }
+  }
+  ops.sort((a, b) => b.from - a.from);
+  for (const op of ops) {
+    tr.delete(op.from, op.to);
+  }
 }
 function createDeleteBlocksTransaction(state, targetBlockIds, newId = defaultBlockId) {
   const uniqueIds = Array.from(new Set(targetBlockIds.filter(Boolean)));
   if (!uniqueIds.length) return null;
   const { doc, schema } = state;
-  for (const id of uniqueIds) {
-    if (!findBlockInDoc(doc, id)) return null;
-  }
-  const matches = locateTargetsTopMost(doc, uniqueIds);
-  if (!matches.length) return null;
+  const foundIds = /* @__PURE__ */ new Set();
+  const matches = locateBlocks(doc, uniqueIds, { topMost: true, foundIds });
+  if (foundIds.size !== uniqueIds.length || !matches.length) return null;
   const rootGroup = doc.firstChild;
   if (!rootGroup || rootGroup.type.name !== "blockGroup") return null;
-  const matchSet = new Set(matches.map((m) => m.id));
-  const topLevelIds = [];
-  rootGroup.forEach((child) => {
-    if (isBlockNode(child) && typeof child.attrs.id === "string") {
-      topLevelIds.push(child.attrs.id);
-    }
-  });
-  if (topLevelIds.length > 0 && topLevelIds.every((id) => matchSet.has(id))) {
+  let topLevelMatches = 0;
+  for (const match of matches) {
+    if (match.parent === rootGroup) topLevelMatches++;
+  }
+  if (rootGroup.childCount > 0 && topLevelMatches === rootGroup.childCount) {
     const freshId = newId();
     const freshContainer = schema.nodes.blockContainer.createChecked(
       { id: freshId },
       schema.nodes.paragraph.createChecked()
     );
     const tr2 = closeHistory(state.tr).replaceWith(1, 1 + rootGroup.content.size, freshContainer);
-    tr2.doc.check();
+    checkChangedRanges(tr2);
     tr2.setSelection(TextSelection.create(tr2.doc, 3));
     return {
       transaction: tr2,
@@ -455,40 +664,26 @@ function createDeleteBlocksTransaction(state, targetBlockIds, newId = defaultBlo
       fallbackBlockId: freshId
     };
   }
-  const fallbackBlockId = findDeletionFallbackBlockId(doc, matches.map((m) => m.id));
-  const byGroupPos = /* @__PURE__ */ new Map();
-  for (const match of matches) {
-    const groupDepth = match.$pos.depth;
-    const groupPos = groupDepth === 0 ? 0 : match.$pos.before(groupDepth);
-    const groupNode = match.$pos.node(groupDepth);
-    let bucket = byGroupPos.get(groupPos);
-    if (!bucket) {
-      bucket = { groupDepth, groupNode, items: [] };
-      byGroupPos.set(groupPos, bucket);
-    }
-    bucket.items.push(match);
-  }
-  const ranges = [];
-  for (const [groupPos, { groupDepth, groupNode, items }] of byGroupPos) {
-    if (groupDepth > 1 && groupNode.type.name === "blockGroup" && items.length === groupNode.childCount) {
-      ranges.push({ from: groupPos, to: groupPos + groupNode.nodeSize });
-    } else {
-      for (const item of items) {
-        ranges.push({ from: item.pos, to: item.pos + item.node.nodeSize });
-      }
-    }
-  }
-  ranges.sort((a, b) => b.from - a.from);
+  const deletedSet = new Set(matches.map((m) => m.id));
+  const fallbackBefore = findDeletionFallbackFromLocated(doc, matches, deletedSet);
   const tr = closeHistory(state.tr);
-  for (const range of ranges) {
-    tr.delete(range.from, range.to);
+  applyBlockDeletions(tr, matches);
+  checkChangedRanges(tr);
+  let resolvedFallback = null;
+  if (fallbackBefore) {
+    const mappedPos = tr.mapping.map(fallbackBefore.pos, 1);
+    const candidate = mappedPos >= 0 && mappedPos <= tr.doc.content.size ? tr.doc.nodeAt(mappedPos) : null;
+    if (candidate && isBlockNode(candidate) && candidate.attrs.id === fallbackBefore.id) {
+      resolvedFallback = { id: fallbackBefore.id, pos: mappedPos, node: candidate };
+    } else {
+      const found = findBlockInDoc(tr.doc, fallbackBefore.id);
+      if (found) resolvedFallback = { id: found.id, pos: found.pos, node: found.node };
+    }
   }
-  tr.doc.check();
-  let resolvedFallback = fallbackBlockId ? findBlockInDoc(tr.doc, fallbackBlockId) : null;
   if (!resolvedFallback) {
     const firstSurviving = tr.doc.firstChild?.firstChild;
     if (firstSurviving && isBlockNode(firstSurviving) && typeof firstSurviving.attrs.id === "string") {
-      resolvedFallback = findBlockInDoc(tr.doc, firstSurviving.attrs.id);
+      resolvedFallback = { id: firstSurviving.attrs.id, pos: 1, node: firstSurviving };
     }
   }
   if (resolvedFallback) {
@@ -502,7 +697,7 @@ function createDeleteBlocksTransaction(state, targetBlockIds, newId = defaultBlo
   };
 }
 function computeBlockMenuCapabilities(doc, targetBlockIds) {
-  const matches = locateTargetsTopMost(doc, targetBlockIds);
+  const matches = locateBlocks(doc, targetBlockIds, { topMost: true });
   if (!matches.length) {
     return {
       exists: false,
@@ -516,21 +711,28 @@ function computeBlockMenuCapabilities(doc, targetBlockIds) {
   const canTurnInto = matches.every((m) => Boolean(m.node.firstChild && TURN_INTO_COMPATIBLE_TYPES.has(m.node.firstChild.type.name)));
   const first = matches[0];
   const last = matches[matches.length - 1];
-  const $from = doc.resolve(first.pos + 1);
-  const $to = doc.resolve(last.pos + last.node.nodeSize - 1);
-  const range = $from.blockRange(
-    $to,
-    (node) => node.childCount > 0 && (node.type.name === "blockGroup" || node.type.name === "column")
-  );
-  const canNest = Boolean(range && range.startIndex > 0 && range.parent.child(range.startIndex - 1).type.name === "blockContainer");
-  const canUnnest = Boolean(range && range.depth >= 1 && range.$from.node(range.depth - 1).type.name === "blockContainer");
+  let canNest;
+  let canUnnest;
+  if (first.parent === last.parent && (first.parent.type.name === "blockGroup" || first.parent.type.name === "column")) {
+    canNest = first.index > 0 && first.parent.child(first.index - 1).type.name === "blockContainer";
+    canUnnest = Boolean(first.parentBlock && first.parentBlock.node.type.name === "blockContainer");
+  } else {
+    const $from = doc.resolve(first.pos + 1);
+    const $to = doc.resolve(last.pos + last.node.nodeSize - 1);
+    const range = $from.blockRange(
+      $to,
+      (node) => node.childCount > 0 && (node.type.name === "blockGroup" || node.type.name === "column")
+    );
+    canNest = Boolean(range && range.startIndex > 0 && range.parent.child(range.startIndex - 1).type.name === "blockContainer");
+    canUnnest = Boolean(range && range.depth >= 1 && range.$from.node(range.depth - 1).type.name === "blockContainer");
+  }
   return {
     exists: true,
     canTurnInto,
     canNest,
     canUnnest,
-    canMoveUp: canPlaceAbove(doc, first),
-    canMoveDown: canPlaceBelow(doc, last)
+    canMoveUp: canPlaceAboveLocated(first),
+    canMoveDown: canPlaceBelowLocated(last)
   };
 }
 function dispatchEditableTransaction(editor, tr) {
@@ -741,12 +943,14 @@ function executeTableMenuAction(editor, action, options) {
 export {
   TURN_INTO_BLOCK_TYPES,
   anyBlockHasAlignment,
+  applyBlockDeletions,
   canMoveBlocksDownInDoc,
   canMoveBlocksUpInDoc,
   canNestBlocksInDoc,
   canTurnIntoBlock,
   canTurnIntoBlocks,
   canUnnestBlocksInDoc,
+  checkChangedRanges,
   clonePartialBlockWithFreshIds,
   clonePmBlockWithFreshIds,
   columnLetters,
@@ -767,6 +971,7 @@ export {
   getTableMenuContext,
   hasAlignmentProp,
   isTurnIntoMatch,
+  locateBlocks,
   resolveAlignmentState,
   resolveTableTargetContext,
   resolveTargetBlocks,

@@ -1,0 +1,51 @@
+# Changelog
+
+There are no tags and no npm releases. A version is a commit on `main`, and the README names the commit to install.
+
+## 0.3.0
+
+A document engine without a page, optional sync, and long notes. Apps for 0.2.0 run without a change. [How to upgrade and go back](docs/MIGRATION.md)
+
+### Added
+
+- **`./engine`.** Open, read, change and search a note in Node.js. Typed operations, also for one table cell, each call checked, applied once and undone in one step. A session that saves the ids of applied operations, and `appliedNoteOperations` for the editor. Schema versions with migrations in both directions. Markdown without a DOM. [Engine](docs/ENGINE.md)
+- **Proposals.** Changes as JSON beside the note, with an author and sources. Stream text into them, preview, accept a part. An edit in another block does not break them.
+- **`./sync`.** Offline edits, rebase, a saved queue with the ids of applied operations, an undo that keeps the words of others, and a report of each text that lost its place. You write the server. [Sync](docs/SYNC.md)
+- **Unknown content is kept.** A block, inline item, style or property of another version opens, shows a label, and is saved as it was.
+- `NoteEditor`: the props `windowing`, `extensions` and `uploadFile`. Without `uploadFile`, a pasted or dropped file now gives a message. Before, nothing happened.
+- `./core`: the option `operationId` for voice and transcript builders, `expected`, `replaced` and `keptBlockIds` for `createVoiceReplaceBlocksTransaction`, and `OPERATION_META_KEY`.
+- Voice: a recording whose last upload failed is kept, with "Try again", "Save audio" and "Review text". `VoiceCaptureError` and `VoiceNoteError` have `audio` and `retry`. New option `interimWindowMs`, new `reviewKeptText` in `useVoiceNote`.
+- Commands `test:smoke`, `test:regression`, `test:integration`, `test:compatibility`, `test:performance`, `test:stress`, `test:soak`, and tests of the mounted editor in Chrome.
+- Examples `headless-engine.mjs` and `offline-note.mjs`. Pages for the engine, sync, voice, the API, every public name, limits, compatibility, performance, migration and troubleshooting. The tests run their samples.
+- `scripts/bench-editor.mjs` measures the mounted editor: open, type and Enter, at any length of a note.
+- `scripts/set-install-pin.mjs` sets the commit of every install command.
+
+### Changed
+
+- **Long notes:** above 2,000 top-level blocks, only the blocks near the view and the caret are in the page. 100,000 blocks open in about a second on the development machine, before in minutes. The browser's own search sees only the blocks in the page. Printing has every block up to 10,000. A format of the whole note has no animation and no replay there. [Numbers](docs/PERFORMANCE.md)
+- **A format keeps** the color, highlight and alignment of a block.
+- **An edit during a format** no longer refuses it. Changed blocks keep the person's version. In `./core`, the builders for a block and for a selection need only that their blocks did not change, and they also format blocks inside a quote or a list item.
+- "Revert to raw" keeps a voice block that the person edited, and adds the other version below it.
+- Live dictation sends windows of at most 20 seconds. `result` in `onInterim` describes only the last window.
+- `snapshot.blocks` is computed when it is read.
+- Delete, align and format of many blocks grow in line with the note, before with its square.
+- `examples/collab-three-peers.mjs` uses `./sync`.
+- Opening a small note takes 1 to 2 milliseconds longer.
+- CI runs on Node.js 22, 24 and 26.
+
+### Fixed
+
+- The collaboration example lost words when a device had more than one offline edit.
+- A note with an unknown block stopped the editor, and an unknown property was lost at the next save.
+- A format during a composed Chinese or Japanese word lost the chosen characters.
+- Keys pressed after a format of the whole note were lost, because the focus was gone.
+- With `formatReviewMode="dialog"`, a successful format ended with "The note changed. Request a new format."
+- A voice format in a very long note first turned the whole note into Markdown.
+- A nested to-do did not change when its parent was selected too.
+- The buttons of the review dialog touched its edges on a phone.
+- `node examples/collab-three-peers.mjs` did nothing in a folder with a space in its name.
+- `server/uv.lock` could not be installed outside of one network.
+
+## 0.2.0
+
+The editor with checked AI formatting, three format animations, Fast-justify, voice notes with a local speech server, `./core` and `./react`, phone layouts and table helpers.

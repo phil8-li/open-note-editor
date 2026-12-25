@@ -1,20 +1,61 @@
-# Verification
+# Testing
 
-Run from the repository root with Node 24. Use a virtual environment for Python. Apple builds require Xcode and XcodeGen. See [setup instructions](../README.md) for additional prerequisites.
+## Commands
+
+Run them from the root, after `npm ci`. The times are from one busy development machine.
+
+| Command | What it proves | Time |
+| --- | --- | ---: |
+| `npm run test:smoke` | Open, format and the window work without a browser | 9 s |
+| `npm run check`, the same as `npm run test:regression` | Types, and all tests without a browser | 30 s to 5 min |
+| `npm run test:integration` | Three examples, sync, package entries, and the mounted editor in Chrome | 30 s to 8 min |
+| `npm run test:compatibility` | A note and every name of version 0.2.0 | 30 s |
+| `npm run test:performance` | Bundle sizes, and document work at 10,000 blocks | 5 s |
+| `npm run test:stress` | 10,000 rounds of each random test. `NOTE_TEST_ROUNDS` changes the number | 20 min |
+| `npm run test:soak` | A sync session of real minutes with a memory limit. `NOTE_SOAK_MINUTES`, 5 if not set | 5 min |
+
+- The browser tests need Google Chrome or Chromium. `CHROME_BIN` sets the path.
+- `npm test` alone skips one test, the soak.
+- `node scripts/bench-editor.mjs` measures the mounted editor in Chrome: [PERFORMANCE.md](PERFORMANCE.md#how-it-was-measured).
+- A page that does not answer for 3 minutes fails its test, and Chrome is closed. In CI, a job ends after 45 minutes.
+- The speech server has its own tests, without a model or a GPU: `cd server && uv run pytest test_server.py -q`. They need a Mac with Apple Silicon, because its packages do.
+- The site: `npm run build:site`, `npm run check:site`, `node scripts/aeo-gen.mjs --check`, `node scripts/aeo-audit.mjs`.
+
+**Before you say that a change is done:** `npm run check` and `npm run test:integration`. For a change of sync or of operations also `npm run test:stress`.
+
+## Which file tests what
+
+| Subject | Files in `test/` |
+| --- | --- |
+| Engine | `engine-document`, `engine-operations`, `engine-proposals`, `engine-hosts`, `block-actions` |
+| Opening and saving in the editor | `note-state`, `note-snapshot`, `compatibility` |
+| Sync | `sync` with `sync-rounds.mjs`, the random edits and their check; `collab-and-long-audio` |
+| Formats | `auto-format`, `agent`, `format-detector`, `format-undo`, `note-commits` |
+| Long notes, line breaking | `block-window`, `fast-justify` |
+| Voice | `voice-format`, `voice-recovery`, `server-lock` |
+| Interface parts | `menus`, `block-controls`, `editor-ui`, `floating-position`, `inert-editor-shell`, `mobile-posture`, `table-layout` |
+| Animations | `format-transition`, `content-transform`, `siri-transition`, `siri-wave-transition`, `gemini-transition`, `waves-transition`, `blueprint-transition` |
+| Package | `package-entrypoints`, `package-size`, `css-package` |
+| Fixed defects | `hardening-regressions`, `polish2-regressions` |
+| Documents and site facts | `docs` |
+| The mounted editor in Chrome | `browser/editor`, `browser/docs` |
+
+## Rules for tests
+
+- Random tests have a fixed seed. A round that failed becomes a fixed seed in a test.
+- A fix comes with a test that fails without it.
+- Do not raise a limit to make a test pass. The size limits are the measured size plus 3%.
+- In a random run of sync, one lost word, one repeated word, one word that nobody wrote or one block id that is there twice fails, for any number of rounds. Only an undo may repeat a text.
+- Each `js` sample in the documents runs, and must print the block below it. Each `ts` and `tsx` sample must pass the type check.
+
+## Check an archive
 
 ```sh
-npm ci
-npm run build
-npm test
-npm run build:demo
+npm pack --dry-run
 ```
 
-## Acceptance scenario
+Read the file list. For a real check, run `npm pack`, install the file in an empty folder outside of this repository, and import `./engine`.
 
-An editor fits a merged-cell table into a narrow panel, undoes the operation and reopens it without losing marks or block IDs.
+## What no test covers
 
-Check merged spans, duplicate table IDs, widths outside 24–2000 CSS pixels and disconnected panels. Reject a stale formatting proposal without changing the document.
-
-## Distribution check
-
-Run `npm pack --dry-run`, inspect the file list, then install the actual archive outside this checkout. Check `fitNoteTableColumns(content, availableWidth)` through the public export. Verify the example without parent dependencies. Record skips separately from successful checks. For repositories with tracked dist output compare a fresh build to the checked-in files.
+Real phones, Safari, Firefox, a real input method, a screen reader, a microphone, a speech model, a real network, a server with a database, a paper print. If you check one by hand, write down the version, the device and the steps in [HANDOFF.md](HANDOFF.md).

@@ -1,18 +1,20 @@
 "use client"
 
-import { createExtension, docToBlocks, type BlockNoteEditor, type Block, type PartialBlock } from "@blocknote/core"
+import { createExtension, docToBlocks, type BlockNoteEditor, type BlockNoteEditorOptions, type Block, type PartialBlock } from "@blocknote/core"
 import { NoteEditorSurface, useCreateNoteEditor } from "./surface.ts"
 import { NOTE_DROP_CURSOR, NoteSideMenuController, NoteTableHandlesController } from "./block-controls.tsx"
 import { NoteBlockMenuHost, NoteSlashMenuController, NoteLinkToolbarController, NoteFormattingToolbarController } from "./menu-controllers.tsx"
 import { getNoteBlockSchema } from "./block-actions.ts"
+import { BLOCK_WINDOW_KEY, compositionSettled, createBlockWindowPlugin } from "./block-window.ts"
+import { windowedNoteSchema } from "./window-schema.ts"
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.ts"
 import { measureFirstLine } from "./first-line.ts"
 import { getEditorSurfaceStore, getCachedFormatOpportunities, isSurfaceBlockingAiForEditor, resolveSafeSelectionBookmark, useEditorSurfaceState } from "./editor-surface-state.ts"
 import { noteKeyboardExtension } from "./keyboard.ts"
 import { NoteActionsContext, type NoteActions } from "./note-actions.tsx"
 import { Button } from "@phil8-li/open-design-system/react/button"
-import { noteSnapshot } from "./note-snapshot.ts"
-import { freshNoteState } from "./note-state.ts"
+import { lastNoteBlocks, noteSnapshot } from "./note-snapshot.ts"
+import { directBlocks, freshNoteState } from "./note-state.ts"
 import { LoaderCircle, SparklesIcon, X } from "@phil8-li/open-icon-library/react"
 import { undo } from "@tiptap/pm/history"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
@@ -184,13 +186,30 @@ export type NoteEditorProps = ({ initialBlocks?: PartialBlock[]; initialMarkdown
     isolateAfter?: (view: EditorView) => void
     undo?: (state: EditorState, dispatch: (tr: Transaction) => void) => boolean
   }
+  /**
+   * "auto" (default): a note above 2,000 top-level blocks keeps only the blocks near the viewport and the
+   * selection in the page. "off": every block stays in the page. The document is complete in both modes.
+   * Read when the editor mounts.
+   */
+  windowing?: "auto" | "off"
+  /**
+   * BlockNote extensions of the host, added after the extensions of this package. An extension that owns the
+   * content (for example a collaboration binding) must be used without `initialBlocks` and `initialMarkdown`.
+   * Read when the editor mounts.
+   */
+  extensions?: BlockNoteEditorOptions<any, any, any>["extensions"] // eslint-disable-line @typescript-eslint/no-explicit-any
+  /**
+   * Stores a file that the person pastes, drops or picks, and returns its address, or an update for its block.
+   * Without it the editor takes no files, and says so. Give it at mount; a later function replaces it.
+   */
+  uploadFile?: (file: File, blockId?: string) => Promise<string | Record<string, any>> // eslint-disable-line @typescript-eslint/no-explicit-any
 }
 
 type FormatPhase = { kind: "idle" }
   | { kind: "requesting" }
   | { kind: "review"; original: ProseMirrorNode; plan: NoteFormatPlan; preview: Block[] }
 
-type EditorNotice = { source: "format" | "dictation"; message: string }
+type EditorNotice = { source: "format" | "dictation" | "file"; message: string }
 
 type VoiceToast =
   | { key: number; kind: "discard"; open: boolean }
@@ -364,7 +383,7 @@ function getEditorView(editor: BlockNoteEditor<any, any, any>): EditorView | nul
 
 function blockOuterOf(root: ParentNode | null | undefined, id: string): HTMLElement | null {
   if (!root || !id) return null
-  return root.querySelector<HTMLElement>(`[data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`)
+  return root.querySelector<HTMLElement>(`[data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]:not([data-one-far])`)
 }
 
 /** An inert copy of one block: no ids, no editing hooks, no floating menus. */
@@ -443,6 +462,46 @@ function precedingHeadingContext(doc: ProseMirrorNode, blockId: string | undefin
   if (body.type.name === "paragraph" && text.length <= 48 && !/[\r\n.!?。！？]/u.test(text)) return { precedingHeading: text }
   return {}
 }
+
+/** True while only a part of the note is in the page. Whole-note clones would then miss most of it. */
+function isWindowed(state: EditorState): boolean {
+  return Boolean(BLOCK_WINDOW_KEY.getState(state)?.on)
+}
+
+/** A whole-note replay needs every block in the page. A scoped one needs only its own blocks. */
+function canReplay(snapshot: FormatTransitionSnapshot | null, state: EditorState): boolean {
+  return isSnapshotReplayable(snapshot, state.doc) && Boolean(snapshot?.scope || !isWindowed(state))
+}
+
+type NoteFormatCandidate = { transaction: Transaction; changedBlocks: number }
+
+/**
+ * The whole-note format as a transaction on the current note. When the note changed since `original`, only the
+ * planned blocks that are still equal are formatted. `changedBlocks` counts the others that are still in the note.
+ * Throws when nothing can be formatted.
+ */
+function noteFormatCandidate(state: EditorState, original: ProseMirrorNode, plan: NoteFormatPlan): NoteFormatCandidate | null {
+  if (state.doc.eq(original)) {
+    const transaction = createNoteFormatTransaction(state, original, plan)
+    return transaction && { transaction, changedBlocks: 0 }
+  }
+  const now = new Map<unknown, ProseMirrorNode>()
+  state.doc.firstChild?.forEach(block => { now.set(block.attrs.id, block) })
+  const same = new Set<unknown>()
+  original.firstChild?.forEach(block => { if (now.get(block.attrs.id)?.eq(block)) same.add(block.attrs.id) })
+  const blocks = plan.blocks.filter(block => same.has(block.id))
+  if (!blocks.length) throw new Error("The note changed. Request a new format.")
+  const result = createScopedNoteFormatTransaction(state, original, blocks.map(block => block.id), { blocks })
+  return result && {
+    transaction: result.transaction,
+    changedBlocks: plan.blocks.filter(block => !same.has(block.id) && now.has(block.id)).length,
+  }
+}
+
+const FINISH_WORD = "Finish the current word, then format."
+const keptBlocksMessage = (count: number) => new Intl.PluralRules("en").select(count) === "one"
+  ? `Note formatted. ${count} block changed while formatting and was left as it is.`
+  : `Note formatted. ${count} blocks changed while formatting and were left as they are.`
 
 /** Re-solves fast-justify for every block now (also the one holding the caret), with zero history. */
 function refreshJustify(view: EditorView | null) {
@@ -625,11 +684,13 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     noteId, label = "Note", initialBlocks, initialMarkdown, editable = true, theme = "light", onChange, requestFormat, dictation,
     formatTransition = "siri-wave", textJustify = "fast-justify", formatReviewMode = "inline", formatHandleRef, onCanReplayChange,
     voice, voiceCapture, formatVoice, voiceServerUrl, voiceSamples, initialVoiceRecords, onVoiceRecordSave, voiceLanding = true,
-    voiceHandleRef, editorRootRef, editorRef, collabHistory,
+    voiceHandleRef, editorRootRef, editorRef, collabHistory, windowing = "auto", extensions, uploadFile,
   } = props
   // Legacy "siri" and "waves" run the content-only "siri-wave" engine.
   const transitionStyle = normalizeFormatTransitionStyle(formatTransition)
-  const noteSchema = useMemo(() => getNoteBlockSchema(), [])
+  // The first render decides: a schema and its plugins belong to the whole life of an editor.
+  const [windowed] = useState(windowing !== "off")
+  const noteSchema = useMemo(() => windowed ? windowedNoteSchema(getNoteBlockSchema()) : getNoteBlockSchema(), [windowed])
   // Disable right-edge negative margin hanging in live inline flow so browsers never wrap a
   // punctuation-bearing word onto the next line and collapse the space following it.
   const fastJustifyExtension = useMemo(
@@ -639,15 +700,27 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     }),
     [], // eslint-disable-line react-hooks/exhaustive-deps -- mode updates live via setFastJustifyMode
   )
+  const windowExtension = useMemo(
+    () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin()] }),
+    [],
+  )
+  // A new view first renders its document without plugins, so a long note would mount in full. Its editor
+  // starts empty, and the layout effect below installs the note before the first paint. So does a note with unknown content.
+  const [direct] = useState(() => directBlocks(initialBlocks))
+  const uploadRef = useRef({ upload: uploadFile, fail: () => {} })
+  uploadRef.current.upload = uploadFile ?? uploadRef.current.upload
+  const [upload] = useState(() => uploadFile && (async (file: File, blockId?: string) => {
+    try { return await uploadRef.current.upload!(file, blockId) } catch (error) { uploadRef.current.fail(); throw error }
+  }))
   const editor = useCreateNoteEditor({
     schema: noteSchema as any, // eslint-disable-line @typescript-eslint/no-explicit-any
-    initialContent: initialBlocks?.length ? initialBlocks : undefined,
+    initialContent: direct,
+    ...(upload ? { uploadFile: upload } : {}),
     ...noteContentOptions({ label, editable }),
     ...(NOTE_DROP_CURSOR ? { dropCursor: NOTE_DROP_CURSOR } : {}),
-    extensions: [fastJustifyExtension, noteKeyboardExtension],
+    extensions: [...(windowed ? [windowExtension] : []), fastJustifyExtension, noteKeyboardExtension, ...(extensions ?? [])],
   })
   useContentSemantics(editor, { editable, textJustify })
-  useImperativeHandle(editorRef, () => editor, [editor])
   const uid = useId()
   const voiceOn = editable && voiceIsOn(props)
   const voiceOptions: NoteEditorVoiceOptions = voice && typeof voice === "object" && !isVoiceProvider(voice) ? voice : {}
@@ -690,8 +763,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     }
     // Replay stays available only while the formatted blocks are still there (Undo turns it off, Redo back on).
     if (lastFormatSnapshotRef.current) {
-      const replayable = isSnapshotReplayable(lastFormatSnapshotRef.current, document)
-      reportCanReplay(replayable)
+      reportCanReplay(canReplay(lastFormatSnapshotRef.current, editor.prosemirrorState))
     }
     if (editable && editor.isEditable) callbacks.current.onChange?.(snapshot())
   }, [editor, editable, recordsRef, keepsRecords])
@@ -796,7 +868,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     }, () => {})
   }
 
-  const installedNote = useRef(initialMarkdown === undefined ? noteId : null)
+  // Without content from the host, the editor keeps what an extension put there.
+  const installedNote = useRef(direct || (initialBlocks === undefined && initialMarkdown === undefined) ? noteId : null)
   useLayoutEffect(() => {
     const view = getEditorView(editor)
     if (!view || view.isDestroyed) return
@@ -843,6 +916,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     if (FAST_JUSTIFY_PLUGIN_KEY.getState(view.state)?.mode !== mode) setFastJustifyMode(view, mode)
     else if (mode !== "left" && !isFastJustifyCurrent(view)) refreshFastJustify(view)
   }, [editor, noteId, label])
+  // After the note: a host that receives the editor can read the full document at once.
+  useImperativeHandle(editorRef, () => editor, [editor])
 
   // Live-switch paragraph justification via ProseMirror metadata without remounting or touching Undo
   // history. A layout effect runs after BlockNote mounts the view and before the first paint, so the
@@ -921,6 +996,27 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     setNotice({ source, message })
     noticeTimer.current = setTimeout(() => setNotice(null), 4500)
   }
+  uploadRef.current.fail = () => announce("The file was not uploaded. Try again from its block.", "file")
+  const refuseFile = useRef(announce)
+  refuseFile.current = announce
+  useEffect(() => {
+    const dom = getEditorView(editor)?.dom
+    if (!dom) return
+    // BlockNote takes a file only when no text comes with it. Without this, the browser leaves the page to open a dropped file.
+    const onFile = (event: ClipboardEvent | DragEvent) => {
+      const types = [...("clipboardData" in event ? event.clipboardData : event.dataTransfer)?.types ?? []]
+      if (!editor.isEditable || editor.uploadFile || !types.includes("Files") || types.some(type => type.startsWith("text/") || type.startsWith("blocknote/"))) return
+      event.preventDefault()
+      event.stopPropagation()
+      refuseFile.current("This note cannot take files. Add a link to the file instead.", "file")
+    }
+    dom.addEventListener("paste", onFile, true)
+    dom.addEventListener("drop", onFile, true)
+    return () => {
+      dom.removeEventListener("paste", onFile, true)
+      dom.removeEventListener("drop", onFile, true)
+    }
+  }, [editor])
 
   /** Polite / assertive announcements to visually hidden live regions (avoiding stacked toasts). */
   const announceVoice = (message: string, priority: "polite" | "assertive" = "polite") => {
@@ -1033,7 +1129,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     defaultLanguage: voiceOptions.defaultLanguage,
     defaultAutoFormat: voiceOptions.defaultAutoFormat,
     hotwords: voiceOptions.hotwords,
-    existingNoteContext: () => editor.blocksToMarkdownLossy().slice(-1500),
+    existingNoteContext: () => editor.blocksToMarkdownLossy(lastNoteBlocks(editor.prosemirrorState.doc, 1500)).slice(-1500),
     onBeforeCaptureStart: captureVoiceInsertionAnchor,
     onReanchor: reanchorVoiceInsertion,
     onInsertFormatted: (blocks, record) => {
@@ -1055,10 +1151,11 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     hasBlock: id => {
       try { return Boolean(editor.getBlock(id)) } catch { return false }
     },
-    onReplaceBlocks: (ids, next) => {
+    onReplaceBlocks: (ids, next, context) => {
       if (!editable || !editor.isEditable) return null
-      const applied = dispatchVoice(createVoiceReplaceBlocksTransaction(editor.prosemirrorView.state, ids, next))
-      return applied && applied.length > 0 ? applied : null
+      const change = createVoiceReplaceBlocksTransaction(editor.prosemirrorView.state, ids, next, undefined, { expected: context?.expected })
+      const applied = dispatchVoice(change)
+      return applied && applied.length > 0 ? { blockIds: applied, keptBlockIds: change?.keptBlockIds ?? [] } : null
     },
     onRecordsChange: next => {
       const previous = recordsRef.current
@@ -1178,8 +1275,9 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     const editorEl = editor.domElement
     const body = bodyRef.current
     if (!editorEl || !body || !landing.ids.length) return
-    const find = (id: string) => editorEl.querySelector<HTMLElement>(`[data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`)
-      ?? editorEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
+    // A long insert can put its first blocks outside the window. Then the blocks land without a transition.
+    const find = (id: string) => blockOuterOf(editorEl, id)
+      ?? editorEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]:not([data-one-far])`)
     const elements = landing.ids.map(find)
     const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
     elements.at(-1)?.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" })
@@ -1492,7 +1590,9 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     // Clone the raw note and mask `.one-note-live` BEFORE committing so ProseMirror's synchronous
     // DOM update never flashes formatted blocks ahead of the transition stage (nor triggers
     // BlockNote's 200ms font-size/margin CSS transitions).
-    const rawContainerTemplate = cloneEditorContainer(body, theme)
+    // A windowed note has no elements for its far blocks, so it commits without a transition.
+    const windowed = isWindowed(view.state)
+    const rawContainerTemplate = windowed ? null : cloneEditorContainer(body, theme)
     const premounted = body && rawContainerTemplate
       ? premountWholeFormatShield(body, rawContainerTemplate, style, theme)
       : undefined
@@ -1517,6 +1617,14 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
 
     lastDocument.current = view.state.doc
     postFormatDocRef.current = view.state.doc
+    // The format itself can add enough blocks to start the window.
+    if (windowed || isWindowed(view.state)) {
+      premounted?.teardown()
+      lastFormatSnapshotRef.current = null
+      reportCanReplay(false)
+      revealFormatChip({ scope: "note", blockIds: [] })
+      return true
+    }
     const formattedBlocks = extractFormatTransitionBlocks(view.state.doc)
     const detectedLanguages = detectVoiceLanguages(rawTranscript).detectedLanguages
     const nextSnapshot: FormatTransitionSnapshot = { rawContainerTemplate, rawTranscript, formattedBlocks, detectedLanguages }
@@ -1613,6 +1721,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     style?: FormatTransitionStyleInput
   }): Promise<boolean> => {
     if (!editable || !editor.isEditable || !requestFormat || pending.current || phase.kind !== "idle") return false
+    if (getEditorView(editor)?.composing) { announce(FINISH_WORD); return false }
     const effectiveStyle = normalizeFormatTransitionStyle(options?.style ?? transitionStyle)
     const handoff = options?.handoff ?? takeHandoff()
     const origin = options?.origin ?? handoff?.origin ?? originFromElement(formatButton.current)
@@ -1634,9 +1743,10 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     try {
       const sources = readNoteFormatSources(input)
       const [result] = await Promise.all([requestFormat(sources, controller.signal, { scope: "note" }), loadTransition(effectiveStyle)])
+      await compositionSettled(editor.prosemirrorView, controller.signal)
       if (controller.signal.aborted || pending.current !== controller) return false
       const plan = readNoteFormatPlan(result, sources)
-      const candidate = createNoteFormatTransaction(editor.prosemirrorState, original, plan)
+      const candidate = noteFormatCandidate(editor.prosemirrorState, original, plan)
       if (!candidate) {
         announce("The note is already formatted.")
         setPhase({ kind: "idle" })
@@ -1644,15 +1754,16 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       }
       if (formatReviewMode === "dialog") {
         dialogContextRef.current = { rawTranscript, origin, handoff, style: effectiveStyle }
-        setPhase({ kind: "review", original, plan, preview: docToBlocks(candidate.doc) })
+        setPhase({ kind: "review", original, plan, preview: docToBlocks(candidate.transaction.doc) })
         announce("Format ready for review.")
         return true
       }
 
-      const committed = commitFormatWithTransition(candidate, rawTranscript, effectiveStyle, origin, pressure, handoff)
+      const committed = commitFormatWithTransition(candidate.transaction, rawTranscript, effectiveStyle, origin, pressure, handoff)
       setPhase({ kind: "idle" })
       if (!committed) return false
-      setNotice(null)
+      if (candidate.changedBlocks) announce(keptBlocksMessage(candidate.changedBlocks))
+      else setNotice(null)
       return true
     } catch {
       if (controller.signal.aborted || pending.current !== controller) return false
@@ -1674,6 +1785,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     if (!editable || !editor.isEditable || !requestFormat || pending.current || phase.kind !== "idle") return false
     const view = getEditorView(editor)
     if (!view) return false
+    if (view.composing) { announce(FINISH_WORD); return false }
     const style = transitionStyle
     const handoff = takeHandoff()
     const origin = (target.kind === "selection" ? target.origin : undefined)
@@ -1725,12 +1837,11 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     try {
       const checked = readNoteFormatSources(sources)
       const [result] = await Promise.all([requestFormat(checked, controller.signal, context), loadTransition(style)])
+      await compositionSettled(view, controller.signal)
       if (controller.signal.aborted || pending.current !== controller) return false
+      // The builder decides whether a change since the request touches the target.
       const current = getEditorView(editor)
-      if (!current || !current.state.doc.eq(snapshotDoc)) {
-        announce("The note changed. Try again.")
-        return false
-      }
+      if (!current) return false
       const scoped = target.kind === "block"
         ? createScopedNoteFormatTransaction(current.state, snapshotDoc, target.opportunity.blockIds, result)
         : createSelectionNoteFormatTransaction(current.state, snapshotDoc, range!.from, range!.to, result)
@@ -1762,6 +1873,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     if (!selectionFormatOn || !editor.isEditable || pending.current || phase.kind !== "idle") return false
     const view = getEditorView(editor)
     if (!view) return false
+    if (view.composing) { announce(FINISH_WORD); return false }
     if (!view.state.selection.empty) {
       if (!detectExecutableSelectionFormat(view.state).eligible) return false
       void requestScoped({ kind: "selection", trigger: null, origin: selectionOrigin(view) })
@@ -1779,6 +1891,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   }
   noteShortcutRef.current = () => {
     if (!selectionFormatOn || !editor.isEditable || pending.current || phase.kind !== "idle" || scopedBusy !== null || showRaw) return false
+    // The input method still needs this key press, so it stays unhandled.
+    if (getEditorView(editor)?.composing) { announce(FINISH_WORD); return false }
     void request()
     return true
   }
@@ -1840,8 +1954,10 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     clearReleasedHandoff()
     dialogContextRef.current = null
     setPhase({ kind: "idle" })
-    formatButton.current?.focus()
-    requestAnimationFrame(() => formatButton.current?.focus())
+    // Moving the focus would end a word that an input method composes in the note.
+    const focusButton = () => { if (!getEditorView(editor)?.composing) formatButton.current?.focus() }
+    focusButton()
+    requestAnimationFrame(focusButton)
   }
 
   const apply = () => {
@@ -1849,11 +1965,13 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     const view = editor.prosemirrorView
     const ctx = dialogContextRef.current
     dialogContextRef.current = null
+    let changedBlocks = 0
     try {
-      const transaction = createNoteFormatTransaction(view.state, phase.original, phase.plan)
-      if (transaction) {
+      const candidate = noteFormatCandidate(view.state, phase.original, phase.plan)
+      if (candidate) {
+        changedBlocks = candidate.changedBlocks
         commitFormatWithTransition(
-          transaction,
+          candidate.transaction,
           ctx?.rawTranscript ?? noteFormatSources(phase.original).map(s => s.text).join("\n"),
           ctx?.style ?? transitionStyle,
           ctx?.origin,
@@ -1867,7 +1985,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       return
     }
     setPhase({ kind: "idle" })
-    setNotice(null)
+    if (changedBlocks) announce(keptBlocksMessage(changedBlocks))
+    else setNotice(null)
     focusNote()
   }
 
@@ -1894,7 +2013,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   }): boolean => {
     const snap = lastFormatSnapshotRef.current
     const doc = editor.prosemirrorState.doc
-    if (!snap || !isSnapshotReplayable(snap, doc)) return false
+    if (!snap || !canReplay(snap, editor.prosemirrorState)) return false
     setNoteView("formatted")
     settleActiveRuns()
     const style = normalizeFormatTransitionStyle(options?.style ?? transitionStyle)
@@ -1932,7 +2051,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     replayLastTransition,
     undoFormat,
     get canReplay() {
-      return isSnapshotReplayable(lastFormatSnapshotRef.current, editor.prosemirrorState.doc)
+      return canReplay(lastFormatSnapshotRef.current, editor.prosemirrorState)
     },
   }))
 
@@ -2237,7 +2356,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     {showRaw && <VoiceTranscriptView id={viewId} records={records} editable={editable && voiceOn} hasBlocks={hasBlocks}
       onCopy={record => { void copyRecord(record) }} onToggleMode={toggleRecord} onReopen={reopenRecord} onDelete={deleteRecord} />}
     {phase.kind === "review" && editable && requestFormat &&
-      <FormatReview blocks={phase.preview} theme={theme} textJustify={textJustify} onApply={apply} onDismiss={dismiss} />}
+      <FormatReview blocks={phase.preview} theme={theme} textJustify={textJustify}
+        isComposing={() => Boolean(getEditorView(editor)?.composing)} onApply={apply} onDismiss={dismiss} />}
     <div
       className="one-toast-stack"
       data-toast-edge={toastDock.edge}
@@ -2283,6 +2403,8 @@ const NoteEditorSurfaceHost = memo(function NoteEditorSurfaceHost({ noteId, edit
 
 const WHOLE_TRANSITION_HIDE_CSS =
   ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}"
+  // A hidden element loses the focus, and the next keys with it. The parent keeps `opacity:0`, so nothing shows.
+  + ".one-body[data-format-transition] > .one-note-live .bn-editor{visibility:visible}"
   + ".one-body[data-format-transition] .bn-block-outer,.one-body[data-format-transition] .bn-block-content,"
   + ".one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}"
 
@@ -2800,8 +2922,10 @@ function FormatUndoChip({ closing, anchor, style, onUndo, onRequestClose, onUnmo
   </div>
 }
 
-function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, onDismiss }: {
-  blocks: Block[]; theme: "light" | "dark"; textJustify?: TextJustifyMode; onApply: () => void; onDismiss: () => void
+function FormatReview({ blocks, theme, textJustify = "fast-justify", isComposing, onApply, onDismiss }: {
+  blocks: Block[]; theme: "light" | "dark"; textJustify?: TextJustifyMode
+  /** True while an input method composes a word in the note. The review then stays open. */
+  isComposing: () => boolean; onApply: () => void; onDismiss: () => void
 }) {
   const fastJustifyExtension = useMemo(
     () => createExtension({
@@ -2815,6 +2939,7 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
   const dialog = useRef<HTMLDialogElement>(null)
   const [closing, setClosing] = useState<"apply" | "dismiss" | null>(null)
   const closingRef = useRef<"apply" | "dismiss" | null>(null)
+  const [message, setMessage] = useState("")
   const exitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   useEffect(() => {
@@ -2841,16 +2966,27 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
     return () => resize?.disconnect()
   }, [editor, textJustify])
 
+  /** Closing the dialog moves the focus, and that would end the word. So the plan waits here for a second press. */
+  const waitsForWord = (action: "apply" | "dismiss") => {
+    const waits = action === "apply" && isComposing()
+    setMessage(waits ? FINISH_WORD : "")
+    return waits
+  }
+
   const finishClose = (action: "apply" | "dismiss") => {
+    // The dialog and its backdrop each end an animation. A second run would apply the plan again and report a failure.
+    if (!closingRef.current) return
+    closingRef.current = null
     clearTimeout(exitTimer.current)
     exitTimer.current = undefined
+    if (waitsForWord(action)) { setClosing(null); return }
     if (dialog.current?.open) dialog.current.close()
     if (action === "apply") onApply()
     else onDismiss()
   }
 
   const beginClose = (action: "apply" | "dismiss") => {
-    if (closingRef.current) return
+    if (closingRef.current || waitsForWord(action)) return
     closingRef.current = action
     setClosing(action)
     const wait = prefersReducedMotion() ? MOTION.out + 20 : MOTION.exit + 30
@@ -2873,6 +3009,7 @@ function FormatReview({ blocks, theme, textJustify = "fast-justify", onApply, on
         formattingToolbar={false} slashMenu={false} sideMenu={false} />
     </div>
     <footer className="one-actions">
+      {message && <span role="alert">{message}</span>}
       <Button type="button" variant="ghost" disabled={Boolean(closing)} onClick={() => beginClose("dismiss")} autoFocus>Cancel</Button>
       <Button type="button" disabled={Boolean(closing)} onClick={() => beginClose("apply")}>Apply format</Button>
     </footer>
@@ -3012,7 +3149,7 @@ function resolveBlockIdAtPointer(body: HTMLElement, target: EventTarget | null, 
     if (hitOuter && live.contains(hitOuter)) return hitOuter.getAttribute("data-id")
   }
   const group = live.querySelector<HTMLElement>(".bn-block-group")
-  const candidates = group ? Array.from(group.children) : []
+  const candidates = group ? Array.from(group.querySelectorAll(":scope > .bn-block-outer")) : []
   for (const child of candidates) {
     if (child.getAttribute?.("data-node-type") !== "blockOuter") continue
     const rect = child.getBoundingClientRect()

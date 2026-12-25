@@ -1,4 +1,4 @@
-import { type BlockNoteEditor, type Block, type PartialBlock } from "@blocknote/core";
+import { type BlockNoteEditor, type BlockNoteEditorOptions, type Block, type PartialBlock } from "@blocknote/core";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { type Ref } from "react";
@@ -120,5 +120,22 @@ export type NoteEditorProps = ({
         isolateAfter?: (view: EditorView) => void;
         undo?: (state: EditorState, dispatch: (tr: Transaction) => void) => boolean;
     };
+    /**
+     * "auto" (default): a note above 2,000 top-level blocks keeps only the blocks near the viewport and the
+     * selection in the page. "off": every block stays in the page. The document is complete in both modes.
+     * Read when the editor mounts.
+     */
+    windowing?: "auto" | "off";
+    /**
+     * BlockNote extensions of the host, added after the extensions of this package. An extension that owns the
+     * content (for example a collaboration binding) must be used without `initialBlocks` and `initialMarkdown`.
+     * Read when the editor mounts.
+     */
+    extensions?: BlockNoteEditorOptions<any, any, any>["extensions"];
+    /**
+     * Stores a file that the person pastes, drops or picks, and returns its address, or an update for its block.
+     * Without it the editor takes no files, and says so. Give it at mount; a later function replaces it.
+     */
+    uploadFile?: (file: File, blockId?: string) => Promise<string | Record<string, any>>;
 };
 export declare function NoteEditor(props: NoteEditorProps): import("react").JSX.Element;

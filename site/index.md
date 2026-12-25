@@ -1,8 +1,8 @@
 # Open Note Editor
 
-> Open-source React 19 block editor built on BlockNote and ProseMirror with exact-text AI formatting, three content-only transitions, bilingual Fast-justify, voice notes, and a headless core.
+> Open-source React 19 block editor on BlockNote and ProseMirror, with AI formatting that keeps every word, a headless document engine with reviewable proposals, optional offline sync, and bilingual voice notes.
 
-Open Note Editor (`@phil8-li/open-note-editor`, v0.2.0) by Haoyang (Phil) Li (`phil8-li`) is an open-source (MIT) React 19 block editor built on BlockNote 0.54.0 and ProseMirror (`@tiptap/pm` 3.31.3). Persistence, model routing, and speech capture stay behind host interfaces.
+Open Note Editor (`@phil8-li/open-note-editor`, v0.3.0) by Haoyang (Phil) Li (`phil8-li`) is an open-source (MIT) React 19 block editor built on BlockNote 0.54.0 and ProseMirror (`@tiptap/pm` 3.31.3). Persistence, model routing, and speech capture stay behind host interfaces.
 
 - **Canonical website:** https://phil8-li.github.io/open-note-editor/
 - **Full-screen interactive demo:** https://phil8-li.github.io/open-note-editor/demo/
@@ -10,7 +10,7 @@ Open Note Editor (`@phil8-li/open-note-editor`, v0.2.0) by Haoyang (Phil) Li (`p
 - **Coding-agent setup guide:** [https://phil8-li.github.io/open-note-editor/setup.md](https://phil8-li.github.io/open-note-editor/setup.md)
 - **LLM index:** [https://phil8-li.github.io/open-note-editor/llms.txt](https://phil8-li.github.io/open-note-editor/llms.txt)
 - **Source repository (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-23
+- **Last updated:** 2026-12-24
 
 ## Live browser playground and demo
 
@@ -28,7 +28,7 @@ Extracts eligible prose (paragraphs, non-toggleable headings, bullet and numbere
 - Checks exact string concatenation and Intl.Segmenter grapheme-cluster boundaries before slicing native ProseMirror fragments with body.content.cut so links, colors, and inline marks stay intact.
 - Limits per request: 300 source blocks, 60,000 total characters, 200-character block IDs, 200,000-character model JSON responses, and 600 output segments.
 - Restricts headings to H2 and H3 (H3 cannot precede the first H2) and caps optional headingBefore labels at 100 characters.
-- Applies whole-note, single-block, or selection plans in one atomic closeHistory transaction; throws "The note changed. Request a new format." if the document snapshot changed.
+- Applies whole-note, single-block, or selection plans in one atomic closeHistory transaction. An edit in another block does not refuse a plan for a block or a selection; when each target block changed, it throws "The note changed. Request a new format."
 - Defaults to inline review mode with a snapshot-guarded Formatted Undo chip that clears after subsequent edits; supports opt-in dialog review via formatReviewMode="dialog".
 - Includes 4 bilingual opportunity detectors (ordinal-steps, parallel-list, dense-paragraph, section-heading) that surface one floating suggestion pill at a time.
 
@@ -64,15 +64,15 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 
 | Metric | Value |
 | --- | --- |
-| Package version | `0.2.0` (Node `>=24`, React `^19.0.0`, ESM) |
+| Package version | `0.3.0` (Node `>=24`, React `^19.0.0`, ESM) |
 | Runtime dependencies | 4 (`@blocknote/core`, `@blocknote/mantine`, `@blocknote/react` 0.54.0, `@tiptap/pm` 3.31.3; zero Yjs/CRDT deps) |
 | Block types | 16 featured (10 convertible via Turn into) + 7 extra slash-menu entries + 1 AI action |
-| Package exports | 25 total (16 JS/TS, 8 CSS, 1 `./package.json`) |
-| Runtime exports (main entries) | 127 in root `.`, 178 in `./react`, 144 in `./core` |
+| Package exports | 27 total (18 JS/TS, 8 CSS, 1 `./package.json`) |
+| Runtime exports (main entries) | 127 in root `.`, 178 in `./react`, 145 in `./core` |
 | Format transitions | 3 canonical (`siri-wave`, `gemini`, `blueprint`) + 2 aliases (`siri`, `waves`); 160 ms reduced motion |
 | Format opportunity detectors | 4 (`ordinal-steps`, `parallel-list`, `dense-paragraph`, `section-heading`) |
 | Formatting request limits | 300 blocks, 60,000 chars, 600 output segments, 200,000-char response |
-| JavaScript tests | 28 files, 358 test cases (`npm test`) |
+| JavaScript tests | 40 files, 535 test cases (`npm test`) |
 | Python voice-server tests | 1 file, 51 functions, 61 static cases (`pytest`) |
 
 ## Package entry points
@@ -81,7 +81,9 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | --- | --- | --- | --- | --- |
 | `@phil8-li/open-note-editor` | JS/TS (client) | 127 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
 | `@phil8-li/open-note-editor/react` | JS/TS (client) | 178 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
-| `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 144 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
+| `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 145 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
+| `@phil8-li/open-note-editor/engine` | JS/TS (Node/SSR) | 30 | None | Notes without a page: checked operations, proposals with partial acceptance, schema versions, search, and Markdown export |
+| `@phil8-li/open-note-editor/sync` | JS/TS (Node/browser) | 8 | None | Optional offline edits and several devices, with a server that you provide |
 | `@phil8-li/open-note-editor/browser-speech` | JS/TS (browser) | 1 | None | browserDictation adapter for the Web Speech API |
 | `@phil8-li/open-note-editor/local-voice` | JS/TS (browser/Node) | 9 | None | Local MLX voice server client, health check, metering, and audio-blob transcription |
 | `@phil8-li/open-note-editor/format-detector` | JS/TS (pure) | 6 | None | Four bilingual structural opportunity detectors for note blocks and selections |
@@ -93,7 +95,7 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | `@phil8-li/open-note-editor/fast-justify` | JS/TS (pure + PM) | 19 | None | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
 | `@phil8-li/open-note-editor/mobile-posture` | JS/TS (client) | 18 | React 19 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (25 package.json exports total).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (27 package.json exports total).
 
 ## Install in a React app or Node
 

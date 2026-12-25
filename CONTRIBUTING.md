@@ -1,66 +1,55 @@
-# Contributing to Open Note Editor
+# Contributing
 
-Thank you for your interest in contributing to **Open Note Editor** (`@phil8-li/open-note-editor`).
+Bug reports, fixes and tests are welcome. For a new feature, open an issue first and name two real uses.
 
-## Prerequisites
+## Set up
 
-- **Node.js 24 or later** (required by `package.json#engines`)
-- For the optional local voice server in `server/`: **Apple Silicon Mac**, **Python 3.12**, and **uv**
-
-## Setup and verification
-
-Install dependencies and run the build and JavaScript test suite (28 files, 358 test cases):
+You need Node.js 24, and Chrome or Chromium for the browser tests.
 
 ```sh
+git clone https://github.com/phil8-li/open-note-editor.git
+cd open-note-editor
 npm ci
-npm test
+npm run check
 ```
 
-`npm test` builds JS via `node scripts/build-js.mjs --ensure-types` and runs `node --test test/*.test.mjs`. Run `npm run check` to include `tsc --noEmit`.
+`npm run check` runs the types and all tests without a browser. [All commands](docs/TESTING.md#commands)
 
-### Keep `dist/` synchronized
+## Make a change
 
-Because this package is currently installed directly from pinned GitHub tarballs (`codeload.github.com`), compiled files under `dist/` are committed to the repository. Whenever you modify files under `src/`, run `npm run build` (or `npm test`) and include the updated `dist/` output in your commit. Do not modify `package.json#files` or `package.json#exports` without updating `test/package-entrypoints.test.mjs`.
+1. Write a test that fails. [Which file tests what](docs/TESTING.md#which-file-tests-what)
+2. Change `src/`. The [invariants](docs/ARCHITECTURE.md#invariants) must hold.
+3. Run `npm run build` and commit `dist/` with the source. The package is installed from a commit, so `dist/` is what people run. CI fails when a build changes it.
+4. If you added a public name, run `node scripts/export-index.mjs` and describe it in the page of its entry. If a user can see the change, add it to `CHANGELOG.md`.
+5. Run `npm run check` and `npm run test:integration`.
 
-### Local demo
+The demo with fixed format rules is at `http://127.0.0.1:8094` after `npm run demo`.
 
-```sh
-npm run demo
-```
+## The site
 
-This bundles `examples/demo.tsx` into `.demo/` and serves `http://127.0.0.1:8094` using the deterministic client-side formatter.
-
-### Optional local voice server
-
-```sh
-node scripts/voice-server.mjs --check
-npm run demo:voice
-```
-
-To run the Python voice-server unit tests (61 static test cases; no GPU or model download required):
+The pages are in `site/`, and the facts in `scripts/entity.json`. Read [DESIGN.md](DESIGN.md) before you change a page.
 
 ```sh
-cd server && uv run pytest test_server.py -q
-```
-
-### Static landing page (`site/`)
-
-Landing-page sources live in `site/` and build into the gitignored `.site/` directory:
-
-```sh
+node scripts/aeo-gen.mjs
 npm run build:site
 npm run check:site
+node scripts/aeo-audit.mjs
 npm run serve:site
 ```
 
-See `DESIGN.md` for token parity, accessibility, and static-hosting rules before editing `site/`.
+`aeo-gen.mjs` writes `index.md`, `setup.md`, `llms.txt`, `compare/`, `robots.txt` and `sitemap.xml`. Do not edit these by hand.
+
+## The speech server
+
+It needs a Mac with Apple Silicon and `uv`. The tests need no model.
+
+```sh
+node scripts/voice-server.mjs --check
+cd server && uv run pytest test_server.py -q
+```
 
 ## Pull requests and issues
 
-- Open an issue with a minimal note snippet, browser or Node version, and steps to reproduce when reporting bugs.
-- Keep pull requests focused on one change and include or update tests covering the behavior.
-- Describe any API change to `src/core.ts`, transitions, or `NoteEditor` props clearly in the pull request description.
-
-## License
-
-Contributions to this repository are licensed under the [MIT License](LICENSE). Note that upstream runtime dependencies `@blocknote/core`, `@blocknote/mantine`, and `@blocknote/react` are licensed under MPL-2.0.
+- One change in one pull request, with its test. Say what you checked by hand and what you did not.
+- A bug report needs the smallest note that shows it, the browser or Node.js version, and the steps. Use invented text.
+- Contributions are under the [MIT License](LICENSE).

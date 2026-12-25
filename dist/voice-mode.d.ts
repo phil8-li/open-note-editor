@@ -1,7 +1,7 @@
 import { type RefObject } from "react";
 import { type FormatTransitionStyleInput } from "./format-transition.ts";
 import { type TextJustifyMode } from "./fast-justify.ts";
-import type { UseVoiceNoteController } from "./use-voice-note.ts";
+import { type UseVoiceNoteController } from "./use-voice-note.ts";
 import type { VoiceDetectedLanguage, VoiceFormattedBlock, VoiceNoteRecord } from "./voice.ts";
 export { MicrophoneIcon, type MicrophoneIconProps } from "./editor-icons.tsx";
 export { shortVoiceModel } from "./voice-model.ts";

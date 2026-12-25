@@ -7,9 +7,9 @@ For AI coding agents and developers. Execute the steps in order and show each co
 - Website: https://phil8-li.github.io/open-note-editor/
 - Interactive demo: https://phil8-li.github.io/open-note-editor/demo/
 - Repository (MIT): https://github.com/phil8-li/open-note-editor
-- Version: 0.2.0
+- Version: 0.3.0
 - Pinned `open-note-editor` commit: `afe6826633284a389e6334014705b84dce8fab92`
-- Last updated: 2026-12-23
+- Last updated: 2026-12-24
 
 ## 1. Check prerequisites
 
@@ -73,13 +73,13 @@ For dark mode, add the `dark` class on `document.documentElement` and pass `them
 
 ### Option B: Headless formatting core (Node.js / AI agents) or hosted `./react`
 
-Neither `./core` nor `./react` imports the optional UI peers. Install only the editor package:
+Neither `./core`, `./engine`, `./sync` nor `./react` imports the optional UI peers. Install only the editor package:
 
 ```sh
 npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/afe6826633284a389e6334014705b84dce8fab92
 ```
 
-Minimal headless validation pattern (strict TypeScript `NodeNext` compatible):
+Minimal headless validation pattern (for TypeScript, use `Bundler` resolution, or `NodeNext` with `skipLibCheck`):
 
 ```ts
 import {
@@ -93,6 +93,18 @@ const plan = await proposeNoteFormat(sources, runModel)
 // Throws "The note changed. Request a new format." if snapshot is stale.
 const tr = createNoteFormatTransaction(state, snapshot, plan)
 ```
+
+To open, change, search and save notes in Node.js, or to let a person accept an agent's changes in parts, use `./engine`:
+
+```js
+import { createNoteSession } from "@phil8-li/open-note-editor/engine"
+
+const session = createNoteSession([{ id: "a", type: "paragraph", content: "We ship on Friday." }])
+session.apply([{ type: "replaceText", id: "a", from: 11, to: 17, expect: "Friday", text: "Monday" }], { operationId: "agent-1" })
+console.log(session.toMarkdown())
+```
+
+Expected output: `We ship on Monday.` Proposals, operations and samples: [docs/ENGINE.md](https://github.com/phil8-li/open-note-editor/blob/main/docs/ENGINE.md). Offline edits and several devices: [docs/SYNC.md](https://github.com/phil8-li/open-note-editor/blob/main/docs/SYNC.md).
 
 For a server-side OpenAI route example, see `examples/format-handler.mjs` (shipped inside the package tarball). Ask the user before configuring any `OPENAI_API_KEY` and keep credentials strictly on the server.
 
@@ -114,7 +126,7 @@ node --input-type=module -e 'import * as core from "@phil8-li/open-note-editor/c
 
 Expected output: `function function`.
 
-- **In a cloned repository (Option C):** run the build and all JavaScript tests (`28` files, `358` test cases):
+- **In a cloned repository (Option C):** run the build and all JavaScript tests (`40` files, `535` test cases):
 
 ```sh
 npm test
@@ -150,7 +162,9 @@ cd server && uv run pytest test_server.py -q
 | --- | --- | --- |
 | `@phil8-li/open-note-editor` | 127 | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
 | `@phil8-li/open-note-editor/react` | 178 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
-| `@phil8-li/open-note-editor/core` | 144 | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
+| `@phil8-li/open-note-editor/core` | 145 | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
+| `@phil8-li/open-note-editor/engine` | 30 | Notes without a page: checked operations, proposals with partial acceptance, schema versions, search, and Markdown export |
+| `@phil8-li/open-note-editor/sync` | 8 | Optional offline edits and several devices, with a server that you provide |
 | `@phil8-li/open-note-editor/browser-speech` | 1 | browserDictation adapter for the Web Speech API |
 | `@phil8-li/open-note-editor/local-voice` | 9 | Local MLX voice server client, health check, metering, and audio-blob transcription |
 | `@phil8-li/open-note-editor/format-detector` | 6 | Four bilingual structural opportunity detectors for note blocks and selections |
@@ -162,7 +176,7 @@ cd server && uv run pytest test_server.py -q
 | `@phil8-li/open-note-editor/fast-justify` | 19 | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
 | `@phil8-li/open-note-editor/mobile-posture` | 18 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (25 package.json exports total).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (27 package.json exports total).
 
 ## 6. If a step fails
 
@@ -170,7 +184,7 @@ Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-w
 - **`E404` on `npm install @phil8-li/open-note-editor`:** the package is not published on npm yet; use the `codeload.github.com` tarball URLs in Section 2.
 - **Node version mismatch:** switch to Node.js 24 or later (`package.json#engines` requires `>=24`).
 - **CSS import error in `esbuild`:** add `conditions: ["style"]` to your build options so `@blocknote/mantine/style.css` resolves. Keep `@import url(...)` syntax inside `src/editor.css`.
-- **TypeScript errors with BlockNote declarations in `./react`:** use `moduleResolution: "Bundler"`, or enable `skipLibCheck: true` when using `NodeNext`.
+- **TypeScript errors with BlockNote declarations in `./react`, `./core` or `./engine`:** use `moduleResolution: "Bundler"`, or enable `skipLibCheck: true` when using `NodeNext`.
 - **Voice server `503` or `404` from a remote origin:** `503` means models are still loading; CORS allows `localhost` and `127.0.0.1` only.
 
 ## Related links
