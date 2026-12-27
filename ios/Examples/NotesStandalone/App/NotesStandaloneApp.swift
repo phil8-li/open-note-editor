@@ -153,6 +153,7 @@ private struct DemoDictationSheet: View {
         VStack(spacing: 0) {
             if let error = state.error { Text(error).foregroundStyle(.red).padding().accessibilityIdentifier("demo.dictation.error") }
             DictationReview(draft: $draft, onInsert: { onInsert(draft) }, onDiscard: onDiscard)
+                .disabled(state.isInserting)   // An edit made now would not be in the saved note.
         }
         .interactiveDismissDisabled()
     }
