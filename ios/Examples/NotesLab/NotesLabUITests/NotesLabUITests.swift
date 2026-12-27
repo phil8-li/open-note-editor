@@ -95,9 +95,17 @@ final class NotesLabUITests: XCTestCase {
         )
         attachScreenshot("02-editor-detail")
 
-        // D12/E20: Single Share and More controls in top bar; bottom bar commands visible.
-        XCTAssertTrue(app.buttons["mobile.nav.share"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["mobile.nav.more"].waitForExistence(timeout: 5))
+        // D12/E20: Single Share and More controls in top bar; verify bar sits below status bar and all 3 controls are hittable.
+        let navBar = app.navigationBars.firstMatch
+        XCTAssertTrue(navBar.waitForExistence(timeout: 5), "Expected navigation bar on first visit.")
+        let firstNavBarMinY = navBar.frame.minY
+        XCTAssertGreaterThanOrEqual(firstNavBarMinY, 20, "Navigation bar must start below the status bar on first visit (minY=\(firstNavBarMinY)).")
+        let firstBack = navBar.buttons.element(boundBy: 0)
+        let firstShare = app.buttons["mobile.nav.share"]
+        let firstMore = app.buttons["mobile.nav.more"]
+        XCTAssertTrue(firstBack.waitForExistence(timeout: 5) && firstBack.isHittable)
+        XCTAssertTrue(firstShare.waitForExistence(timeout: 5) && firstShare.isHittable)
+        XCTAssertTrue(firstMore.waitForExistence(timeout: 5) && firstMore.isHittable)
         XCTAssertEqual(app.buttons.matching(identifier: "mobile.nav.share").count, 1)
         XCTAssertEqual(app.buttons.matching(identifier: "mobile.nav.more").count, 1)
         XCTAssertTrue(element("mobile.command.format", in: app).waitForExistence(timeout: 5))
@@ -162,9 +170,20 @@ final class NotesLabUITests: XCTestCase {
             2,
             "Expected marker to appear exactly once after single undo."
         )
-        let backAgain = app.navigationBars.buttons.element(boundBy: 0)
-        XCTAssertTrue(backAgain.waitForExistence(timeout: 5))
-        backAgain.tap()
+        // Verify the navigation bar stays at the exact same position below the status bar on the second visit,
+        // and Back, Share, and More remain hittable (guards against top-safe-area loss during push).
+        let secondNavBar = app.navigationBars.firstMatch
+        XCTAssertTrue(secondNavBar.waitForExistence(timeout: 5), "Expected navigation bar on second visit.")
+        let secondNavBarMinY = secondNavBar.frame.minY
+        XCTAssertGreaterThanOrEqual(secondNavBarMinY, 20, "Navigation bar must start below the status bar on second visit (minY=\(secondNavBarMinY)).")
+        XCTAssertEqual(secondNavBarMinY, firstNavBarMinY, accuracy: 1.0, "Navigation bar shifted between first and second visit.")
+        let secondBack = secondNavBar.buttons.element(boundBy: 0)
+        let secondShare = app.buttons["mobile.nav.share"]
+        let secondMore = app.buttons["mobile.nav.more"]
+        XCTAssertTrue(secondBack.waitForExistence(timeout: 5) && secondBack.isHittable)
+        XCTAssertTrue(secondShare.waitForExistence(timeout: 5) && secondShare.isHittable)
+        XCTAssertTrue(secondMore.waitForExistence(timeout: 5) && secondMore.isHittable)
+        secondBack.tap()
         _ = waitForElement("notes.card.1", in: app)
 
         // Verify unknown custom block stayed byte-identical to its immutable baseline.
@@ -209,7 +228,7 @@ final class NotesLabUITests: XCTestCase {
             }
         }
 
-        // Locate both single-tap controls before emitting the toast to stay well inside its 8 s window.
+        // Locate both single-tap controls before emitting the held toast.
         let quickToast = app.buttons["lab.quick.toast"].firstMatch
         let quickSwitch = app.buttons["lab.account.quick-switch"].firstMatch
         XCTAssertTrue(quickToast.waitForExistence(timeout: 6), "Expected quick toast button.")
