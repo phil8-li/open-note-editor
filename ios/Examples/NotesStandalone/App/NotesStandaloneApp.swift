@@ -1,11 +1,19 @@
 import NotesUI
+import Observation
 import SwiftUI
+import UIKit
 
 /// Only NotesUI: its own navigation, its own bars, and its own banner for feedback.
 @main struct NotesStandaloneApp: App {
     var body: some Scene {
         WindowGroup { DemoRootView() }
     }
+}
+
+/// What the review of a dictation shares with the app behind it.
+@MainActor @Observable final class DemoDictation {
+    var isInserting = false
+    var error: String?
 }
 
 struct DemoRootView: View {
@@ -18,8 +26,10 @@ struct DemoRootView: View {
     /// A new value loads the lists again.
     @State private var visit = 0
     @State private var dictation: NoteDictationDraft?
-    @State private var dictationError: String?
-    @State private var isInserting = false
+    /// Shown when the controls are gone. Two sheets at the same time do not work.
+    @State private var nextDictation: NoteDictationDraft?
+    @State private var dictationState = DemoDictation()
+    @State private var probe = DemoPopProbe()
 
     init() {
         let faults = Set(DemoFault.allCases.filter { ProcessInfo.processInfo.arguments.contains($0.rawValue) })
@@ -34,16 +44,12 @@ struct DemoRootView: View {
     var body: some View {
         NotesFlow(host: host, drafts: drafts, scope: scope, navigation: $navigation, openSidebar: { isShowingControls = true })
             .id(Visit(scope: scope, count: visit))
-            .sheet(isPresented: $isShowingControls) { controls }
-            .sheet(item: $dictation) { _ in
-                if let draft = Binding($dictation) {
-                    VStack(spacing: 0) {
-                        if let dictationError { Text(dictationError).foregroundStyle(.red).padding().accessibilityIdentifier("demo.dictation.error") }
-                        DictationReview(draft: draft, onInsert: insertDictation, onDiscard: { dictation = nil })
-                    }
-                    .interactiveDismissDisabled()
-                }
+            .sheet(isPresented: $isShowingControls, onDismiss: showDictation) { controls }
+            .sheet(item: $dictation) { draft in
+                DemoDictationSheet(draft: draft, state: dictationState, onInsert: insert, onDiscard: { dictation = nil })
             }
+            .overlay(alignment: .top) { if probe.isActive { DemoPopLabel(probe: probe) } }
+            .task { await probe.start() }
     }
 
     private var controls: some View {
@@ -63,13 +69,9 @@ struct DemoRootView: View {
                 }
                 Section("Dictation") {
                     Button("Review a sample transcript") {
-                        isShowingControls = false
                         let key = NoteDocumentKey(scope: scope, documentID: "2")
-                        dictationError = nil
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(500))
-                            dictation = NoteDictationDraft(id: UUID(), key: key, rawTranscript: "um the fence is uh done", editedText: "\nThe fence is done.")
-                        }
+                        nextDictation = NoteDictationDraft(id: UUID(), key: key, rawTranscript: "um the fence is uh done", editedText: "\nThe fence is done.")
+                        isShowingControls = false
                     }
                     .accessibilityIdentifier("demo.dictation")
                 }
@@ -97,22 +99,32 @@ struct DemoRootView: View {
     private func change(to next: NoteScope) {
         navigation = NotesNavigationState()
         dictation = nil   // It belongs to the last account.
+        nextDictation = nil
         scope = next
         isShowingControls = false
     }
 
+    private func showDictation() {
+        guard let next = nextDictation else { return }
+        nextDictation = nil
+        dictationState.error = nil
+        dictation = next
+    }
+
     /// The flow has no open note now, so this session is the only one for the note.
-    private func insertDictation() {
-        guard let draft = dictation, !isInserting else { return }
-        isInserting = true
-        dictationError = nil
+    private func insert(_ draft: NoteDictationDraft) {
+        let state = dictationState
+        guard !state.isInserting else { return }
+        state.isInserting = true
+        state.error = nil
         let host = host, drafts = drafts
         Task {
-            defer { isInserting = false }
+            defer { state.isInserting = false }
             let session = NoteDocumentSession(key: draft.key, host: host, drafts: drafts)
             await session.load()
-            // The account or the text can have changed while the note was loading.
-            guard dictation == draft, scope == draft.key.scope else { await session.close(); return }
+            // The account can have changed, or the review can be closed, while the note was loading.
+            @MainActor func isCurrent() -> Bool { dictation?.id == draft.id && scope == draft.key.scope }
+            guard isCurrent() else { await session.close(); return }
             do {
                 try session.insert(draft)
                 await session.save()
@@ -120,12 +132,73 @@ struct DemoRootView: View {
                 // The transcript stays here, so the same words must not wait in the draft of the note too.
                 if !isSaved { session.undo() }
                 await session.close()
-                guard dictation?.id == draft.id else { return }
-                if isSaved { dictation = nil; visit += 1 } else { dictationError = "Not saved. Your transcript is still here." }
+                guard isCurrent() else { return }
+                if isSaved { dictation = nil; visit += 1 } else { state.error = "Not saved. Your transcript is still here." }
             } catch {
                 await session.close()
-                if dictation?.id == draft.id { dictationError = "Not inserted. Your transcript is still here." }
+                if isCurrent() { state.error = "Not inserted. Your transcript is still here." }
             }
         }
+    }
+}
+
+/// Has the edited text itself, so that nothing outside can take it away before it is saved.
+private struct DemoDictationSheet: View {
+    @State var draft: NoteDictationDraft
+    let state: DemoDictation
+    let onInsert: @MainActor (NoteDictationDraft) -> Void
+    let onDiscard: @MainActor () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let error = state.error { Text(error).foregroundStyle(.red).padding().accessibilityIdentifier("demo.dictation.error") }
+            DictationReview(draft: $draft, onInsert: { onInsert(draft) }, onDiscard: onDiscard)
+        }
+        .interactiveDismissDisabled()
+    }
+}
+
+/// Counts swipes back that were canceled or finished. Only with the launch argument "pop-probe", for the UI test.
+@MainActor @Observable final class DemoPopProbe: NSObject {
+    let isActive = ProcessInfo.processInfo.arguments.contains("pop-probe")
+    private(set) var canceled = 0
+    private(set) var finished = 0
+    @ObservationIgnored private weak var stack: UINavigationController?
+
+    func start() async {
+        while isActive, stack == nil, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(200))
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            guard let found = scenes.compactMap({ Self.stack(in: $0.keyWindow?.rootViewController) }).first else { continue }
+            stack = found
+            found.interactivePopGestureRecognizer?.addTarget(self, action: #selector(swiped(_:)))
+        }
+    }
+
+    private static func stack(in controller: UIViewController?) -> UINavigationController? {
+        guard let controller else { return nil }
+        if let stack = controller as? UINavigationController { return stack }
+        for child in controller.children { if let stack = stack(in: child) { return stack } }
+        return nil
+    }
+
+    @objc private func swiped(_ gesture: UIGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        // The transition begins with the same event.
+        Task { @MainActor [weak self] in
+            self?.stack?.transitionCoordinator?.notifyWhenInteractionChanges { [weak self] context in
+                if context.isCancelled { self?.canceled += 1 } else { self?.finished += 1 }
+            }
+        }
+    }
+}
+
+private struct DemoPopLabel: View {
+    let probe: DemoPopProbe
+    var body: some View {
+        Text(verbatim: "canceled \(probe.canceled), finished \(probe.finished)")
+            .font(.caption2)
+            .allowsHitTesting(false)
+            .accessibilityIdentifier("demo.pop")
     }
 }

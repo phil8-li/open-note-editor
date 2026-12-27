@@ -17,6 +17,7 @@ public struct NotesStrings: Sendable {
     public var done = "Done"
     public var selectedCount = "%d selected"
     public var noteCount = "%d notes"
+    public var oneNote = "1 note"
     public var emptyCollection = "No notes here"
     public var emptyArchive = "The archive is empty"
     public var noResults = "No results"

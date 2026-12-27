@@ -36,10 +36,19 @@ final class NoteLayoutFragment: NSTextLayoutFragment {
         return paragraph.attributedString.attribute(.noteDecoration, at: 0, effectiveRange: nil) as? NoteDecoration
     }
 
+    /// The frame of a fragment begins at the indent of its text. A marker stands before that, so everything here is
+    /// measured from the edge of the text container.
+    private var containerWidth: CGFloat { textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.maxX }
+
     override var renderingSurfaceBounds: CGRect {
         let bounds = super.renderingSurfaceBounds
         guard decoration != nil else { return bounds }
-        return bounds.union(CGRect(x: 0, y: 0, width: layoutFragmentFrame.width, height: layoutFragmentFrame.height))
+        return bounds.union(CGRect(x: -layoutFragmentFrame.minX, y: 0, width: containerWidth, height: layoutFragmentFrame.height))
+    }
+
+    /// Where a marker of this width begins, from the edge of the text container.
+    static func markerX(width: CGFloat, indent: CGFloat, isRightToLeft: Bool, containerWidth: CGFloat) -> CGFloat {
+        isRightToLeft ? containerWidth - indent + 7 : indent - 7 - width
     }
 
     override func draw(at point: CGPoint, in context: CGContext) {
@@ -50,7 +59,8 @@ final class NoteLayoutFragment: NSTextLayoutFragment {
     private func draw(_ decoration: NoteDecoration, at point: CGPoint, in context: CGContext) {
         UIGraphicsPushContext(context)
         defer { UIGraphicsPopContext() }
-        let width = layoutFragmentFrame.width, height = layoutFragmentFrame.height
+        let point = CGPoint(x: point.x - layoutFragmentFrame.minX, y: point.y)
+        let width = containerWidth, height = layoutFragmentFrame.height
         switch decoration.kind {
         case .quote:
             let x = decoration.isRightToLeft ? point.x + width - decoration.indent + 6 : point.x + decoration.indent - 12
@@ -67,7 +77,7 @@ final class NoteLayoutFragment: NSTextLayoutFragment {
     }
 
     private func originX(_ size: CGFloat, _ decoration: NoteDecoration, _ point: CGPoint, _ width: CGFloat) -> CGFloat {
-        decoration.isRightToLeft ? point.x + width - decoration.indent + 7 : point.x + decoration.indent - 7 - size
+        point.x + Self.markerX(width: size, indent: decoration.indent, isRightToLeft: decoration.isRightToLeft, containerWidth: width)
     }
 
     private func text(_ text: String, _ decoration: NoteDecoration, _ point: CGPoint, _ width: CGFloat) {

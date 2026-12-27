@@ -138,7 +138,7 @@ struct NotesCollectionView: View {
                 NoteIconView(icon: folder.icon, size: 20)
                 Spacer(minLength: 0)
                 Text(verbatim: folder.name).font(.subheadline.weight(.semibold)).foregroundStyle(theme.primaryText).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                Text(strings.count(strings.noteCount, folder.noteCount)).font(.caption).foregroundStyle(theme.secondaryText)
+                Text(folder.noteCount == 1 ? strings.oneNote : strings.count(strings.noteCount, folder.noteCount)).font(.caption).foregroundStyle(theme.secondaryText)
             }
             .padding(12)
             .frame(width: 160, alignment: .leading)

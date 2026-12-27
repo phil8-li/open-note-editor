@@ -144,6 +144,7 @@ private struct NotesMoreButton: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)   // A symbol in a fixed place.
         .accessibilityIdentifier(identifier)
     }
 }
@@ -272,6 +273,8 @@ struct NotesCommandButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .accessibilityShowsLargeContentViewer { Label(command.label, systemImage: command.systemImage) }
         .disabled(!command.isEnabled)
         .opacity(command.isEnabled ? 1 : 0.35)
         .accessibilityLabel(command.label)

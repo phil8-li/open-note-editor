@@ -11,7 +11,7 @@ import XCTest
     func testIDsAreBytes() async throws {
         XCTAssertNotEqual(key(composed), key(decomposed))
         XCTAssertNotEqual(NoteScope(accountID: composed, workspaceID: "w"), .init(accountID: decomposed, workspaceID: "w"))
-        XCTAssertNotEqual(version(composed), version(decomposed))
+        XCTAssertNotEqual(noteVersion(composed), noteVersion(decomposed))
         XCTAssertNotEqual(NotesRoute.folder(id: composed), .folder(id: decomposed))
         XCTAssertNotEqual(NoteTextPosition(blockID: composed, utf16Offset: 0), .init(blockID: decomposed, utf16Offset: 0))
         XCTAssertEqual(Set([NoteOperationID(rawValue: composed), .init(rawValue: decomposed)]).count, 2)
@@ -59,7 +59,7 @@ import XCTest
 
     private func host() async -> TestHost {
         let host = TestHost()
-        await host.put(Fixture.note("one", "two"), version("v1"), at: key())
+        await host.put(Fixture.note("one", "two"), noteVersion("v1"), at: key())
         return host
     }
 
@@ -152,7 +152,7 @@ import XCTest
         let session = await openSession(host)
         func conflict(_ text: String, _ next: String) async throws {
             try session.apply([replaceText("b1", 0, session.file.text("b1")!.utf16.count, session.file.text("b1")!, text)])
-            await host.put(Fixture.note("theirs", "two"), version(next), at: key())
+            await host.put(Fixture.note("theirs", "two"), noteVersion(next), at: key())
             await session.save()
             guard case .conflict = session.state else { return XCTFail() }
         }
@@ -253,7 +253,7 @@ import XCTest
         detail.onSaved = { _, version, _ in saved.append(version) }
         await detail.open()
         try detail.session.apply([replaceText("b1", 0, 3, "one", "1")])
-        await host.put(Fixture.note("theirs"), version("v2"), at: key())
+        await host.put(Fixture.note("theirs"), noteVersion("v2"), at: key())
         await detail.save()
         _ = await detail.finish()
         XCTAssertEqual(saved, [])
@@ -344,7 +344,7 @@ import XCTest
             await detail.confirmFormat()
             switch kind {
             case .ownSave: await detail.save()
-            case .otherVersion: detail.versionChanged(from: version("v1"), to: version("v2"))
+            case .otherVersion: detail.versionChanged(from: noteVersion("v1"), to: noteVersion("v2"))
             case .undoAndRedo: detail.session.undo(); detail.session.redo()
             case .noFormatRight: await host.configure { $0.rights = [.read, .edit] }
             }
@@ -447,7 +447,7 @@ import XCTest
 
     private func comments(_ file: NoteFile, _ threads: [NoteCommentThread], load: Bool = true) async -> (NoteCommentsModel, NoteDocumentSession, TestHost) {
         let host = TestHost()
-        await host.put(file, version("v1"), at: key())
+        await host.put(file, noteVersion("v1"), at: key())
         await host.configure { $0.threads = threads }
         let session = await openSession(host)
         let model = NoteCommentsModel(session: session, host: host)
@@ -515,7 +515,7 @@ import XCTest
         XCTAssertTrue(isSent)
         let saved = await host.documents[key()]?.file.text("b1"), used = await host.commentVersions
         XCTAssertEqual(saved, "one new")
-        XCTAssertEqual(used, [version("v101")])
+        XCTAssertEqual(used, [noteVersion("v101")])
         try detail.session.apply([replaceText("b1", 0, 0, "", "x")])
         await host.configure { $0.isOffline = true }
         let second = await detail.comments.submit(.create(anchor: NoteCommentAnchor(blockID: "b1", from: 0, to: 1, quote: "x"), text: "y"))
@@ -571,7 +571,7 @@ import XCTest
     func testParagraphKeepsPropertiesOfAnotherVersion() async throws {
         let file = try NoteDocumentCodec.decode(Data(#"[{"id":"p","type":"paragraph","props":{"level":9,"start":"x"},"content":"one"}]"#.utf8))
         let source = NoteFormatEngine.sources(in: file, selection: nil)
-        let request = NoteFormatRequest(key: key(), baseVersion: version("v"), revision: 1, generation: 1, extent: .wholeDocument, selection: nil, sources: source)
+        let request = NoteFormatRequest(key: key(), baseVersion: noteVersion("v"), revision: 1, generation: 1, extent: .wholeDocument, selection: nil, sources: source)
         let same = NoteFormatPlan(blocks: [.init(id: "p", segments: [NoteFormatSegment(text: "one", kind: "paragraph", level: nil, headingBefore: nil)])])
         XCTAssertThrowsError(try NoteFormatEngine.proposal(for: request, plan: same, file: file)) { XCTAssertEqual($0 as? NoteFormatError, .nothingToFormat) }
     }
@@ -645,7 +645,7 @@ import XCTest
         await session.save()
         let late = await host.lost
         let answer = try await host.save(late!.0, context: late!.1)
-        XCTAssertEqual(answer, .saved(version("v101")))
+        XCTAssertEqual(answer, .saved(noteVersion("v101")))
         let texts = await host.documents[key()]?.file.texts, writes = await host.writes.count
         XCTAssertEqual(texts, ["A", "B"])
         XCTAssertEqual(writes, 2)

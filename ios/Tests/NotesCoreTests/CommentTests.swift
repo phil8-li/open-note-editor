@@ -64,7 +64,7 @@ import XCTest
 
     private func model() async -> (NoteCommentsModel, NoteDocumentSession, TestHost) {
         let host = TestHost()
-        await host.put(Fixture.note("one two", "three"), version("v1"), at: key())
+        await host.put(Fixture.note("one two", "three"), noteVersion("v1"), at: key())
         await host.configure { $0.threads = [NoteCommentThread(id: "t1", anchor: NoteCommentAnchor(blockID: "b1", from: 4, to: 7, quote: "two"), comments: [
             NoteComment(id: "c1", authorName: "Sam", isOwn: true, text: "Sure?", createdAt: Date(timeIntervalSinceReferenceDate: 0))
         ], isResolved: false)] }

@@ -99,7 +99,7 @@ final class OperationTests: XCTestCase {
 
     func testLedger() throws {
         let file = Fixture.note("one")
-        let context = NoteOperationContext(scope: alpha, documentID: "1", baseVersion: version("v1"), operationID: .init(rawValue: "op"))
+        let context = NoteOperationContext(scope: alpha, documentID: "1", baseVersion: noteVersion("v1"), operationID: .init(rawValue: "op"))
         var ledger = NoteOperationLedger()
         let edit = [replaceText("b1", 0, 3, "one", "two")]
         guard case .applied(let next, let touched) = try NoteOperationEngine.apply(edit, to: file, context: context, ledger: &ledger) else { return XCTFail() }
@@ -107,18 +107,18 @@ final class OperationTests: XCTestCase {
         XCTAssertEqual(try NoteOperationEngine.apply(edit, to: next, context: context, ledger: &ledger), .duplicate)
         XCTAssertEqual(try NoteOperationEngine.apply([.remove(ids: ["b1"])], to: next, context: context, ledger: &ledger), .refused(.payloadMismatch))
         // Folder and account may use the same raw ids. The same operation there is another note.
-        let other = NoteOperationContext(scope: beta, documentID: "1", baseVersion: version("v1"), operationID: .init(rawValue: "op"))
+        let other = NoteOperationContext(scope: beta, documentID: "1", baseVersion: noteVersion("v1"), operationID: .init(rawValue: "op"))
         XCTAssertEqual(try NoteOperationEngine.apply(edit, to: file, context: other, ledger: &ledger), .refused(.documentMismatch))
         // After a restart the saved list is the proof.
         var empty = NoteOperationLedger()
         XCTAssertEqual(try NoteOperationEngine.apply(edit, to: next, context: context, ledger: &empty), .duplicate)
         XCTAssertEqual(try NoteOperationEngine.apply([], to: file, context: context, ledger: &empty), .unchanged)
         XCTAssertEqual(try NoteOperationEngine.apply([replaceText("b1", 0, 3, "one", "one")], to: file, context: context, ledger: &empty), .unchanged)
-        XCTAssertThrowsError(try NoteOperationEngine.apply(edit, to: file, context: .init(scope: alpha, documentID: "1", baseVersion: version("v"), operationID: .init(rawValue: "")), ledger: &empty))
+        XCTAssertThrowsError(try NoteOperationEngine.apply(edit, to: file, context: .init(scope: alpha, documentID: "1", baseVersion: noteVersion("v"), operationID: .init(rawValue: "")), ledger: &empty))
 
         var small = NoteOperationLedger(limit: 2)
-        for name in ["a", "b", "c"] { small.record(.init(scope: alpha, documentID: "1", baseVersion: version("v"), operationID: .init(rawValue: name)), digest: "d") }
-        func judge(_ name: String) -> NoteOperationLedger.Verdict { small.judge(.init(scope: alpha, documentID: "1", baseVersion: version("v"), operationID: .init(rawValue: name)), digest: "d") }
+        for name in ["a", "b", "c"] { small.record(.init(scope: alpha, documentID: "1", baseVersion: noteVersion("v"), operationID: .init(rawValue: name)), digest: "d") }
+        func judge(_ name: String) -> NoteOperationLedger.Verdict { small.judge(.init(scope: alpha, documentID: "1", baseVersion: noteVersion("v"), operationID: .init(rawValue: name)), digest: "d") }
         XCTAssertEqual([judge("a"), judge("b"), judge("c")], [.new, .duplicate, .duplicate])
     }
 }

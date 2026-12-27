@@ -174,6 +174,26 @@ import XCTest
         waits(any("notes.editor.body"), "value == %@", formatted.replacingOccurrences(of: ". \n", with: ". "))
     }
 
+    /// The marker stands in front of the words, and a tap on it checks the item.
+    func testChecklistMarker() {
+        launch()
+        openNote()
+        picture("checklist")
+        let title = any("notes.editor.title").frame
+        let body = any("notes.editor.body")
+        // Two paragraphs, then the item. Its marker is left of the text.
+        let start = app.coordinate(withNormalizedOffset: .zero)
+        var isChecked = false
+        for y in stride(from: title.maxY + 82, through: title.maxY + 98, by: 8) where !isChecked {
+            start.withOffset(CGVector(dx: 34, dy: y)).tap()
+            isChecked = any("notes.command.undo").wait(for: \.isEnabled, toEqual: true, timeout: 3)
+        }
+        XCTAssertTrue(isChecked, "A tap on the marker changes the note")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertTrue(body.exists)
+        picture("checklist-checked")
+    }
+
     func testRevokedNoteIsReadOnly() {
         launch("revoked")
         openNote()
@@ -189,16 +209,21 @@ import XCTest
     }
 
     func testCanceledSwipeBackKeepsTheNoteOpen() {
-        launch()
+        launch("pop-probe")
         openNote("2")
-        any("notes.editor.body").tap()
-        any("notes.editor.body").typeText("Draft ")
-        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
-        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.5)
-        XCTAssertTrue(any("notes.editor.body").waitForExistence(timeout: 5))
+        let body = any("notes.editor.body")
+        body.tap()
+        body.typeText("Draft ")
+        // Slow and short, with a rest at the end: the system goes back to the note.
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.3))
+        edge.press(forDuration: 0.05, thenDragTo: edge.withOffset(CGVector(dx: 70, dy: 0)), withVelocity: XCUIGestureVelocity(rawValue: 40), thenHoldForDuration: 1)
+        // Without this, a swipe that never began would pass too.
+        waits(any("demo.pop"), "label == %@", "canceled 1, finished 0")
+        XCTAssertTrue(body.exists)
         XCTAssertTrue(text("notes.editor.body").contains("Draft"))
-        any("notes.editor.body").typeText("more ")
+        body.typeText("more ")
         XCTAssertTrue(text("notes.editor.body").contains("Draft more"))
+        picture("canceled-swipe")
     }
 
     func testDeclinedFormatChangesNothing() {
@@ -283,10 +308,10 @@ import XCTest
     func testDictationStaysWhenItCannotBeSaved() {
         launch()
         tap("notes.nav.sidebar")
-        let fault = any("demo.fault.offline")
-        if !fault.isHittable { app.swipeUp() }
-        app.switches["demo.fault.offline"].switches.firstMatch.exists ? app.switches["demo.fault.offline"].switches.firstMatch.tap() : fault.tap()
-        app.swipeDown()
+        let row = app.switches["demo.fault.offline"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        (row.switches.firstMatch.exists ? row.switches.firstMatch : row).tap()
+        waits(row, "value == %@", "1")
         tap("demo.dictation")
         tap("notes.dictation.insert")
         XCTAssertTrue(any("demo.dictation.error").waitForExistence(timeout: 10))

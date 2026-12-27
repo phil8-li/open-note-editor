@@ -128,7 +128,7 @@ xcodebuild test -project ios/Examples/NotesStandalone/NotesStandalone.xcodeproj 
   -destination 'platform=iOS Simulator,name=<a device>'
 ```
 
-Launch arguments: `offline`, `timeout`, `revoked`, `conflict`, `stale`, `partial`.
+Launch arguments: `offline`, `timeout`, `revoked`, `conflict`, `stale`, `partial`. `pop-probe` shows how many edge swipes were canceled and finished, for the UI tests.
 
 ### What no test covers
 

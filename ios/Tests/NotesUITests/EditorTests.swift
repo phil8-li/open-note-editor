@@ -201,6 +201,25 @@ import XCTest
         XCTAssertEqual(session.file.title, "New")
     }
 
+    func testMarkerStandsBeforeTheText() async {
+        let bench = await bench([paragraph("a", "one", type: "bulletListItem"), paragraph("b", "two", type: "checkListItem"), paragraph("c", "אחת", type: "bulletListItem")])
+        guard let layout = bench.view.textLayoutManager, let content = layout.textContentManager else { return XCTFail() }
+        layout.ensureLayout(for: content.documentRange)
+        var count = 0
+        layout.enumerateTextLayoutFragments(from: content.documentRange.location, options: [.ensuresLayout]) { fragment in
+            guard let line = fragment.textLineFragments.first else { return true }
+            let left = fragment.layoutFragmentFrame.minX + line.typographicBounds.minX, right = fragment.layoutFragmentFrame.minX + line.typographicBounds.maxX
+            let width = bench.view.textContainer.size.width, isRightToLeft = count == 2
+            let marker = NoteLayoutFragment.markerX(width: 12, indent: NoteTextRenderer.bodyIndent, isRightToLeft: isRightToLeft, containerWidth: width)
+            if isRightToLeft { XCTAssertGreaterThanOrEqual(marker, right) } else { XCTAssertLessThanOrEqual(marker + 12, left) }
+            XCTAssertGreaterThanOrEqual(marker, 0)
+            XCTAssertLessThanOrEqual(fragment.layoutFragmentFrame.minX + fragment.renderingSurfaceBounds.minX, 0.5, "The marker is not cut")
+            count += 1
+            return true
+        }
+        XCTAssertEqual(count, 3)
+    }
+
     func testReadOnlyNoteTakesNoKey() async throws {
         let host = UIHost(.new(blocks: [paragraph("a", "one")]))
         let session = NoteDocumentSession(key: testKey, host: host, drafts: UIDrafts())

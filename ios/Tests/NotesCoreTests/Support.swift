@@ -33,7 +33,7 @@ enum Fixture {
 let alpha = NoteScope(accountID: "acct-alpha", workspaceID: "main")
 let beta = NoteScope(accountID: "acct-beta", workspaceID: "main")
 func key(_ id: String = "1", _ scope: NoteScope = alpha) -> NoteDocumentKey { NoteDocumentKey(scope: scope, documentID: id) }
-func version(_ text: String) -> NoteVersion { NoteVersion(rawValue: text) }
+func noteVersion(_ text: String) -> NoteVersion { NoteVersion(rawValue: text) }
 func caret(_ id: String, _ offset: Int) -> NoteSelection { NoteSelection(caret: NoteTextPosition(blockID: id, utf16Offset: offset)) }
 func range(_ a: String, _ from: Int, _ b: String, _ to: Int) -> NoteSelection {
     NoteSelection(anchor: NoteTextPosition(blockID: a, utf16Offset: from), head: NoteTextPosition(blockID: b, utf16Offset: to))
@@ -55,7 +55,7 @@ extension NoteFile {
 func applying(_ operations: [NoteOperation], to file: NoteFile, id wanted: String? = nil, file path: StaticString = #filePath, line: UInt = #line) throws -> NoteFile {
     var ledger = NoteOperationLedger()
     let id = wanted ?? (file.appliedOperations.contains("op") ? "op-\(file.appliedOperations.count)" : "op")
-    let context = NoteOperationContext(scope: alpha, documentID: "1", baseVersion: version("v1"), operationID: .init(rawValue: id))
+    let context = NoteOperationContext(scope: alpha, documentID: "1", baseVersion: noteVersion("v1"), operationID: .init(rawValue: id))
     switch try NoteOperationEngine.apply(operations, to: file, context: context, ledger: &ledger) {
     case .applied(let next, _): return next
     case .unchanged: return file
@@ -265,5 +265,5 @@ actor BrokenDrafts: NoteDraftStoring {
 func item(_ id: String, folder: String? = nil, version text: String = "v1", archived: Bool = false,
           rights: NotesCapabilities = [.read, .edit, .move, .archive, .restore, .favorite]) -> NoteItem {
     NoteItem(id: id, folderID: folder, title: "Note \(id)", excerpt: "Excerpt \(id)", icon: NoteIcon(),
-             modifiedAt: Date(timeIntervalSinceReferenceDate: 0), version: version(text), isArchived: archived, capabilities: rights)
+             modifiedAt: Date(timeIntervalSinceReferenceDate: 0), version: noteVersion(text), isArchived: archived, capabilities: rights)
 }

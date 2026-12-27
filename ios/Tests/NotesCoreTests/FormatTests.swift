@@ -8,7 +8,7 @@ import XCTest
         NoteFormatSegment(text: text, kind: kind, level: level, headingBefore: before)
     }
     private func request(_ file: NoteFile, _ selection: NoteSelection? = nil) -> NoteFormatRequest {
-        NoteFormatRequest(key: key(), baseVersion: version("v1"), revision: 1, generation: 1, extent: selection == nil ? .wholeDocument : .selection,
+        NoteFormatRequest(key: key(), baseVersion: noteVersion("v1"), revision: 1, generation: 1, extent: selection == nil ? .wholeDocument : .selection,
                           selection: selection, sources: NoteFormatEngine.sources(in: file, selection: selection))
     }
     private func error(_ file: NoteFile, _ segments: [[NoteFormatSegment]]) -> NoteFormatError? {
@@ -84,7 +84,7 @@ import XCTest
 
     private func model(_ file: NoteFile = Fixture.note("one", "two")) async -> (NoteFormatModel, NoteDocumentSession, TestHost) {
         let host = TestHost()
-        await host.put(file, version("v1"), at: key())
+        await host.put(file, noteVersion("v1"), at: key())
         let session = await openSession(host)
         return (NoteFormatModel(session: session, host: host), session, host)
     }
@@ -195,7 +195,7 @@ import XCTest
 
     func testFormatUndoBelongsToTheOpenNote() async throws {
         let host = TestHost()
-        await host.put(Fixture.note("one"), version("v1"), at: key())
+        await host.put(Fixture.note("one"), noteVersion("v1"), at: key())
         var feedback: [NotesFeedback] = []
         func open() async -> NoteDetailModel {
             let detail = NoteDetailModel(key: key(), host: host, drafts: MemoryDrafts(), autosaveDelay: .seconds(60)) { feedback.append($0) }

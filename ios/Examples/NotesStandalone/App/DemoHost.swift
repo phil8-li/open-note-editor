@@ -129,8 +129,12 @@ actor DemoHost: NotesHost {
         guard entry.item.version == context.baseVersion else { return .conflict(NoteSnapshot(file: entry.file, version: entry.item.version)) }
         let version = next(context.key)
         // Comments move with the text, so that a deleted place does not come back with other words.
-        for index in (threads[context.key] ?? []).indices {
-            threads[context.key]?[index].anchor = threads[context.key]?[index].anchor?.mapped(from: entry.file, to: file)
+        if let old = threads[context.key] {
+            threads[context.key] = old.map { thread in
+                var thread = thread
+                thread.anchor = thread.anchor?.mapped(from: entry.file, to: file)
+                return thread
+            }
         }
         entry.file = file
         entry.item.version = version

@@ -6,7 +6,7 @@ import XCTest
 @MainActor final class SessionTests: XCTestCase {
     private func host(_ file: NoteFile = Fixture.note("one", "two"), at key: NoteDocumentKey = key()) async -> TestHost {
         let host = TestHost()
-        await host.put(file, version("v1"), at: key)
+        await host.put(file, noteVersion("v1"), at: key)
         return host
     }
 
@@ -18,10 +18,10 @@ import XCTest
         XCTAssertEqual(session.state, .dirty)
         await session.save()
         XCTAssertEqual(session.state, .clean)
-        XCTAssertEqual(session.version, version("v101"))
+        XCTAssertEqual(session.version, noteVersion("v101"))
         let writes = await host.writes, files = await host.savedFiles
         XCTAssertEqual(writes.count, 1)
-        XCTAssertEqual(writes[0].baseVersion, version("v1"))
+        XCTAssertEqual(writes[0].baseVersion, noteVersion("v1"))
         XCTAssertEqual(files[0].appliedOperations, [writes[0].operationID.rawValue])
         XCTAssertEqual(session.file, files[0])
         await session.save()
@@ -31,7 +31,7 @@ import XCTest
 
     func testTwoAccountsWithTheSameNoteID() async throws {
         let host = await host(Fixture.note("alpha"))
-        await host.put(Fixture.note("beta"), version("v1"), at: key("1", beta))
+        await host.put(Fixture.note("beta"), noteVersion("v1"), at: key("1", beta))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let drafts = NoteOfflineDraftStore(directory: directory)
@@ -66,7 +66,7 @@ import XCTest
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = NoteOfflineDraftStore(directory: directory)
         let file = try NoteDocumentCodec.decode(Data(Fixture.mixed.utf8)), web = try NoteDocumentCodec.decode(Fixture.web)
-        let draft = NoteDraft(key: key(), base: NoteSnapshot(file: web, version: version("v1")), file: file, pendingOperationID: .init(rawValue: "p"), updatedAt: Date())
+        let draft = NoteDraft(key: key(), base: NoteSnapshot(file: web, version: noteVersion("v1")), file: file, pendingOperationID: .init(rawValue: "p"), updatedAt: Date())
         try await store.save(draft)
         let read = try await NoteOfflineDraftStore(directory: directory).load(key())
         XCTAssertEqual(read, draft)
@@ -90,13 +90,13 @@ import XCTest
         await session.retry()
         // The first write counted once. What was typed later is still to be saved.
         XCTAssertEqual(session.state, .dirty)
-        XCTAssertEqual(session.version, version("v101"))
+        XCTAssertEqual(session.version, noteVersion("v101"))
         await session.save()
         XCTAssertEqual(session.state, .clean)
         let writes = await host.writes
         XCTAssertEqual(writes.map(\.operationID).first, id)
         XCTAssertEqual(writes.count, 2)
-        XCTAssertEqual(writes[1].baseVersion, version("v101"))
+        XCTAssertEqual(writes[1].baseVersion, noteVersion("v101"))
         let text = await host.documents[key()]?.file.texts
         XCTAssertEqual(text, ["1", "2"])
     }
@@ -171,7 +171,7 @@ import XCTest
         await gate.open()
         await save.value
         XCTAssertEqual(session.state, before)
-        XCTAssertEqual(session.version, version("v1"))
+        XCTAssertEqual(session.version, noteVersion("v1"))
         XCTAssertThrowsError(try session.apply([.remove(ids: ["b1"])]))
         // The next start finds out that the save arrived.
         let draft = await drafts.load(key())
@@ -210,7 +210,7 @@ import XCTest
         await offline.close()
 
         await host.configure { $0.isOffline = false }
-        await host.put(Fixture.note("theirs", "two"), version("v2"), at: key())
+        await host.put(Fixture.note("theirs", "two"), noteVersion("v2"), at: key())
         let session = await openSession(host, drafts)
         guard case .conflict(let conflict) = session.state else { return XCTFail("\(session.state)") }
         XCTAssertEqual(conflict.local.text("b1"), "mine")
@@ -231,7 +231,7 @@ import XCTest
             let host = await host()
             let session = await openSession(host)
             try session.apply([replaceText("b1", 0, 3, "one", "mine")])
-            await host.put(Fixture.note("theirs"), version("v2"), at: key())
+            await host.put(Fixture.note("theirs"), noteVersion("v2"), at: key())
             await session.save()
             guard case .conflict = session.state else { return XCTFail() }
             let kept = await host.documents[key()]?.file.text("b1")
@@ -274,7 +274,7 @@ import XCTest
         let archived = await openSession(host)
         XCTAssertEqual(archived.state, .readOnly(.archived))
         await host.configure { $0.rights = [.read, .edit] }
-        await host.put(try NoteDocumentCodec.decode(Data(#"{"format":"open-note-editor/note","schemaVersion":9,"blocks":[]}"#.utf8)), version("v9"), at: key())
+        await host.put(try NoteDocumentCodec.decode(Data(#"{"format":"open-note-editor/note","schemaVersion":9,"blocks":[]}"#.utf8)), noteVersion("v9"), at: key())
         let newer = await openSession(host)
         XCTAssertEqual(newer.state, .readOnly(.newerFormat))
         await host.configure { $0.rights = [] }
@@ -320,7 +320,7 @@ import XCTest
         await session.save()
         let saved = await host.documents[key()]?.file
         XCTAssertEqual(saved?.title, "")
-        await host.put(NoteFile(envelope: .blockArray, blocks: []), version("w"), at: key())
+        await host.put(NoteFile(envelope: .blockArray, blocks: []), noteVersion("w"), at: key())
         let array = await openSession(host)
         XCTAssertThrowsError(try array.setTitle("x"))
         await host.configure { $0.rights = [.read] }
@@ -371,11 +371,11 @@ import XCTest
         detail.onSaved = { _, version, _ in saved.append(version) }
         await detail.open()
         try detail.session.apply([replaceText("b1", 0, 3, "one", "1")])
-        await eventually { saved.last == version("v101") }
+        await eventually { saved.last == noteVersion("v101") }
         XCTAssertEqual(detail.session.state, .clean)
         try detail.session.apply([replaceText("b1", 0, 1, "1", "I")])
         await detail.finish()
-        XCTAssertEqual(saved.last, version("v102"))
+        XCTAssertEqual(saved.last, noteVersion("v102"))
         XCTAssertTrue(detail.session.isClosed)
         let text = await host.documents[key()]?.file.text("b1")
         XCTAssertEqual(text, "I")
@@ -400,7 +400,7 @@ import XCTest
         let texts = await host.documents[key()]?.file.texts, writes = await host.writes.count
         XCTAssertEqual(texts, ["1", "2"])
         XCTAssertEqual(writes, 2)
-        XCTAssertEqual(saved.last, version("v102"))
+        XCTAssertEqual(saved.last, noteVersion("v102"))
     }
 
     func testPauseEndsATypingStep() async throws {

@@ -111,8 +111,8 @@ import XCTest
     func testBatchState() {
         var batch = NoteBatchState()
         batch.toggle("a"); batch.toggle("b"); batch.toggle("c"); batch.toggle("c")
-        func context(_ id: String) -> NoteOperationContext { .init(scope: alpha, documentID: id, baseVersion: version("v"), operationID: .init(rawValue: "op-" + id)) }
-        batch.finish([.init(context: context("a"), result: .success(version("w"))), .init(context: context("b"), result: .failure(.offline))])
+        func context(_ id: String) -> NoteOperationContext { .init(scope: alpha, documentID: id, baseVersion: noteVersion("v"), operationID: .init(rawValue: "op-" + id)) }
+        batch.finish([.init(context: context("a"), result: .success(noteVersion("w"))), .init(context: context("b"), result: .failure(.offline))])
         XCTAssertEqual(batch.selection, ["b"])
         XCTAssertEqual(batch.failed, ["b": .offline])
         XCTAssertEqual(batch.failedContexts, [context("b")])
@@ -147,7 +147,7 @@ import XCTest
 
     func testSavedNoteUpdatesItsCard() async throws {
         let (model, host) = await model([item("1")])
-        await host.put(Fixture.note("one", title: "Old"), version("v1"), at: key())
+        await host.put(Fixture.note("one", title: "Old"), noteVersion("v1"), at: key())
         let detail = NoteDetailModel(key: key(), host: host, drafts: MemoryDrafts(), autosaveDelay: .seconds(60))
         detail.onSaved = { model.noteSaved($0, version: $1, file: $2) }
         await detail.open()
@@ -178,7 +178,7 @@ import XCTest
 
     func testDetailBarOrder() async {
         let host = TestHost()
-        await host.put(Fixture.note("one"), version("v1"), at: key())
+        await host.put(Fixture.note("one"), noteVersion("v1"), at: key())
         let session = await openSession(host)
         let ids = NotesCommands.detail(session: session, isFormatOpen: false, isFormatting: false, strings: strings).flatMap(\.commands).map(\.id)
         XCTAssertEqual(ids, ["insert", "format", "auto-format", "comments", "undo", "redo"])
@@ -192,7 +192,7 @@ import XCTest
 
     private func attachments() async -> (NoteAttachmentModel, NoteDocumentSession, TestHost, Gate) {
         let host = TestHost(), gate = Gate()
-        await host.put(Fixture.note("one", "two"), version("v1"), at: key())
+        await host.put(Fixture.note("one", "two"), noteVersion("v1"), at: key())
         await host.configure { $0.uploadGate = gate }
         let session = await openSession(host)
         session.selection = caret("b1", 0)

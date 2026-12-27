@@ -692,7 +692,9 @@ final class NoteTextView: UITextView {
         guard let textView, let layout = textView.textLayoutManager else { return nil }
         let inset = textView.textContainerInset
         let place = CGPoint(x: max(0, point.x - inset.left), y: point.y - inset.top)
-        guard place.y >= 0, let fragment = layout.textLayoutFragment(for: place), fragment.layoutFragmentFrame.maxY >= place.y,
+        // A marker is outside of the frame of its paragraph, so the middle of the line is asked too.
+        let middle = CGPoint(x: textView.textContainer.size.width / 2, y: place.y)
+        guard place.y >= 0, let fragment = layout.textLayoutFragment(for: place) ?? layout.textLayoutFragment(for: middle), fragment.layoutFragmentFrame.maxY >= place.y,
               let content = layout.textContentManager else { return nil }
         return projection.lineIndex(at: content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location))
     }

@@ -44,7 +44,7 @@ import XCTest
             try measure("\(name), encode", limit: 1_000) { _ = try NoteDocumentCodec.encode(file) }
 
             let host = TestHost()
-            await host.put(file, version("v1"), at: key())
+            await host.put(file, noteVersion("v1"), at: key())
             let session = await openSession(host)
             var projection = NoteEditorProjection(file: session.file)
             let id = session.file.blocks.last { $0.access == .text }!.id!
@@ -63,7 +63,7 @@ import XCTest
         let clock = ContinuousClock()
         for _ in 0..<40 {
             let host = TestHost(), gate = Gate()
-            await host.put(Fixture.note("one", "two"), version("v1"), at: key())
+            await host.put(Fixture.note("one", "two"), noteVersion("v1"), at: key())
             await host.configure { $0.uploadGate = gate }
             let session = await openSession(host)
             session.selection = caret("b1", 0)
