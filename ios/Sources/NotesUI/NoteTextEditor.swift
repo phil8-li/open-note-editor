@@ -40,6 +40,7 @@ public struct NoteTextEditor: UIViewRepresentable {
         let controller = context.coordinator
         controller.updateLook(theme: context.environment.notesTheme, strings: context.environment.notesStrings, isEditable: isEditable)
         update(controller)
+        if controller.session !== session { controller.rebind(session) }
         if controller.lastRevision != session.revision { controller.syncWhenSettled() }
     }
 
@@ -140,7 +141,7 @@ final class NoteTextView: UITextView {
 
 /// Keeps text view and session the same. The text view makes simple changes itself, and this reads them back as operations.
 @MainActor public final class NoteEditorController: NSObject, UITextViewDelegate, NSTextStorageDelegate, UIGestureRecognizerDelegate {
-    let session: NoteDocumentSession
+    private(set) var session: NoteDocumentSession
     private(set) var textView: NoteTextView?
     var renderer = NoteTextRenderer(theme: NotesTheme(), strings: NotesStrings(), isEditable: true, traits: .current)
     var commands: NoteEditorCommands?
@@ -158,6 +159,10 @@ final class NoteTextView: UITextView {
     private var dirty: (start: Int, tail: Int)?
     private var lastMetrics: NotesTitleMetrics?
     private var lastTyping: ContinuousClock.Instant?
+    private var observation = 0
+    /// The first visible paragraph, for a change of the width.
+    private var topAnchor: (offset: Int, distance: CGFloat)?
+    private var lastWidth: CGFloat = 0
     private var traitRegistration: (any UITraitChangeRegistration)?
 
     init(session: NoteDocumentSession) {
@@ -196,6 +201,26 @@ final class NoteTextView: UITextView {
             self?.session.composition.whenSettled { self?.restyle() }
         }
         return view
+    }
+
+    /// Another note in the same view. The text of the last one goes to its own session first.
+    func rebind(_ next: NoteDocumentSession) {
+        if textView?.markedTextRange != nil { textView?.unmarkText() }
+        readBack()
+        session.composition.setComposing(false)
+        session = next
+        projection = NoteEditorProjection(file: NoteFile(envelope: .blockArray, blocks: []))
+        commands?.pendingStyles = nil
+        dirty = nil
+        lastMetrics = nil
+        lastTyping = nil
+        topAnchor = nil
+        isSyncQueued = false
+        lastRevision = .max
+        edit { $0.replaceCharacters(in: NSRange(location: 0, length: $0.length), with: NSAttributedString(string: "")) }
+        select(0, 0)
+        sync()
+        observe()
     }
 
     func end() {
@@ -246,10 +271,38 @@ final class NoteTextView: UITextView {
         placeholder.isHidden = !(projection.length == 0 && projection.lines.count == 1 && projection.lines[0].block.type == "paragraph" && renderer.isEditable)
             || textView.markedTextRange != nil
         placeholder.frame = CGRect(x: inset.left, y: inset.top, width: max(0, width), height: placeholder.intrinsicContentSize.height)
+        if width != lastWidth {
+            let isFirst = lastWidth == 0
+            lastWidth = width
+            if !isFirst { restoreTop() }
+        }
         reportTitle()
     }
 
-    public func scrollViewDidScroll(_ scrollView: UIScrollView) { reportTitle() }
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        rememberTop()
+        reportTitle()
+    }
+
+    /// Only while the width is the one of the last layout. A rotation scrolls before it has measured the new lines.
+    private func rememberTop() {
+        guard let textView, let layout = textView.textLayoutManager, let content = layout.textContentManager else { return }
+        let inset = textView.textContainerInset
+        guard textView.bounds.width - inset.left - inset.right == lastWidth else { return }
+        let y = textView.bounds.minY + textView.adjustedContentInset.top - inset.top
+        guard y > 0, let fragment = layout.textLayoutFragment(for: CGPoint(x: 0, y: y)) else { topAnchor = nil; return }
+        topAnchor = (content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location), y - fragment.layoutFragmentFrame.minY)
+    }
+
+    private func restoreTop() {
+        guard let textView, let topAnchor, let layout = textView.textLayoutManager, let content = layout.textContentManager,
+              let place = content.location(content.documentRange.location, offsetBy: topAnchor.offset) else { return }
+        layout.ensureLayout(for: NSTextRange(location: place))
+        guard let fragment = layout.textLayoutFragment(for: place) else { return }
+        let distance = min(topAnchor.distance, max(0, fragment.layoutFragmentFrame.height - 1))
+        let y = fragment.layoutFragmentFrame.minY + distance + textView.textContainerInset.top - textView.adjustedContentInset.top
+        textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: max(-textView.adjustedContentInset.top, y)), animated: false)
+    }
 
     /// Only when the answer to "is the title above the bar" can change, so scrolling does not redraw the page.
     func reportTitle() {
@@ -271,9 +324,11 @@ final class NoteTextView: UITextView {
     // MARK: session to view
 
     func observe() {
+        observation += 1
+        let mine = observation
         withObservationTracking { _ = session.revision } onChange: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, !self.isEnded else { return }
+                guard let self, !self.isEnded, self.observation == mine else { return }
                 self.syncWhenSettled()
                 self.observe()
             }
@@ -284,9 +339,11 @@ final class NoteTextView: UITextView {
     func syncWhenSettled() {
         guard !isSyncQueued else { return }
         isSyncQueued = true
-        session.composition.whenSettled { [weak self] in
-            self?.isSyncQueued = false
-            self?.sync()
+        let current = session
+        current.composition.whenSettled { [weak self] in
+            guard let self, self.session === current else { return }
+            self.isSyncQueued = false
+            self.sync()
         }
     }
 
@@ -483,7 +540,8 @@ final class NoteTextView: UITextView {
         do {
             if first == last, line.isEditable, !paragraph.contains("\n"), !paragraph.contains("\r") {
                 let pending = commands?.pendingStyles
-                let operations = projection.change(line: first, to: paragraph, styles: pending, in: session.file)
+                let edited = max(0, dirty.start - start)..<max(0, dirty.start - start, oldEnd - start)
+                let operations = projection.change(line: first, to: paragraph, edited: edited, styles: pending, in: session.file)
                 if operations.isEmpty { return }
                 // A pause starts a new undo step.
                 let now = ContinuousClock.now
@@ -744,8 +802,10 @@ struct NoteTitleField: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView(usingTextLayoutManager: true)
-        view.delegate = context.coordinator
+        let view = NoteTitleTextView(usingTextLayoutManager: true)
+        let coordinator = context.coordinator
+        view.onUnmark = { [weak coordinator, weak view] in if let view { coordinator?.textViewDidChange(view) } }
+        view.delegate = coordinator
         view.isScrollEnabled = false
         view.backgroundColor = .clear
         view.textContainerInset = .zero
@@ -763,8 +823,15 @@ struct NoteTitleField: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         let coordinator = context.coordinator
-        coordinator.session = session
+        if coordinator.session !== session {
+            // The words of the last note go to that note.
+            if view.markedTextRange != nil { view.unmarkText() }
+            coordinator.session = session
+            coordinator.shown = nil
+        }
         coordinator.onReturn = onReturn
+        // While a word is composed, not even the font may change.
+        guard view.markedTextRange == nil else { return }
         let font = UIFontMetrics(forTextStyle: .title1).scaledFont(for: .systemFont(ofSize: 28, weight: .bold))
         if view.font != font { view.font = font }
         view.textColor = UIColor(theme.primaryText)
@@ -772,11 +839,12 @@ struct NoteTitleField: UIViewRepresentable {
         view.accessibilityLabel = strings.titlePlaceholder
         view.accessibilityHint = isEditable ? nil : strings.titleReadOnly
         view.accessibilityTraits.insert(.header)
-        if view.markedTextRange == nil, !view.text.utf16.elementsEqual(text.utf16) {
+        if !view.text.utf16.elementsEqual(text.utf16) {
             let selected = view.selectedRange
             view.text = text
             view.selectedRange = NSRange(location: min(selected.location, view.text.utf16.count), length: 0)
         }
+        coordinator.shown = text
         coordinator.placeholder.font = font
         coordinator.placeholder.text = strings.titlePlaceholder
         coordinator.placeholder.sizeToFit()
@@ -790,6 +858,8 @@ struct NoteTitleField: UIViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, UITextViewDelegate {
         weak var session: NoteDocumentSession?
+        /// The title on the screen. It can come from the list, and leaving the field does not write that one into the note.
+        var shown: String?
         var onReturn: @MainActor () -> Void = {}
         let placeholder = UILabel()
 
@@ -806,11 +876,22 @@ struct NoteTitleField: UIViewRepresentable {
             placeholder.isHidden = !view.text.isEmpty
             guard let session else { return }
             if view.markedTextRange != nil { session.composition.setComposing(true); return }
-            try? session.setTitle(view.text)
-            session.composition.setComposing(false)
+            if let shown, !shown.utf16.elementsEqual(view.text.utf16) {
+                self.shown = view.text
+                try? session.setTitle(view.text)
+            }
+            if session.composition.isComposing { session.composition.setComposing(false) }
         }
 
         func textViewDidEndEditing(_ view: UITextView) { textViewDidChange(view) }
+    }
+}
+
+final class NoteTitleTextView: UITextView {
+    var onUnmark: (@MainActor () -> Void)?
+    override func unmarkText() {
+        super.unmarkText()
+        onUnmark?()
     }
 }
 

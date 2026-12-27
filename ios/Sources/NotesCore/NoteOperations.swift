@@ -9,6 +9,12 @@ public struct NoteScope: Hashable, Codable, Sendable {
         self.accountID = accountID
         self.workspaceID = workspaceID
     }
+    // Ids are bytes. Swift's own `==` would join two accounts whose names are only encoded differently.
+    public static func == (a: Self, b: Self) -> Bool { sameBytes(a.accountID, b.accountID) && sameBytes(a.workspaceID, b.workspaceID) }
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(bytesOf: accountID)
+        hasher.combine(bytesOf: workspaceID)
+    }
 }
 
 public struct NoteDocumentKey: Hashable, Codable, Sendable {
@@ -18,18 +24,27 @@ public struct NoteDocumentKey: Hashable, Codable, Sendable {
         self.scope = scope
         self.documentID = documentID
     }
+    public static func == (a: Self, b: Self) -> Bool { a.scope == b.scope && sameBytes(a.documentID, b.documentID) }
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(scope)
+        hasher.combine(bytesOf: documentID)
+    }
 }
 
 /// Opaque. Two versions are equal or not, and no version is newer than another one.
 public struct NoteVersion: Hashable, Codable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
+    public static func == (a: Self, b: Self) -> Bool { sameBytes(a.rawValue, b.rawValue) }
+    public func hash(into hasher: inout Hasher) { hasher.combine(bytesOf: rawValue) }
 }
 
 /// 1...180 UTF-16 units.
 public struct NoteOperationID: Hashable, Codable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
+    public static func == (a: Self, b: Self) -> Bool { sameBytes(a.rawValue, b.rawValue) }
+    public func hash(into hasher: inout Hasher) { hasher.combine(bytesOf: rawValue) }
     public static func make() -> NoteOperationID { .init(rawValue: UUID().uuidString.lowercased()) }
     var isValid: Bool { (1...180).contains(rawValue.utf16.count) }
 }
@@ -46,6 +61,12 @@ public struct NoteOperationContext: Hashable, Codable, Sendable {
         self.operationID = operationID
     }
     public var key: NoteDocumentKey { .init(scope: scope, documentID: documentID) }
+    public static func == (a: Self, b: Self) -> Bool { a.key == b.key && a.baseVersion == b.baseVersion && a.operationID == b.operationID }
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(key)
+        hasher.combine(baseVersion)
+        hasher.combine(operationID)
+    }
 }
 
 // MARK: - Operations
@@ -282,6 +303,15 @@ public enum NoteOperationEngine {
     public static func apply(_ operations: [NoteOperation], to file: NoteFile, context: NoteOperationContext,
                              ledger: inout NoteOperationLedger) throws -> Result {
         guard context.operationID.isValid else { throw NoteOperationError(code: .invalidOperation, index: -1, blockID: nil) }
+        var steps: [Step] = []
+        return try apply(operations, to: file, context: context, ledger: &ledger, steps: &steps)
+    }
+
+    /// One operation of a list, with the note right before and after it.
+    struct Step: Sendable { let operation: NoteOperation; let before: NoteFile; let after: NoteFile }
+
+    static func apply(_ operations: [NoteOperation], to file: NoteFile, context: NoteOperationContext,
+                      ledger: inout NoteOperationLedger, steps: inout [Step]) throws -> Result {
         try validate(operations)
         let digest = digest(operations)
         switch ledger.judge(context, digest: digest) {
@@ -290,12 +320,18 @@ public enum NoteOperationEngine {
         case let verdict: return .refused(verdict)
         }
         if operations.isEmpty { return .unchanged }
+        // A newer format can mean something else with the same keys.
+        if file.isNewerThanReader { throw NoteOperationError(code: .schemaRejected, index: -1, blockID: nil) }
         let id = context.operationID.rawValue
         // Without a digest there is no proof that the payload was the same, but the change is there.
         if file.appliedOperations.contains(where: { sameBytes($0, id) }) || hasBlocks(of: id, in: file.blocks) { return .duplicate }
 
         var run = Run(operationID: id, blocks: file.blocks)
-        for (index, operation) in operations.enumerated() { try run.apply(operation, index: index) }
+        for (index, operation) in operations.enumerated() {
+            let before = run.blocks
+            try run.apply(operation, index: index)
+            steps.append(Step(operation: operation, before: NoteFile(envelope: file.envelope, blocks: before), after: NoteFile(envelope: file.envelope, blocks: run.blocks)))
+        }
         guard run.changed else { return .unchanged }
         ledger.record(context, digest: digest)
         var next = file
@@ -337,11 +373,11 @@ public enum NoteOperationEngine {
                     if let id = block.object?["id"], !(id.stringValue.map(isValidID) ?? false) { failed = true }
                 }
                 if failed { throw invalid() }
-                for block in list { characters += size(block.json) }
+                characters += size(.array(list.map(\.json)))
             }
             func check(_ ids: [String]) throws {
                 if ids.isEmpty || !ids.allSatisfy(isValidID) { throw invalid() }
-                characters += ids.reduce(0) { $0 + $1.utf16.count + 3 }
+                characters += size(.array(ids.map { .string($0) }))
             }
             switch operation {
             case .insert(let place, let list): try check(place); try count(list)
@@ -350,7 +386,7 @@ public enum NoteOperationEngine {
                 try count(list)
             case .update(let id, let type, let props):
                 if !isValidID(id) || (type == nil && props == nil) || type?.isEmpty == true { throw invalid(id) }
-                characters += props.map { size(.object($0)) } ?? 0
+                characters += size(operation.json)
             case .replaceText(let id, let cell, let from, let to, let expect, let text):
                 if !isValidID(id) || from < 0 || to < from { throw invalid(id) }
                 if let cell, cell.row < 0 || cell.column < 0 { throw invalid(id) }
@@ -368,7 +404,7 @@ public enum NoteOperationEngine {
         switch json {
         case .null: return 4
         case .bool(let value): return value ? 4 : 5
-        case .number(let value): return value.literal.utf8.count
+        case .number(let value): return script(value).utf8.count
         case .string(let value): return value.utf16.count + 2
         case .array(let items): return items.reduce(2 + max(0, items.count - 1)) { $0 + size($1) }
         case .object(let object):
@@ -425,8 +461,13 @@ public enum NoteOperationEngine {
             var ids: [String] = []
             let result = list.enumerated().map { offset, block in
                 var block = block
-                let id = block.storedID ?? (offset == 0 ? firstID : nil) ?? "\(operationID)/\(base + offset)"
-                assign(id, to: &block, &ids)
+                // A block of this note that has no id in the file, and is not the one that is edited, is not touched.
+                if let id = block.temporary?.own, offset > 0 || !sameBytes(id, firstID) {
+                    carry(id, &block, &ids)
+                    return block
+                }
+                block.keepTemporaryID()
+                assign(block.storedID ?? (offset == 0 ? firstID : nil) ?? "\(operationID)/\(base + offset)", to: &block, &ids)
                 return block
             }
             var present: Set<ByteKey> = []
@@ -449,14 +490,26 @@ public enum NoteOperationEngine {
                 if block.storedID == nil { block.setID(id) }
                 ids.append(id)
             }
+            assignChildren(of: &block, &ids)
+        }
+
+        private mutating func carry(_ id: String, _ block: inout NoteBlock, _ ids: inout [String]) {
+            ids.append(id)
+            assignChildren(of: &block, &ids)
+        }
+
+        private mutating func assignChildren(of block: inout NoteBlock, _ ids: inout [String]) {
             guard block.hasChildren else { return }
-            block.children = block.children.map { child in
+            let old = block.children
+            let next = old.map { child in
                 var child = child
+                if let id = child.temporary?.own { carry(id, &child, &ids); return child }
                 var id = child.storedID
                 if id == nil { id = "\(operationID)/n\(nestedCount)"; nestedCount += 1 }
                 assign(id!, to: &child, &ids)
                 return child
             }
+            if next != old { block.children = next }
         }
 
         /// New content must be readable for the person. Content that the note has already can be repeated.
@@ -510,6 +563,7 @@ public enum NoteOperationEngine {
                 NoteTree.updateSiblings(of: path[...], in: &blocks) { $0.insert(contentsOf: list, at: offset) }
             case .inside(let id):
                 let path = try locate(id, index)
+                guard NoteTree.block(at: path, in: blocks).canHoldChildren else { throw NoteOperationError(code: .schemaRejected, index: index, blockID: id) }
                 NoteTree.update(at: path[...], in: &blocks) { $0.children += list }
             }
         }
@@ -537,7 +591,7 @@ public enum NoteOperationEngine {
             let path = try locate(id, index)
             let rejected = NoteOperationError(code: .schemaRejected, index: index, blockID: id)
             let old = NoteTree.block(at: path, in: blocks)
-            guard old.object != nil else { throw rejected }
+            guard old.access != .readOnly else { throw rejected }
             var next = old
             var known = NoteBlockType.props(of: old.type)
             if let type, !sameBytes(type, old.type) {
@@ -550,8 +604,7 @@ public enum NoteOperationEngine {
                 object["type"] = .string(type)
                 if kind == NoteBlockType.Kind.none { object["content"] = nil }
                 next.json = .object(object)
-                var kept = next.props
-                for key in kept.keys where known?[key] != nil && target[key] == nil { kept[key] = nil }
+                let kept = NoteBlockType.props(next.props, from: old.type, to: type)
                 if kept != next.props { next.props = kept }
                 known = target
             }

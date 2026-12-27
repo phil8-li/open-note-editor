@@ -35,8 +35,9 @@ public struct NoteCommentAnchor: Hashable, Codable, Sendable {
         }
     }
 
-    /// Between two versions of the note without the operation: the smallest change of the block's text.
-    func mapped(from before: NoteFile, to after: NoteFile) -> NoteCommentAnchor {
+    /// Between two versions of the note without the operations: the smallest change of the block's text. A host that stores
+    /// anchors can use this at each save, so that the next reader does not find an old place with new words.
+    public func mapped(from before: NoteFile, to after: NoteFile) -> NoteCommentAnchor {
         if invalidation != nil { return self }
         guard let block = after.block(id: blockID) else { return invalidated(.blockRemoved) }
         guard let next = Self.text(of: block, cell) else { return invalidated(.textRemoved) }
@@ -78,10 +79,7 @@ public struct NoteCommentAnchor: Hashable, Codable, Sendable {
         for piece in siblings[path.last!...].prefix(count) {
             guard let id = piece.id, let text = piece.plainText else { return nil }
             let part = Array(text.utf16)
-            // A heading that the format added is not a piece of the old text.
-            guard at + part.count <= units.count, Array(units[at..<(at + part.count)]) == part else {
-                if piece.type == "heading" { continue } else { return nil }
-            }
+            guard at + part.count <= units.count, Array(units[at..<(at + part.count)]) == part else { return nil }
             let end = at + part.count
             if from >= at, from < end || (from == end && end == units.count) {
                 return NoteCommentAnchor(blockID: id, from: from - at, to: min(to, end) - at, quote: quote)
@@ -127,6 +125,27 @@ public enum NoteCommentChange: Hashable, Sendable {
     case edit(threadID: String, commentID: String, text: String)
     case delete(threadID: String, commentID: String)
     case setResolved(threadID: String, Bool)
+
+    private var parts: (kind: Int, anchor: NoteCommentAnchor?, texts: [String], flag: Bool) {
+        switch self {
+        case .create(let anchor, let text): (0, anchor, [text], false)
+        case .reply(let thread, let text): (1, nil, [thread, text], false)
+        case .edit(let thread, let comment, let text): (2, nil, [thread, comment, text], false)
+        case .delete(let thread, let comment): (3, nil, [thread, comment], false)
+        case .setResolved(let thread, let value): (4, nil, [thread], value)
+        }
+    }
+    /// By bytes: another payload needs another operation id.
+    public static func == (a: Self, b: Self) -> Bool {
+        let x = a.parts, y = b.parts
+        return x.kind == y.kind && x.flag == y.flag && x.anchor == y.anchor && x.texts.count == y.texts.count && zip(x.texts, y.texts).allSatisfy { sameBytes($0, $1) }
+    }
+    public func hash(into hasher: inout Hasher) {
+        let parts = parts
+        hasher.combine(parts.kind)
+        hasher.combine(parts.flag)
+        for text in parts.texts { hasher.combine(bytesOf: text) }
+    }
 }
 
 public enum NoteCommentAction: String, CaseIterable, Hashable, Sendable {
@@ -159,72 +178,116 @@ public enum NoteCommentAction: String, CaseIterable, Hashable, Sendable {
     public private(set) var isRevoked = false
     public private(set) var capabilities: NotesCapabilities = []
 
+    private enum Event {
+        case steps([NoteOperationEngine.Step])
+        case difference(NoteFile, NoteFile)
+    }
     @ObservationIgnored private let session: NoteDocumentSession
     @ObservationIgnored private let host: any NotesHost
     @ObservationIgnored private var draftOperationID: NoteOperationID?
-    @ObservationIgnored private var generation: UInt64 = 0
-    @ObservationIgnored private var beforeStep: [UInt64: [String: NoteCommentAnchor]] = [:]
-    @ObservationIgnored private var afterStep: [UInt64: [String: NoteCommentAnchor]] = [:]
+    /// Raised when the access ends. Answers of older calls are dropped.
+    @ObservationIgnored private var epoch: UInt64 = 0
+    @ObservationIgnored private var loadRun: UInt64 = 0
+    /// Raised by each list that a change returned. A slower load is older than that.
+    @ObservationIgnored private var listVersion: UInt64 = 0
+    @ObservationIgnored private var beforeStep: [UInt64: [ByteKey: NoteCommentAnchor]] = [:]
+    @ObservationIgnored private var afterStep: [UInt64: [ByteKey: NoteCommentAnchor]] = [:]
+    /// The note as it was opened, and each edit since then, until the first list arrives. Without this, a comment whose
+    /// text was deleted before that would look alive.
+    @ObservationIgnored private var opened: NoteFile?
+    @ObservationIgnored private var journal: [Event] = []
+    @ObservationIgnored private var hasLoaded = false
+    /// The edits while a new comment is on its way.
+    @ObservationIgnored private var submitJournal: [Event]?
+    static let journalLimit = 400
 
     public init(session: NoteDocumentSession, host: any NotesHost) {
         self.session = session
         self.host = host
+        if session.version != nil { opened = session.file }
         session.observers[ObjectIdentifier(self)] = .init(owner: self) { [weak self] change, before, after in
             self?.sessionChanged(change, before, after)
         }
     }
 
+    // MARK: host
+
     public func load() async {
         guard !session.isClosed else { return }
-        generation += 1
-        let mine = generation
+        loadRun += 1
+        let mine = loadRun, started = epoch, list = listVersion
+        func isCurrent() -> Bool { mine == loadRun && started == epoch && !session.isClosed }
         isLoading = true
-        defer { if mine == generation { isLoading = false } }
+        defer { if mine == loadRun { isLoading = false } }
         do {
             let granted = try await host.capabilities(for: .note(id: session.key.documentID), in: session.key.scope)
-            guard mine == generation, !session.isClosed else { return }
+            guard isCurrent() else { return }
             guard granted.contains(.read) else { accessRevoked(); return }
             capabilities = granted
             let result = try await host.commentThreads(for: session.key)
-            guard mine == generation, !session.isClosed else { return }
-            take(result)
-            failure = nil
+            guard isCurrent() else { return }
             isRevoked = false
+            if draft == nil { failure = nil }
+            if list == listVersion { take(result) }
         } catch {
-            guard mine == generation, !session.isClosed else { return }
-            failed(.from(error))
+            guard isCurrent() else { return }
+            switch NoteFailure.from(error) {
+            case .permissionDenied, .notFound: accessRevoked()
+            case let failure: if draft == nil { self.failure = failure }
+            }
         }
     }
 
     /// A second call while one runs returns false. A retry of the same change uses the same operation id.
     @discardableResult public func submit(_ change: NoteCommentChange) async -> Bool {
-        guard !isSubmitting, !session.isClosed, !isRevoked, let version = session.version else { return false }
+        guard !isSubmitting, !session.isClosed, !isRevoked, session.version != nil else { return false }
         if draft != change || draftOperationID == nil { draftOperationID = .make() }
         let id = draftOperationID!
         draft = change
         failure = nil
         isSubmitting = true
-        generation += 1
-        let mine = generation
-        defer { if mine == generation { isSubmitting = false } }
+        submitJournal = []
+        let started = epoch
+        func isCurrent() -> Bool { started == epoch && !session.isClosed }
+        defer {
+            if started == epoch {
+                isSubmitting = false
+                submitJournal = nil
+            }
+        }
         do {
             let granted = try await host.capabilities(for: .note(id: session.key.documentID), in: session.key.scope)
-            guard mine == generation, !session.isClosed else { return false }
+            guard isCurrent() else { return false }
             guard granted.contains(.read) else { accessRevoked(); return false }
             capabilities = granted
-            guard isAllowed(change, granted) else { throw NoteFailure.permissionDenied }
+            guard isAllowed(change, granted), let version = session.version else { throw NoteFailure.permissionDenied }
             let context = NoteOperationContext(scope: session.key.scope, documentID: session.key.documentID, baseVersion: version, operationID: id)
             let result = try await host.commit(change, context: context)
-            guard mine == generation, !session.isClosed else { return false }
-            take(result)
+            guard isCurrent() else { return false }
+            listVersion += 1
+            var sent: NoteCommentAnchor?
+            if case .create(let anchor, _) = change { sent = anchor }
+            take(result, sent: sent)
             draft = nil
             draftOperationID = nil
             return true
         } catch {
-            guard mine == generation, !session.isClosed else { return false }
-            failed(.from(error))
+            guard isCurrent() else { return false }
+            let failure = NoteFailure.from(error)
+            if failure == .permissionDenied, await isUnreadable() {
+                if isCurrent() { accessRevoked() }
+                return false
+            }
+            guard isCurrent() else { return false }
+            self.failure = failure
             return false
         }
+    }
+
+    /// A refused action does not say if the comments may still be read.
+    private func isUnreadable() async -> Bool {
+        do { return try await !host.capabilities(for: .note(id: session.key.documentID), in: session.key.scope).contains(.read) }
+        catch { return NoteFailure.from(error) == .permissionDenied }
     }
 
     public func discardDraft() {
@@ -234,34 +297,30 @@ public enum NoteCommentAction: String, CaseIterable, Hashable, Sendable {
         failure = nil
     }
 
+    /// Against the list as it is now. A thread can be resolved or gone since the person began to write.
     private func isAllowed(_ change: NoteCommentChange, _ granted: NotesCapabilities) -> Bool {
-        func comment(_ threadID: String, _ commentID: String) -> (NoteComment, NoteCommentThread)? {
+        func can(_ action: NoteCommentAction, _ threadID: String, _ commentID: String? = nil) -> Bool {
             guard let thread = threads.first(where: { sameBytes($0.id, threadID) }),
-                  let comment = thread.comments.first(where: { sameBytes($0.id, commentID) }) else { return nil }
-            return (comment, thread)
+                  let comment = thread.comments.first(where: { commentID == nil || sameBytes($0.id, commentID) }) else { return false }
+            return NoteCommentAction.available(for: comment, in: thread, capabilities: granted).contains(action)
         }
         switch change {
-        case .create, .reply: return granted.contains(.comment)
-        case .edit(let thread, let id, _):
-            return comment(thread, id).map { NoteCommentAction.available(for: $0.0, in: $0.1, capabilities: granted).contains(.edit) } ?? false
-        case .delete(let thread, let id):
-            return comment(thread, id).map { NoteCommentAction.available(for: $0.0, in: $0.1, capabilities: granted).contains(.delete) } ?? false
-        case .setResolved: return granted.contains(.resolveComment)
+        case .create: return granted.contains(.comment)
+        case .reply(let thread, _): return can(.reply, thread)
+        case .edit(let thread, let id, _): return can(.edit, thread, id)
+        case .delete(let thread, let id): return can(.delete, thread, id)
+        case .setResolved(let thread, let value): return can(value ? .resolve : .reopen, thread)
         }
-    }
-
-    private func failed(_ failure: NoteFailure) {
-        if failure == .notFound { accessRevoked() }
-        self.failure = failure
     }
 
     /// Clears threads and draft at once. Later answers are dropped.
     public func accessRevoked() {
-        generation += 1
+        epoch += 1
         threads = []
         draft = nil
         draftOperationID = nil
         isSubmitting = false
+        submitJournal = nil
         isLoading = false
         isRevoked = true
         failure = .permissionDenied
@@ -270,49 +329,78 @@ public enum NoteCommentAction: String, CaseIterable, Hashable, Sendable {
         afterStep = [:]
     }
 
+    // MARK: anchors
+
     /// The host knows the saved note. Local edits since then move its anchors, and an anchor that was lost here stays lost.
-    private func take(_ result: [NoteCommentThread]) {
+    private func take(_ result: [NoteCommentThread], sent: NoteCommentAnchor? = nil) {
         let known = Dictionary(threads.map { (ByteKey($0.id), $0.anchor) }, uniquingKeysWith: { first, _ in first })
         threads = result.map { thread in
             var thread = thread
-            if let local = known[ByteKey(thread.id)], let local {
-                if thread.anchor?.invalidation == nil { thread.anchor = local }
-            } else if let anchor = thread.anchor, let base = session.base?.file,
-                      let block = base.block(id: anchor.blockID),
-                      Self.quoteMatches(anchor, block) {
-                thread.anchor = anchor.mapped(from: base, to: session.file)
-            } else if let anchor = thread.anchor, session.file.block(id: anchor.blockID) == nil {
-                thread.anchor = anchor.mapped(from: session.file, to: session.file)
-            }
+            guard let anchor = thread.anchor, anchor.invalidation == nil else { return thread }
+            if let local = known[ByteKey(thread.id)], let local { thread.anchor = local }
+            else if let sent, anchor == sent { thread.anchor = moved(sent, submitJournal ?? []) }
+            else if !hasLoaded, let opened, Self.quoteMatches(anchor, opened) { thread.anchor = moved(anchor, journal) }
+            else if let base = session.base?.file, Self.quoteMatches(anchor, base) { thread.anchor = anchor.mapped(from: base, to: session.file) }
+            else { thread.anchor = Self.checked(anchor, session.file) }
             return thread
         }
+        hasLoaded = true
+        journal = []
+        opened = nil
     }
 
-    /// False for a comment on text that was typed here and is not saved yet: its offsets are already local ones.
-    private static func quoteMatches(_ anchor: NoteCommentAnchor, _ block: NoteBlock) -> Bool {
-        guard let text = NoteCommentAnchor.text(of: block, anchor.cell), anchor.to <= text.utf16.count, anchor.from <= anchor.to else { return false }
+    private static func quoteMatches(_ anchor: NoteCommentAnchor, _ file: NoteFile) -> Bool {
+        guard let text = file.block(id: anchor.blockID).flatMap({ NoteCommentAnchor.text(of: $0, anchor.cell) }),
+              anchor.from >= 0, anchor.from <= anchor.to, anchor.to <= text.utf16.count else { return false }
         return sameBytes(text.utf16Slice(anchor.from, anchor.to), anchor.quote)
     }
 
-    // MARK: anchors
+    /// The host can know a newer text than the quote. A place that does not exist is lost.
+    private static func checked(_ anchor: NoteCommentAnchor, _ file: NoteFile) -> NoteCommentAnchor {
+        var anchor = anchor
+        guard let block = file.block(id: anchor.blockID) else { anchor.invalidation = .blockRemoved; return anchor }
+        let length = NoteCommentAnchor.text(of: block, anchor.cell)?.utf16.count ?? -1
+        if anchor.from < 0 || anchor.from > anchor.to || anchor.to > length { anchor.invalidation = .textRemoved }
+        return anchor
+    }
 
-    private var anchors: [String: NoteCommentAnchor] {
-        Dictionary(threads.compactMap { thread in thread.anchor.map { (thread.id, $0) } }, uniquingKeysWith: { first, _ in first })
+    private func moved(_ anchor: NoteCommentAnchor, _ events: [Event]) -> NoteCommentAnchor {
+        events.reduce(anchor) { anchor, event in
+            switch event {
+            case .steps(let steps): Self.moved(anchor, steps)
+            case .difference(let before, let after): anchor.mapped(from: before, to: after)
+            }
+        }
+    }
+
+    /// Each operation knows its exact range in the text right before it.
+    private static func moved(_ anchor: NoteCommentAnchor, _ steps: [NoteOperationEngine.Step]) -> NoteCommentAnchor {
+        steps.reduce(anchor) { $0.mapped(through: $1.operation, before: $1.before, after: $1.after) }
+    }
+
+    private var anchors: [ByteKey: NoteCommentAnchor] {
+        Dictionary(threads.compactMap { thread in thread.anchor.map { (ByteKey(thread.id), $0) } }, uniquingKeysWith: { first, _ in first })
     }
 
     private func sessionChanged(_ change: NoteDocumentSession.Change, _ before: NoteFile, _ after: NoteFile) {
+        let event: Event
+        switch change {
+        case .applied(let steps, _):
+            if steps.isEmpty { return }
+            event = .steps(steps)
+        case .undone, .redone, .replaced: event = .difference(before, after)
+        }
+        submitJournal?.append(event)
+        guard hasLoaded else {
+            if case .replaced = change { opened = after; journal = [] } else { record(event) }
+            return
+        }
         guard !threads.isEmpty else { return }
         switch change {
-        case .applied(let operations, let step):
-            if operations.isEmpty { return }
+        case .applied(let steps, let step):
             if beforeStep[step] == nil { beforeStep[step] = anchors }
             trim(step)
-            for index in threads.indices {
-                guard let anchor = threads[index].anchor else { continue }
-                // One operation knows its exact range. More of them are compared by their result.
-                threads[index].anchor = operations.count == 1 ? anchor.mapped(through: operations[0], before: before, after: after)
-                    : mapped(anchor, through: operations, before, after)
-            }
+            for index in threads.indices { threads[index].anchor = threads[index].anchor.map { Self.moved($0, steps) } }
         case .undone(let step):
             afterStep[step] = anchors
             restore(beforeStep[step], before, after)
@@ -324,18 +412,21 @@ public enum NoteCommentAction: String, CaseIterable, Hashable, Sendable {
         }
     }
 
-    private func mapped(_ anchor: NoteCommentAnchor, through operations: [NoteOperation], _ before: NoteFile, _ after: NoteFile) -> NoteCommentAnchor {
-        for operation in operations {
-            if case .replace(let id, _) = operation, sameBytes(id, anchor.blockID) { return anchor.mapped(through: operation, before: before, after: after) }
-        }
-        return anchor.mapped(from: before, to: after)
+    private func record(_ event: Event) {
+        journal.append(event)
+        guard journal.count > Self.journalLimit else { return }
+        // Long offline work: the first half becomes one difference.
+        func first(_ event: Event) -> NoteFile { switch event { case .steps(let steps): steps[0].before; case .difference(let before, _): before } }
+        func last(_ event: Event) -> NoteFile { switch event { case .steps(let steps): steps[steps.count - 1].after; case .difference(_, let after): after } }
+        let half = Self.journalLimit / 2
+        journal.replaceSubrange(0..<half, with: [.difference(first(journal[0]), last(journal[half - 1]))])
     }
 
     /// Undo puts the old places back, but a place that was lost stays lost.
-    private func restore(_ saved: [String: NoteCommentAnchor]?, _ before: NoteFile, _ after: NoteFile) {
+    private func restore(_ saved: [ByteKey: NoteCommentAnchor]?, _ before: NoteFile, _ after: NoteFile) {
         for index in threads.indices {
             guard let anchor = threads[index].anchor, anchor.invalidation == nil else { continue }
-            if let old = saved?[threads[index].id], old.invalidation == nil { threads[index].anchor = old }
+            if let old = saved?[ByteKey(threads[index].id)], old.invalidation == nil { threads[index].anchor = old }
             else { threads[index].anchor = anchor.mapped(from: before, to: after) }
         }
     }

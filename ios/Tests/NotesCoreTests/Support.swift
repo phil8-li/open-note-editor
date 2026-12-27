@@ -78,8 +78,9 @@ actor Gate {
         waiting.forEach { $0.resume() }
         waiting = []
     }
-    func arrived(_ count: Int = 1) async {
+    func arrived(_ count: Int = 1, file: StaticString = #filePath, line: UInt = #line) async {
         for _ in 0..<2_000 where arrivals < count { try? await Task.sleep(for: .milliseconds(1)) }
+        if arrivals < count { XCTFail("Nothing arrived at the gate", file: file, line: line) }
     }
 }
 
@@ -117,6 +118,11 @@ actor TestHost: NotesHost {
     var created: [NoteOperationID: NoteItem] = [:]
     var createdFiles: [NoteFile] = []
     var createFailure: NoteFailure?
+    /// Creates the note, and then loses the answer.
+    var losesCreateAnswer = false
+    var shares = 0
+    var lost: (NoteFile, NoteOperationContext)?
+    var deniesReads = false
 
     func configure(_ change: @Sendable (isolated TestHost) -> Void) { change(self) }
     func put(_ file: NoteFile, _ version: NoteVersion, at key: NoteDocumentKey) { documents[key] = NoteSnapshot(file: file, version: version) }
@@ -144,7 +150,10 @@ actor TestHost: NotesHost {
     func save(_ file: NoteFile, context: NoteOperationContext) async throws -> NoteSaveResult {
         if let saveGate { await saveGate.pass() }
         try online()
-        if losesRequest { throw NoteFailure.timedOut }
+        if losesRequest {
+            lost = (file, context)
+            throw NoteFailure.timedOut
+        }
         if let version = applied[context.operationID] { return .saved(version) }
         guard let current = documents[context.key] else { throw NoteFailure.notFound }
         if current.version != context.baseVersion { return .conflict(current) }
@@ -170,6 +179,7 @@ actor TestHost: NotesHost {
                             modifiedAt: Date(timeIntervalSinceReferenceDate: 0), version: newVersion(), capabilities: rights)
         created[operationID] = item
         createdFiles.append(file)
+        if losesCreateAnswer { throw NoteFailure.timedOut }
         return item
     }
     func mutate(_ mutation: NoteItemMutation, items: [NoteOperationContext]) async throws -> [NoteItemResult] {
@@ -183,7 +193,8 @@ actor TestHost: NotesHost {
         }
     }
     func shareLink(for target: NotesTarget, in scope: NoteScope) async throws -> NoteShareLink {
-        NoteShareLink(url: URL(string: "https://example.com/share")!, audience: "Everyone in this workspace")
+        shares += 1
+        return NoteShareLink(url: URL(string: "https://example.com/share")!, audience: "Everyone in this workspace")
     }
     func uploadAttachment(_ upload: NoteAttachmentUpload) async throws -> NoteAttachment {
         if let uploadGate { await uploadGate.pass() }
@@ -198,7 +209,10 @@ actor TestHost: NotesHost {
             .init(id: source.id, segments: [NoteFormatSegment(text: source.text, kind: "bulletListItem", level: nil, headingBefore: nil)])
         })
     }
-    func commentThreads(for key: NoteDocumentKey) async throws -> [NoteCommentThread] { threads }
+    func commentThreads(for key: NoteDocumentKey) async throws -> [NoteCommentThread] {
+        if deniesReads { throw NoteFailure.permissionDenied }
+        return threads
+    }
     func commit(_ change: NoteCommentChange, context: NoteOperationContext) async throws -> [NoteCommentThread] {
         if let commentGate { await commentGate.pass() }
         changes.append((change, context.operationID))
@@ -218,6 +232,18 @@ actor MemoryDrafts: NoteDraftStoring {
     func load(_ key: NoteDocumentKey) -> NoteDraft? { drafts[key] }
     func remove(_ key: NoteDocumentKey) { drafts[key] = nil }
     func keys(in scope: NoteScope) -> [NoteDocumentKey] { drafts.keys.filter { $0.scope == scope } }
+}
+
+/// A disk that is full or damaged.
+actor BrokenDrafts: NoteDraftStoring {
+    var isBroken = true
+    var drafts: [NoteDocumentKey: NoteDraft] = [:]
+    func repair() { isBroken = false }
+    private func check() throws { if isBroken { throw CocoaError(.fileWriteOutOfSpace) } }
+    func save(_ draft: NoteDraft) throws { try check(); drafts[draft.key] = draft }
+    func load(_ key: NoteDocumentKey) throws -> NoteDraft? { drafts[key] }
+    func remove(_ key: NoteDocumentKey) throws { try check(); drafts[key] = nil }
+    func keys(in scope: NoteScope) throws -> [NoteDocumentKey] { [] }
 }
 
 @MainActor func openSession(_ host: TestHost, _ drafts: any NoteDraftStoring = MemoryDrafts(), _ key: NoteDocumentKey = key()) async -> NoteDocumentSession {

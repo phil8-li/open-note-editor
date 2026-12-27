@@ -224,7 +224,7 @@ public enum NoteInlineText {
         restyling(items, from, to) { styles, insideLink in
             if flag == .code {
                 // Inline code has no other mark, and a link cannot hold it.
-                if on { if !insideLink { styles = NoteStyles(); styles[.code] = true } } else { styles[.code] = false }
+                if on { if !insideLink { styles.becomeCode() } } else { styles[.code] = false }
             } else if !styles[.code] {
                 styles[flag] = on
             }
@@ -293,6 +293,24 @@ public enum NoteInlineText {
     }
 
     // MARK: differences
+
+    /// The change inside a known range. Repeated words make a comparison of the whole text pick another place.
+    static func difference(from old: String, to new: String, within range: Range<Int>) -> (from: Int, to: Int, text: String)? {
+        let a = Array(old.utf16), b = Array(new.utf16)
+        let end = b.count - (a.count - range.upperBound)
+        guard range.lowerBound >= 0, range.upperBound <= a.count, end >= range.lowerBound,
+              a[..<range.lowerBound].elementsEqual(b[..<range.lowerBound]), a[range.upperBound...].elementsEqual(b[end...]) else {
+            return difference(from: old, to: new).map { ($0.from, $0.to, $0.text) }
+        }
+        if a[range].elementsEqual(b[range.lowerBound..<end]) { return nil }
+        // Letters that an input method wrote again are no change.
+        var from = range.lowerBound, to = range.upperBound, last = end
+        if from < last {
+            while from < to, from < last, a[from] == b[from] { from += 1 }
+            while to > from, last > from, a[to - 1] == b[last - 1] { to -= 1; last -= 1 }
+        }
+        return (from, to, String(decoding: b[from..<last], as: UTF16.self))
+    }
 
     /// The smallest change between two texts, widened to whole characters of the old text.
     public static func difference(from old: String, to new: String) -> (from: Int, to: Int, expect: String, text: String)? {

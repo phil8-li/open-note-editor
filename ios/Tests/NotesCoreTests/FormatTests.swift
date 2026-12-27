@@ -77,7 +77,7 @@ import XCTest
         // The comment goes with its words.
         let anchor = NoteCommentAnchor(blockID: "m2", from: 9, to: 12, quote: text.utf16Slice(9, 12))
         let operations = NoteFormatEngine.operations(accepting: proposal)
-        let moved = anchor.mapped(through: operations[1], before: file, after: next)
+        let moved = anchor.mapped(through: operations[0], before: file, after: next)
         XCTAssertNil(moved.invalidation)
         XCTAssertEqual(next.text(moved.blockID)?.utf16Slice(moved.from, moved.to), anchor.quote)
     }

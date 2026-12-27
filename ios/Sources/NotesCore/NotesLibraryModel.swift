@@ -27,8 +27,10 @@ public enum NotesSortOrder: String, CaseIterable, Hashable, Sendable { case host
     /// An open note learns the version that a mutation of the list produced.
     @ObservationIgnored public var versionChanged: @MainActor (_ id: String, _ old: NoteVersion, _ new: NoteVersion) -> Void = { _, _, _ in }
     @ObservationIgnored private var generation: UInt64 = 0
-    @ObservationIgnored private var lastMutation: NoteItemMutation?
-    @ObservationIgnored private var createOperationID: NoteOperationID?
+    /// What each failed change was. Another change in between does not alter it.
+    @ObservationIgnored private var sentMutations: [NoteOperationID: NoteItemMutation] = [:]
+    /// A new note whose answer was lost, for each folder.
+    @ObservationIgnored private var pendingCreates: [NotesRoute: NoteOperationID] = [:]
 
     public init(scope: NoteScope, host: any NotesHost, strings: NotesStrings = NotesStrings(),
                 onFeedback: @escaping @MainActor (NotesFeedback) -> Void = { _ in }) {
@@ -102,6 +104,17 @@ public enum NotesSortOrder: String, CaseIterable, Hashable, Sendable { case host
         return result
     }
 
+    public func sort(by order: NotesSortOrder) {
+        guard sortOrder != order else { return }
+        sortOrder = order
+        let name = switch order {
+        case .host: strings.sortHost
+        case .modified: strings.sortModified
+        case .title: strings.sortTitle
+        }
+        send(.info, String(format: strings.sortedBy, name))
+    }
+
     // MARK: selection
 
     public func beginSelection(with id: String? = nil) {
@@ -111,7 +124,7 @@ public enum NotesSortOrder: String, CaseIterable, Hashable, Sendable { case host
     public func endSelection() {
         isSelecting = false
         batch.clear()
-        lastMutation = nil
+        sentMutations = [:]
     }
     public func toggle(_ id: String) { batch.toggle(id) }
 
@@ -136,28 +149,34 @@ public enum NotesSortOrder: String, CaseIterable, Hashable, Sendable { case host
         defer { isWorking = false }
         await settle(ids)
         guard !isClosed else { return }
-        let contexts = (library?.items ?? []).filter { ids.contains($0.id) && Self.applies(mutation, to: $0) }.map {
+        let contexts = (library?.items ?? []).filter { item in ids.contains { sameBytes($0, item.id) } && Self.applies(mutation, to: item) }.map {
             NoteOperationContext(scope: scope, documentID: $0.id, baseVersion: $0.version, operationID: .make())
         }
         guard !contexts.isEmpty else { return }
-        lastMutation = mutation
         await send(mutation, contexts)
     }
 
     /// Only the failed notes, with their first operation ids.
     public func retryFailed() async {
-        guard !isWorking, !isClosed, let mutation = lastMutation, !batch.failedContexts.isEmpty else { return }
+        guard !isWorking, !isClosed, !batch.failedContexts.isEmpty else { return }
         isWorking = true
         defer { isWorking = false }
-        await send(mutation, batch.failedContexts)
+        var groups: [(NoteItemMutation, [NoteOperationContext])] = []
+        for context in batch.failedContexts {
+            guard let mutation = sentMutations[context.operationID] else { continue }
+            if let index = groups.firstIndex(where: { $0.0 == mutation }) { groups[index].1.append(context) } else { groups.append((mutation, [context])) }
+        }
+        for (mutation, contexts) in groups where !isClosed { await send(mutation, contexts) }
     }
 
     private func send(_ mutation: NoteItemMutation, _ contexts: [NoteOperationContext]) async {
-        let before = Dictionary(uniqueKeysWithValues: contexts.compactMap { context in item(context.documentID).map { ($0.id, $0) } })
+        let before = Dictionary(contexts.compactMap { context in item(context.documentID).map { (ByteKey($0.id), $0) } }, uniquingKeysWith: { first, _ in first })
+        for context in contexts { sentMutations[context.operationID] = mutation }
         let results = await checkedMutate(mutation, contexts)
         guard !isClosed else { return }
         let done = take(mutation, results)
         if isSelecting || results.count > done.count { batch.finish(results) }
+        for context in done { sentMutations[context.operationID] = nil }
         let failed = results.count - done.count
         if failed > 0 {
             // The failed notes stay selected, so that a retry finds them.
@@ -227,7 +246,7 @@ public enum NotesSortOrder: String, CaseIterable, Hashable, Sendable { case host
         library?.folders = folders
     }
 
-    private func report(_ mutation: NoteItemMutation, _ done: [NoteOperationContext], failed: [NoteFailure], _ before: [String: NoteItem]) {
+    private func report(_ mutation: NoteItemMutation, _ done: [NoteOperationContext], failed: [NoteFailure], _ before: [ByteKey: NoteItem]) {
         let undo = done.first.map { first in
             NotesUndoOperation(context: first, lifetime: .scope, label: strings.undo) { [weak self] in await self?.undo(mutation, done, before) }
         }
@@ -252,12 +271,12 @@ public enum NotesSortOrder: String, CaseIterable, Hashable, Sendable { case host
     }
 
     /// Nothing happens after an account change. A note that changed since then stays as it is.
-    private func undo(_ mutation: NoteItemMutation, _ done: [NoteOperationContext], _ before: [String: NoteItem]) async {
+    private func undo(_ mutation: NoteItemMutation, _ done: [NoteOperationContext], _ before: [ByteKey: NoteItem]) async {
         guard !isClosed else { return }
         await settle(Set(done.map(\.documentID)))
         guard !isClosed else { return }
         let current = done.filter { item($0.documentID)?.version == $0.baseVersion }
-        guard current.count == done.count else { send(.info, strings.undoExpired); return }
+        guard current.count == done.count else { send(.error, strings.undoExpired); return }
 
         var groups: [(NoteItemMutation, [NoteOperationContext])] = []
         for context in current {
@@ -266,7 +285,7 @@ public enum NotesSortOrder: String, CaseIterable, Hashable, Sendable { case host
             case .archive: reverse = .restore
             case .restore: reverse = .archive
             case .favorite(let value): reverse = .favorite(!value)
-            case .move: reverse = .move(toFolderID: before[context.documentID]?.folderID)
+            case .move: reverse = .move(toFolderID: before[ByteKey(context.documentID)]?.folderID)
             }
             let next = NoteOperationContext(scope: scope, documentID: context.documentID, baseVersion: context.baseVersion, operationID: .make())
             if let index = groups.firstIndex(where: { $0.0 == reverse }) { groups[index].1.append(next) } else { groups.append((reverse, [next])) }
@@ -289,15 +308,16 @@ public enum NotesSortOrder: String, CaseIterable, Hashable, Sendable { case host
         guard !isCreating, !isClosed else { return nil }
         isCreating = true
         defer { isCreating = false }
-        let id = createOperationID ?? .make()
-        createOperationID = id
+        let place: NotesRoute = folderID.map { .folder(id: $0) } ?? .allNotes
+        let id = pendingCreates[place] ?? .make()
+        pendingCreates[place] = id
         do {
             let target: NotesTarget = folderID.map { .collection(.folder(id: $0)) } ?? .library
             guard try await host.capabilities(for: target, in: scope).contains(.create) else { throw NoteFailure.permissionDenied }
             guard !isClosed else { return nil }
             let item = try await host.createNote(in: folderID, scope: scope, operationID: id, file: .new(title: ""))
             guard !isClosed else { return nil }
-            createOperationID = nil
+            pendingCreates[place] = nil
             generation += 1
             if self.item(item.id) == nil {
                 library?.items.insert(item, at: 0)
@@ -306,16 +326,21 @@ public enum NotesSortOrder: String, CaseIterable, Hashable, Sendable { case host
             return item
         } catch {
             guard !isClosed else { return nil }
-            let failure = NoteFailure.from(error)
-            if failure != .timedOut, failure != .cancelled { createOperationID = nil }
-            send(.error, strings.text(for: failure))
+            switch NoteFailure.known(error) {
+            case .timedOut?, .cancelled?, nil: break   // The note may be there. The same id finds it.
+            default: pendingCreates[place] = nil
+            }
+            send(.error, strings.text(for: .from(error)))
             return nil
         }
     }
 
-    public func shareLink(for target: NotesTarget) async -> NoteShareLink? {
+    /// `right` is `.share` for sharing and `.copyLink` for a copy of the address.
+    public func shareLink(for target: NotesTarget, right: NotesCapabilities = .share) async -> NoteShareLink? {
+        guard !isClosed else { return nil }
         do {
-            guard try await host.capabilities(for: target, in: scope).contains(.share) else { throw NoteFailure.permissionDenied }
+            guard try await host.capabilities(for: target, in: scope).contains([.read, right]) else { throw NoteFailure.permissionDenied }
+            guard !isClosed else { return nil }
             let link = try await host.shareLink(for: target, in: scope)
             return isClosed ? nil : link
         } catch {

@@ -41,7 +41,7 @@ public struct NoteEditorProjection: Sendable {
                 let depth = parent.count
                 var ordinal: Int?
                 if block.type == "numberedListItem" {
-                    ordinal = ordinals[depth].map { $0 + 1 } ?? block.props["start"]?.intValue ?? 1
+                    ordinal = ordinals[depth].map { $0 == .max ? $0 : $0 + 1 } ?? block.props["start"]?.intValue ?? 1
                 }
                 ordinals[depth] = ordinal
                 lines.append(Self.line(block, parent + [index], ordinal))
@@ -157,9 +157,10 @@ public struct NoteEditorProjection: Sendable {
     // MARK: text changed by the text view
 
     /// The operations for one line whose text the text view changed, for example after a composition or an autocorrection.
-    public func change(line index: Int, to newText: String, styles: NoteStyles? = nil, in file: NoteFile) -> [NoteOperation] {
+    /// `edited` is the range of the old line that the text view replaced. It tells which one of two equal words was deleted.
+    public func change(line index: Int, to newText: String, edited: Range<Int>? = nil, styles: NoteStyles? = nil, in file: NoteFile) -> [NoteOperation] {
         let line = lines[index]
-        guard line.isEditable, let change = NoteInlineText.difference(from: line.text, to: newText) else { return [] }
+        guard line.isEditable, let change = NoteInlineText.difference(from: line.text, to: newText, within: edited ?? 0..<line.length) else { return [] }
         return replaceText(line, change.from, change.to, change.text, styles, in: file)
     }
 

@@ -71,7 +71,7 @@ public struct NoteFormatHunk: Identifiable, Equatable, Sendable {
     public enum Decision: Hashable, Sendable { case pending, accepted, rejected }
     public let id: String
     public let before: NoteBlock
-    /// The first piece of the old text keeps `before.id`. New headings and later pieces get their id when they are applied.
+    /// The first piece of the old text keeps `before.id`, and later pieces have new ids. A new heading has no id until it is applied.
     public let after: [NoteBlock]
     public var decision: Decision
     public init(id: String, before: NoteBlock, after: [NoteBlock], decision: Decision = .pending) {
@@ -195,14 +195,10 @@ public enum NoteFormatEngine {
                                         content: .inline([.text(heading)])))
             }
             var props = block.props
-            if segment.kind == "heading" {
-                if block.type != "heading" || props["level"]?.intValue != segment.level {
-                    props["level"] = .number(NoteJSONNumber(segment.level ?? 2))
-                }
-            } else {
-                for key in ["level", "isToggleable"] { props[key] = nil }
+            props = NoteBlockType.props(props, from: block.type, to: segment.kind)
+            if segment.kind == "heading", block.type != "heading" || props["level"]?.intValue != segment.level {
+                props["level"] = .number(NoteJSONNumber(segment.level ?? 2))
             }
-            if segment.kind != "numberedListItem" { props["start"] = nil }
             let end = offset + segment.text.utf16.count
             var piece: NoteBlock
             if index == 0 {
@@ -213,7 +209,8 @@ public enum NoteFormatEngine {
                 }
                 if props != block.props { piece.props = props }
             } else {
-                piece = NoteBlock(newID: nil, type: segment.kind, props: props, content: .inline([]))
+                // An id of its own, so that a new heading can go in front of it.
+                piece = NoteBlock(id: "format-" + UUID().uuidString.lowercased(), type: segment.kind, props: props, content: .inline([]))
             }
             if segments.count > 1 {
                 piece.setInlineItems(NoteInlineText.slice(items, offset, end))
@@ -228,11 +225,17 @@ public enum NoteFormatEngine {
 
     public static func operations(accepting proposal: NoteFormatProposal) -> [NoteOperation] {
         proposal.hunks.filter { $0.decision == .accepted }.flatMap { hunk -> [NoteOperation] in
-            let headings = Array(hunk.after.prefix { $0.id == nil })
-            let pieces = Array(hunk.after.dropFirst(headings.count))
-            // `replace` would give the id of the old block to a new heading, and comments would move there.
-            return (headings.isEmpty ? [] : [.insert(place: .before(hunk.id), blocks: headings)])
-                + (pieces.count == 1 && pieces[0] == hunk.before ? [] : [.replace(id: hunk.id, blocks: pieces)])
+            // First only the pieces of the old text, so that each comment can follow its exact words. A new heading can
+            // have the same words as the text below it.
+            let pieces = hunk.after.filter { $0.id != nil }
+            var result: [NoteOperation] = pieces.count == 1 && pieces[0] == hunk.before ? [] : [.replace(id: hunk.id, blocks: pieces)]
+            var headings: [NoteBlock] = []
+            for block in hunk.after {
+                guard let id = block.id else { headings.append(block); continue }
+                if !headings.isEmpty { result.append(.insert(place: .before(id), blocks: headings)) }
+                headings = []
+            }
+            return result
         }
     }
 }
@@ -255,8 +258,7 @@ public enum NoteFormatEngine {
     @ObservationIgnored private let host: any NotesHost
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var task: Task<Void, Never>?
-    /// What a confirmed format was, for its undo.
-    @ObservationIgnored private(set) var confirmedStep: UInt64?
+    public private(set) var isConfirming = false
 
     public init(session: NoteDocumentSession, host: any NotesHost) {
         self.session = session
@@ -343,8 +345,13 @@ public enum NoteFormatEngine {
     }
 
     /// Checks version, revision and rights again, then one `session.apply`, which is one undo step.
+    /// Throws `CancellationError` when the person canceled or tapped twice.
     public func confirm() async throws {
         guard case .reviewing(let proposal) = phase else { throw NoteFormatError.stale }
+        guard !isConfirming else { throw CancellationError() }
+        isConfirming = true
+        defer { isConfirming = false }
+        let mine = generation
         func check() throws {
             guard !session.composition.isComposing else { throw NoteFormatError.composing }
             guard isCurrent(proposal.request) else { fail(.stale); throw NoteFormatError.stale }
@@ -354,17 +361,17 @@ public enum NoteFormatEngine {
         do {
             granted = try await host.capabilities(for: .note(id: session.key.documentID), in: session.key.scope)
         } catch {
+            guard mine == generation else { throw CancellationError() }
             // The proposal stays open, and the note is not changed without a permission.
             if NoteFailure.from(error) == .permissionDenied { fail(.notPermitted) } else { serviceFailure = .from(error) }
             throw NoteFormatError.notPermitted
         }
-        guard case .reviewing(let latest) = phase, latest == proposal else { throw NoteFormatError.stale }
+        guard mine == generation, case .reviewing(let latest) = phase, latest == proposal else { throw CancellationError() }
         try check()
         guard granted.contains([.edit, .format]) else { fail(.notPermitted); throw NoteFormatError.notPermitted }
         let operations = NoteFormatEngine.operations(accepting: proposal)
         guard !operations.isEmpty else { throw NoteFormatError.nothingToFormat }
         do { try session.apply(operations) } catch { fail(.stale); throw NoteFormatError.stale }
-        confirmedStep = session.lastStepID
         serviceFailure = nil
         currentRequest = nil
         phase = .idle

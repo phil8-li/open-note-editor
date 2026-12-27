@@ -10,10 +10,15 @@ struct NotesCollectionView: View {
     let chrome: any NotesChromeAdapter
     let openSidebar: (@MainActor () -> Void)?
     let open: @MainActor (NotesRoute) -> Void
+    let banner: AnyView
 
     @State private var isSearching = false
     @State private var movingIDs: MovingNotes?
     @State private var shared: SharedLink?
+    /// Both in window coordinates. The title is only followed near the bar, so that scrolling does not redraw the page.
+    @State private var titleBottom: CGFloat = .greatestFiniteMagnitude
+    @State private var viewportTop: CGFloat = 0
+    @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 28
     @FocusState private var isSearchFocused: Bool
     @ScaledMetric(relativeTo: .title2) private var titleSize: CGFloat = 22
     @ScaledMetric(relativeTo: .subheadline) private var excerptSize: CGFloat = 15
@@ -24,7 +29,7 @@ struct NotesCollectionView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     private struct MovingNotes: Identifiable { let id = UUID(); let ids: Set<String> }
-    private struct SharedLink: Identifiable { let id = UUID(); let link: NoteShareLink }
+    private struct SharedLink: Identifiable { let id = UUID(); let link: NoteShareLink; let canCopy: Bool }
 
     private var columns: [GridItem] {
         if typeSize.isAccessibilitySize { return [GridItem(.flexible(), spacing: 12, alignment: .top)] }
@@ -42,7 +47,9 @@ struct NotesCollectionView: View {
     private var navigation: NotesNavigationChrome {
         let shareAction: @MainActor () -> Void = { share(.collection(route)) }
         let canShare = model.capabilities(of: route).contains(.share) && !model.isSelecting
-        return NotesNavigationChrome(title: title, documentKey: "collection:\(route.pageKey)", isRoot: isRoot, openSidebar: openSidebar, titleMetrics: nil,
+        let page = "collection:\(route.pageKey)"
+        return NotesNavigationChrome(title: title, documentKey: page, isRoot: isRoot, openSidebar: openSidebar,
+                                     titleMetrics: NotesTitleMetrics(documentKey: page, titleLastLineMaxY: titleBottom, viewportTop: viewportTop),
                                      share: canShare ? shareAction : nil, moreActions: model.isSelecting ? [] : moreActions, onMore: more)
     }
 
@@ -54,12 +61,13 @@ struct NotesCollectionView: View {
                     Task { await model.perform(.move(toFolderID: folder), on: moving.ids) }
                 }
             }
-            .sheet(item: $shared) { NoteShareSheet(link: $0.link) }
+            .sheet(item: $shared) { NoteShareSheet(link: $0.link, canCopy: $0.canCopy) }
     }
 
     private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                pageTitle
                 if isSearching { search }
                 if route == .allNotes, model.query.isEmpty, let folders = model.library?.folders, !folders.isEmpty { folderRow(folders) }
                 cards
@@ -69,7 +77,20 @@ struct NotesCollectionView: View {
         .background(theme.canvas)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await model.load() }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { viewportTop = $0 }
+        .overlay(alignment: .bottom) { banner }
         .safeAreaInset(edge: .top, spacing: 0) { if model.isSelecting { selectionBar } }
+    }
+
+    /// The one header of the page.
+    private var pageTitle: some View {
+        let top = viewportTop
+        return Text(verbatim: title)
+            .font(.system(size: pageTitleSize, weight: .bold))
+            .foregroundStyle(theme.primaryText)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("notes.collection.title")
+            .onGeometryChange(for: CGFloat.self) { min(max($0.frame(in: .global).maxY, top - 1), top + 1) } action: { titleBottom = $0 }
     }
 
     private var search: some View {
@@ -227,7 +248,14 @@ struct NotesCollectionView: View {
         }
     }
 
-    private func share(_ target: NotesTarget) { Task { if let link = await model.shareLink(for: target) { shared = SharedLink(link: link) } } }
+    private func share(_ target: NotesTarget) {
+        let rights: NotesCapabilities = switch target {
+        case .library: model.library?.capabilities ?? []
+        case .collection(let route): model.capabilities(of: route)
+        case .note(let id): model.item(id)?.capabilities ?? []
+        }
+        Task { if let link = await model.shareLink(for: target) { shared = SharedLink(link: link, canCopy: rights.contains(.copyLink)) } }
+    }
 
     private var moreActions: [NotesContextAction] {
         func sort(_ order: NotesSortOrder, _ label: String) -> NotesContextAction {
@@ -244,7 +272,7 @@ struct NotesCollectionView: View {
         switch id {
         case NotesCommandID.select: model.beginSelection()
         case "filter.favorites": model.favoritesOnly.toggle()
-        default: if id.hasPrefix("sort."), let order = NotesSortOrder(rawValue: String(id.dropFirst(5))) { model.sortOrder = order }
+        default: if id.hasPrefix("sort."), let order = NotesSortOrder(rawValue: String(id.dropFirst(5))) { model.sort(by: order) }
         }
     }
 }
@@ -308,6 +336,7 @@ struct NoteFolderPicker: View {
 /// Who can open the link stands above the button that shares it.
 struct NoteShareSheet: View {
     let link: NoteShareLink
+    let canCopy: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.notesStrings) private var strings
 
@@ -317,8 +346,10 @@ struct NoteShareSheet: View {
                 Section(strings.shareAudience) { Text(verbatim: link.audience).accessibilityIdentifier("notes.share.audience") }
                 Section {
                     ShareLink(item: link.url) { Label(strings.share, systemImage: "square.and.arrow.up") }.accessibilityIdentifier("notes.share.link")
-                    Button { UIPasteboard.general.url = link.url; dismiss() } label: { Label(strings.copyLink, systemImage: "link") }
-                        .accessibilityIdentifier("notes.share.copy")
+                    if canCopy {
+                        Button { UIPasteboard.general.url = link.url; dismiss() } label: { Label(strings.copyLink, systemImage: "link") }
+                            .accessibilityIdentifier("notes.share.copy")
+                    }
                 }
             }
             .navigationTitle(strings.share)

@@ -128,6 +128,10 @@ actor DemoHost: NotesHost {
         }
         guard entry.item.version == context.baseVersion else { return .conflict(NoteSnapshot(file: entry.file, version: entry.item.version)) }
         let version = next(context.key)
+        // Comments move with the text, so that a deleted place does not come back with other words.
+        for index in (threads[context.key] ?? []).indices {
+            threads[context.key]?[index].anchor = threads[context.key]?[index].anchor?.mapped(from: entry.file, to: file)
+        }
         entry.file = file
         entry.item.version = version
         entry.item.modifiedAt = Date()
@@ -184,11 +188,12 @@ actor DemoHost: NotesHost {
     func shareLink(for target: NotesTarget, in scope: NoteScope) async throws -> NoteShareLink {
         try online()
         let path = switch target {
-        case .library: "library"
-        case .collection: "collection"
-        case .note: "note"
+        case .library, .collection(.allNotes): "all"
+        case .collection(.archive): "archive"
+        case .collection(.folder(let id)): "folder/\(id)"
+        case .collection(.note(let id, _)), .note(let id): "note/\(id)"
         }
-        return NoteShareLink(url: URL(string: "https://example.com/share/\(path)")!, audience: "Everyone in the workspace \(scope.workspaceID)")
+        return NoteShareLink(url: URL(string: "https://example.com/share/\(scope.accountID)/\(path)")!, audience: "Everyone in the workspace \(scope.workspaceID)")
     }
 
     func uploadAttachment(_ upload: NoteAttachmentUpload) async throws -> NoteAttachment {
@@ -225,9 +230,12 @@ actor DemoHost: NotesHost {
 
     func commit(_ change: NoteCommentChange, context: NoteOperationContext) async throws -> [NoteCommentThread] {
         try online()
-        guard rights().contains(.comment) else { throw NoteFailure.permissionDenied }
+        guard let entry = notes[context.key] else { throw NoteFailure.notFound }
+        guard rights().contains(.comment), !entry.item.isArchived else { throw NoteFailure.permissionDenied }
         if answers[context.operationID] != nil { return threads[context.key] ?? [] }
         var list = threads[context.key] ?? []
+        // A comment does not need the newest text, but its place must be in the text that the server has now.
+        if case .create(let anchor?, _) = change, anchor.mapped(from: entry.file, to: entry.file).invalidation != nil { throw NoteFailure.stale }
         func comment(_ text: String) -> NoteComment { NoteComment(id: "own-\(counter)", authorName: "Sam", isOwn: true, text: text, createdAt: Date()) }
         counter += 1
         switch change {

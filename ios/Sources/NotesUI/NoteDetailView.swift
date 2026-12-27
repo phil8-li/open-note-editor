@@ -88,6 +88,7 @@ struct NoteDetailView: View {
             }
         }
         .background(theme.card)
+        .overlay(alignment: .bottom) { NotesBannerHost(model: flow) }
     }
 
     private var editor: some View {
@@ -115,6 +116,7 @@ struct NoteDetailView: View {
         if !detail.attachments.uploads.isEmpty {
             notice(strings.uploading, "paperclip") { Button(strings.cancel) { detail.attachments.cancelAll() } }
         }
+        if session.draftFailure != nil, session.hasUnsavedChanges { notice(strings.draftFailed, "externaldrive.badge.exclamationmark") { EmptyView() } }
         switch session.state {
         case .conflict: conflict
         case .pendingConfirmation: notice(strings.pendingConfirmation, "clock.arrow.circlepath") { Button(strings.retry) { Task { await detail.save() } } }
@@ -284,12 +286,12 @@ struct NoteDetailView: View {
                 self.sheet = nil
                 Task { await flow.library.perform(.move(toFolderID: folder), on: [id]) }
             }
-        case .share(let link): NoteShareSheet(link: link)
+        case .share(let link): NoteShareSheet(link: link, canCopy: item?.capabilities.contains(.copyLink) == true)
         }
     }
 
     private func copyLink() {
-        Task { if let link = await flow.library.shareLink(for: .note(id: id)) { UIPasteboard.general.url = link.url } }
+        Task { if let link = await flow.library.shareLink(for: .note(id: id), right: .copyLink) { UIPasteboard.general.url = link.url } }
     }
 
     private func keyboardChanged(_ notification: Notification) {

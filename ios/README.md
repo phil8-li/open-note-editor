@@ -40,6 +40,7 @@ struct NotesTab: View {
 
 - `NotesFlow` owns the only `NavigationStack` of its area. Your app owns `navigation`, so a sidebar can change it.
 - Without `onNotesFeedback`, a banner shows each message with its undo. With it, NotesUI shows and announces nothing, and your app does.
+- An undo of a move or archive stays valid while the account is the same. An undo of a format ends with the next edit, and when the note closes.
 - `NoteTextEditor`, `FormatReview` and `DictationReview` also work alone.
 - `EnvironmentValues.notesTheme` has the colors and `EnvironmentValues.notesStrings` every built-in text.
 - A `NotesChromeAdapter` draws navigation, bottom bar and context menus with your own components. Keep one adapter type for the life of a `NotesFlow`. The default is `NativeNotesChrome`.
@@ -67,6 +68,7 @@ Rules for a host:
 5. **Ask before text leaves the device** in `authorizeFormat`. The review sheet is already open then, so show your question above it.
 6. **Read `file.title` in `save`.** It is an extra key of the note file. An empty title is `""`.
 7. **Return one result for each note** from `mutate`, also when some fail.
+8. **Move the places of comments when you save.** For each stored anchor, keep `anchor.mapped(from: oldFile, to: newFile)`. Otherwise the next reader finds an old place with new words.
 
 Capabilities decide what is shown: `.read`, `.edit`, `.create`, `.move`, `.archive`, `.restore`, `.share`, `.copyLink`, `.favorite`, `.attach`, `.format`, `.comment`, `.resolveComment`, `.deleteAnyComment`. `.dictate` and `.versions` are for your own controls.
 
@@ -81,11 +83,15 @@ Capabilities decide what is shown: `.read`, `.edit`, `.create`, `.move`, `.archi
 | `conflict` | The server has another version. The person keeps one, or saves the own one as a copy |
 | `readOnly` | No right to edit, archived, or made by a newer format |
 
+If the device cannot keep a draft either, the note says so and stays open in memory. A damaged draft file is put aside with the ending `.damaged`.
+
 A save, a format, an undo and a change from elsewhere wait while an input method composes a word.
 
 ## From the web editor
 
-Store the note as it is. `NoteDocumentCodec.decode` reads a `NoteFile` and also a bare array of blocks, and `encode` writes the form that was read, with the same key order and number text. `operationLedger` is never changed, and each save adds its id to `appliedOperations`. A bare array has no place for a title, so its title is read only.
+Store the note as it is. `NoteDocumentCodec.decode` reads a `NoteFile` and also a bare array of blocks, and `encode` writes the form that was read, with the same key order and number text. `operationLedger` is never changed, and each save adds its id to `appliedOperations`. A bare array has no place for a title and for applied operations: its title is read only, and after a restart nobody knows which operation ids it has.
+
+Two forms are refused or protected, because an edit could lose something: an object with the same key twice does not open, and of two blocks with one id the second one gets a new id when it is edited.
 
 To go back, open the same JSON on the web. No migration is needed in either direction.
 
@@ -126,4 +132,4 @@ Launch arguments: `offline`, `timeout`, `revoked`, `conflict`, `stale`, `partial
 
 ### What no test covers
 
-A real device, VoiceOver as a person uses it, a real input method, a hardware keyboard, memory over hours, and the time from a key to the screen on a device. The benchmarks in `swift test` measure only the JSON and the operations on the machine that runs them.
+A real device, VoiceOver as a person uses it, a real input method, a hardware keyboard, memory over hours, scrolling, peak memory, and the time from a key to the screen on a device. The benchmarks in `swift test` measure only the JSON and the operations on the machine that runs them. One hosted test prints the time from a key to the layout in a simulator.

@@ -33,6 +33,8 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
     /// Why the last "save as a copy" did not work. The conflict is still there then.
     public private(set) var copyFailure: NoteFailure?
     public private(set) var isClosed = false
+    /// The device could not keep the last draft, or could not read it. The text is only in memory then.
+    public private(set) var draftFailure: NoteFailure?
 
     private struct Step {
         let id: UInt64
@@ -52,16 +54,19 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
     @ObservationIgnored private var nextStepID: UInt64 = 1
     @ObservationIgnored private var sent: Sent?
     @ObservationIgnored private var copyOperationID: NoteOperationID?
+    @ObservationIgnored private var foreignVersions: UInt64 = 0
     @ObservationIgnored private(set) var base: NoteSnapshot?
     /// Raised by load, save, retry, resolve and close. An answer for an older run is dropped.
     @ObservationIgnored private var run: UInt64 = 0
     @ObservationIgnored private var draftTimer: Task<Void, Never>?
+    /// The last save that the host confirmed and nobody asked for yet.
+    @ObservationIgnored private var confirmed: NoteSnapshot?
     @ObservationIgnored private var draftWrites: Task<Void, Never>?
     @ObservationIgnored var observers: [ObjectIdentifier: Observer] = [:]
     static let undoLimit = 100
 
     enum Change {
-        case applied([NoteOperation], step: UInt64)
+        case applied([NoteOperationEngine.Step], step: UInt64)
         case undone(step: UInt64)
         case redone(step: UInt64)
         case replaced
@@ -102,70 +107,117 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
     // MARK: load
 
     /// A saved draft wins over the server text. A server text that is not the base of the draft is a conflict.
+    /// What is typed while an open note loads again wins over the answer.
     public func load() async {
         guard !isClosed else { return }
         if case .saving = state { return }
-        if hasUnsavedChanges { await writeDraft() }
-        guard !isClosed else { return }
-        let token = begin()
-        let draft = try? await drafts.load(key)
-        guard isCurrent(token) else { return }
-        let granted: NotesCapabilities, server: NoteSnapshot
-        do {
-            granted = try await host.capabilities(for: .note(id: key.documentID), in: key.scope)
-            guard isCurrent(token) else { return }
-            guard granted.contains(.read) else { throw NoteFailure.permissionDenied }
-            server = try await host.loadDocument(key)
-        } catch {
-            guard isCurrent(token) else { return }
-            loadFailed(.from(error), draft: draft)
+        if composition.isComposing {
+            composition.whenSettled { [weak self] in Task { await self?.load() } }
             return
         }
-        guard isCurrent(token) else { return }
-        capabilities = granted
+        let token = begin()
+        let start = revision
+        func isUntouched() -> Bool { isCurrent(token) && revision == start && !composition.isComposing }
+        var draft: NoteDraft?
+        if version != nil, hasUnsavedChanges {
+            draft = currentDraft()
+        } else {
+            do { draft = try await drafts.load(key) } catch { if isCurrent(token) { draftFailure = .from(error) } }
+        }
+        guard isUntouched() else { return }
+        var granted: NotesCapabilities?
+        let server: NoteSnapshot
+        do {
+            let rights = try await host.capabilities(for: .note(id: key.documentID), in: key.scope)
+            guard isUntouched() else { return }
+            granted = rights
+            guard rights.contains(.read) else { throw NoteFailure.permissionDenied }
+            server = try await host.loadDocument(key)
+        } catch {
+            guard isUntouched() else { return }
+            loadFailed(.from(error), draft: draft, granted: granted)
+            return
+        }
+        guard isUntouched() else { return }
+        capabilities = granted ?? []
 
-        if let reason = readOnlyReason(granted, server.file) {
+        if let reason = readOnlyReason(capabilities, server.file) {
             // The draft stays on disk. It is neither shown as saved nor lost.
             adopt(server.file, base: server, state: .readOnly(reason))
             return
         }
-        guard var draft else {
+        guard let draft else {
             adopt(server.file, base: server, state: .clean)
             return
+        }
+        if let pending = draft.pendingOperationID, let baseVersion = draft.base?.version {
+            // First what happened to the save, also when the text looks the same: a lost request can still arrive.
+            let outcome = try? await host.operationOutcome(context(pending, base: baseVersion))
+            guard isUntouched() else { return }
+            if settle(draft, pending, baseVersion, outcome, server) { return }
         }
         if Self.sameContent(draft.file, server.file) {
             adopt(server.file, base: server, state: .clean)
             enqueueDraft(nil)
-            return
+        } else if draft.base?.version == server.version {
+            adopt(draft.file, base: server, state: .dirty)
+            enqueueDraft(currentDraft())
+        } else {
+            adopt(draft.file, base: draft.base, state: .conflict(NoteConflict(base: draft.base, local: draft.file, server: server)))
+            version = server.version
+            enqueueDraft(currentDraft())
         }
-        if draft.base?.version == server.version {
-            adopt(draft.file, base: server, state: draft.pendingOperationID.map { .pendingConfirmation($0) } ?? .dirty)
-            return
-        }
-        if let pending = draft.pendingOperationID, let baseVersion = draft.base?.version {
-            let outcome = try? await host.operationOutcome(context(pending, base: baseVersion))
-            guard isCurrent(token) else { return }
-            if case .applied(let version)? = outcome, version == server.version {
-                // Our own save arrived. What was typed after it is still local.
-                draft.base = server
-                draft.pendingOperationID = nil
-                adopt(draft.file, base: server, state: .dirty)
-                enqueueDraft(draft)
-                return
-            }
-        }
-        adopt(draft.file, base: draft.base, state: .conflict(NoteConflict(base: draft.base, local: draft.file, server: server)))
-        version = server.version
     }
 
-    private func loadFailed(_ failure: NoteFailure, draft: NoteDraft?) {
+    /// False when the save was never applied and its base is gone.
+    private func settle(_ draft: NoteDraft, _ id: NoteOperationID, _ baseVersion: NoteVersion, _ outcome: NoteOperationOutcome?, _ server: NoteSnapshot) -> Bool {
+        var landed: NoteVersion?
+        if case .applied(let version)? = outcome { landed = version }
+        else if outcome != .notApplied, server.version != baseVersion, let sent = draft.pendingFile, Self.sameContent(sent, server.file) { landed = server.version }
+
+        guard let landed else {
+            guard server.version == baseVersion else { return false }
+            adopt(draft.file, base: server, state: .pendingConfirmation(id))
+            restoreSent(draft)
+            return true
+        }
+        let isOnlyWhatWasSent = draft.pendingFile.map { Self.sameContent($0, draft.file) } ?? false
+        if Self.sameContent(draft.file, server.file) || (isOnlyWhatWasSent && server.version != landed) {
+            adopt(server.file, base: server, state: .clean)
+            enqueueDraft(nil)
+        } else if server.version == landed {
+            // What was typed after the save is still local. The server has the list of applied operations.
+            var file = draft.file
+            file.envelope = Self.envelope(server.file, title: draft.file.title)
+            adopt(file, base: server, state: .dirty)
+            enqueueDraft(currentDraft())
+        } else {
+            let base = draft.pendingFile.map { NoteSnapshot(file: $0, version: landed) } ?? draft.base
+            adopt(draft.file, base: base, state: .conflict(NoteConflict(base: base, local: draft.file, server: server)))
+            version = server.version
+            enqueueDraft(currentDraft())
+        }
+        return true
+    }
+
+    private func restoreSent(_ draft: NoteDraft) {
+        guard let id = draft.pendingOperationID, let base = draft.base, let file = draft.pendingFile else { return }
+        // No revision of this session is the one that was sent, unless the text is the same.
+        sent = Sent(context: context(id, base: base.version), file: file, revision: Self.sameContent(file, draft.file) ? revision : .max)
+    }
+
+    private func loadFailed(_ failure: NoteFailure, draft: NoteDraft?, granted: NotesCapabilities?) {
         let isAbsent = failure == .permissionDenied || failure == .notFound
+        if version != nil, !isAbsent { return }
         if let draft, !isAbsent, let base = draft.base {
-            // The rights are not known now. The next save asks for them.
-            capabilities = [.read, .edit]
+            // Without an answer the rights are not known. The next save asks for them.
+            capabilities = granted ?? [.read, .edit]
+            if let reason = readOnlyReason(capabilities, base.file) {
+                adopt(base.file, base: base, state: .readOnly(reason))
+                return
+            }
             adopt(draft.file, base: base, state: draft.pendingOperationID.map { .pendingConfirmation($0) } ?? .dirty)
-        } else if version != nil, !isAbsent {
-            return
+            restoreSent(draft)
         } else {
             if isAbsent { capabilities = [] }
             let before = file
@@ -191,6 +243,7 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         self.base = base
         version = base?.version
         sent = nil
+        foreignVersions += 1
         clearHistory()
         revision += 1
         self.state = state
@@ -218,11 +271,12 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
     public func apply(_ operations: [NoteOperation], coalesce: Bool = false) throws {
         try checkEditable()
         let context = NoteOperationContext(scope: key.scope, documentID: key.documentID, baseVersion: version!, operationID: .make())
-        guard case .applied(var next, _) = try NoteOperationEngine.apply(operations, to: file, context: context, ledger: &ledger) else { return }
+        var steps: [NoteOperationEngine.Step] = []
+        guard case .applied(var next, _) = try NoteOperationEngine.apply(operations, to: file, context: context, ledger: &ledger, steps: &steps) else { return }
         // The file names the saves of this device, not each typed letter.
         next.envelope = file.envelope
         let step = record(coalesce ? .typing : .single)
-        commit(next, .applied(operations, step: step))
+        commit(next, .applied(steps, step: step))
     }
 
     /// Inserts the edited text of a dictation as one undo step. The place must still be in this note.
@@ -283,6 +337,19 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         canRedo = !redoSteps.isEmpty
     }
 
+    /// A state of the note: the local revision, and how often the version changed other than by a save of this session.
+    struct Mark: Equatable, Sendable { let revision: UInt64; let foreignVersions: UInt64 }
+    var mark: Mark { Mark(revision: revision, foreignVersions: foreignVersions) }
+
+    /// Takes back the last step, after the input method settled. False when the note is not the marked one any more.
+    func undo(only mark: Mark, then: @escaping @MainActor (Bool) -> Void) {
+        composition.whenSettled { [weak self] in
+            guard let self, self.isEditable, self.canUndo, self.mark == mark else { then(false); return }
+            self.travel(back: true)
+            then(true)
+        }
+    }
+
     public func undo() { composition.whenSettled { [weak self] in self?.travel(back: true) } }
     public func redo() { composition.whenSettled { [weak self] in self?.travel(back: false) } }
 
@@ -296,9 +363,6 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         selection = step.selection
         commit(next, back ? .undone(step: step.id) : .redone(step: step.id))
     }
-
-    /// The undo step that a call of `undo` would take back.
-    var lastStepID: UInt64? { undoSteps.last?.id }
 
     private func notify(_ change: Change, _ before: NoteFile) {
         for (id, observer) in observers {
@@ -349,7 +413,7 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
             request = Sent(context: context(id, base: version!), file: copy, revision: revision)
             sent = request
         }
-        await writeDraft(pending: id)
+        await writeDraft()
         guard isCurrent(token) else { return }
         do {
             let result = try await host.save(request.file, context: request.context)
@@ -375,6 +439,7 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
     private func saved(_ request: Sent, _ version: NoteVersion) {
         self.version = version
         base = NoteSnapshot(file: request.file, version: version)
+        confirmed = base
         file.envelope = Self.envelope(request.file, title: file.title)
         sent = nil
         if revision == request.revision {
@@ -399,6 +464,8 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
             enqueueDraft(nil)
             return
         }
+        copyOperationID = nil
+        copyFailure = nil
         state = .conflict(NoteConflict(base: base, local: file, server: server))
         enqueueDraft(currentDraft())
     }
@@ -446,6 +513,7 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         } else if server.version == version {
             base = server
             self.version = version
+            file.envelope = Self.envelope(server.file, title: file.title)
             state = .dirty
             enqueueDraft(currentDraft())
         } else {
@@ -458,9 +526,12 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
     public func resolveConflict(_ choice: NoteConflictChoice) async {
         guard !isClosed, case .conflict(let conflict) = state else { return }
         copyFailure = nil
+        // Another choice ends the copy. A later conflict has another text and needs another note.
+        if choice != .saveLocalAsCopy { copyOperationID = nil }
         switch choice {
         case .keepLocal:
             _ = begin()
+            foreignVersions += 1
             base = conflict.server
             version = conflict.server.version
             // The envelope of the server has the newest list of applied operations and the ledger of the web engine.
@@ -502,14 +573,15 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
     // MARK: drafts and end
 
     private func currentDraft() -> NoteDraft {
-        var pending: NoteOperationID?
+        var pending: NoteOperationID?, isUnresolved = false
         switch state {
-        case .pendingConfirmation(let id): pending = id
-        case .saving(let id): pending = id
-        case .failed(let id, _) where sent != nil: pending = id
+        case .pendingConfirmation(let id): pending = id; isUnresolved = true
+        case .saving(let id), .failed(let id, _): pending = id
         default: break
         }
-        return NoteDraft(key: key, base: base, file: file, pendingOperationID: pending, updatedAt: Date())
+        // Before the request exists, nothing can arrive.
+        let payload = sent.flatMap { $0.context.operationID == pending ? $0.file : nil }
+        return NoteDraft(key: key, base: base, file: file, pendingOperationID: payload == nil && !isUnresolved ? nil : pending, updatedAt: Date(), pendingFile: payload)
     }
 
     private func scheduleDraft() {
@@ -525,18 +597,19 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
     /// Writes go one after another, so an older draft never replaces a newer one. Nil removes the draft.
     private func enqueueDraft(_ draft: NoteDraft?) {
         let previous = draftWrites, drafts = drafts, key = key
-        draftWrites = Task {
+        draftWrites = Task { [weak self] in
             await previous?.value
-            if let draft { try? await drafts.save(draft) } else { try? await drafts.remove(key) }
+            do {
+                if let draft { try await drafts.save(draft) } else { try await drafts.remove(key) }
+                self?.draftFailure = nil
+            } catch { self?.draftFailure = .from(error) }
         }
     }
 
-    private func writeDraft(pending: NoteOperationID? = nil) async {
+    private func writeDraft() async {
         draftTimer?.cancel()
         draftTimer = nil
-        var draft = currentDraft()
-        if let pending { draft.pendingOperationID = pending }
-        enqueueDraft(draft)
+        enqueueDraft(currentDraft())
         await draftWrites?.value
     }
 
@@ -561,6 +634,12 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         await draftWrites?.value
     }
 
+    /// Once for each confirmed save. A loaded or a conflicting version is none.
+    func takeConfirmed() -> NoteSnapshot? {
+        defer { confirmed = nil }
+        return confirmed
+    }
+
     /// Another part of this device changed the note on the server, for example an archive or a move of an open note.
     func adoptVersion(_ version: NoteVersion, replacing old: NoteVersion) {
         guard !isClosed, self.version == old else { return }
@@ -570,5 +649,7 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         }
         self.version = version
         base?.version = version
+        foreignVersions += 1
+        confirmed = nil
     }
 }

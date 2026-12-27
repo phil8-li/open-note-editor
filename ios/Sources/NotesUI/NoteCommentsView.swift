@@ -14,6 +14,8 @@ struct NoteCommentsView: View {
     }
     @State private var target: Target = .new
     @State private var text = ""
+    /// What was sent. Text that was typed since then stays.
+    @State private var sentText: String?
     @State private var usesSelection = true
     @FocusState private var isFocused: Bool
     @Environment(\.notesStrings) private var strings
@@ -35,6 +37,7 @@ struct NoteCommentsView: View {
                 ToolbarItem(placement: .confirmationAction) { Button(strings.done, action: onClose).accessibilityIdentifier("notes.comments.done") }
             }
         }
+        .onAppear(perform: restoreDraft)
         .task { await model.load() }
         .onChange(of: model.isRevoked) { _, isRevoked in if isRevoked { reset() } }
     }
@@ -83,21 +86,21 @@ struct NoteCommentsView: View {
         // One list for long press, More, VoiceOver and the menu key.
         let actions = NoteCommentAction.available(for: comment, in: thread, capabilities: model.capabilities).map(contextAction)
         let run: @MainActor (String) -> Void = { perform($0, comment, thread) }
-        let content = HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(verbatim: comment.authorName).font(.subheadline.weight(.semibold))
-                    Text(comment.createdAt, style: .date).font(.caption).foregroundStyle(theme.secondaryText)
-                }
-                Text(verbatim: comment.text).font(.body)
+        let content = VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(verbatim: comment.authorName).font(.subheadline.weight(.semibold))
+                Text(comment.createdAt, style: .date).font(.caption).foregroundStyle(theme.secondaryText)
+                Spacer(minLength: 44)   // The More button can stand there.
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("notes.comment.\(thread.id).\(comment.id)")
-            NotesActionMenu(actions: actions, identifier: "notes.comment.more.\(comment.id)", onAction: run)
+            .frame(minHeight: 32)
+            Text(verbatim: comment.text).font(.body)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("notes.comment.\(thread.id).\(comment.id)")
         .contentShape(Rectangle())
-        return chrome.contextActions(NotesContextChrome(targetID: comment.id, actions: actions, showsMoreButton: false) { _, id in run(id) }, content: AnyView(content))
+        return chrome.contextActions(NotesContextChrome(targetID: comment.id, actions: actions, showsMoreButton: true, onAction: { _, id in run(id) },
+                                                        moreButtonIdentifier: "notes.comment.more.\(comment.id)"), content: AnyView(content))
     }
 
     private func contextAction(_ action: NoteCommentAction) -> NotesContextAction {
@@ -154,6 +157,7 @@ struct NoteCommentsView: View {
                 TextField(strings.addComment, text: $text, axis: .vertical)
                     .lineLimit(1...5)
                     .focused($isFocused)
+                    .disabled(sentText != nil || model.isSubmitting)
                     .padding(10)
                     .background(theme.card, in: RoundedRectangle(cornerRadius: 12))
                     .accessibilityIdentifier("notes.comment.input")
@@ -170,12 +174,32 @@ struct NoteCommentsView: View {
     private func submit() {
         let change: NoteCommentChange
         switch target {
-        case .new: change = .create(anchor: usesSelection ? anchor : nil, text: text)
+        case .new:
+            // A retry of the same text keeps its first place, and with it its operation id.
+            if case .create(let place, let old)? = model.draft, old.utf8.elementsEqual(text.utf8), usesSelection == (place != nil) { change = .create(anchor: place, text: text) }
+            else { change = .create(anchor: usesSelection ? anchor : nil, text: text) }
         case .reply(let id): change = .reply(threadID: id, text: text)
         case .edit(let thread, let comment): change = .edit(threadID: thread, commentID: comment, text: text)
         }
         // The text stays until the host took it.
-        Task { if await model.submit(change) { reset() } }
+        let sent = text
+        sentText = sent
+        Task {
+            let isSent = await model.submit(change)
+            sentText = nil
+            if isSent, text.utf8.elementsEqual(sent.utf8) { reset() }
+        }
+    }
+
+    /// A comment that did not arrive comes back with its place when the sheet opens again.
+    private func restoreDraft() {
+        guard text.isEmpty, let draft = model.draft else { return }
+        switch draft {
+        case .create(let place, let old): target = .new; usesSelection = place != nil; text = old
+        case .reply(let thread, let old): target = .reply(thread); text = old
+        case .edit(let thread, let comment, let old): target = .edit(thread: thread, comment: comment); text = old
+        case .delete, .setResolved: break
+        }
     }
 
     private func reset() {

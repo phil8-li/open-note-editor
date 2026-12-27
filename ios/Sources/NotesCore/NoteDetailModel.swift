@@ -136,6 +136,8 @@ import Observation
         isLoaded = true
         await session.load()
         if session.version == nil { isLoaded = false; return }
+        // Before the first edit, so that each edit moves the places of the comments.
+        Task { await comments.load() }
         if case .dirty = session.state { scheduleSave() }
     }
 
@@ -159,15 +161,25 @@ import Observation
     }
 
     public func save() async {
-        let task = Task { await session.save() }
+        // A second call waits for the first one, and then saves what is left.
+        while let running { await running.value }
+        guard !session.isClosed else { return }
+        let task = Task {
+            await session.save()
+            running = nil
+        }
         running = task
         await task.value
         afterSave()
     }
 
+    private func reportSaved() {
+        if let saved = session.takeConfirmed() { onSaved(session.key.documentID, saved.version, saved.file) }
+    }
+
     private func afterSave() {
+        reportSaved()   // The list needs this version for its next change.
         guard !session.isClosed else { return }
-        if let base = session.base, session.version == base.version { onSaved(session.key.documentID, base.version, base.file) }
         if !session.capabilities.contains([.edit, .attach]) { attachments.accessRevoked() }
         switch session.state {
         case .dirty: scheduleSave()   // Typed while the save was on its way.
@@ -176,19 +188,24 @@ import Observation
         }
     }
 
-    /// Saves, then closes. What could not be saved stays as a draft.
-    public func finish() async {
+    /// Saves, then closes. What could not be saved stays as a draft. False when neither the server nor the device took the
+    /// text: the note is still open then, and this model has the only copy.
+    @discardableResult public func finish() async -> Bool {
         timer?.cancel()
         attachments.cancelAll()
         format.cancel()
-        if case .saving = session.state { await running?.value }
-        if case .dirty = session.state {
-            await session.flushDraft()
-            await session.save()
+        await session.flushDraft()
+        // A save that is on its way can leave newer text behind it.
+        for _ in 0..<3 {
+            while let running { await running.value }
+            guard case .dirty = session.state else { break }
+            await save()
         }
-        // The list needs this version for its next change, also when the save began before the note was left.
-        if let base = session.base { onSaved(session.key.documentID, base.version, base.file) }
+        timer?.cancel()
+        reportSaved()
+        if session.hasUnsavedChanges, session.draftFailure != nil { return false }
         await session.close()
+        return true
     }
 
     /// Without another save: the account is gone.
@@ -207,18 +224,20 @@ import Observation
     /// Applies the accepted parts, and offers one undo while this note is open.
     @discardableResult public func confirmFormat() async -> Bool {
         do { try await format.confirm() } catch {
+            // A second tap or a cancel is no failure.
             if let error = error as? NoteFormatError { send(.error, strings.text(for: error, service: format.serviceFailure)) }
             return false
         }
-        guard let version = session.version, let step = format.confirmedStep else { return true }
+        guard let version = session.version else { return true }
+        let mark = session.mark
         let context = NoteOperationContext(scope: session.key.scope, documentID: session.key.documentID, baseVersion: version, operationID: .make())
-        let undo = NotesUndoOperation(context: context, lifetime: .document, label: strings.undo) { [weak self] in await self?.undoFormat(step) }
+        let undo = NotesUndoOperation(context: context, lifetime: .document, label: strings.undo) { [weak self] in await self?.undoFormat(mark) }
         onFeedback(NotesFeedback(id: UUID(), kind: .success, message: strings.formatApplied, undoOperation: undo))
         return true
     }
 
-    /// Only while the format is still the last step of this open note.
-    private func undoFormat(_ step: UInt64) async {
+    /// Only while the format is the last change of this open note. The own saves of it do not count, any other new version does.
+    private func undoFormat(_ mark: NoteDocumentSession.Mark) async {
         guard !session.isClosed else { return }
         let granted: NotesCapabilities
         do { granted = try await host.capabilities(for: .note(id: session.key.documentID), in: session.key.scope) }
@@ -227,10 +246,12 @@ import Observation
             return
         }
         guard !session.isClosed else { return }
-        guard granted.contains(.edit), session.isEditable else { send(.error, strings.permissionDenied); return }
-        guard session.lastStepID == step else { send(.info, strings.undoExpired); return }
-        session.undo()
-        send(.info, strings.formatUndone)
+        guard granted.contains([.edit, .format]) else { send(.error, strings.permissionDenied); return }
+        // An input method can add a word before this runs, and that word is not the format.
+        session.undo(only: mark) { [weak self] isUndone in
+            guard let self, !self.session.isClosed else { return }
+            if isUndone { self.send(.info, self.strings.formatUndone) } else { self.send(.error, self.strings.undoExpired) }
+        }
     }
 
     private func send(_ kind: NotesFeedback.Kind, _ message: String) {

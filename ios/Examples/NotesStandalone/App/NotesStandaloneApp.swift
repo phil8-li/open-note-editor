@@ -18,6 +18,8 @@ struct DemoRootView: View {
     /// A new value loads the lists again.
     @State private var visit = 0
     @State private var dictation: NoteDictationDraft?
+    @State private var dictationError: String?
+    @State private var isInserting = false
 
     init() {
         let faults = Set(DemoFault.allCases.filter { ProcessInfo.processInfo.arguments.contains($0.rawValue) })
@@ -35,7 +37,11 @@ struct DemoRootView: View {
             .sheet(isPresented: $isShowingControls) { controls }
             .sheet(item: $dictation) { _ in
                 if let draft = Binding($dictation) {
-                    DictationReview(draft: draft, onInsert: insertDictation, onDiscard: { dictation = nil })
+                    VStack(spacing: 0) {
+                        if let dictationError { Text(dictationError).foregroundStyle(.red).padding().accessibilityIdentifier("demo.dictation.error") }
+                        DictationReview(draft: draft, onInsert: insertDictation, onDiscard: { dictation = nil })
+                    }
+                    .interactiveDismissDisabled()
                 }
             }
     }
@@ -58,7 +64,8 @@ struct DemoRootView: View {
                 Section("Dictation") {
                     Button("Review a sample transcript") {
                         isShowingControls = false
-                        let key = NoteDocumentKey(scope: DemoHost.alpha, documentID: "2")
+                        let key = NoteDocumentKey(scope: scope, documentID: "2")
+                        dictationError = nil
                         Task {
                             try? await Task.sleep(for: .milliseconds(500))
                             dictation = NoteDictationDraft(id: UUID(), key: key, rawTranscript: "um the fence is uh done", editedText: "\nThe fence is done.")
@@ -89,22 +96,36 @@ struct DemoRootView: View {
 
     private func change(to next: NoteScope) {
         navigation = NotesNavigationState()
+        dictation = nil   // It belongs to the last account.
         scope = next
         isShowingControls = false
     }
 
     /// The flow has no open note now, so this session is the only one for the note.
     private func insertDictation() {
-        guard let draft = dictation else { return }
-        dictation = nil
+        guard let draft = dictation, !isInserting else { return }
+        isInserting = true
+        dictationError = nil
         let host = host, drafts = drafts
         Task {
+            defer { isInserting = false }
             let session = NoteDocumentSession(key: draft.key, host: host, drafts: drafts)
             await session.load()
-            try? session.insert(draft)
-            await session.save()
-            await session.close()
-            visit += 1
+            // The account or the text can have changed while the note was loading.
+            guard dictation == draft, scope == draft.key.scope else { await session.close(); return }
+            do {
+                try session.insert(draft)
+                await session.save()
+                let isSaved = session.state == .clean
+                // The transcript stays here, so the same words must not wait in the draft of the note too.
+                if !isSaved { session.undo() }
+                await session.close()
+                guard dictation?.id == draft.id else { return }
+                if isSaved { dictation = nil; visit += 1 } else { dictationError = "Not saved. Your transcript is still here." }
+            } catch {
+                await session.close()
+                if dictation?.id == draft.id { dictationError = "Not inserted. Your transcript is still here." }
+            }
         }
     }
 }

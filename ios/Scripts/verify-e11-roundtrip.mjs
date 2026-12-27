@@ -26,13 +26,14 @@ try {
 
   let run = 0
   /** Lets the native core apply operations to the bytes of a note. */
-  const edit = (text, operations, id) => {
+  const edit = (text, operations, id, expected = operations.length ? "applied" : "unchanged") => {
     const [input, list, output] = ["in", "operations", "out"].map(name => join(work, `${run}-${name}.json`))
     run++
     writeFileSync(input, text)
     writeFileSync(list, JSON.stringify(operations))
-    const digest = execFileSync(native, [input, list, id, output], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim()
+    const [status, digest] = execFileSync(native, [input, list, id, output], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] }).trim().split("\n")
     if (operations.length) same(digest, operationsDigest(operations), "digest of the operations")
+    same(status, expected, "status of the native core")
     return readFileSync(output, "utf8")
   }
 
@@ -95,9 +96,14 @@ try {
     const saved = JSON.stringify(next.toFile())
     same(edit(saved, [], "none"), saved, `${name}: bytes after the web edit`)
 
-    // 4. The native core and the web engine refuse the same repeated operation.
-    same(createNoteSession(structuredClone(Array.isArray(edited) ? { format: "open-note-editor/note", schemaVersion: 1, blocks: edited, appliedOperations: ["native-1"] } : edited))
-      .apply(operations, { operationId: "native-1" }).status, "duplicate", `${name}: a repeated operation`)
+    // 4. After a restart, both engines know the operation from the file. A bare array has no list of operations: there the
+    //    app keeps the note in the file form, or keeps the ids itself.
+    if (!Array.isArray(edited)) {
+      const text = JSON.stringify(edited)
+      same(createNoteSession(structuredClone(edited)).apply(operations, { operationId: "native-1" }).status, "duplicate", `${name}: repeated on the web`)
+      same(edit(text, operations, "native-1", "duplicate"), text, `${name}: repeated in the native core`)
+      same(edit(JSON.stringify(next.toFile()), [{ type: "replaceText", id: first.id, from: 0, to: 0, expect: "", text: "Web " }], "web-1", "duplicate"), saved, `${name}: a web operation repeated in the native core`)
+    }
     for (const key of ["unknownBlock", "unknownInline", "preservedProps", "preservedStyles"]) same(JSON.stringify(edited).includes(key), false, `${name}: no ${key}`)
   }
   console.log(`E11 round trip web -> native -> web -> native: ${checks} checks passed`)

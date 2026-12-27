@@ -9,6 +9,12 @@ public struct NoteTextPosition: Hashable, Codable, Sendable {
         self.cell = cell
         self.utf16Offset = utf16Offset
     }
+    public static func == (a: Self, b: Self) -> Bool { a.utf16Offset == b.utf16Offset && a.cell == b.cell && sameBytes(a.blockID, b.blockID) }
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(bytesOf: blockID)
+        hasher.combine(cell)
+        hasher.combine(utf16Offset)
+    }
 }
 
 public struct NoteSelection: Hashable, Codable, Sendable {

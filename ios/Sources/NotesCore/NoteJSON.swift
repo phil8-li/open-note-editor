@@ -186,6 +186,7 @@ public struct NoteJSONObject: Equatable, Sendable {
 struct NoteJSONParser {
     static let invalid = NoteDocumentError(code: .invalidNote, message: "The note is not valid JSON.")
     static let surrogate = NoteDocumentError(code: .invalidNote, message: "The note has a lone surrogate, which cannot be kept as text.")
+    static let twice = NoteDocumentError(code: .invalidNote, message: "An object of the note has the same key twice. One of them would be lost.")
     static let tooDeep = NoteDocumentError(code: .invalidNote, message: "The note is nested too deeply.")
     static let maximumDepth = 512
 
@@ -253,7 +254,9 @@ struct NoteJSONParser {
             skipSpace()
             guard peek == UInt8(ascii: ":") else { throw Self.invalid }
             at += 1
+            let count = result.count
             result[key] = try value()
+            if result.count == count { throw Self.twice }
             skipSpace()
             if peek == UInt8(ascii: ",") { at += 1; continue }
             guard peek == UInt8(ascii: "}") else { throw Self.invalid }

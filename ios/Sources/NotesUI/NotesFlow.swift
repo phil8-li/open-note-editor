@@ -32,8 +32,10 @@ extension NotesRoute {
     }
     @ObservationIgnored private let host: any NotesHost
     @ObservationIgnored private let drafts: any NoteDraftStoring
-    @ObservationIgnored private var details: [String: NoteDetailModel] = [:]
-    @ObservationIgnored private var closing: [String: Task<Void, Never>] = [:]
+    /// The key compares ids by their bytes, a String would not.
+    @ObservationIgnored private var details: [NoteDocumentKey: NoteDetailModel] = [:]
+    @ObservationIgnored private var closing: [NoteDocumentKey: Task<Void, Never>] = [:]
+    @ObservationIgnored private var bannerTimer: Task<Void, Never>?
     @ObservationIgnored private(set) var isClosed = false
 
     init(host: any NotesHost, drafts: any NoteDraftStoring, scope: NoteScope) {
@@ -43,50 +45,73 @@ extension NotesRoute {
         library = NotesLibraryModel(scope: scope, host: host)
         library.onFeedback = { [weak self] in self?.send($0) }
         library.settle = { [weak self] in await self?.settle($0) }
-        library.versionChanged = { [weak self] id, old, new in self?.details[id]?.versionChanged(from: old, to: new) }
+        library.versionChanged = { [weak self] id, old, new in self?.openDetail(id)?.versionChanged(from: old, to: new) }
     }
+
+    private func key(_ id: String) -> NoteDocumentKey { NoteDocumentKey(scope: scope, documentID: id) }
+    private func openDetail(_ id: String) -> NoteDetailModel? { details[key(id)] }
 
     func send(_ feedback: NotesFeedback) {
         guard !isClosed else { return }
-        if let handler { banner = nil; handler(feedback) } else { banner = feedback }
+        bannerTimer?.cancel()
+        if let handler { banner = nil; handler(feedback); return }
+        banner = feedback
+        UIAccessibility.post(notification: .announcement, argument: feedback.message)
+        guard !UIAccessibility.isVoiceOverRunning else { return }   // Stays until it is closed.
+        let isLarge = UITraitCollection.current.preferredContentSizeCategory.isAccessibilityCategory
+        let seconds = feedback.undoOperation != nil || isLarge ? 8 : feedback.kind == .error ? 6 : 4
+        bannerTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            if !Task.isCancelled { self?.closeBanner(feedback.id) }
+        }
     }
-    func closeBanner(_ id: UUID) { if banner?.id == id { banner = nil } }
+    func closeBanner(_ id: UUID) {
+        guard banner?.id == id else { return }
+        bannerTimer?.cancel()
+        banner = nil
+    }
 
     /// Called while a page is drawn, so nothing here is observed.
     func detail(_ id: String) -> NoteDetailModel {
-        if let detail = details[id] { return detail }
-        let detail = NoteDetailModel(key: NoteDocumentKey(scope: scope, documentID: id), host: host, drafts: drafts, strings: strings) { [weak self] in self?.send($0) }
+        let key = key(id)
+        if let detail = details[key] { return detail }
+        let detail = NoteDetailModel(key: key, host: host, drafts: drafts, strings: strings) { [weak self] in self?.send($0) }
         detail.onSaved = { [weak self] in self?.library.noteSaved($0, version: $1, file: $2) }
-        details[id] = detail
+        details[key] = detail
         return detail
     }
 
     /// The last visit of the same note may still write.
     func open(_ id: String) async {
-        await closing[id]?.value
+        await closing[key(id)]?.value
         guard !isClosed else { return }
-        await details[id]?.open()
+        await openDetail(id)?.open()
     }
 
     /// Notes that are not on the stack any more. A canceled swipe back does not change the path, so its note stays open.
     func pathChanged(_ path: [NotesRoute]) {
-        let open = Set(path.compactMap(\.noteID))
-        for (id, detail) in details where !open.contains(id) {
-            details[id] = nil
+        let open = Set(path.compactMap(\.noteID).map(key))
+        for (key, detail) in details where !open.contains(key) {
+            details[key] = nil
             // Ends a composition, so that its text is in the note before the last save.
             if detail.session.composition.isComposing { _ = UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
-            if let undo = banner?.undoOperation, undo.lifetime == .document, undo.context.documentID == id { banner = nil }
-            closing[id] = Task { [weak self] in
-                await detail.finish()
-                self?.closing[id] = nil
+            if let undo = banner?.undoOperation, undo.lifetime == .document, undo.context.key == key { closeBanner(banner!.id) }
+            closing[key] = Task { [weak self] in
+                let isKept = await detail.finish()
+                guard let self else { return }
+                self.closing[key] = nil
+                guard !isKept, !self.isClosed else { return }
+                // This model has the only copy of the text. Opening the note shows it again.
+                if self.details[key] == nil { self.details[key] = detail }
+                self.send(NotesFeedback(id: UUID(), kind: .error, message: self.strings.draftFailed, undoOperation: nil))
             }
         }
     }
 
     private func settle(_ ids: Set<String>) async {
         for id in ids {
-            if let detail = details[id] { await detail.save() }
-            await closing[id]?.value
+            if let detail = openDetail(id) { await detail.save() }
+            await closing[key(id)]?.value
         }
     }
 
@@ -104,6 +129,7 @@ extension NotesRoute {
         guard !isClosed else { return }
         isClosed = true
         library.close()
+        bannerTimer?.cancel()
         banner = nil
         for detail in details.values { Task { await detail.closeNow() } }
         details = [:]
@@ -147,14 +173,6 @@ public struct NotesFlow: View {
                 .navigationDestination(for: NotesRoute.self) { page($0, isRoot: false) }
         }
         .tint(theme.accent)
-        .overlay(alignment: .bottom) {
-            if onNotesFeedback == nil, let banner = model.banner {
-                NotesFeedbackBanner(feedback: banner) { model.closeBanner(banner.id) }
-                    .id(banner.id)
-                    .padding(.bottom, 64)   // The bottom bar.
-                    .transition(.opacity)
-            }
-        }
         .task(id: ObjectIdentifier(model)) { await model.library.load() }
         .onAppear {
             // A tab view can take the flow away and bring it back.
@@ -178,7 +196,8 @@ public struct NotesFlow: View {
                 if navigation.path.last == route { navigation.path.removeLast() }
             }
         } else {
-            NotesCollectionView(route: route, isRoot: isRoot, model: model.library, chrome: chrome, openSidebar: openSidebar, open: open)
+            NotesCollectionView(route: route, isRoot: isRoot, model: model.library, chrome: chrome, openSidebar: openSidebar, open: open,
+                                banner: AnyView(NotesBannerHost(model: model)))
         }
     }
 }
@@ -193,6 +212,7 @@ private struct NoteDetailPage: View {
 
     var body: some View {
         Group {
+            // A model that could not be closed is still in the list, with its text.
             if let detail { NoteDetailView(detail: detail, flow: flow, chrome: chrome, leave: leave).id(ObjectIdentifier(detail)) } else { Color.clear }
         }
         .onAppear { if detail == nil || detail?.session.isClosed == true { detail = flow.detail(id) } }

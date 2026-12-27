@@ -47,6 +47,11 @@ import XCTest
         XCTAssertFalse(model.detail("1") === detail)
     }
 
+    func testIDsThatOnlyLookEqualAreTwoNotes() {
+        let model = NotesFlowModel(host: UIHost(.new()), drafts: UIDrafts(), scope: testScope)
+        XCTAssertFalse(model.detail("\u{e9}") === model.detail("e\u{301}"))
+    }
+
     func testFlowLaysOut() async {
         var state = NotesNavigationState()
         let binding = Binding(get: { state }, set: { state = $0 })

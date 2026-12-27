@@ -48,7 +48,10 @@ public struct NoteDraft: Equatable, Sendable {
     /// A save was sent and its answer never came.
     public var pendingOperationID: NoteOperationID?
     public var updatedAt: Date
-    public init(key: NoteDocumentKey, base: NoteSnapshot?, file: NoteFile, pendingOperationID: NoteOperationID?, updatedAt: Date) {
+    /// What was sent under `pendingOperationID`. `file` can already be newer, and an id always has one payload.
+    public var pendingFile: NoteFile?
+    public init(key: NoteDocumentKey, base: NoteSnapshot?, file: NoteFile, pendingOperationID: NoteOperationID?, updatedAt: Date, pendingFile: NoteFile? = nil) {
+        self.pendingFile = pendingFile
         self.key = key
         self.base = base
         self.file = file
@@ -91,12 +94,18 @@ public actor NoteOfflineDraftStore: NoteDraftStoring {
         #endif
     }
 
-    /// Throws for a damaged file, and leaves it where it is.
+    /// Throws for a damaged file, and puts it aside, so that the next draft does not replace it.
     public func load(_ key: NoteDocumentKey) async throws -> NoteDraft? {
         let url = file(key)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let draft = try Self.draft(from: Data(contentsOf: url))
-        return draft.key == key ? draft : nil
+        let data = try Data(contentsOf: url)
+        do {
+            let draft = try Self.draft(from: data)
+            return draft.key == key ? draft : nil
+        } catch {
+            try? FileManager.default.moveItem(at: url, to: url.appendingPathExtension("\(UUID().uuidString).damaged"))
+            throw error
+        }
     }
 
     public func remove(_ key: NoteDocumentKey) async throws {
@@ -127,6 +136,7 @@ public actor NoteOfflineDraftStore: NoteDraftStoring {
             object["baseVersion"] = .string(base.version.rawValue)
             object["base"] = try NoteDocumentCodec.json(of: base.file)
         }
+        if let file = draft.pendingFile { object["pendingFile"] = try NoteDocumentCodec.json(of: file) }
         object["file"] = try NoteDocumentCodec.json(of: draft.file)
         return .object(object)
     }
@@ -144,6 +154,7 @@ public actor NoteOfflineDraftStore: NoteDraftStoring {
         return NoteDraft(key: NoteDocumentKey(scope: NoteScope(accountID: account, workspaceID: workspace), documentID: document),
                          base: base, file: try NoteDocumentCodec.file(from: file),
                          pendingOperationID: object["pending"]?.stringValue.map { NoteOperationID(rawValue: $0) },
-                         updatedAt: Date(timeIntervalSinceReferenceDate: seconds))
+                         updatedAt: Date(timeIntervalSinceReferenceDate: seconds),
+                         pendingFile: try object["pendingFile"].map { try NoteDocumentCodec.file(from: $0) })
     }
 }

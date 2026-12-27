@@ -15,6 +15,25 @@ public enum NotesRoute: Hashable, Codable, Sendable {
     case allNotes, archive
     case folder(id: String)
     case note(id: String, parentFolderID: String?)
+
+    private var parts: (kind: Int, id: String?, parent: String?) {
+        switch self {
+        case .allNotes: (0, nil, nil)
+        case .archive: (1, nil, nil)
+        case .folder(let id): (2, id, nil)
+        case .note(let id, let parent): (3, id, parent)
+        }
+    }
+    public static func == (a: Self, b: Self) -> Bool {
+        let x = a.parts, y = b.parts
+        return x.kind == y.kind && sameBytes(x.id, y.id) && sameBytes(x.parent, y.parent)
+    }
+    public func hash(into hasher: inout Hasher) {
+        let parts = parts
+        hasher.combine(parts.kind)
+        hasher.combine(parts.id.map(ByteKey.init))
+        hasher.combine(parts.parent.map(ByteKey.init))
+    }
 }
 
 /// One per window, owned by the host. `root` is never a note.
@@ -199,7 +218,10 @@ public struct NoteBatchState: Equatable, Sendable {
     public init() {}
 
     public mutating func toggle(_ id: String) {
-        if selection.remove(id) == nil { selection.insert(id) } else { forget(id) }
+        if let selected = selection.first(where: { sameBytes($0, id) }) {
+            selection.remove(selected)
+            forget(id)
+        } else { selection.insert(id) }
     }
 
     public mutating func clear() { self = NoteBatchState() }
@@ -221,6 +243,6 @@ public struct NoteBatchState: Equatable, Sendable {
 
     private mutating func forget(_ id: String) {
         failed[id] = nil
-        failedContexts.removeAll { $0.documentID == id }
+        failedContexts.removeAll { sameBytes($0.documentID, id) }
     }
 }

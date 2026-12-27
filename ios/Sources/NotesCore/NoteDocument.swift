@@ -29,6 +29,11 @@ public struct NoteStyles: Equatable, Sendable {
         get { json[flag.rawValue]?.boolValue == true }
         set { json[flag.rawValue] = newValue ? .bool(true) : nil }
     }
+    /// Inline code has no other mark. Styles of another version stay.
+    mutating func becomeCode() {
+        for key in ["bold", "italic", "underline", "strike", "textColor", "backgroundColor"] { json[key] = nil }
+        self[.code] = true
+    }
     public var textColor: String? {
         get { json["textColor"]?.stringValue }
         set { json["textColor"] = newValue.map { .string($0) } }
@@ -180,9 +185,18 @@ public struct NoteTableContent: Equatable, Sendable {
         return .array(inline.map(\.json))
     }
 
+    private static func isNumber(_ value: NoteJSON) -> Bool {
+        if case .number(let number) = value { number.doubleValue?.isFinite == true } else { false }
+    }
+
     /// The form that the web reader accepts. Another form is one unknown block there.
     var isReadable: Bool {
         guard json.hasOnly(["type", "columnWidths", "headerRows", "headerCols", "rows"]), !rows.isEmpty else { return false }
+        if let widths = json["columnWidths"] {
+            guard let list = widths.arrayValue, list.allSatisfy({ $0 == .null || Self.isNumber($0) }) else { return false }
+        }
+        if let count = json["headerRows"] { guard let count = count.intValue, (0...rows.count).contains(count) else { return false } }
+        if let count = json["headerCols"] { guard let count = count.intValue, count >= 0 else { return false } }
         return rows.allSatisfy { row in
             guard let object = row.objectValue, object.hasOnly(["cells"]),
                   let cells = object["cells"]?.arrayValue, !cells.isEmpty else { return false }
@@ -191,6 +205,14 @@ public struct NoteTableContent: Equatable, Sendable {
                 case .string, .array: return true
                 case .object(let object):
                     guard object["type"]?.stringValue == "tableCell", object.hasOnly(["type", "content", "props"]) else { return false }
+                    if let props = object["props"] {
+                        guard let props = props.objectValue, props.hasOnly(["colspan", "rowspan", "backgroundColor", "textColor", "textAlignment"]) else { return false }
+                        for key in props.keys {
+                            let value = props[key]!
+                            if key == "colspan" || key == "rowspan" { guard let count = value.intValue, count >= 1 else { return false } }
+                            else if value.stringValue == nil { return false }
+                        }
+                    }
                     return Self.read(object["content"]) != nil
                 default: return false
                 }
@@ -222,7 +244,7 @@ public enum NoteContent: Equatable, Sendable {
 
 public enum NoteBlockAccess: Hashable, Sendable { case text, table, media, readOnly }
 
-/// Ids for blocks that have none in the file. They are written only when such a block is edited.
+/// Ids for blocks that have none in the file, or the id of a block before them. They are written only when such a block is edited.
 final class NoteTemporaryIDs: Sendable {
     let own: String?
     let children: [NoteTemporaryIDs?]
@@ -266,7 +288,7 @@ public struct NoteBlock: Equatable, Sendable {
         guard let id = object?["id"]?.stringValue, !id.isEmpty else { return nil }
         return id
     }
-    public var id: String? { storedID ?? temporary?.own }
+    public var id: String? { temporary?.own ?? storedID }
     /// "unknown" when missing.
     public var type: String { object?["type"]?.stringValue ?? "unknown" }
 
@@ -328,16 +350,28 @@ public struct NoteBlock: Equatable, Sendable {
 
     /// Called for a block that is edited, so that the id in the operation is the id in the file.
     mutating func keepTemporaryID() {
-        if storedID == nil, let id = temporary?.own { setID(id) }
+        guard object != nil, let id = temporary?.own else { return }
+        setID(id)
+        temporary = NoteTemporaryIDs(own: nil, children: temporary?.children ?? [])
     }
 
-    mutating func addTemporaryIDs() {
-        let nested: [NoteTemporaryIDs?] = hasChildren ? children.map { child in
-            var child = child
-            child.addTemporaryIDs()
-            return child.temporary
-        } : []
-        temporary = NoteTemporaryIDs(own: storedID == nil ? "local-" + UUID().uuidString.lowercased() : nil, children: nested)
+    /// With two blocks of the same id, an edit of the second one would change the first.
+    mutating func addTemporaryIDs(_ seen: inout Set<ByteKey>) {
+        let isUnique = storedID.map { seen.insert(ByteKey($0)).inserted } ?? false
+        var nested: [NoteTemporaryIDs?] = []
+        if hasChildren {
+            for var child in children {
+                child.addTemporaryIDs(&seen)
+                nested.append(child.temporary)
+            }
+        }
+        temporary = NoteTemporaryIDs(own: isUnique ? nil : "local-" + UUID().uuidString.lowercased(), children: nested)
+    }
+
+    /// False when there is no place for children, or when something else than a list is there.
+    var canHoldChildren: Bool {
+        guard let object else { return false }
+        return Self.isAbsentOrNull(object["children"]) || object["children"]?.arrayValue != nil
     }
 
     public var access: NoteBlockAccess {
@@ -358,7 +392,12 @@ public struct NoteBlock: Equatable, Sendable {
         case .table?:
             if case .table(let table) = content, table.isReadable { return .table }
             return .readOnly
-        case .none?: return .media
+        case .none?:
+            switch content {
+            case .absent, .opaque(.null), .string(""): return .media
+            case .inline(let items) where items.isEmpty: return .media
+            default: return .readOnly
+            }
         case nil: return .readOnly
         }
     }
@@ -434,6 +473,14 @@ enum NoteBlockType {
         case .alignment: return ["left", "center", "right", "justify"].contains(value.stringValue ?? "")
         case .level: return value.intValue.map { (1...6).contains($0) } ?? false
         }
+    }
+
+    /// Drops what only the old type knows. Properties that neither type knows are kept.
+    static func props(_ old: NoteJSONObject, from: String, to: String) -> NoteJSONObject {
+        guard from != to, let known = props(of: from), let target = props(of: to) else { return old }
+        var result = old
+        for key in old.keys where known[key] != nil && target[key] == nil { result[key] = nil }
+        return result
     }
 
     static let listItems: Set<String> = ["bulletListItem", "numberedListItem", "checkListItem", "toggleListItem"]
@@ -573,7 +620,8 @@ public enum NoteDocumentCodec {
         default:
             throw NoteDocumentError(code: .invalidNote, message: "Expected a NoteFile or an array of blocks.")
         }
-        for index in file.blocks.indices { file.blocks[index].addTemporaryIDs() }
+        var seen: Set<ByteKey> = []
+        for index in file.blocks.indices { file.blocks[index].addTemporaryIDs(&seen) }
         return file
     }
 

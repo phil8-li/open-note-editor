@@ -66,19 +66,34 @@ import XCTest
 
     func testFormatPanelKeepsKeyboardAndSelection() {
         launch()
-        openNote("2")
+        openNote("3")
         let body = any("notes.editor.body")
-        body.tap()
-        body.press(forDuration: 1.2)
-        if app.menuItems["Select All"].waitForExistence(timeout: 3) { app.menuItems["Select All"].tap() }
+        // The first word of the first line.
+        let word = body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 70, dy: any("notes.editor.title").frame.maxY - body.frame.minY + 24))
+        word.doubleTap()
         let hadKeyboard = app.keyboards.firstMatch.exists
         tap("notes.command.format")
-        XCTAssertTrue(any("notes.command.bold").waitForExistence(timeout: 5))
+        let bold = any("notes.command.bold")
+        XCTAssertTrue(bold.waitForExistence(timeout: 5))
+        XCTAssertTrue(bold.isEnabled, "A word is selected")
+        XCTAssertFalse(bold.isSelected)
         picture("format-panel")
-        XCTAssertGreaterThan(any("notes.command.bold").frame.minY, app.frame.midY / 2)
-        tap("notes.command.bold")
+        // One bar: the panel stands directly above it, below the text.
+        XCTAssertGreaterThan(bold.frame.minY, any("notes.editor.title").frame.maxY)
+        XCTAssertLessThan(bold.frame.maxY, any("notes.command.format").frame.minY + 1)
+        let before = text("notes.editor.body")
+        bold.tap()
+        waits(bold, "isSelected == %@", "1")
         XCTAssertEqual(app.keyboards.firstMatch.exists, hadKeyboard)
+        XCTAssertEqual(text("notes.editor.body"), before)
+        picture("format-bold")
+        // The same word is still selected: the command takes the mark away again.
+        bold.tap()
+        waits(bold, "isSelected == %@", "0")
         tap("notes.command.undo")
+        waits(bold, "isSelected == %@", "1")
+        tap("notes.command.undo")
+        waits(bold, "isSelected == %@", "0")
     }
 
     func testCollectionsHaveNoTextFormat() {
@@ -148,8 +163,38 @@ import XCTest
         tap("notes.format.confirm")
         XCTAssertTrue(any("notes.feedback.action").waitForExistence(timeout: 10))
         picture("format-applied")
+        // The demo cuts the paragraph after its first sentence.
+        let formatted = "Topics\nWe talked about the new beds and the old fence. \nThe fence needs paint."
+        XCTAssertEqual(text("notes.editor.body"), formatted)
         tap("notes.feedback.action")
-        waits(any("notes.editor.body"), "value BEGINSWITH %@", "Topics\nWe talked")
+        waits(any("notes.editor.body"), "value == %@", formatted.replacingOccurrences(of: ". \n", with: ". "))
+    }
+
+    func testRevokedNoteIsReadOnly() {
+        launch("revoked")
+        openNote()
+        XCTAssertTrue(any("notes.detail.status").waitForExistence(timeout: 5))
+        XCTAssertFalse(any("notes.command.format").isEnabled)
+        let before = text("notes.editor.body")
+        any("notes.editor.body").tap()
+        XCTAssertFalse(app.keyboards.firstMatch.waitForExistence(timeout: 2))
+        XCTAssertEqual(text("notes.editor.body"), before)
+        tap("notes.command.comments")
+        XCTAssertTrue(any("notes.comment.t1.c1").waitForExistence(timeout: 10))
+        XCTAssertFalse(any("notes.comment.input").exists)
+    }
+
+    func testCanceledSwipeBackKeepsTheNoteOpen() {
+        launch()
+        openNote("2")
+        any("notes.editor.body").tap()
+        any("notes.editor.body").typeText("Draft ")
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.5)
+        XCTAssertTrue(any("notes.editor.body").waitForExistence(timeout: 5))
+        XCTAssertTrue(text("notes.editor.body").contains("Draft"))
+        any("notes.editor.body").typeText("more ")
+        XCTAssertTrue(text("notes.editor.body").contains("Draft more"))
     }
 
     func testDeclinedFormatChangesNothing() {
@@ -209,6 +254,39 @@ import XCTest
         tap("notes.dictation.insert")
         openNote("2")
         waits(any("notes.editor.body"), "value CONTAINS %@", "The fence is done.")
+    }
+
+    func testDictationGoesToTheOpenAccount() {
+        launch()
+        tap("notes.nav.sidebar")
+        app.segmentedControls.buttons["Beta"].tap()
+        XCTAssertTrue(any("notes.card.2").waitForExistence(timeout: 10))
+        tap("notes.nav.sidebar")
+        tap("demo.dictation")
+        tap("notes.dictation.insert")
+        XCTAssertTrue(any("notes.dictation.raw").waitForNonExistence(timeout: 10))
+        openNote("2")
+        waits(any("notes.editor.body"), "value CONTAINS %@", "The fence is done.")
+        XCTAssertTrue(text("notes.editor.body").contains("Second note"))
+        goBack()
+        tap("notes.nav.sidebar")
+        app.segmentedControls.buttons["Alpha"].tap()
+        XCTAssertTrue(any("notes.card.2").waitForExistence(timeout: 10))
+        openNote("2")
+        XCTAssertFalse(text("notes.editor.body").contains("The fence is done."))
+    }
+
+    func testDictationStaysWhenItCannotBeSaved() {
+        launch()
+        tap("notes.nav.sidebar")
+        let fault = any("demo.fault.offline")
+        if !fault.isHittable { app.swipeUp() }
+        app.switches["demo.fault.offline"].switches.firstMatch.exists ? app.switches["demo.fault.offline"].switches.firstMatch.tap() : fault.tap()
+        app.swipeDown()
+        tap("demo.dictation")
+        tap("notes.dictation.insert")
+        XCTAssertTrue(any("demo.dictation.error").waitForExistence(timeout: 10))
+        XCTAssertEqual(any("notes.dictation.raw").label, "um the fence is uh done")
     }
 
     func testLargeTextAndLandscape() {

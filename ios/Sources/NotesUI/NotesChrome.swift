@@ -47,8 +47,12 @@ public struct NotesContextChrome {
     public let actions: [NotesContextAction]
     public let showsMoreButton: Bool
     public let onAction: @MainActor (_ targetID: String, _ actionID: String) -> Void
+    /// Nil = the adapter's own name for the button.
+    public var moreButtonIdentifier: String?
 
-    public init(targetID: String, actions: [NotesContextAction], showsMoreButton: Bool, onAction: @escaping @MainActor (_ targetID: String, _ actionID: String) -> Void) {
+    public init(targetID: String, actions: [NotesContextAction], showsMoreButton: Bool, onAction: @escaping @MainActor (_ targetID: String, _ actionID: String) -> Void,
+                moreButtonIdentifier: String? = nil) {
+        self.moreButtonIdentifier = moreButtonIdentifier
         self.targetID = targetID
         self.actions = actions
         self.showsMoreButton = showsMoreButton
@@ -117,6 +121,18 @@ struct NotesActionMenu: View {
     let identifier: String
     let onAction: @MainActor (String) -> Void
     @State private var confirming: NotesContextAction?
+
+    var body: some View {
+        NotesMoreButton(actions: actions, identifier: identifier, confirming: $confirming, onAction: onAction)
+            .modifier(NotesConfirmationModifier(action: $confirming, onAction: onAction))
+    }
+}
+
+private struct NotesMoreButton: View {
+    let actions: [NotesContextAction]
+    let identifier: String
+    @Binding var confirming: NotesContextAction?
+    let onAction: @MainActor (String) -> Void
     @Environment(\.notesStrings) private var strings
 
     var body: some View {
@@ -129,7 +145,6 @@ struct NotesActionMenu: View {
                 .contentShape(Rectangle())
         }
         .accessibilityIdentifier(identifier)
-        .modifier(NotesConfirmationModifier(action: $confirming, onAction: onAction))
     }
 }
 
@@ -180,12 +195,13 @@ private struct NativeContextActions: View {
             content
                 .contextMenu { NotesActionButtons(actions: chrome.actions, confirming: $confirming, onAction: run) }
                 .accessibilityActions { NotesActionButtons(actions: chrome.actions.filter(\.isEnabled), confirming: $confirming, onAction: run) }
-                .modifier(NotesConfirmationModifier(action: $confirming, onAction: run))
                 .overlay(alignment: .topTrailing) {
                     if chrome.showsMoreButton {
-                        NotesActionMenu(actions: chrome.actions, identifier: "notes.context.more.\(chrome.targetID)", onAction: run)
+                        NotesMoreButton(actions: chrome.actions, identifier: chrome.moreButtonIdentifier ?? "notes.context.more.\(chrome.targetID)",
+                                        confirming: $confirming, onAction: run)
                     }
                 }
+                .modifier(NotesConfirmationModifier(action: $confirming, onAction: run))   // One question for every way in.
         }
     }
 }

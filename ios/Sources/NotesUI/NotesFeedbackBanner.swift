@@ -44,12 +44,19 @@ struct NotesFeedbackBanner: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("notes.feedback")
         .accessibilityAction(.escape, onClose)
-        .task(id: feedback.id) {
-            UIAccessibility.post(notification: .announcement, argument: feedback.message)
-            guard !UIAccessibility.isVoiceOverRunning else { return }
-            let seconds = feedback.undoOperation != nil || typeSize.isAccessibilitySize ? 8 : feedback.kind == .error ? 6 : 4
-            try? await Task.sleep(for: .seconds(seconds))
-            if !Task.isCancelled { onClose() }
+    }
+}
+
+/// Stands in the content of a page, so it is above the bar, an open panel and the keyboard, whatever their height is.
+struct NotesBannerHost: View {
+    let model: NotesFlowModel
+
+    var body: some View {
+        if let banner = model.banner {
+            NotesFeedbackBanner(feedback: banner) { model.closeBanner(banner.id) }
+                .id(banner.id)
+                .padding(.bottom, 12)
+                .transition(.opacity)
         }
     }
 }

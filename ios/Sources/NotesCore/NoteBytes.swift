@@ -32,6 +32,10 @@ struct ByteKey: Hashable, Sendable {
     }
 }
 
+extension Hasher {
+    mutating func combine(bytesOf text: String) { combine(ByteKey(text)) }
+}
+
 extension String {
     /// UTF-16 slice. Both offsets must be scalar boundaries.
     func utf16Slice(_ from: Int, _ to: Int) -> String {
