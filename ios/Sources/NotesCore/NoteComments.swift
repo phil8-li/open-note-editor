@@ -199,6 +199,8 @@ public enum NoteCommentAction: String, CaseIterable, Hashable, Sendable {
     @ObservationIgnored private var hasLoaded = false
     /// The edits while a new comment is on its way.
     @ObservationIgnored private var submitJournal: [Event]?
+    /// Saves the note. A place in text that the server does not have would be wrong or refused there.
+    @ObservationIgnored var saveNote: (@MainActor () async -> Void)?
     static let journalLimit = 400
 
     public init(session: NoteDocumentSession, host: any NotesHost) {
@@ -256,6 +258,18 @@ public enum NoteCommentAction: String, CaseIterable, Hashable, Sendable {
             }
         }
         do {
+            var change = change
+            if case .create(let anchor?, let text) = change, let saveNote {
+                await saveNote()
+                guard isCurrent() else { return false }
+                if case .failed(_, let failure) = session.state { throw failure }
+                if session.hasUnsavedChanges { throw NoteFailure.stale }
+                let place = moved(anchor, submitJournal ?? [])
+                if place.invalidation != nil { throw NoteFailure.stale }
+                change = .create(anchor: place, text: text)
+                draft = change
+                submitJournal = []
+            }
             let granted = try await host.capabilities(for: .note(id: session.key.documentID), in: session.key.scope)
             guard isCurrent() else { return false }
             guard granted.contains(.read) else { accessRevoked(); return false }

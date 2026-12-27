@@ -121,6 +121,8 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         var draft: NoteDraft?
         if version != nil, hasUnsavedChanges {
             draft = currentDraft()
+            // The answer can take this text off the screen.
+            await writeDraft()
         } else {
             do { draft = try await drafts.load(key) } catch { if isCurrent(token) { draftFailure = .from(error) } }
         }
@@ -142,6 +144,7 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         capabilities = granted ?? []
 
         if let reason = readOnlyReason(capabilities, server.file) {
+            if keepOnlyCopy(.permissionDenied) { return }
             // The draft stays on disk. It is neither shown as saved nor lost.
             adopt(server.file, base: server, state: .readOnly(reason))
             return
@@ -206,9 +209,18 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         sent = Sent(context: context(id, base: base.version), file: file, revision: Self.sameContent(file, draft.file) ? revision : .max)
     }
 
+    /// True when the device could not take the draft, and the text on the screen is the only one.
+    private func keepOnlyCopy(_ failure: NoteFailure) -> Bool {
+        guard version != nil, hasUnsavedChanges, draftFailure != nil else { return false }
+        capabilities.remove(.edit)
+        state = .failed(sent?.context.operationID ?? .make(), failure)
+        return true
+    }
+
     private func loadFailed(_ failure: NoteFailure, draft: NoteDraft?, granted: NotesCapabilities?) {
         let isAbsent = failure == .permissionDenied || failure == .notFound
         if version != nil, !isAbsent { return }
+        if isAbsent, keepOnlyCopy(failure) { return }
         if let draft, !isAbsent, let base = draft.base {
             // Without an answer the rights are not known. The next save asks for them.
             capabilities = granted ?? [.read, .edit]

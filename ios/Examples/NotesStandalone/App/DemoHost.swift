@@ -234,8 +234,19 @@ actor DemoHost: NotesHost {
         guard rights().contains(.comment), !entry.item.isArchived else { throw NoteFailure.permissionDenied }
         if answers[context.operationID] != nil { return threads[context.key] ?? [] }
         var list = threads[context.key] ?? []
-        // A comment does not need the newest text, but its place must be in the text that the server has now.
-        if case .create(let anchor?, _) = change, anchor.mapped(from: entry.file, to: entry.file).invalidation != nil { throw NoteFailure.stale }
+        // Rights, then the answer of a repeated call, then the version: a place is only right for the text that it names.
+        guard entry.item.version == context.baseVersion else { throw NoteFailure.stale }
+        if case .create(let anchor?, _) = change {
+            guard let block = entry.file.block(id: anchor.blockID) else { throw NoteFailure.stale }
+            var text = block.plainText
+            if let cell = anchor.cell, case .table(let table) = block.content { text = table[cell].map(NoteInlineText.plain) }
+            guard let length = text?.utf16.count, anchor.from >= 0, anchor.from <= anchor.to, anchor.to <= length else { throw NoteFailure.stale }
+        }
+        let threadID: String? = switch change {
+        case .create: nil
+        case .reply(let id, _), .edit(let id, _, _), .delete(let id, _), .setResolved(let id, _): id
+        }
+        if let threadID, !list.contains(where: { $0.id == threadID }) { throw NoteFailure.notFound }
         func comment(_ text: String) -> NoteComment { NoteComment(id: "own-\(counter)", authorName: "Sam", isOwn: true, text: text, createdAt: Date()) }
         counter += 1
         switch change {

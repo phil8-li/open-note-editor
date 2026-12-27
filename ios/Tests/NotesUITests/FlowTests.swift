@@ -47,6 +47,28 @@ import XCTest
         XCTAssertFalse(model.detail("1") === detail)
     }
 
+    /// Neither the server nor the disk takes the text, and the person opens the note again at once.
+    func testReopenedNoteStillHasTheOnlyCopy() async throws {
+        let host = UIHost(.new(blocks: [paragraph("a", "one")]))
+        let model = NotesFlowModel(host: host, drafts: FullDisk(), scope: testScope)
+        let detail = model.detail("1")
+        await model.open("1")
+        try detail.session.apply([.replaceText(id: "a", cell: nil, from: 0, to: 3, expect: "one", text: "only here")])
+        await host.setOffline(true)
+        model.pathChanged([])
+        let again = await model.claim("1")
+        XCTAssertTrue(again === detail)
+        XCTAssertEqual(again?.session.file.block(id: "a")?.plainText, "only here")
+        XCTAssertEqual(again?.session.isClosed, false)
+        XCTAssertEqual(model.banner?.kind, .error)
+        await host.setOffline(false)
+        model.pathChanged([])
+        let fresh = await model.claim("1")
+        XCTAssertFalse(fresh === detail)
+        let saved = await host.snapshot.file.block(id: "a")?.plainText
+        XCTAssertEqual(saved, "only here")
+    }
+
     func testIDsThatOnlyLookEqualAreTwoNotes() {
         let model = NotesFlowModel(host: UIHost(.new()), drafts: UIDrafts(), scope: testScope)
         XCTAssertFalse(model.detail("\u{e9}") === model.detail("e\u{301}"))

@@ -308,6 +308,10 @@ public enum NoteInlineText {
         if from < last {
             while from < to, from < last, a[from] == b[from] { from += 1 }
             while to > from, last > from, a[to - 1] == b[last - 1] { to -= 1; last -= 1 }
+            // Two characters can share a half of their units. Everything outside of the range is the same in both texts.
+            from = NoteTextBoundary.snap(from, in: old, forward: false)
+            to = NoteTextBoundary.snap(to, in: old, forward: true)
+            last = b.count - (a.count - to)
         }
         return (from, to, String(decoding: b[from..<last], as: UTF16.self))
     }

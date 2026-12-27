@@ -34,6 +34,10 @@ import XCTest
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: format, value), object: element)
         XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 10), .completed, file: file, line: line)
     }
+    private func waits(_ element: XCUIElement, selected: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: selected ? "isSelected == YES" : "isSelected == NO"), object: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 10), .completed, file: file, line: line)
+    }
     private func picture(_ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
@@ -83,17 +87,17 @@ import XCTest
         XCTAssertLessThan(bold.frame.maxY, any("notes.command.format").frame.minY + 1)
         let before = text("notes.editor.body")
         bold.tap()
-        waits(bold, "isSelected == %@", "1")
+        waits(bold, selected: true)
         XCTAssertEqual(app.keyboards.firstMatch.exists, hadKeyboard)
         XCTAssertEqual(text("notes.editor.body"), before)
         picture("format-bold")
         // The same word is still selected: the command takes the mark away again.
         bold.tap()
-        waits(bold, "isSelected == %@", "0")
+        waits(bold, selected: false)
         tap("notes.command.undo")
-        waits(bold, "isSelected == %@", "1")
+        waits(bold, selected: true)
         tap("notes.command.undo")
-        waits(bold, "isSelected == %@", "0")
+        waits(bold, selected: false)
     }
 
     func testCollectionsHaveNoTextFormat() {

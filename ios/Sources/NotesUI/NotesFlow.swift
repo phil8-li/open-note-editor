@@ -81,9 +81,14 @@ extension NotesRoute {
         return detail
     }
 
-    /// The last visit of the same note may still write.
-    func open(_ id: String) async {
+    /// The last visit of the same note may still write. If it cannot, its model has the only copy of the text, and it comes back.
+    func claim(_ id: String) async -> NoteDetailModel? {
         await closing[key(id)]?.value
+        guard !isClosed, !Task.isCancelled else { return nil }
+        return detail(id)
+    }
+
+    func open(_ id: String) async {
         guard !isClosed else { return }
         await openDetail(id)?.open()
     }
@@ -212,10 +217,9 @@ private struct NoteDetailPage: View {
 
     var body: some View {
         Group {
-            // A model that could not be closed is still in the list, with its text.
             if let detail { NoteDetailView(detail: detail, flow: flow, chrome: chrome, leave: leave).id(ObjectIdentifier(detail)) } else { Color.clear }
         }
-        .onAppear { if detail == nil || detail?.session.isClosed == true { detail = flow.detail(id) } }
+        .task { if detail == nil || detail?.session.isClosed == true { detail = await flow.claim(id) } }
     }
 }
 #endif

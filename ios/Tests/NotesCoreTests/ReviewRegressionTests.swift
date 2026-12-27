@@ -259,8 +259,52 @@ import XCTest
         detail.session.composition.setComposing(false)
         XCTAssertEqual(detail.session.file.text("b1"), "one字")
         XCTAssertEqual(detail.session.file.block(id: "b1")?.type, "bulletListItem")
+        await eventually { feedback.count == 2 }
         XCTAssertEqual(feedback.last?.message, NotesStrings().undoExpired)
         XCTAssertEqual(feedback.last?.kind, .error)
+        XCTAssertEqual(detail.session.file.block(id: "b1")?.type, "bulletListItem")
+    }
+
+    /// The rights end while the input method is open, and no word comes out of it.
+    func testFormatUndoAsksForTheRightsAfterTheInputMethod() async throws {
+        let host = await host()
+        var feedback: [NotesFeedback] = []
+        let detail = NoteDetailModel(key: key(), host: host, drafts: MemoryDrafts(), autosaveDelay: .seconds(60)) { feedback.append($0) }
+        await detail.open()
+        detail.format.request()
+        await eventually { !detail.format.isBusy }
+        detail.format.decideAll(.accepted)
+        await detail.confirmFormat()
+        detail.session.composition.setComposing(true)
+        await feedback[0].undoOperation?.perform()
+        await host.configure { $0.rights = [.read] }
+        detail.session.composition.setComposing(false)
+        await eventually { feedback.count == 2 }
+        XCTAssertEqual(feedback.last?.message, NotesStrings().permissionDenied)
+        XCTAssertEqual(detail.session.file.block(id: "b1")?.type, "bulletListItem")
+    }
+
+    /// A reload finds out that the note is read only, right after a letter and before the draft timer.
+    func testRightsLostRightAfterAnEditKeepTheText() async throws {
+        for isDiskFull in [false, true] {
+            for rights in [NotesCapabilities.read, []] {
+                let host = await host()
+                let memory = MemoryDrafts(), full = BrokenDrafts()
+                let session = await openSession(host, isDiskFull ? full : memory)
+                try session.apply([replaceText("b1", 0, 3, "one", "new")])
+                await host.configure { $0.rights = rights }
+                await session.load()
+                XCTAssertFalse(session.isEditable)
+                if isDiskFull {
+                    XCTAssertEqual(session.file.text("b1"), "new")
+                    XCTAssertTrue(session.hasUnsavedChanges)
+                } else {
+                    await session.close()
+                    let kept = await memory.load(key())
+                    XCTAssertEqual(kept?.file.text("b1"), "new")
+                }
+            }
+        }
     }
 
     func testFormatUndoAndVersions() async throws {
@@ -355,6 +399,28 @@ import XCTest
         XCTAssertEqual(change, [replaceText("b1", 4, 6, "ni", "你")])
     }
 
+    /// Two emoji can share one half of their UTF-16 pair.
+    func testEditedRangesNeverSplitACharacter() throws {
+        func result(_ old: String, _ new: String, _ edited: Range<Int>) throws -> String? {
+            let file = Fixture.note(old)
+            return try applying(NoteEditorProjection(file: file).change(line: 0, to: new, edited: edited, in: file), to: file).text("b1")
+        }
+        XCTAssertEqual(try result("😀", "😁", 0..<2), "😁")
+        var seed: UInt64 = 11
+        func random(_ limit: Int) -> Int { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Int((seed >> 33) % UInt64(max(1, limit))) }
+        let parts = ["😀", "😁", "👋🏽", "👋", "👩‍👩‍👧‍👦", "👩‍👧", "e\u{301}", "e", "\u{301}", "🇩🇪", "🇫🇷", "你", " ", "word", "𝒳", "\u{200D}"]
+        func text(_ limit: Int) -> String { (0..<random(limit)).map { _ in parts[random(parts.count)] }.joined() }
+        for round in 0..<4_000 {
+            let old = text(6), insert = text(3)
+            // A text view can replace any scalars, not only whole characters.
+            let places = Array(old.unicodeScalars.indices) + [old.unicodeScalars.endIndex]
+            let a = random(places.count), b = a + random(places.count - a)
+            let new = String(old[..<places[a]]) + insert + String(old[places[b]...])
+            let edited = places[a].utf16Offset(in: old)..<places[b].utf16Offset(in: old)
+            XCTAssertEqual(Array(try result(old, new, edited)!.utf16), Array(new.utf16), "round \(round)")
+        }
+    }
+
     private func comments(_ file: NoteFile, _ threads: [NoteCommentThread], load: Bool = true) async -> (NoteCommentsModel, NoteDocumentSession, TestHost) {
         let host = TestHost()
         await host.put(file, version("v1"), at: key())
@@ -413,6 +479,27 @@ import XCTest
         await gate.open()
         _ = await submit.value
         XCTAssertEqual(model.threads[0].anchor?.from, 6)
+    }
+
+    func testCommentOnNewTextSavesTheNoteFirst() async throws {
+        let host = await host()
+        let detail = NoteDetailModel(key: key(), host: host, drafts: MemoryDrafts(), autosaveDelay: .seconds(60))
+        await detail.open()
+        try detail.session.apply([replaceText("b1", 3, 3, "", " new")])
+        let change = NoteCommentChange.create(anchor: NoteCommentAnchor(blockID: "b1", from: 4, to: 7, quote: "new"), text: "x")
+        let isSent = await detail.comments.submit(change)
+        XCTAssertTrue(isSent)
+        let saved = await host.documents[key()]?.file.text("b1"), used = await host.commentVersions
+        XCTAssertEqual(saved, "one new")
+        XCTAssertEqual(used, [version("v101")])
+        try detail.session.apply([replaceText("b1", 0, 0, "", "x")])
+        await host.configure { $0.isOffline = true }
+        let second = await detail.comments.submit(.create(anchor: NoteCommentAnchor(blockID: "b1", from: 0, to: 1, quote: "x"), text: "y"))
+        XCTAssertFalse(second)
+        XCTAssertEqual(detail.comments.failure, .offline)
+        XCTAssertNotNil(detail.comments.draft)
+        let count = await host.changes.count
+        XCTAssertEqual(count, 1)
     }
 
     func testReloadDuringASubmitBlocksNothing() async throws {

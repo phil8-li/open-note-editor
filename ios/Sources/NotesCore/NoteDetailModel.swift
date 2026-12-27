@@ -125,6 +125,7 @@ import Observation
             guard let self else { return }
             self.send(.error, failure == .cancelled ? self.strings.uploadCancelled : self.strings.text(for: failure))
         }
+        comments.saveNote = { [weak self] in await self?.save() }
         session.observers[ObjectIdentifier(self)] = .init(owner: self) { [weak self] change, _, _ in
             if case .replaced = change { return }
             self?.scheduleSave()
@@ -239,6 +240,10 @@ import Observation
     /// Only while the format is the last change of this open note. The own saves of it do not count, any other new version does.
     private func undoFormat(_ mark: NoteDocumentSession.Mark) async {
         guard !session.isClosed else { return }
+        if session.composition.isComposing {
+            session.composition.whenSettled { [weak self] in Task { await self?.undoFormat(mark) } }
+            return
+        }
         let granted: NotesCapabilities
         do { granted = try await host.capabilities(for: .note(id: session.key.documentID), in: session.key.scope) }
         catch {
@@ -246,8 +251,10 @@ import Observation
             return
         }
         guard !session.isClosed else { return }
+        // Another word began while the host answered. The rights count at the moment of the undo.
+        if session.composition.isComposing { await undoFormat(mark); return }
         guard granted.contains([.edit, .format]) else { send(.error, strings.permissionDenied); return }
-        // An input method can add a word before this runs, and that word is not the format.
+        // An input method can have added a word, and that word is not the format.
         session.undo(only: mark) { [weak self] isUndone in
             guard let self, !self.session.isClosed else { return }
             if isUndone { self.send(.info, self.strings.formatUndone) } else { self.send(.error, self.strings.undoExpired) }

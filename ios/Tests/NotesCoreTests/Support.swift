@@ -123,6 +123,7 @@ actor TestHost: NotesHost {
     var shares = 0
     var lost: (NoteFile, NoteOperationContext)?
     var deniesReads = false
+    var commentVersions: [NoteVersion] = []
 
     func configure(_ change: @Sendable (isolated TestHost) -> Void) { change(self) }
     func put(_ file: NoteFile, _ version: NoteVersion, at key: NoteDocumentKey) { documents[key] = NoteSnapshot(file: file, version: version) }
@@ -216,6 +217,7 @@ actor TestHost: NotesHost {
     func commit(_ change: NoteCommentChange, context: NoteOperationContext) async throws -> [NoteCommentThread] {
         if let commentGate { await commentGate.pass() }
         changes.append((change, context.operationID))
+        commentVersions.append(context.baseVersion)
         if let commentFailure { throw commentFailure }
         if case .create(let anchor, let text) = change {
             threads.append(NoteCommentThread(id: "t\(threads.count + 1)", anchor: anchor, comments: [
