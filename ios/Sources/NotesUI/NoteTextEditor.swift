@@ -597,6 +597,12 @@ final class NoteTextView: UITextView {
         select(min(caret, projection.length), min(caret, projection.length))
     }
 
+    /// The caret is at the start before the first tap. A tap there changes no selection, but the commands need one.
+    public func textViewDidBeginEditing(_ view: UITextView) {
+        guard !isApplying, dirty == nil, view.markedTextRange == nil else { return }
+        publishSelection()
+    }
+
     public func textViewDidChangeSelection(_ view: UITextView) {
         guard !isApplying, dirty == nil, view.markedTextRange == nil else { return }
         if session.composition.isComposing { compositionChanged(); return }

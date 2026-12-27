@@ -78,6 +78,8 @@ import XCTest
         XCTAssertEqual(before.first, "Topics")
         body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 22, dy: top + 24)).tap()
         tap("notes.command.format")
+        XCTAssertTrue(any("notes.command.heading-1").waitForExistence(timeout: 10))
+        XCTAssertTrue(any("notes.command.heading-1").isEnabled, "A caret at the start is a place too")
         tap("notes.command.heading-1")
         waits(any("notes.command.heading-1"), selected: true)
         body.typeText(" E2EOK")
@@ -124,14 +126,14 @@ import XCTest
         launch()
         for id in ["notes.command.format", "notes.command.auto-format", "notes.command.bold"] { XCTAssertFalse(any(id).exists) }
         tap("notes.command.select")
-        XCTAssertTrue(any("notes.selection.cancel").exists)
+        XCTAssertTrue(any("notes.selection.cancel").waitForExistence(timeout: 10))
         tap("notes.card.1")
         tap("notes.card.2")
         waits(any("notes.selection.count"), "label BEGINSWITH %@", "2")
         for id in ["notes.command.format", "notes.command.auto-format"] { XCTAssertFalse(any(id).exists) }
         picture("selection")
         tap("notes.selection.cancel")
-        XCTAssertFalse(any("notes.selection.count").exists)
+        XCTAssertTrue(any("notes.selection.count").waitForNonExistence(timeout: 10))
     }
 
     func testPartialFailureKeepsTheFailedNote() {

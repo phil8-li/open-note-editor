@@ -121,6 +121,18 @@ import XCTest
         }
     }
 
+    func testFocusAtTheStartEnablesTheCommands() async {
+        let bench = await bench([paragraph("a", "one"), paragraph("b", "two")])
+        XCTAssertNil(bench.session.selection)
+        XCTAssertTrue(bench.view.becomeFirstResponder())
+        XCTAssertEqual(bench.view.selectedRange, NSRange(location: 0, length: 0))
+        XCTAssertEqual(bench.session.selection, NoteSelection(caret: NoteTextPosition(blockID: "a", utf16Offset: 0)))
+        bench.commands.perform(NotesCommandID.heading1)
+        XCTAssertEqual(bench.session.file.block(id: "a")?.type, "heading")
+        XCTAssertEqual(bench.session.file.block(id: "b"), paragraph("b", "two"))
+        check(bench)
+    }
+
     func testMarksForTheNextLetter() async {
         let bench = await bench([paragraph("a", "one")])
         bench.view.selectedRange = NSRange(location: 3, length: 0)
