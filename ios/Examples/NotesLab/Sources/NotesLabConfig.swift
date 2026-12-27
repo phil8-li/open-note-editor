@@ -47,6 +47,8 @@ struct NotesLabConfig: Equatable, Sendable {
     var useMobileUIChrome: Bool = true
     var openInitialNoteID: String?
     var interactiveFormatConsent: Bool = false
+    var showQuickToastButton: Bool = false
+    var holdToastClock: Bool = false
     var initialFaults: LabFaultConfig = LabFaultConfig()
 
     static func parse(arguments: [String] = ProcessInfo.processInfo.arguments) -> NotesLabConfig {
@@ -90,6 +92,12 @@ struct NotesLabConfig: Equatable, Sendable {
         if flags.contains("interactive-format-consent") {
             config.interactiveFormatConsent = true
         }
+        if flags.contains("show-quick-toast") {
+            config.showQuickToastButton = true
+        }
+        if flags.contains("toast-hold") {
+            config.holdToastClock = true
+        }
 
         var faults = LabFaultConfig()
         faults.isOffline = flags.contains("fault-offline")
@@ -106,5 +114,35 @@ struct NotesLabConfig: Equatable, Sendable {
         config.initialFaults = faults
 
         return config
+    }
+}
+
+/// Test-only manual clock injected when the `toast-hold` launch argument is passed.
+/// Suspends toast timer tasks via an explicit continuation until cancelled (e.g. by
+/// `dismiss` or `setActiveScope`) rather than lengthening a numeric sleep duration.
+actor LabManualToastClock {
+    private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
+
+    func sleep(for _: Duration) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                } else {
+                    waiters[id] = cont
+                }
+            }
+        } onCancel: {
+            Task { await self.cancel(id) }
+        }
+    }
+
+    var pendingCount: Int {
+        waiters.count
+    }
+
+    private func cancel(_ id: UUID) {
+        waiters.removeValue(forKey: id)?.resume(throwing: CancellationError())
     }
 }
