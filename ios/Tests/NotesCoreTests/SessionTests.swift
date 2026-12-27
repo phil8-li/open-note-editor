@@ -345,6 +345,25 @@ import XCTest
         XCTAssertEqual(writes, 1)
     }
 
+    func testWorkInsideOfSettledWorkRunsAtOnce() async throws {
+        let gate = NoteCompositionGate()
+        var log: [Int] = []
+        gate.setComposing(true)
+        gate.whenSettled {
+            log.append(1)
+            gate.whenSettled { log.append(2) }
+            log.append(3)
+            gate.setComposing(true)
+            gate.whenSettled { log.append(6) }
+            log.append(4)
+        }
+        gate.whenSettled { log.append(5) }
+        gate.setComposing(false)
+        XCTAssertEqual(log, [1, 2, 3, 4], "The rest waits for the new composition")
+        gate.setComposing(false)
+        XCTAssertEqual(log, [1, 2, 3, 4, 5, 6])
+    }
+
     func testCompositionGateOrderAndCancel() {
         let gate = NoteCompositionGate()
         var log: [Int] = []

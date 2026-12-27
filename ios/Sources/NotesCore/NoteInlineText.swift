@@ -294,6 +294,14 @@ public enum NoteInlineText {
 
     // MARK: differences
 
+    /// True when only the text in `range` of the old text can differ.
+    static func isSame(_ old: String, _ new: String, outside range: Range<Int>) -> Bool {
+        let a = Array(old.utf16), b = Array(new.utf16)
+        let end = b.count - (a.count - range.upperBound)
+        return range.lowerBound >= 0 && range.upperBound <= a.count && end >= range.lowerBound
+            && a[..<range.lowerBound].elementsEqual(b[..<range.lowerBound]) && a[range.upperBound...].elementsEqual(b[end...])
+    }
+
     /// The change inside a known range. Repeated words make a comparison of the whole text pick another place.
     static func difference(from old: String, to new: String, within range: Range<Int>) -> (from: Int, to: Int, text: String)? {
         let a = Array(old.utf16), b = Array(new.utf16)

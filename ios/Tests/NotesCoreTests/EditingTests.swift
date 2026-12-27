@@ -19,10 +19,55 @@ final class EditingTests: XCTestCase {
         XCTAssertFalse(NoteTextBoundary.isBoundary(5, in: "ab"))
     }
 
+    private func plain(_ id: String, _ text: String) -> NoteBlock { NoteBlock(id: id, type: "paragraph", content: .inline([.text(text)])) }
+
     private func styled(_ text: String, _ flags: NoteStyles.Flag...) -> NoteInline {
         var styles = NoteStyles()
         for flag in flags { styles[flag] = true }
         return .text(text, styles: styles)
+    }
+
+    /// The text view can report the whole paragraph with its line break as changed, when only one letter was typed.
+    func testAWideReportOfALetterStaysInItsBlock() throws {
+        let heading = NoteBlock(id: "h", type: "heading", props: NoteJSONObject([("level", .number(.init(1)))]), content: .inline([.text("Alpha Field Log")]))
+        let below = NoteBlock(id: "p", type: "paragraph", content: .inline([.text("记录今日进度 🚀 "), styled("summary", .bold)]))
+        for at in [0, 5, 15] {
+            for isKnown in [true, false] {
+                var file = NoteFile.new(blocks: [heading, below]), caret = at, expected = "Alpha Field Log"
+                for key in " E2EOK" {
+                    let projection = NoteEditorProjection(file: file), old = projection.text
+                    let new = old.utf16Slice(0, caret) + String(key) + old.utf16Slice(caret, projection.length)
+                    let edit = try XCTUnwrap(projection.textEdit(touched: 0..<projection.start(of: 1), typed: isKnown ? caret..<caret : nil, newLength: new.utf16.count) {
+                        new.utf16Slice($0.lowerBound, $0.upperBound)
+                    })
+                    // Without the typed range, a space before a space can be either of the two.
+                    if isKnown { XCTAssertEqual(edit.from, caret) }
+                    XCTAssertEqual(edit.to, edit.from)
+                    XCTAssertEqual(edit.text, String(key))
+                    expected = expected.utf16Slice(0, caret) + String(key) + expected.utf16Slice(caret, expected.utf16.count)
+                    caret += 1
+                    file = try applying(projection.change(line: projection.lineIndex(at: edit.from), to: expected, edited: edit.from..<edit.to, in: file), to: file)
+                    XCTAssertEqual(file.text("h"), expected)
+                    XCTAssertEqual(file.blocks.map(\.type), ["heading", "paragraph"])
+                    XCTAssertEqual(file.blocks.map(\.id), ["h", "p"])
+                    XCTAssertEqual(file.block(id: "p"), below)
+                }
+            }
+        }
+    }
+
+    func testTextEditFindsWhatChanged() throws {
+        let projection = NoteEditorProjection(file: .new(blocks: [plain("a", "word word"), plain("b", "👍 two"), plain("c", "three")]))
+        func edit(_ new: String, _ touched: Range<Int>, _ typed: Range<Int>? = nil) -> [String]? {
+            projection.textEdit(touched: touched, typed: typed, newLength: new.utf16.count) { new.utf16Slice($0.lowerBound, $0.upperBound) }
+                .map { ["\($0.from)", "\($0.to)", $0.text] }
+        }
+        XCTAssertNil(edit("word word\n👍 two\nthree", 0..<22), "Only attributes changed")
+        XCTAssertEqual(edit("word\n👍 two\nthree", 0..<10, 0..<5), ["0", "5", ""], "The first of two equal words")
+        XCTAssertEqual(edit("word\n👍 two\nthree", 0..<10, 5..<30), ["4", "9", ""], "A range that does not fit is not used")
+        XCTAssertEqual(edit("word word\n👎 two\nthree", 0..<17), ["10", "12", "👎"], "No half of a character")
+        XCTAssertEqual(edit("word word👍 two\nthree", 0..<17), ["9", "10", ""], "Two joined blocks")
+        XCTAssertEqual(edit("word word\n👍 two\nthree\nfour", 0..<22), ["22", "22", "\nfour"])
     }
 
     func testMarksOffOnMixed() throws {

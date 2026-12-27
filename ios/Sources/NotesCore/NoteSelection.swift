@@ -42,9 +42,9 @@ public struct NoteSelection: Hashable, Codable, Sendable {
         if !composing { drain() }
     }
 
+    /// Without a composition the work has run when this returns, also inside of other work. So the caller can read the result.
     public func whenSettled(_ work: @escaping @MainActor () -> Void) {
-        queue.append(work)
-        if !isComposing { drain() }
+        if isComposing { queue.append(work) } else { work() }
     }
 
     /// On a change of document or scope.

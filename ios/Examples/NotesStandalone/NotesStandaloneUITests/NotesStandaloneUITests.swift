@@ -68,6 +68,26 @@ import XCTest
         XCTAssertEqual(text("notes.editor.body").components(separatedBy: "Zebra").count, 2)
     }
 
+    /// With the real keyboard, whose edits are not the same as those of a test inside of the app.
+    func testTypingInAHeadingLeavesTheNextParagraphAlone() {
+        launch()
+        openNote("2")
+        let body = any("notes.editor.body")
+        let top = any("notes.editor.title").frame.maxY - body.frame.minY
+        let before = text("notes.editor.body").components(separatedBy: "\n")
+        XCTAssertEqual(before.first, "Topics")
+        body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 22, dy: top + 24)).tap()
+        tap("notes.command.format")
+        tap("notes.command.heading-1")
+        waits(any("notes.command.heading-1"), selected: true)
+        body.typeText(" E2EOK")
+        picture("heading-typed")
+        XCTAssertEqual(text("notes.editor.body").components(separatedBy: "\n"), [" E2EOKTopics"] + before.dropFirst())
+        XCTAssertTrue(any("notes.command.heading-1").isSelected, "The caret stays in the heading")
+        body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 60, dy: top + 76)).tap()
+        waits(any("notes.command.heading-1"), selected: false)
+    }
+
     func testFormatPanelKeepsKeyboardAndSelection() {
         launch()
         openNote("3")

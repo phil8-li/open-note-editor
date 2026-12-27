@@ -157,6 +157,8 @@ final class NoteTextView: UITextView {
     private var isSyncQueued = false
     /// The old text that native edits touched since the last reading: its start, and how much text after it is the same.
     private var dirty: (start: Int, tail: Int)?
+    /// The range that the text view asked for before its change.
+    private var typed: Range<Int>?
     private var lastMetrics: NotesTitleMetrics?
     private var lastTyping: ContinuousClock.Instant?
     private var observation = 0
@@ -212,6 +214,7 @@ final class NoteTextView: UITextView {
         projection = NoteEditorProjection(file: NoteFile(envelope: .blockArray, blocks: []))
         commands?.pendingStyles = nil
         dirty = nil
+        typed = nil
         lastMetrics = nil
         lastTyping = nil
         topAnchor = nil
@@ -401,6 +404,7 @@ final class NoteTextView: UITextView {
         storage.endEditing()
         isApplying = wasApplying
         dirty = nil
+        typed = nil
     }
 
     private func rerender(line index: Int) {
@@ -475,7 +479,10 @@ final class NoteTextView: UITextView {
         guard session.isEditable else { return false }
         if lastRevision != session.revision { sync() }
         readBack()
-        if projection.isSimple(from: range.location, to: range.location + range.length, text: text) { return true }
+        if projection.isSimple(from: range.location, to: range.location + range.length, text: text) {
+            typed = range.location..<(range.location + range.length)
+            return true
+        }
         let caret = view.selectedRange.length == 0 ? view.selectedRange.location : nil
         change(range.location, range.location + range.length, text, caret: caret)
         return false
@@ -529,19 +536,22 @@ final class NoteTextView: UITextView {
     /// Reads the paragraphs that the text view changed. The storage is right, and only the note is behind.
     private func readBack() {
         guard let textView, let dirty, textView.markedTextRange == nil else { return }
+        let typed = typed
         self.dirty = nil
+        self.typed = nil
         let length = textView.textStorage.length, oldLength = projection.length
-        let oldEnd = max(dirty.start, oldLength - dirty.tail), newEnd = max(dirty.start, length - dirty.tail)
-        let first = projection.lineIndex(at: min(dirty.start, oldLength)), last = projection.lineIndex(at: min(oldEnd, oldLength))
-        let line = projection.lines[first], start = projection.start(of: first)
         let storage = textView.textStorage.mutableString
+        guard let edit = projection.textEdit(touched: dirty.start..<max(dirty.start, oldLength - dirty.tail), typed: typed, newLength: length, newText: {
+            storage.substring(with: NSRange(location: $0.lowerBound, length: $0.count))
+        }) else { return }
+        let first = projection.lineIndex(at: edit.from), last = projection.lineIndex(at: edit.to)
+        let line = projection.lines[first], start = projection.start(of: first)
         let paragraph = first == last ? storage.substring(with: NSRange(location: start, length: max(0, line.length + length - oldLength))) : ""
 
         do {
             if first == last, line.isEditable, !paragraph.contains("\n"), !paragraph.contains("\r") {
                 let pending = commands?.pendingStyles
-                let edited = max(0, dirty.start - start)..<max(0, dirty.start - start, oldEnd - start)
-                let operations = projection.change(line: first, to: paragraph, edited: edited, styles: pending, in: session.file)
+                let operations = projection.change(line: first, to: paragraph, edited: (edit.from - start)..<(edit.to - start), styles: pending, in: session.file)
                 if operations.isEmpty { return }
                 // A pause starts a new undo step.
                 let now = ContinuousClock.now
@@ -562,13 +572,12 @@ final class NoteTextView: UITextView {
                 }
                 return
             }
-            let text = storage.substring(with: NSRange(location: dirty.start, length: newEnd - dirty.start))
-            let edit = projection.edit(from: dirty.start, to: oldEnd, text: text, in: session.file)
-            if !edit.operations.isEmpty { try session.apply(edit.operations) }
+            let change = projection.edit(from: edit.from, to: edit.to, text: edit.text, in: session.file)
+            if !change.operations.isEmpty { try session.apply(change.operations) }
             projection = NoteEditorProjection(file: session.file)
             lastRevision = session.revision
             reset()
-            select(edit.caret, edit.caret)
+            select(change.caret, change.caret)
         } catch {
             // The note did not take it, for example after the rights ended. Show the note again.
             projection = NoteEditorProjection(file: session.file)

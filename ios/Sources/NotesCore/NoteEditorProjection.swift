@@ -156,6 +156,24 @@ public struct NoteEditorProjection: Sendable {
 
     // MARK: text changed by the text view
 
+    /// What the text view changed, as small as possible, in offsets of the old text. Nil when the text is the same.
+    ///
+    /// `touched` is the range that the text view reports. It can be much wider than the typed text, because new attributes count
+    /// too, up to the start of the next paragraph. Taken as typed text it would join two blocks.
+    /// `typed` is the range that the text view asked for before the change. It tells which one of two equal words was deleted.
+    public func textEdit(touched: Range<Int>, typed: Range<Int>?, newLength: Int, newText: (Range<Int>) -> String) -> (from: Int, to: Int, text: String)? {
+        let first = lineIndex(at: min(touched.lowerBound, length)), last = lineIndex(at: min(touched.upperBound, length))
+        let start = starts[first], end = starts[last] + lines[last].length
+        let old = lines[first...last].map(\.text).joined(separator: "\n")
+        let new = newText(start..<max(start, end + newLength - length))
+        func fits(_ range: Range<Int>) -> Bool {
+            range.lowerBound >= start && range.upperBound <= end && NoteInlineText.isSame(old, new, outside: (range.lowerBound - start)..<(range.upperBound - start))
+        }
+        let range = [typed, touched].compactMap { $0 }.first(where: fits) ?? start..<end
+        guard let edit = NoteInlineText.difference(from: old, to: new, within: (range.lowerBound - start)..<(range.upperBound - start)) else { return nil }
+        return (start + edit.from, start + edit.to, edit.text)
+    }
+
     /// The operations for one line whose text the text view changed, for example after a composition or an autocorrection.
     /// `edited` is the range of the old line that the text view replaced. It tells which one of two equal words was deleted.
     public func change(line index: Int, to newText: String, edited: Range<Int>? = nil, styles: NoteStyles? = nil, in file: NoteFile) -> [NoteOperation] {

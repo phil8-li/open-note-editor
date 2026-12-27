@@ -80,6 +80,45 @@ import XCTest
         bench.commands.perform(NotesCommandID.undo)
         XCTAssertEqual(bench.session.file.block(id: "a")?.inlineItems, [.text("one two")])
         check(bench)
+        let plain = bench.view.textStorage.attribute(.font, at: 5, effectiveRange: nil) as? UIFont
+        XCTAssertEqual(plain?.fontDescriptor.symbolicTraits.contains(.traitBold), false, "The view shows the undo at once")
+        XCTAssertEqual(bench.view.selectedRange, NSRange(location: 4, length: 3))
+    }
+
+    /// One key at a time. The next paragraph keeps its id, its kind and its content.
+    func testTypingInAHeadingLeavesTheNextParagraphAlone() async {
+        let heading = NoteBlock(id: "h", type: "heading", props: NoteJSONObject([("level", .number(.init(1)))]), content: .inline([.text("Alpha Field Log")]))
+        let below = paragraph("p", "记录今日进度 🚀")
+        for isWide in [false, true] {
+            for at in [0, 5, 15] {
+                let bench = await bench([heading, below])
+                bench.view.selectedRange = NSRange(location: at, length: 0)
+                var expected = "Alpha Field Log", caret = at
+                for key in " E2EOK" {
+                    if isWide {
+                        // One edit with new attributes up to the next paragraph, as the text view makes it for some keys.
+                        XCTAssertTrue(bench.controller.textView(bench.view, shouldChangeTextIn: bench.view.selectedRange, replacementText: String(key)))
+                        let storage = bench.view.textStorage
+                        storage.beginEditing()
+                        storage.replaceCharacters(in: NSRange(location: caret, length: 0), with: String(key))
+                        storage.addAttribute(.kern, value: 0, range: NSRange(location: 0, length: expected.utf16.count + 2))
+                        storage.endEditing()
+                        bench.view.selectedRange = NSRange(location: caret + 1, length: 0)
+                        bench.controller.textViewDidChange(bench.view)
+                    } else {
+                        type(String(key), bench)
+                    }
+                    expected.insert(key, at: expected.index(expected.startIndex, offsetBy: caret))
+                    caret += 1
+                    XCTAssertEqual(bench.session.file.blocks.map(\.id), ["h", "p"])
+                    XCTAssertEqual(bench.session.file.blocks.map(\.type), ["heading", "paragraph"])
+                    XCTAssertEqual(bench.session.file.block(id: "h")?.plainText, expected)
+                    XCTAssertEqual(bench.session.file.block(id: "p"), below)
+                    XCTAssertEqual(bench.view.selectedRange, NSRange(location: caret, length: 0))
+                    check(bench)
+                }
+            }
+        }
     }
 
     func testMarksForTheNextLetter() async {
