@@ -12,6 +12,16 @@ on:
         required: false
         default: "c0d71220d0621eecb6da6627ab214245e4ba05fa"
         type: string
+      runner:
+        description: "macOS runner label (default: macos-15-intel for Xcode 16 + iOS 18)"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26
+          - macos-26-intel
 
 permissions:
   contents: read
@@ -26,19 +36,20 @@ env:
 
 jobs:
   ios:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - name: Checkout open-note-editor
         uses: actions/checkout@v4
 
-      - name: Select Xcode 16
+      - name: Select Xcode (prefer 16)
         run: |
           set -euo pipefail
           SELECTED_APP="$(python3 - <<'PY'
           import glob, os, re, subprocess, sys
 
-          candidates = []
+          xcode16 = []
+          newer = []
           for app in sorted(glob.glob("/Applications/Xcode*.app")):
               xb = os.path.join(app, "Contents", "Developer", "usr", "bin", "xcodebuild")
               if not os.path.isfile(xb):
@@ -49,11 +60,14 @@ jobs:
                   continue
               ver = tuple(int(x or 0) for x in m.groups())
               if ver[0] == 16:
-                  candidates.append((ver, app))
+                  xcode16.append((ver, app))
+              elif ver[0] > 16:
+                  newer.append((ver, app))
 
+          candidates = xcode16 or newer
           if not candidates:
               available = sorted(glob.glob("/Applications/Xcode*.app"))
-              sys.exit(f"ERROR: no Xcode 16 installation found. Available: {available}")
+              sys.exit(f"ERROR: no Xcode 16+ installation found. Available: {available}")
 
           candidates.sort(key=lambda item: item[0], reverse=True)
           print(candidates[0][1])
@@ -82,7 +96,7 @@ jobs:
         id: npm_ci
         run: npm ci
 
-      - name: Select iOS 18 simulators
+      - name: Select iOS 18+ simulators
         id: sims
         run: |
           set -euo pipefail
@@ -102,18 +116,25 @@ jobs:
 
           devices_by_runtime = data.get("devices", {})
           ios18_runtimes = []
+          ios_newer_runtimes = []
           for rt in devices_by_runtime:
-              m = re.search(r"SimRuntime\.iOS-18-(\d+)(?:-(\d+))?$", rt)
+              m = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$", rt)
               if not m:
                   continue
-              ver = (18, int(m.group(1)), int(m.group(2) or 0))
-              if ver <= sdk_ver:
+              ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+              if ver[0] < 18 or ver > sdk_ver:
+                  continue
+              if ver[0] == 18:
                   ios18_runtimes.append((ver, rt))
+              else:
+                  ios_newer_runtimes.append((ver, rt))
 
           ios18_runtimes.sort(key=lambda item: item[0], reverse=True)
+          ios_newer_runtimes.sort(key=lambda item: item[0], reverse=True)
+          candidate_runtimes = ios18_runtimes or ios_newer_runtimes
 
           def pick(family, preferred):
-              for _, rt in ios18_runtimes:
+              for _, rt in candidate_runtimes:
                   avail = [
                       d for d in devices_by_runtime.get(rt, [])
                       if d.get("isAvailable") and family in d.get("name", "")
