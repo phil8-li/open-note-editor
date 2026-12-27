@@ -219,6 +219,7 @@ if [[ "$UNAME_S" == "Darwin" ]]; then
         -scheme BlankConsumer \
         -destination "$IOS_SIMULATOR_DESTINATION" \
         -derivedDataPath "$WORK_DIR/DerivedData" \
+        -parallel-testing-enabled NO \
         CODE_SIGNING_REQUIRED=NO \
         DEVELOPMENT_TEAM="" \
         -quiet
