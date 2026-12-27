@@ -87,8 +87,11 @@ jobs:
             XG_DIR="$RUNNER_TEMP/xcodegen-pkg"
             rm -rf "$XG_DIR"
             mkdir -p "$XG_DIR"
+            XCODEGEN_VERSION="2.49.1"
+            XCODEGEN_SHA256="85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
             if curl -fsSL --retry 3 --retry-delay 2 -o "$XG_DIR/xcodegen.zip" \
-              "https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip" \
+              "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" \
+              && printf '%s  %s\n' "$XCODEGEN_SHA256" "$XG_DIR/xcodegen.zip" | shasum -a 256 -c - \
               && unzip -q "$XG_DIR/xcodegen.zip" -d "$XG_DIR"; then
               xattr -dr com.apple.quarantine "$XG_DIR" 2>/dev/null || true
               XG_EXE="$(find "$XG_DIR" -maxdepth 3 -type f -name xcodegen -print -quit || true)"
@@ -359,8 +362,11 @@ jobs:
             XG_DIR="$RUNNER_TEMP/xcodegen-pkg"
             rm -rf "$XG_DIR"
             mkdir -p "$XG_DIR"
+            XCODEGEN_VERSION="2.49.1"
+            XCODEGEN_SHA256="85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
             if curl -fsSL --retry 3 --retry-delay 2 -o "$XG_DIR/xcodegen.zip" \
-              "https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip" \
+              "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" \
+              && printf '%s  %s\n' "$XCODEGEN_SHA256" "$XG_DIR/xcodegen.zip" | shasum -a 256 -c - \
               && unzip -q "$XG_DIR/xcodegen.zip" -d "$XG_DIR"; then
               xattr -dr com.apple.quarantine "$XG_DIR" 2>/dev/null || true
               XG_EXE="$(find "$XG_DIR" -maxdepth 3 -type f -name xcodegen -print -quit || true)"
