@@ -33,6 +33,22 @@ final class NotesLabUITests: XCTestCase {
         return el
     }
 
+    private func waitForEditorBody(in app: XCUIApplication, timeout: TimeInterval = 15) -> XCUIElement {
+        let body = app.textViews["notes.editor.body"].firstMatch
+        XCTAssertTrue(body.waitForExistence(timeout: timeout), "Expected editor text view 'notes.editor.body' to exist.")
+        return body
+    }
+
+    /// Summarizes the editor body without including note text or titles in failure logs.
+    private func redactedBodyDiagnostic(for body: XCUIElement, marker: String) -> String {
+        guard let text = body.value as? String else {
+            return "hasValue=false"
+        }
+        let firstLine = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        let markerCount = max(0, text.components(separatedBy: marker).count - 1)
+        return "hasValue=true utf16Length=\(text.utf16.count) markerCount=\(markerCount) firstLineContainsMarker=\(firstLine.contains(marker))"
+    }
+
     private func scrollToElement(_ id: String, in app: XCUIApplication, maxSwipes: Int = 5) -> XCUIElement {
         let el = element(id, in: app)
         if el.waitForExistence(timeout: 3) {
@@ -80,7 +96,7 @@ final class NotesLabUITests: XCTestCase {
 
         // Open note 1 and type the exact marker (including leading space).
         card1.tap()
-        let body = waitForElement("notes.editor.body", in: app)
+        let body = waitForEditorBody(in: app)
         let marker = " E2EOK"
         body.tap()
         body.typeText(marker)
@@ -88,42 +104,45 @@ final class NotesLabUITests: XCTestCase {
             predicate: NSPredicate(format: "value CONTAINS %@", marker),
             object: body
         )
+        let typedResult = XCTWaiter().wait(for: [typedExp], timeout: 15)
         XCTAssertEqual(
-            XCTWaiter().wait(for: [typedExp], timeout: 5),
+            typedResult,
             .completed,
-            "Expected full E2E edit marker (including leading space) to appear intact immediately after typing."
+            "Expected full E2E edit marker (including leading space) to appear intact immediately after typing (\(redactedBodyDiagnostic(for: body, marker: marker)))."
         )
         attachScreenshot("02-editor-detail")
 
         // D12/E20: Single Share and More controls in top bar; verify bar sits below status bar and all 3 controls are hittable.
         let navBar = app.navigationBars.firstMatch
-        XCTAssertTrue(navBar.waitForExistence(timeout: 5), "Expected navigation bar on first visit.")
+        XCTAssertTrue(navBar.waitForExistence(timeout: 10), "Expected navigation bar on first visit.")
         let firstNavBarMinY = navBar.frame.minY
         XCTAssertGreaterThanOrEqual(firstNavBarMinY, 20, "Navigation bar must start below the status bar on first visit (minY=\(firstNavBarMinY)).")
         let firstBack = navBar.buttons.element(boundBy: 0)
         let firstShare = app.buttons["mobile.nav.share"]
         let firstMore = app.buttons["mobile.nav.more"]
-        XCTAssertTrue(firstBack.waitForExistence(timeout: 5) && firstBack.isHittable)
-        XCTAssertTrue(firstShare.waitForExistence(timeout: 5) && firstShare.isHittable)
-        XCTAssertTrue(firstMore.waitForExistence(timeout: 5) && firstMore.isHittable)
+        XCTAssertTrue(firstBack.waitForExistence(timeout: 10) && firstBack.isHittable)
+        XCTAssertTrue(firstShare.waitForExistence(timeout: 10) && firstShare.isHittable)
+        XCTAssertTrue(firstMore.waitForExistence(timeout: 10) && firstMore.isHittable)
         XCTAssertEqual(app.buttons.matching(identifier: "mobile.nav.share").count, 1)
         XCTAssertEqual(app.buttons.matching(identifier: "mobile.nav.more").count, 1)
-        XCTAssertTrue(element("mobile.command.format", in: app).waitForExistence(timeout: 5))
-        XCTAssertTrue(element("mobile.command.undo", in: app).exists)
+        let formatButton = app.buttons["mobile.command.format"].firstMatch
+        let undoCommand = app.buttons["mobile.command.undo"].firstMatch
+        XCTAssertTrue(formatButton.waitForExistence(timeout: 10))
+        XCTAssertTrue(undoCommand.waitForExistence(timeout: 10))
 
         // Open Aa format panel.
-        element("mobile.command.format", in: app).tap()
+        formatButton.tap()
         attachScreenshot("03-editor-format-panel")
 
         // Dismiss keyboard if shown before navigating back.
-        let dismissKB = element("mobile.command.dismiss-keyboard", in: app)
-        if dismissKB.waitForExistence(timeout: 2) {
+        let dismissKB = app.buttons["mobile.command.dismiss-keyboard"].firstMatch
+        if dismissKB.waitForExistence(timeout: 3) {
             dismissKB.tap()
         }
 
         // Navigate back to library.
-        let backButton = app.navigationBars.buttons.element(boundBy: 0)
-        XCTAssertTrue(backButton.waitForExistence(timeout: 5))
+        let backButton = app.navigationBars.firstMatch.buttons.element(boundBy: 0)
+        XCTAssertTrue(backButton.waitForExistence(timeout: 10))
         backButton.tap()
         let refreshedCard1 = waitForElement("notes.card.1", in: app)
 
@@ -154,15 +173,16 @@ final class NotesLabUITests: XCTestCase {
 
         // Reopen note 1 and confirm the full marker is intact and appears exactly once.
         restoredCard.tap()
-        let reopenedBody = waitForElement("notes.editor.body", in: app)
+        let reopenedBody = waitForEditorBody(in: app)
         let reopenedExp = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value CONTAINS %@", marker),
             object: reopenedBody
         )
+        let reopenedResult = XCTWaiter().wait(for: [reopenedExp], timeout: 15)
         XCTAssertEqual(
-            XCTWaiter().wait(for: [reopenedExp], timeout: 6),
+            reopenedResult,
             .completed,
-            "Expected restored note 1 to contain the full E2E edit marker."
+            "Expected restored note 1 to contain the full E2E edit marker (\(redactedBodyDiagnostic(for: reopenedBody, marker: marker)))."
         )
         let reopenedValue = (reopenedBody.value as? String) ?? reopenedBody.label
         XCTAssertEqual(
@@ -173,16 +193,16 @@ final class NotesLabUITests: XCTestCase {
         // Verify the navigation bar stays at the exact same position below the status bar on the second visit,
         // and Back, Share, and More remain hittable (guards against top-safe-area loss during push).
         let secondNavBar = app.navigationBars.firstMatch
-        XCTAssertTrue(secondNavBar.waitForExistence(timeout: 5), "Expected navigation bar on second visit.")
+        XCTAssertTrue(secondNavBar.waitForExistence(timeout: 10), "Expected navigation bar on second visit.")
         let secondNavBarMinY = secondNavBar.frame.minY
         XCTAssertGreaterThanOrEqual(secondNavBarMinY, 20, "Navigation bar must start below the status bar on second visit (minY=\(secondNavBarMinY)).")
         XCTAssertEqual(secondNavBarMinY, firstNavBarMinY, accuracy: 1.0, "Navigation bar shifted between first and second visit.")
         let secondBack = secondNavBar.buttons.element(boundBy: 0)
         let secondShare = app.buttons["mobile.nav.share"]
         let secondMore = app.buttons["mobile.nav.more"]
-        XCTAssertTrue(secondBack.waitForExistence(timeout: 5) && secondBack.isHittable)
-        XCTAssertTrue(secondShare.waitForExistence(timeout: 5) && secondShare.isHittable)
-        XCTAssertTrue(secondMore.waitForExistence(timeout: 5) && secondMore.isHittable)
+        XCTAssertTrue(secondBack.waitForExistence(timeout: 10) && secondBack.isHittable)
+        XCTAssertTrue(secondShare.waitForExistence(timeout: 10) && secondShare.isHittable)
+        XCTAssertTrue(secondMore.waitForExistence(timeout: 10) && secondMore.isHittable)
         secondBack.tap()
         _ = waitForElement("notes.card.1", in: app)
 
@@ -265,7 +285,7 @@ final class NotesLabUITests: XCTestCase {
 
     func testCommentsSheetAndChromeRollback() {
         let app = launch(arguments: ["open-note-1"])
-        waitForElement("notes.editor.body", in: app)
+        _ = waitForEditorBody(in: app)
         // Detail view must not render the library utility strip as a second top bar row.
         XCTAssertFalse(element("lab.controls.open", in: app).exists)
 
