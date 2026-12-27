@@ -2,13 +2,15 @@ name: iOS Xcode
 
 on:
   push:
+    branches:
+      - main
   pull_request:
   workflow_dispatch:
     inputs:
       ods_ref:
-        description: "Branch, tag, or commit SHA of phil8-li/open-design-system for NotesLab"
+        description: "Commit SHA, branch, or tag of phil8-li/open-design-system for NotesLab (defaults to pinned SHA)"
         required: false
-        default: "main"
+        default: "c0d71220d0621eecb6da6627ab214245e4ba05fa"
         type: string
 
 permissions:
@@ -17,6 +19,10 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  # Pinned full commit SHA of phil8-li/open-design-system used by NotesLab on push/PR.
+  DEFAULT_ODS_SHA: c0d71220d0621eecb6da6627ab214245e4ba05fa
 
 jobs:
   ios:
@@ -73,14 +79,23 @@ jobs:
           node-version: 24
 
       - name: Install Node dependencies for E11 round-trip verification
+        id: npm_ci
         run: npm ci
 
       - name: Select iOS 18 simulators
+        id: sims
         run: |
           set -euo pipefail
+          SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "iphonesimulator SDK version: $SDK_VERSION"
           xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
-          python3 - <<'PY'
+          SDK_VERSION="$SDK_VERSION" python3 - <<'PY'
           import json, os, re, sys
+
+          sdk_parts = [int(p) for p in os.environ["SDK_VERSION"].strip().split(".")]
+          while len(sdk_parts) < 3:
+              sdk_parts.append(0)
+          sdk_ver = tuple(sdk_parts[:3])
 
           with open(os.path.join(os.environ["RUNNER_TEMP"], "simulators.json"), "r", encoding="utf-8") as fh:
               data = json.load(fh)
@@ -89,8 +104,10 @@ jobs:
           ios18_runtimes = []
           for rt in devices_by_runtime:
               m = re.search(r"SimRuntime\.iOS-18-(\d+)(?:-(\d+))?$", rt)
-              if m:
-                  ver = (18, int(m.group(1)), int(m.group(2) or 0))
+              if not m:
+                  continue
+              ver = (18, int(m.group(1)), int(m.group(2) or 0))
+              if ver <= sdk_ver:
                   ios18_runtimes.append((ver, rt))
 
           ios18_runtimes.sort(key=lambda item: item[0], reverse=True)
@@ -112,7 +129,7 @@ jobs:
 
           iphone, iphone_rt = pick("iPhone", ["iPhone 16", "iPhone 16 Pro", "iPhone 16 Plus", "iPhone 15"])
           if not iphone:
-              sys.exit("ERROR: no available iOS 18 iPhone simulator found")
+              sys.exit(f"ERROR: no available iOS 18 iPhone simulator found <= SDK {os.environ['SDK_VERSION']}")
 
           ipad, ipad_rt = pick("iPad", ["iPad Air 11-inch (M2)", "iPad Air 11-inch (M3)", "iPad Pro 11-inch (M4)", "iPad (10th generation)"])
 
@@ -138,6 +155,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/xcresults" "$RUNNER_TEMP/screenshots"
 
       - name: Verify Package.swift has zero MobileUI or external dependencies
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           if grep -Eiq 'open-design-system|mobileui' Package.swift; then
@@ -161,11 +179,13 @@ jobs:
           PY
 
       - name: Verify NotesUI blank consumer (without open-design-system)
+        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
         env:
           IOS_SIMULATOR_DESTINATION: platform=iOS Simulator,id=${{ env.IPHONE_UDID }}
         run: bash ios/Scripts/verify-blank-consumer.sh
 
       - name: Run NotesUI SwiftPM tests on iOS 18 Simulator
+        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
         run: |
           set -euo pipefail
           xcodebuild -list
@@ -192,9 +212,12 @@ jobs:
             DEVELOPMENT_TEAM=""
 
       - name: Run E11 Web <-> Swift <-> Web round-trip verifier
+        if: ${{ !cancelled() && steps.npm_ci.outcome == 'success' }}
         run: node ios/Scripts/verify-e11-roundtrip.mjs
 
       - name: Generate NotesStandalone Xcode project (without MobileUI)
+        id: gen_standalone
+        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
         run: |
           set -euo pipefail
           test ! -d open-design-system
@@ -202,6 +225,7 @@ jobs:
           xcodebuild -project ios/Examples/NotesStandalone/NotesStandalone.xcodeproj -list
 
       - name: Run NotesStandaloneUITests on iPhone Simulator
+        if: ${{ !cancelled() && steps.gen_standalone.outcome == 'success' }}
         run: |
           set -euo pipefail
           xcodebuild test \
@@ -216,37 +240,39 @@ jobs:
 
       - name: Resolve open-design-system ref for NotesLab
         id: resolve_ods
+        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_ODS_REF: ${{ inputs.ods_ref }}
-          GITHUB_REF_NAME_VAL: ${{ github.ref_name }}
-          HEAD_REF_VAL: ${{ github.head_ref }}
         run: |
           set -euo pipefail
-          ODS_URL="https://github.com/phil8-li/open-design-system.git"
-          CHOSEN_REF="main"
-
+          CHOSEN_REF="$DEFAULT_ODS_SHA"
           if [[ "$EVENT_NAME" == "workflow_dispatch" && -n "$INPUT_ODS_REF" ]]; then
             CHOSEN_REF="$INPUT_ODS_REF"
-          elif [[ "$GITHUB_REF_NAME_VAL" != "main" || -n "$HEAD_REF_VAL" ]]; then
-            if git ls-remote --exit-code --heads "$ODS_URL" feat/native-mobile-ui >/dev/null 2>&1; then
-              CHOSEN_REF="feat/native-mobile-ui"
-            fi
           fi
 
+          if [[ "$CHOSEN_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Using pinned open-design-system SHA: $CHOSEN_REF"
+            echo "ref=$CHOSEN_REF" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          ODS_URL="https://github.com/phil8-li/open-design-system.git"
           RESOLVED_SHA="$( (git ls-remote "$ODS_URL" "refs/heads/$CHOSEN_REF" 2>/dev/null || true) | awk 'NR==1 { print $1 }' )"
           if [[ -z "$RESOLVED_SHA" ]]; then
             RESOLVED_SHA="$( (git ls-remote "$ODS_URL" "refs/tags/$CHOSEN_REF^{}" "refs/tags/$CHOSEN_REF" 2>/dev/null || true) | awk 'NR==1 { print $1 }' )"
           fi
           if [[ -n "$RESOLVED_SHA" ]]; then
-            echo "Resolved open-design-system ref '$CHOSEN_REF' -> $RESOLVED_SHA"
+            echo "Resolved open-design-system override '$CHOSEN_REF' -> $RESOLVED_SHA"
             echo "ref=$RESOLVED_SHA" >> "$GITHUB_OUTPUT"
           else
-            echo "Using literal open-design-system ref '$CHOSEN_REF'"
+            echo "Using literal open-design-system override '$CHOSEN_REF'"
             echo "ref=$CHOSEN_REF" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Checkout open-design-system for NotesLab
+        id: checkout_ods
+        if: ${{ !cancelled() && steps.resolve_ods.outcome == 'success' }}
         uses: actions/checkout@v4
         with:
           repository: phil8-li/open-design-system
@@ -255,12 +281,15 @@ jobs:
           persist-credentials: false
 
       - name: Generate NotesLab Xcode project (MobileUI + NotesUI)
+        id: gen_lab
+        if: ${{ !cancelled() && steps.checkout_ods.outcome == 'success' }}
         run: |
           set -euo pipefail
           bash ios/Examples/NotesLab/generate.sh
           xcodebuild -project ios/Examples/NotesLab/NotesLab.xcodeproj -list
 
       - name: Run NotesLabUITests on iPhone Simulator
+        if: ${{ !cancelled() && steps.gen_lab.outcome == 'success' }}
         run: |
           set -euo pipefail
           xcodebuild test \
@@ -274,7 +303,7 @@ jobs:
             DEVELOPMENT_TEAM=""
 
       - name: Run NotesLabUITests on iPad Simulator
-        if: env.IPAD_UDID != ''
+        if: ${{ !cancelled() && steps.gen_lab.outcome == 'success' && env.IPAD_UDID != '' }}
         run: |
           set -euo pipefail
           xcodebuild test \

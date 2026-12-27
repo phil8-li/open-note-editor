@@ -18,6 +18,7 @@ struct NotesLabRootView: View {
     @State private var toastController: MobileToastController
     @State private var layerCoordinator: MobileLayerCoordinator
     @State private var contextPresenter: MobileContextActionPresenter
+    @State private var chromeMetrics = LabChromeMetrics()
     @State private var host: LabSyntheticHost
     @State private var drafts: NoteOfflineDraftStore
 
@@ -28,6 +29,7 @@ struct NotesLabRootView: View {
     @State private var showControlsSheet = false
     @State private var activeNoteID: String?
     @State private var scopeTask: Task<Void, Never>?
+    @State private var scopeGeneration: UInt64 = 0
     @State private var roundTripStatus: LabRoundTripStatus?
     @State private var harnessMessage: String = ""
     @State private var destinationIssueCount: Int = 0
@@ -53,8 +55,7 @@ struct NotesLabRootView: View {
         let controller = MobileToastController()
         controller.setActiveScope(LabKey.scopeKey(for: initialScope))
 
-        let draftDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("NotesLabDrafts-\(UUID().uuidString)", isDirectory: true)
+        let draftDir = Self.makeDraftDirectory()
 
         _scope = State(initialValue: initialScope)
         _navigation = State(initialValue: initialNav)
@@ -68,6 +69,11 @@ struct NotesLabRootView: View {
         _activeNoteID = State(initialValue: config.openInitialNoteID)
     }
 
+    private static func makeDraftDirectory() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("NotesLabDrafts-\(UUID().uuidString)", isDirectory: true)
+    }
+
     private var currentAccount: LabAccount {
         LabAccount.all.first(where: { $0.scope == scope }) ?? LabAccount.all[0]
     }
@@ -76,15 +82,23 @@ struct NotesLabRootView: View {
         !navigation.path.isEmpty
     }
 
-    /// Both collection and note detail screens render a bottom command bar via `NotesChromeAdapter`.
+    private var isViewingNote: Bool {
+        if case .note = navigation.current { return true }
+        return false
+    }
+
+    /// Measured dynamically from the active `MobileNotesChromeAdapter` bottom bar + expanded panel.
     private var toastBottomClearance: CGFloat {
-        useMobileUIChrome ? CGFloat(DesignTokens.component.headerHeight) : 0
+        useMobileUIChrome ? chromeMetrics.bottomClearance : 0
     }
 
     private var chromeAdapter: SwitchableNotesChromeAdapter {
         SwitchableNotesChromeAdapter(
             useMobileUI: useMobileUIChrome,
-            mobile: MobileNotesChromeAdapter(contextPresenter: contextPresenter),
+            mobile: MobileNotesChromeAdapter(
+                contextPresenter: contextPresenter,
+                chromeMetrics: chromeMetrics
+            ),
             native: NativeNotesChrome()
         )
     }
@@ -130,8 +144,11 @@ struct NotesLabRootView: View {
                         switchAccount(to: account)
                     },
                     onInjectRemoteEdit: {
+                        let expectedScope = scope
+                        let activeHost = host
                         Task {
-                            _ = await host.injectRemoteEdit(in: scope, documentID: "1")
+                            _ = await activeHost.injectRemoteEdit(in: expectedScope, documentID: "1")
+                            guard scope == expectedScope else { return }
                             harnessMessage = "Injected remote edit on note 1."
                             await refreshHarnessDiagnostics()
                         }
@@ -142,9 +159,9 @@ struct NotesLabRootView: View {
                         }
                     },
                     onRunDoubleMoveCheck: {
+                        let expectedScope = scope
                         Task {
-                            harnessMessage = await host.runRapidDoubleMoveCheck(in: scope)
-                            await reloadLibraryDestinations()
+                            harnessMessage = await runIsolatedDoubleMoveUndoCheck(in: expectedScope)
                             await refreshHarnessDiagnostics()
                         }
                     },
@@ -177,19 +194,7 @@ struct NotesLabRootView: View {
                         )
                     },
                     onReset: {
-                        Task {
-                            await host.resetAll()
-                            faults = LabFaultConfig()
-                            await host.updateFaults(faults)
-                            toastController.setActiveScope(nil)
-                            toastController.setActiveScope(LabKey.scopeKey(for: scope))
-                            navigation = NotesNavigationState(root: .allNotes, path: [])
-                            activeNoteID = nil
-                            flowEpoch += 1
-                            harnessMessage = "Demo data reset."
-                            await reloadLibraryDestinations()
-                            await refreshHarnessDiagnostics()
-                        }
+                        resetDemoState()
                     }
                 )
                 .task {
@@ -200,12 +205,26 @@ struct NotesLabRootView: View {
 
     @ViewBuilder
     private var configuredRoot: some View {
-        let base = shellWithChrome
-            .frame(width: config.fixedWidth.map { CGFloat($0) })
-            .frame(maxWidth: config.fixedWidth == nil ? .infinity : nil, maxHeight: .infinity)
-            .environment(\.layoutDirection, config.isRTL ? .rightToLeft : .leftToRight)
-            .environment(\.mobileReduceMotionOverride, config.reduceMotion ? true : nil)
-            .environment(\.mobileReduceTransparencyOverride, config.reduceTransparency ? true : nil)
+        let base = GeometryReader { proxy in
+            // Fixed-width launch arguments are preview frames, not device emulation.
+            // Scale down to fit when narrower screens render e.g. `wide` (900 pt).
+            let targetWidth = config.fixedWidth.map { CGFloat($0) } ?? proxy.size.width
+            let scale = min(1, max(1, proxy.size.width) / max(1, targetWidth))
+            let previewLimit: CGFloat = config.isWide ? 1024 : 900
+            let targetHeight = config.fixedWidth == nil
+                ? proxy.size.height
+                : min(previewLimit, proxy.size.height / scale)
+
+            shellWithChrome
+                .frame(width: targetWidth, height: targetHeight)
+                .scaleEffect(scale)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(DesignTokens.color.backgroundSecondary.semantic.color)
+        .background(LabWindowAnchor(consent: formatConsent))
+        .environment(\.layoutDirection, config.isRTL ? .rightToLeft : .leftToRight)
+        .environment(\.mobileReduceMotionOverride, config.reduceMotion ? true : nil)
+        .environment(\.mobileReduceTransparencyOverride, config.reduceTransparency ? true : nil)
 
         if config.isDark && config.isAX5 {
             base.preferredColorScheme(.dark).environment(\.dynamicTypeSize, .accessibility5)
@@ -219,8 +238,12 @@ struct NotesLabRootView: View {
     }
 
     private var shellWithChrome: some View {
-        VStack(spacing: 0) {
-            labUtilityStrip
+        let expectedScope = scope
+        let expectedEpoch = flowEpoch
+        return VStack(spacing: 0) {
+            if !isViewingNote {
+                labUtilityStrip
+            }
             AdaptiveNavigationShell(
                 destinations: destinations,
                 selection: navigation.activeCollection.destinationID(in: scope),
@@ -234,7 +257,15 @@ struct NotesLabRootView: View {
                     navigation: $navigation,
                     chrome: chromeAdapter,
                     openSidebar: openSidebar,
-                    onNotesFeedback: useMobileUIChrome ? handleNotesFeedback : nil
+                    onNotesFeedback: useMobileUIChrome
+                        ? { feedback in
+                            handleNotesFeedback(
+                                feedback,
+                                expectedScope: expectedScope,
+                                expectedEpoch: expectedEpoch
+                            )
+                        }
+                        : nil
                 )
                 .id(LabFlowIdentity(scope: scope, epoch: flowEpoch))
                 .environment(\.notesTheme, activeTheme)
@@ -350,7 +381,8 @@ struct NotesLabRootView: View {
     }
 
     private func handleDestinationSelect(_ destinationID: MobileDestinationID) -> Bool {
-        guard let destination = destinations.first(where: { $0.id == destinationID }),
+        guard destinationID.scope.utf8.elementsEqual(LabKey.scopeKey(for: scope).utf8),
+              let destination = destinations.first(where: { $0.id == destinationID }),
               destination.isEnabled,
               let route = routeByDestination[destinationID] else {
             return false
@@ -359,10 +391,17 @@ struct NotesLabRootView: View {
         return true
     }
 
-    private func handleNotesFeedback(_ feedback: NotesFeedback) {
+    private func handleNotesFeedback(
+        _ feedback: NotesFeedback,
+        expectedScope: NoteScope,
+        expectedEpoch: Int
+    ) {
+        guard scope == expectedScope, flowEpoch == expectedEpoch else { return }
+        if let undo = feedback.undoOperation, undo.context.scope != scope { return }
         toastController.show(toast(for: feedback))
+        let generation = scopeGeneration
         Task {
-            await reloadLibraryDestinations()
+            await reloadLibraryDestinations(expectedGeneration: generation)
         }
     }
 
@@ -397,27 +436,65 @@ struct NotesLabRootView: View {
         contextPresenter.dismiss()
 
         let targetScope = account.scope
-        scopeTask = Task {
-            // Pop any open note so NotesFlow can close its active session before `.id(scope)` swaps.
-            if !navigation.path.isEmpty {
-                navigation.path.removeAll()
-                await Task.yield()
-            }
-            guard !Task.isCancelled else { return }
+        // Clear prior account destinations synchronously so a stale tap can never select them.
+        destinations = []
+        routeByDestination = [:]
+        destinationIssueCount = 0
+        scopeGeneration += 1
+        let generation = scopeGeneration
 
-            toastController.setActiveScope(LabKey.scopeKey(for: targetScope))
-            activeNoteID = nil
-            navigation = NotesNavigationState(root: .allNotes, path: [])
-            scope = targetScope
-            await reloadLibraryDestinations()
+        toastController.setActiveScope(LabKey.scopeKey(for: targetScope))
+        activeNoteID = nil
+        navigation = NotesNavigationState(root: .allNotes, path: [])
+        scope = targetScope
+        // Bumping epoch destroys the old NotesFlow (triggering model.close()) and rejects
+        // any delayed feedback callbacks bound to the previous scope/epoch.
+        flowEpoch += 1
+
+        scopeTask = Task {
+            await reloadLibraryDestinations(expectedGeneration: generation)
             await refreshHarnessDiagnostics()
         }
     }
 
-    private func reloadLibraryDestinations() async {
+    private func resetDemoState() {
+        scopeTask?.cancel()
+        formatConsent.cancelIfPending()
+        contextPresenter.dismiss()
+
+        // Replace host and draft directory completely so any in-flight save from the detached
+        // NotesFlow only hits discarded instances and cannot resurrect old edits.
+        let freshFaults = LabFaultConfig()
+        faults = freshFaults
+        host = LabSyntheticHost(faults: freshFaults)
+        drafts = NoteOfflineDraftStore(directory: Self.makeDraftDirectory())
+        destinations = []
+        routeByDestination = [:]
+        destinationIssueCount = 0
+        scopeGeneration += 1
+        let generation = scopeGeneration
+
+        toastController.setActiveScope(nil)
+        toastController.setActiveScope(LabKey.scopeKey(for: scope))
+        navigation = NotesNavigationState(root: .allNotes, path: [])
+        activeNoteID = nil
+        flowEpoch += 1
+        harnessMessage = "Demo data reset."
+
+        scopeTask = Task {
+            await configureHostConsentHandler()
+            await reloadLibraryDestinations(expectedGeneration: generation)
+            await refreshHarnessDiagnostics()
+        }
+    }
+
+    private func reloadLibraryDestinations(expectedGeneration: UInt64? = nil) async {
         let currentScope = scope
-        guard let library = try? await host.library(in: currentScope),
-              currentScope == scope else {
+        let generation = expectedGeneration ?? scopeGeneration
+        let activeHost = host
+        guard let library = try? await activeHost.library(in: currentScope),
+              currentScope == scope,
+              generation == scopeGeneration else {
             return
         }
         let built = makeLabDestinations(library: library, scope: currentScope)
@@ -426,6 +503,71 @@ struct NotesLabRootView: View {
         let issues = MobileDestinationValidator.issues(in: built.destinations)
         destinationIssueCount = issues.count
         assert(issues.isEmpty, "Invalid sidebar destinations detected in NotesLab.")
+    }
+
+    /// Runs rapid consecutive moves on an isolated host (leaving the live `NotesFlow` untouched),
+    /// routes the stale `NotesFeedback` + `NotesUndoOperation` through `toast(for:)` and a local
+    /// `MobileToastController`, and verifies the stale undo emits an `.error` without reverting move 2.
+    private func runIsolatedDoubleMoveUndoCheck(in targetScope: NoteScope) async -> String {
+        let isolatedHost = LabSyntheticHost()
+        guard let lib = try? await isolatedHost.library(in: targetScope),
+              let item = lib.items.first(where: { $0.id == "2" }) else {
+            return "FAIL: missing note 2."
+        }
+        let originalFolder = item.folderID
+        let firstFolder: String? = (originalFolder == "1") ? "2" : "1"
+        let secondFolder: String? = nil
+
+        let c1 = NoteOperationContext(scope: targetScope, documentID: "2", baseVersion: item.version, operationID: .make())
+        guard let r1 = try? await isolatedHost.mutate(.move(toFolderID: firstFolder), items: [c1]).first,
+              case .success(let v1) = r1.result else {
+            return "FAIL: first move."
+        }
+
+        let c2 = NoteOperationContext(scope: targetScope, documentID: "2", baseVersion: v1, operationID: .make())
+        guard let r2 = try? await isolatedHost.mutate(.move(toFolderID: secondFolder), items: [c2]).first,
+              case .success = r2.result else {
+            return "FAIL: second move."
+        }
+
+        let localToast = MobileToastController()
+        localToast.setActiveScope(LabKey.scopeKey(for: targetScope))
+        let tracker = LabUndoTracker()
+        let staleCtx = NoteOperationContext(scope: targetScope, documentID: "2", baseVersion: v1, operationID: .make())
+        let staleFeedback = NotesFeedback(
+            id: UUID(),
+            kind: .info,
+            message: "Moved note",
+            undoOperation: NotesUndoOperation(context: staleCtx, lifetime: .scope, label: "Undo") {
+                let res = try? await isolatedHost.mutate(.move(toFolderID: originalFolder), items: [staleCtx]).first
+                let outcomeKind: NotesFeedback.Kind
+                if case .success = res?.result {
+                    outcomeKind = .success
+                } else {
+                    outcomeKind = .error
+                    tracker.errorCount += 1
+                }
+                localToast.show(
+                    toast(for: NotesFeedback(id: UUID(), kind: outcomeKind, message: "Undo expired.", undoOperation: nil))
+                )
+                tracker.completed = true
+            }
+        )
+
+        let mapped = toast(for: staleFeedback)
+        localToast.show(mapped)
+        let firstTap = localToast.performAction(id: mapped.id)
+        let secondTap = localToast.performAction(id: mapped.id)
+
+        for _ in 0..<40 where !tracker.completed {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+
+        let finalFolder = await isolatedHost.folderID(for: "2", in: targetScope)
+        if firstTap && !secondTap && tracker.errorCount == 1 && localToast.current?.kind == .error && finalFolder == secondFolder {
+            return "PASS: moves=2 error=1 dedup=ok"
+        }
+        return "FAIL: first=\(firstTap) second=\(secondTap) error=\(tracker.errorCount)"
     }
 
     private func refreshHarnessDiagnostics() async {
@@ -478,11 +620,48 @@ private struct LabFlowIdentity: Hashable {
     let epoch: Int
 }
 
-/// Presents the synthetic local-formatter consent alert on top of the active scene's
+@MainActor
+private final class LabUndoTracker {
+    var errorCount = 0
+    var completed = false
+}
+
+/// Captures the originating `UIWindow` for this scene without affecting layout or hit-testing.
+private struct LabWindowAnchor: UIViewRepresentable {
+    let consent: LabFormatConsent
+
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.onWindow = { [weak consent] window in
+            consent?.window = window
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: AnchorView, context: Context) {
+        uiView.onWindow = { [weak consent] window in
+            consent?.window = window
+        }
+        consent.window = uiView.window
+    }
+
+    final class AnchorView: UIView {
+        var onWindow: ((UIWindow?) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onWindow?(window)
+        }
+    }
+}
+
+/// Presents the synthetic local-formatter consent alert on top of the originating window's
 /// topmost presented view controller, because `FormatReview` is already presented as a sheet
 /// when `authorizeFormat` runs.
 @MainActor
 private final class LabFormatConsent {
+    weak var window: UIWindow?
     private weak var activeAlert: UIAlertController?
     private var continuation: CheckedContinuation<Bool, Never>?
 
@@ -494,11 +673,13 @@ private final class LabFormatConsent {
             : "The selected blocks will be formatted using deterministic local demo rules."
         let message = "\(scopeText) No text leaves this device or is sent to a cloud model service."
 
-        guard let presenter = await waitForTopPresenter() else {
+        guard let presenter = await waitForTopPresenter(), !Task.isCancelled else {
             return false
         }
 
         return await withCheckedContinuation { cont in
+            // Re-cancel in case another call arrived while waiting for the presenter.
+            cancelIfPending()
             self.continuation = cont
             let alert = UIAlertController(
                 title: "Synthetic Local Formatter",
@@ -533,11 +714,17 @@ private final class LabFormatConsent {
 
     private func waitForTopPresenter() async -> UIViewController? {
         for _ in 0..<20 {
-            let scene = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .first { $0.activationState == .foregroundActive }
-                ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-            var top = scene?.keyWindow?.rootViewController
+            let root: UIViewController?
+            if let window {
+                root = window.rootViewController
+            } else {
+                let scene = UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first { $0.activationState == .foregroundActive }
+                    ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+                root = scene?.keyWindow?.rootViewController
+            }
+            var top = root
             while let next = top?.presentedViewController {
                 top = next
             }
@@ -551,6 +738,7 @@ private final class LabFormatConsent {
     }
 }
 
+@MainActor
 private struct LabControlsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -562,18 +750,52 @@ private struct LabControlsSheet: View {
     let harnessMessage: String
     let recentEvents: [LabHarnessEvent]
 
-    let onFaultsChanged: (LabFaultConfig) -> Void
-    let onSelectAccount: (LabAccount) -> Void
-    let onInjectRemoteEdit: () -> Void
-    let onVerifyRoundTrip: () -> Void
-    let onRunDoubleMoveCheck: () -> Void
-    let onEmitScopeToast: () -> Void
-    let onEmitDocumentToast: () -> Void
-    let onReset: () -> Void
+    let onFaultsChanged: @MainActor (LabFaultConfig) -> Void
+    let onSelectAccount: @MainActor (LabAccount) -> Void
+    let onInjectRemoteEdit: @MainActor () -> Void
+    let onVerifyRoundTrip: @MainActor () -> Void
+    let onRunDoubleMoveCheck: @MainActor () -> Void
+    let onEmitScopeToast: @MainActor () -> Void
+    let onEmitDocumentToast: @MainActor () -> Void
+    let onReset: @MainActor () -> Void
 
     var body: some View {
         NavigationStack {
             List {
+                Section("Diagnostics") {
+                    LabeledContent("Destination validation issues", value: "\(destinationIssueCount)")
+                        .accessibilityIdentifier("lab.diag.dest-issues")
+                    if let status = roundTripStatus {
+                        LabeledContent(
+                            "Unknown block baseline",
+                            value: status.matchesBaseline
+                                ? "PASS (\(status.currentByteCount) B)"
+                                : "FAIL (\(status.currentByteCount)/\(status.baselineByteCount) B)"
+                        )
+                        .accessibilityIdentifier("lab.diag.roundtrip")
+                    }
+                    if !harnessMessage.isEmpty {
+                        Text(harnessMessage)
+                            .font(.footnote)
+                            .accessibilityIdentifier("lab.diag.message")
+                    }
+                }
+
+                Section("Verification Actions") {
+                    Button("Run rapid double-move stale-undo check", action: onRunDoubleMoveCheck)
+                        .accessibilityIdentifier("lab.action.double-move")
+                    Button("Verify unknown block round-trip", action: onVerifyRoundTrip)
+                        .accessibilityIdentifier("lab.action.verify-roundtrip")
+                    Button("Show sample scope toast", action: onEmitScopeToast)
+                        .accessibilityIdentifier("lab.action.toast-scope")
+                    Button("Show sample document toast", action: onEmitDocumentToast)
+                        .accessibilityIdentifier("lab.action.toast-document")
+                    Button("Inject remote edit on note 1", action: onInjectRemoteEdit)
+                        .accessibilityIdentifier("lab.action.remote-edit")
+                    Button("Reset demo data", role: .destructive, action: onReset)
+                        .accessibilityIdentifier("lab.action.reset")
+                }
+
                 Section("Workspace") {
                     ForEach(LabAccount.all) { account in
                         Button {
@@ -631,40 +853,6 @@ private struct LabControlsSheet: View {
                     )
                     .accessibilityIdentifier("lab.fault.stale-format")
                     faultToggle("Auto-approve local demo formatter", keyPath: \.authorizeFormatDecision, id: "lab.fault.authorize-format")
-                }
-
-                Section("Verification Actions") {
-                    Button("Inject remote edit on note 1", action: onInjectRemoteEdit)
-                        .accessibilityIdentifier("lab.action.remote-edit")
-                    Button("Run rapid double-move stale-undo check", action: onRunDoubleMoveCheck)
-                        .accessibilityIdentifier("lab.action.double-move")
-                    Button("Verify unknown block round-trip", action: onVerifyRoundTrip)
-                        .accessibilityIdentifier("lab.action.verify-roundtrip")
-                    Button("Show sample scope toast", action: onEmitScopeToast)
-                        .accessibilityIdentifier("lab.action.toast-scope")
-                    Button("Show sample document toast", action: onEmitDocumentToast)
-                        .accessibilityIdentifier("lab.action.toast-document")
-                    Button("Reset demo data", role: .destructive, action: onReset)
-                        .accessibilityIdentifier("lab.action.reset")
-                }
-
-                Section("Diagnostics") {
-                    LabeledContent("Destination validation issues", value: "\(destinationIssueCount)")
-                        .accessibilityIdentifier("lab.diag.dest-issues")
-                    if let status = roundTripStatus {
-                        LabeledContent(
-                            "Unknown block baseline",
-                            value: status.matchesBaseline
-                                ? "PASS (\(status.currentByteCount) B)"
-                                : "FAIL (\(status.currentByteCount)/\(status.baselineByteCount) B)"
-                        )
-                        .accessibilityIdentifier("lab.diag.roundtrip")
-                    }
-                    if !harnessMessage.isEmpty {
-                        Text(harnessMessage)
-                            .font(.footnote)
-                            .accessibilityIdentifier("lab.diag.message")
-                    }
                 }
 
                 if !recentEvents.isEmpty {

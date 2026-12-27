@@ -33,6 +33,28 @@ final class NotesLabUITests: XCTestCase {
         return el
     }
 
+    private func scrollToElement(_ id: String, in app: XCUIApplication, maxSwipes: Int = 5) -> XCUIElement {
+        let el = element(id, in: app)
+        if el.waitForExistence(timeout: 3) {
+            return el
+        }
+        let container = app.collectionViews.firstMatch.exists
+            ? app.collectionViews.firstMatch
+            : app.tables.firstMatch
+        for _ in 0..<maxSwipes {
+            if container.exists {
+                container.swipeUp()
+            } else {
+                app.swipeUp()
+            }
+            if el.exists {
+                return el
+            }
+        }
+        XCTAssertTrue(el.waitForExistence(timeout: 3), "Expected element '\(id)' to exist after scrolling.")
+        return el
+    }
+
     private func assertLabel(_ element: XCUIElement, contains text: String, timeout: TimeInterval = 8) {
         let predicate = NSPredicate(format: "label CONTAINS %@", text)
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
@@ -133,9 +155,12 @@ final class NotesLabUITests: XCTestCase {
 
         // Verify unknown custom block stayed byte-identical to its immutable baseline.
         waitForElement("lab.controls.open", in: app).tap()
-        let passPredicate = NSPredicate(format: "label CONTAINS 'PASS'")
-        let passElement = app.descendants(matching: .any).matching(passPredicate).firstMatch
-        XCTAssertTrue(passElement.waitForExistence(timeout: 5), "Expected unknown block baseline check to pass.")
+        let roundTrip = scrollToElement("lab.diag.roundtrip", in: app)
+        let roundTripText = "\(roundTrip.label) \((roundTrip.value as? String) ?? "")"
+        XCTAssertTrue(
+            roundTripText.contains("PASS"),
+            "Expected unknown block baseline check to pass, got: \(roundTripText)"
+        )
         waitForElement("lab.controls.done", in: app).tap()
     }
 
@@ -144,23 +169,19 @@ final class NotesLabUITests: XCTestCase {
     func testRapidConsecutiveMoveRejectsStaleUndo() {
         let app = launch()
         waitForElement("lab.controls.open", in: app).tap()
-        waitForElement("lab.action.double-move", in: app).tap()
-        let message = waitForElement("lab.diag.message", in: app, timeout: 5)
-        XCTAssertTrue(
-            message.label.contains("PASS"),
-            "Expected stale undo after newer move to be rejected, got: \(message.label)"
-        )
+        scrollToElement("lab.action.double-move", in: app).tap()
+        let message = scrollToElement("lab.diag.message", in: app)
+        assertLabel(message, contains: "PASS: moves=2 error=1 dedup=ok")
         waitForElement("lab.controls.done", in: app).tap()
     }
 
     // MARK: - Dual-account & ID "1" isolation
 
     func testDualAccountIsolationAndToastInvalidation() {
-        let app = launch(arguments: ["toast"])
+        let app = launch()
         let cardA = waitForElement("notes.card.1", in: app, timeout: 15)
         assertLabel(cardA, contains: "Alpha Field Log")
         XCTAssertTrue(waitForElement("notes.folder.1", in: app).exists)
-        XCTAssertTrue(waitForElement("mobile.toast", in: app).exists)
 
         // Open sidebar/drawer if compact and confirm folder 1 destination exists without colliding with note 1.
         let openSidebar = element("mobile.sidebar.open", in: app)
@@ -174,7 +195,13 @@ final class NotesLabUITests: XCTestCase {
             }
         }
 
-        // Switch to Workspace B (same raw folder ID "1" and note ID "1").
+        // Emit a fresh scope toast right before switching so it cannot expire by timer during the test.
+        waitForElement("lab.controls.open", in: app).tap()
+        scrollToElement("lab.action.toast-scope", in: app).tap()
+        waitForElement("lab.controls.done", in: app).tap()
+        XCTAssertTrue(waitForElement("mobile.toast", in: app, timeout: 5).exists)
+
+        // Switch immediately to Workspace B (same raw folder ID "1" and note ID "1").
         waitForElement("lab.account.menu", in: app).tap()
         let slotB = element("lab.account.slot.1", in: app)
         if slotB.waitForExistence(timeout: 3) {
@@ -188,7 +215,7 @@ final class NotesLabUITests: XCTestCase {
         let cardB = waitForElement("notes.card.1", in: app, timeout: 10)
         assertLabel(cardB, contains: "Beta Launch Brief")
         XCTAssertFalse(cardB.label.contains("Alpha Field Log"))
-        // Account A's scoped toast must be cleared on account switch.
+        // Account A's fresh scoped toast must be cleared immediately on account switch.
         XCTAssertFalse(element("mobile.toast", in: app).exists)
         attachScreenshot("05-account-b-library")
     }
@@ -198,16 +225,19 @@ final class NotesLabUITests: XCTestCase {
     func testCommentsSheetAndChromeRollback() {
         let app = launch(arguments: ["open-note-1"])
         waitForElement("notes.editor.body", in: app)
+        // Detail view must not render the library utility strip as a second top bar row.
+        XCTAssertFalse(element("lab.controls.open", in: app).exists)
 
         let commentsButton = waitForElement("mobile.command.comments", in: app)
         commentsButton.tap()
         attachScreenshot("06-comments-sheet")
-        // Verify More button on initial comment if rendered.
-        let commentMore = element("notes.comment.more.c-1", in: app)
-        if commentMore.waitForExistence(timeout: 3) {
-            commentMore.tap()
-            attachScreenshot("07-comment-actions")
-        }
+        // Verify More button on initial comment exists and opens the action sheet.
+        let commentMoreNotes = element("notes.comment.more.c-1", in: app)
+        let commentMoreMobile = element("mobile.context.more.c-1", in: app)
+        let commentMore = commentMoreNotes.waitForExistence(timeout: 5) ? commentMoreNotes : commentMoreMobile
+        XCTAssertTrue(commentMore.waitForExistence(timeout: 5), "Expected comment More button on initial comment.")
+        commentMore.tap()
+        attachScreenshot("07-comment-actions")
 
         // Relaunch with rollback flag to verify standalone NativeNotesChrome works cleanly.
         let nativeApp = launch(arguments: ["native-chrome"])

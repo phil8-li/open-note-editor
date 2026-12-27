@@ -123,7 +123,9 @@ func dismissDocumentToastIfNeeded(
     closedDocumentID: String
 ) {
     let closedKey = LabKey.documentKey(for: scope, documentID: closedDocumentID)
-    if let current = controller.current, current.scopeKey == closedKey {
+    if let current = controller.current,
+       let scopeKey = current.scopeKey,
+       scopeKey.utf8.elementsEqual(closedKey.utf8) {
         controller.dismiss(id: current.id)
     }
 }
@@ -186,6 +188,7 @@ func makeLabDestinations(
 // MARK: - UIKit / SwiftUI Chrome Adapter
 
 #if canImport(UIKit)
+import Observation
 import SwiftUI
 
 enum NotesLabTheme {
@@ -209,19 +212,72 @@ enum NotesLabTheme {
 }
 
 @MainActor
+@Observable
+final class LabChromeMetrics {
+    var bottomClearance: CGFloat = CGFloat(DesignTokens.component.headerHeight)
+    private var stripHeight: CGFloat = CGFloat(DesignTokens.component.headerHeight)
+    private var panelHeight: CGFloat = 0
+
+    func updateStripHeight(_ height: CGFloat) {
+        let clamped = max(0, height)
+        guard abs(clamped - stripHeight) > 0.5 else { return }
+        stripHeight = clamped
+        bottomClearance = stripHeight + panelHeight
+    }
+
+    func updatePanelHeight(_ height: CGFloat) {
+        let clamped = max(0, height)
+        guard abs(clamped - panelHeight) > 0.5 else { return }
+        panelHeight = clamped
+        bottomClearance = stripHeight + panelHeight
+    }
+}
+
+@MainActor
+private struct LabHeightObserver: View {
+    let onChange: @MainActor (CGFloat) -> Void
+
+    var body: some View {
+        GeometryReader { proxy in
+            Color.clear
+                .allowsHitTesting(false)
+                .onAppear { onChange(proxy.size.height) }
+                .onChange(of: proxy.size.height) { _, newValue in
+                    onChange(newValue)
+                }
+        }
+    }
+}
+
+@MainActor
 struct MobileNotesChromeAdapter: NotesChromeAdapter {
     let contextPresenter: MobileContextActionPresenter
+    let chromeMetrics: LabChromeMetrics
 
     func navigation(_ chrome: NotesNavigationChrome, content: AnyView) -> AnyView {
         let leading: MobileNavigationContainer<AnyView>.Leading = chrome.isRoot
             ? .root(openSidebar: chrome.openSidebar)
             : .detail
+        // When a page supplies measured title metrics, forward them directly.
+        // If a root collection does not supply metrics yet, show the inline title so the bar is not blank.
+        let metrics: TitleHandoffMetrics?
+        if let measured = chrome.titleMetrics {
+            metrics = NotesLabChromeMapping.titleMetrics(measured)
+        } else if chrome.isRoot && !chrome.title.isEmpty {
+            metrics = TitleHandoffMetrics(
+                documentKey: chrome.documentKey,
+                titleLastLineMaxY: -1,
+                viewportTop: 0
+            )
+        } else {
+            metrics = nil
+        }
         return AnyView(
             MobileNavigationContainer(
                 title: chrome.title,
                 documentKey: chrome.documentKey,
                 leading: leading,
-                metrics: chrome.titleMetrics.map(NotesLabChromeMapping.titleMetrics),
+                metrics: metrics,
                 share: chrome.share,
                 moreActions: chrome.moreActions.map(NotesLabChromeMapping.contextAction),
                 onMore: chrome.onMore
@@ -234,28 +290,56 @@ struct MobileNotesChromeAdapter: NotesChromeAdapter {
     func bottomBar(_ chrome: NotesBottomBarChrome, content: AnyView) -> AnyView {
         let groups = chrome.groups.map(NotesLabChromeMapping.commandGroup)
         let dismiss = chrome.dismissKeyboard.map(NotesLabChromeMapping.command)
+        let hasStrip = groups.contains(where: { !$0.commands.isEmpty }) || dismiss != nil
+        let expectedStrip = hasStrip
+            ? CGFloat(DesignTokens.interaction.touchTarget + DesignTokens.spacing.scale.sm)
+            : 0
+        let hasPanel = chrome.panel != nil
+        let metrics = chromeMetrics
         return AnyView(
-            content.mobileBottomCommandBar(
-                groups: groups,
-                dismissKeyboard: dismiss,
-                onCommand: chrome.onCommand
-            ) {
-                if let panel = chrome.panel {
-                    panel
-                } else {
-                    EmptyView()
+            content
+                .onAppear {
+                    metrics.updateStripHeight(expectedStrip)
+                    if !hasPanel { metrics.updatePanelHeight(0) }
                 }
-            }
+                .onChange(of: expectedStrip) { _, newValue in
+                    metrics.updateStripHeight(newValue)
+                }
+                .onChange(of: hasPanel) { _, open in
+                    if !open { metrics.updatePanelHeight(0) }
+                }
+                .mobileBottomCommandBar(
+                    groups: groups,
+                    dismissKeyboard: dismiss,
+                    onCommand: chrome.onCommand
+                ) {
+                    if let panel = chrome.panel {
+                        panel.background(
+                            LabHeightObserver { height in
+                                metrics.updatePanelHeight(height)
+                            }
+                        )
+                    } else {
+                        EmptyView()
+                    }
+                }
         )
     }
 
     func contextActions(_ chrome: NotesContextChrome, content: AnyView) -> AnyView {
-        AnyView(
+        // Note cards overlay More at top-trailing so two-column cards keep full width;
+        // rows that supply an explicit identifier (e.g. comments) keep trailing placement.
+        let placement: MobileContextMorePlacement = (chrome.moreButtonIdentifier == nil)
+            ? .overlayTopTrailing
+            : .trailing
+        return AnyView(
             content.mobileContextActions(
                 targetID: chrome.targetID,
                 actions: chrome.actions.map(NotesLabChromeMapping.contextAction),
                 presenter: contextPresenter,
                 showsMoreButton: chrome.showsMoreButton,
+                morePlacement: placement,
+                moreButtonIdentifier: chrome.moreButtonIdentifier,
                 onAction: chrome.onAction
             )
         )
