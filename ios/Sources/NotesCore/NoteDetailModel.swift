@@ -197,10 +197,16 @@ import Observation
         format.cancel()
         await session.flushDraft()
         // A save that is on its way can leave newer text behind it.
-        for _ in 0..<3 {
+        attempts: for attempt in 0..<3 {
             while let running { await running.value }
-            guard case .dirty = session.state else { break }
-            await save()
+            switch session.state {
+            case .dirty: await save()
+            case .failed, .pendingConfirmation:
+                // The network can be back since the last try. Once is enough.
+                if attempt > 0 { break attempts }
+                await save()
+            default: break attempts
+            }
         }
         timer?.cancel()
         reportSaved()

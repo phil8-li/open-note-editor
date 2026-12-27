@@ -189,6 +189,23 @@ import XCTest
         XCTAssertEqual(kept, "only here")
     }
 
+    /// The disk is still full, but the network is back when the person leaves the note again.
+    func testLeavingAgainSendsAFailedSaveAgain() async throws {
+        let host = await host()
+        let detail = NoteDetailModel(key: key(), host: host, drafts: BrokenDrafts(), autosaveDelay: .seconds(60))
+        await detail.open()
+        try detail.session.apply([replaceText("b1", 0, 3, "one", "only here")])
+        await host.configure { $0.isOffline = true }
+        let first = await detail.finish()
+        XCTAssertFalse(first)
+        await host.configure { $0.isOffline = false }
+        let second = await detail.finish()
+        XCTAssertTrue(second)
+        let saved = await host.documents[key()]?.file.text("b1"), writes = await host.writes.count
+        XCTAssertEqual(saved, "only here")
+        XCTAssertEqual(writes, 1)
+    }
+
     func testDamagedDraftIsPutAside() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -298,6 +315,13 @@ import XCTest
                 if isDiskFull {
                     XCTAssertEqual(session.file.text("b1"), "new")
                     XCTAssertTrue(session.hasUnsavedChanges)
+                    XCTAssertEqual(session.isReadable, rights.contains(.read))   // Kept, but not shown.
+                    XCTAssertEqual(session.capabilities, rights)
+                    await host.configure { $0.rights = [.read, .edit] }
+                    await session.retry()
+                    XCTAssertTrue(session.isReadable)
+                    let saved = await host.documents[key()]?.file.text("b1")
+                    XCTAssertEqual(saved, "new")
                 } else {
                     await session.close()
                     let kept = await memory.load(key())

@@ -92,6 +92,9 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         }
     }
 
+    /// False when the person may not see the text now. A session can still hold unsaved text then, until the right is back.
+    public var isReadable: Bool { version != nil && capabilities.contains(.read) }
+
     /// Changes that the host has not confirmed.
     public var hasUnsavedChanges: Bool {
         switch state {
@@ -144,7 +147,7 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         capabilities = granted ?? []
 
         if let reason = readOnlyReason(capabilities, server.file) {
-            if keepOnlyCopy(.permissionDenied) { return }
+            if keepOnlyCopy(.permissionDenied, granted: capabilities) { return }
             // The draft stays on disk. It is neither shown as saved nor lost.
             adopt(server.file, base: server, state: .readOnly(reason))
             return
@@ -209,10 +212,11 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         sent = Sent(context: context(id, base: base.version), file: file, revision: Self.sameContent(file, draft.file) ? revision : .max)
     }
 
-    /// True when the device could not take the draft, and the text on the screen is the only one.
-    private func keepOnlyCopy(_ failure: NoteFailure) -> Bool {
+    /// True when the device could not take the draft, and this session has the only copy. Without the right to read, it is
+    /// kept but not shown: see `isReadable`.
+    private func keepOnlyCopy(_ failure: NoteFailure, granted: NotesCapabilities) -> Bool {
         guard version != nil, hasUnsavedChanges, draftFailure != nil else { return false }
-        capabilities.remove(.edit)
+        capabilities = granted.subtracting(.edit)
         state = .failed(sent?.context.operationID ?? .make(), failure)
         return true
     }
@@ -220,7 +224,7 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
     private func loadFailed(_ failure: NoteFailure, draft: NoteDraft?, granted: NotesCapabilities?) {
         let isAbsent = failure == .permissionDenied || failure == .notFound
         if version != nil, !isAbsent { return }
-        if isAbsent, keepOnlyCopy(failure) { return }
+        if isAbsent, keepOnlyCopy(failure, granted: failure == .notFound ? granted ?? capabilities : []) { return }
         if let draft, !isAbsent, let base = draft.base {
             // Without an answer the rights are not known. The next save asks for them.
             capabilities = granted ?? [.read, .edit]

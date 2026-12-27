@@ -39,7 +39,7 @@ struct NoteDetailView: View {
     private var session: NoteDocumentSession { detail.session }
     private var id: String { session.key.documentID }
     private var item: NoteItem? { flow.library.item(id) }
-    private var title: String { session.file.title ?? item?.title ?? "" }
+    private var title: String { session.version != nil && !session.isReadable ? "" : session.file.title ?? item?.title ?? "" }
     private var pageKey: String { NotesKey.document(session.key) }
 
     var body: some View {
@@ -76,8 +76,13 @@ struct NoteDetailView: View {
 
     private var page: some View {
         VStack(spacing: 0) {
-            status
-            if session.version == nil, case .failed(_, let failure) = session.state {
+            if session.version == nil || session.isReadable { status }
+            if session.version != nil, !session.isReadable {
+                // Unsaved text can still be here. It is not shown before the right to read is back.
+                ContentUnavailableView { Label(strings.permissionDenied, systemImage: "lock") } actions: {
+                    Button(strings.retry) { Task { await detail.reload() } }.accessibilityIdentifier("notes.detail.retry")
+                }
+            } else if session.version == nil, case .failed(_, let failure) = session.state {
                 ContentUnavailableView { Label(strings.loadFailed, systemImage: "exclamationmark.triangle") } description: { Text(strings.text(for: failure)) } actions: {
                     Button(strings.retry) { Task { await detail.reload() } }.accessibilityIdentifier("notes.detail.retry")
                 }
