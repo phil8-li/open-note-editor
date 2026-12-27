@@ -137,7 +137,9 @@ actor LabSyntheticHost: NotesHost {
             content: .inline([.text("Remote update synced from another window.")]),
             children: []
         )
+        let previousFile = snapshot.file
         snapshot.file.blocks.insert(remoteBlock, at: min(1, snapshot.file.blocks.count))
+        Self.mapCommentAnchors(in: &store, documentID: documentID, from: previousFile, to: snapshot.file)
         let newVersion = nextVersion()
         snapshot.version = newVersion
         store.documents[documentID] = snapshot
@@ -288,6 +290,7 @@ actor LabSyntheticHost: NotesHost {
         }
 
         let snapshot = NoteSnapshot(file: storedFile, version: newVersion)
+        Self.mapCommentAnchors(in: &store, documentID: context.documentID, from: current.file, to: storedFile)
         store.documents[context.documentID] = snapshot
         Self.syncItemMetadata(in: &store, documentID: context.documentID, snapshot: snapshot)
         stores[context.scope] = store
@@ -742,6 +745,18 @@ actor LabSyntheticHost: NotesHost {
         guard item.version == context.baseVersion else {
             throw NoteFailure.stale
         }
+        if case .create(let anchor?, _) = change {
+            guard anchor.invalidation == nil,
+                  let snap = store.documents[context.documentID],
+                  let block = snap.file.block(id: anchor.blockID) else {
+                throw NoteFailure.stale
+            }
+            if anchor.cell == nil, let text = block.plainText {
+                guard anchor.from >= 0, anchor.from <= anchor.to, anchor.to <= text.utf16.count else {
+                    throw NoteFailure.stale
+                }
+            }
+        }
         var threads = store.comments[context.documentID] ?? []
 
         switch change {
@@ -892,6 +907,19 @@ actor LabSyntheticHost: NotesHost {
             if parts.count >= 2 { break }
         }
         return parts.joined(separator: " ")
+    }
+
+    private static func mapCommentAnchors(
+        in store: inout ScopeStore,
+        documentID: String,
+        from oldFile: NoteFile,
+        to newFile: NoteFile
+    ) {
+        guard var threads = store.comments[documentID] else { return }
+        for idx in threads.indices {
+            threads[idx].anchor = threads[idx].anchor?.mapped(from: oldFile, to: newFile)
+        }
+        store.comments[documentID] = threads
     }
 
     private static func syncItemMetadata(in store: inout ScopeStore, documentID: String, snapshot: NoteSnapshot) {

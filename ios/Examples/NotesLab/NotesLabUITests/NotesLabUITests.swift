@@ -214,17 +214,22 @@ final class NotesLabUITests: XCTestCase {
             labelB.tap()
         }
 
-        let cardB = waitForElement("notes.card.1", in: app, timeout: 6)
-        assertLabel(cardB, contains: "Beta Launch Brief", timeout: 4)
-        XCTAssertFalse(cardB.label.contains("Alpha Field Log"))
         // Account A's fresh scoped toast must be cleared immediately on account switch, well before 8 s.
-        XCTAssertFalse(element("mobile.toast", in: app).exists)
+        // Check dismissal and elapsed time right after the switch tap, before waiting on Workspace B cards.
+        let toast = element("mobile.toast", in: app)
+        let gonePredicate = NSPredicate(format: "exists == false")
+        let goneExp = XCTNSPredicateExpectation(predicate: gonePredicate, object: toast)
+        XCTAssertEqual(XCTWaiter().wait(for: [goneExp], timeout: 3), .completed, "Expected Account A toast to dismiss on switch.")
         let elapsed = Date().timeIntervalSince(toastCreatedAt)
         XCTAssertLessThan(
             elapsed,
             7.5,
             "Toast check took \(elapsed)s; must complete before the 8s auto-dismiss timer to prove switch invalidation."
         )
+
+        let cardB = waitForElement("notes.card.1", in: app, timeout: 6)
+        assertLabel(cardB, contains: "Beta Launch Brief", timeout: 4)
+        XCTAssertFalse(cardB.label.contains("Alpha Field Log"))
         attachScreenshot("05-account-b-library")
     }
 
@@ -250,9 +255,13 @@ final class NotesLabUITests: XCTestCase {
         )
         attachScreenshot("07-comment-actions-more")
         let cancelMore = app.buttons["Cancel"].firstMatch
-        if cancelMore.waitForExistence(timeout: 2) {
-            cancelMore.tap()
-        }
+        XCTAssertTrue(cancelMore.waitForExistence(timeout: 3), "Expected Cancel button on comment action sheet.")
+        cancelMore.tap()
+        let dismissedExp = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "exists == false"),
+            object: replyFromMore
+        )
+        XCTAssertEqual(XCTWaiter().wait(for: [dismissedExp], timeout: 4), .completed, "Expected comment action sheet to dismiss before long-press.")
 
         // Verify long-press on the same comment opens the same action sheet.
         let commentRow = waitForElement("notes.comment.t-1.c-1", in: app, timeout: 5)

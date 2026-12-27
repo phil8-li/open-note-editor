@@ -258,26 +258,12 @@ struct MobileNotesChromeAdapter: NotesChromeAdapter {
         let leading: MobileNavigationContainer<AnyView>.Leading = chrome.isRoot
             ? .root(openSidebar: chrome.openSidebar)
             : .detail
-        // When a page supplies measured title metrics, forward them directly.
-        // If a root collection does not supply metrics yet, show the inline title so the bar is not blank.
-        let metrics: TitleHandoffMetrics?
-        if let measured = chrome.titleMetrics {
-            metrics = NotesLabChromeMapping.titleMetrics(measured)
-        } else if chrome.isRoot && !chrome.title.isEmpty {
-            metrics = TitleHandoffMetrics(
-                documentKey: chrome.documentKey,
-                titleLastLineMaxY: -1,
-                viewportTop: 0
-            )
-        } else {
-            metrics = nil
-        }
         return AnyView(
             MobileNavigationContainer(
                 title: chrome.title,
                 documentKey: chrome.documentKey,
                 leading: leading,
-                metrics: metrics,
+                metrics: chrome.titleMetrics.map(NotesLabChromeMapping.titleMetrics),
                 share: chrome.share,
                 moreActions: chrome.moreActions.map(NotesLabChromeMapping.contextAction),
                 onMore: chrome.onMore
