@@ -1,0 +1,266 @@
+@preconcurrency import XCTest
+
+@MainActor
+final class NotesLabUITests: XCTestCase {
+    nonisolated override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    // MARK: - Helpers
+
+    private func launch(arguments: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = arguments
+        app.launch()
+        return app
+    }
+
+    private func attachScreenshot(_ name: String) {
+        let screenshot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)[id].firstMatch
+    }
+
+    private func waitForElement(_ id: String, in app: XCUIApplication, timeout: TimeInterval = 10) -> XCUIElement {
+        let el = element(id, in: app)
+        XCTAssertTrue(el.waitForExistence(timeout: timeout), "Expected element '\(id)' to exist.")
+        return el
+    }
+
+    private func assertLabel(_ element: XCUIElement, contains text: String, timeout: TimeInterval = 8) {
+        let predicate = NSPredicate(format: "label CONTAINS %@", text)
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        let result = XCTWaiter().wait(for: [expectation], timeout: timeout)
+        XCTAssertEqual(result, .completed, "Expected element label '\(element.label)' to contain '\(text)'.")
+    }
+
+    // MARK: - Primary E2E vertical slice
+
+    /// Opens note 1, edits text, navigates back, archives via the card context menu,
+    /// taps native MobileToast Undo once, reopens note 1 to confirm the edit survived once,
+    /// and verifies the unknown custom block stayed byte-identical to its baseline.
+    func testPrimaryVerticalSliceAndUnknownBlockRoundTrip() {
+        let app = launch()
+        let card1 = waitForElement("notes.card.1", in: app, timeout: 15)
+        // Note cards combine accessibility children, so verify the title via the card's label.
+        assertLabel(card1, contains: "Alpha Field Log")
+        // D14/E24: No text formatting command on library screen.
+        XCTAssertFalse(element("mobile.command.format", in: app).exists)
+        XCTAssertFalse(element("mobile.command.bold", in: app).exists)
+        XCTAssertFalse(element("mobile.command.auto-format", in: app).exists)
+        attachScreenshot("01-library-light")
+
+        // Open note 1.
+        card1.tap()
+        let body = waitForElement("notes.editor.body", in: app)
+        let marker = " E2EOK"
+        body.tap()
+        body.typeText(marker)
+        attachScreenshot("02-editor-detail")
+
+        // D12/E20: Single Share and More controls in top bar; bottom bar commands visible.
+        XCTAssertTrue(app.buttons["mobile.nav.share"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["mobile.nav.more"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "mobile.nav.share").count, 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "mobile.nav.more").count, 1)
+        XCTAssertTrue(element("mobile.command.format", in: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(element("mobile.command.undo", in: app).exists)
+
+        // Open Aa format panel.
+        element("mobile.command.format", in: app).tap()
+        attachScreenshot("03-editor-format-panel")
+
+        // Dismiss keyboard if shown before navigating back.
+        let dismissKB = element("mobile.command.dismiss-keyboard", in: app)
+        if dismissKB.waitForExistence(timeout: 2) {
+            dismissKB.tap()
+        }
+
+        // Navigate back to library.
+        let backButton = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5))
+        backButton.tap()
+        let refreshedCard1 = waitForElement("notes.card.1", in: app)
+
+        // Archive note 1 via the shared MobileUI context actions (More button, fallback long-press).
+        let more1 = element("mobile.context.more.1", in: app)
+        if more1.waitForExistence(timeout: 4) && more1.isHittable {
+            more1.tap()
+        } else {
+            refreshedCard1.press(forDuration: 0.7)
+        }
+        let archiveByID = element("mobile.context.action.archive", in: app)
+        let archiveByLabel = app.buttons["Archive"].firstMatch
+        let archiveButton = archiveByID.waitForExistence(timeout: 4) ? archiveByID : archiveByLabel
+        XCTAssertTrue(archiveButton.waitForExistence(timeout: 4), "Expected Archive action in context menu.")
+        archiveButton.tap()
+
+        // Verify native MobileToast appears and note 1 is removed from All Notes.
+        let toast = waitForElement("mobile.toast", in: app, timeout: 8)
+        XCTAssertTrue(toast.exists)
+        XCTAssertFalse(element("notes.card.1", in: app).exists)
+        let undoButton = waitForElement("mobile.toast.action", in: app, timeout: 5)
+        attachScreenshot("04-archive-toast")
+
+        // Tap Undo once; toast clears immediately and note 1 returns.
+        undoButton.tap()
+        let restoredCard = waitForElement("notes.card.1", in: app, timeout: 10)
+        XCTAssertFalse(element("mobile.toast.action", in: app).exists)
+
+        // Reopen note 1 and confirm edited text is intact and appears exactly once.
+        restoredCard.tap()
+        let reopenedBody = waitForElement("notes.editor.body", in: app)
+        let reopenedValue = (reopenedBody.value as? String) ?? reopenedBody.label
+        XCTAssertTrue(
+            reopenedValue.contains("E2EOK"),
+            "Expected restored note 1 to contain the E2E edit marker."
+        )
+        XCTAssertEqual(
+            reopenedValue.components(separatedBy: "E2EOK").count,
+            2,
+            "Expected marker to appear exactly once after single undo."
+        )
+        let backAgain = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(backAgain.waitForExistence(timeout: 5))
+        backAgain.tap()
+        _ = waitForElement("notes.card.1", in: app)
+
+        // Verify unknown custom block stayed byte-identical to its immutable baseline.
+        waitForElement("lab.controls.open", in: app).tap()
+        let passPredicate = NSPredicate(format: "label CONTAINS 'PASS'")
+        let passElement = app.descendants(matching: .any).matching(passPredicate).firstMatch
+        XCTAssertTrue(passElement.waitForExistence(timeout: 5), "Expected unknown block baseline check to pass.")
+        waitForElement("lab.controls.done", in: app).tap()
+    }
+
+    // MARK: - Rapid consecutive mutations & stale undo
+
+    func testRapidConsecutiveMoveRejectsStaleUndo() {
+        let app = launch()
+        waitForElement("lab.controls.open", in: app).tap()
+        waitForElement("lab.action.double-move", in: app).tap()
+        let message = waitForElement("lab.diag.message", in: app, timeout: 5)
+        XCTAssertTrue(
+            message.label.contains("PASS"),
+            "Expected stale undo after newer move to be rejected, got: \(message.label)"
+        )
+        waitForElement("lab.controls.done", in: app).tap()
+    }
+
+    // MARK: - Dual-account & ID "1" isolation
+
+    func testDualAccountIsolationAndToastInvalidation() {
+        let app = launch(arguments: ["toast"])
+        let cardA = waitForElement("notes.card.1", in: app, timeout: 15)
+        assertLabel(cardA, contains: "Alpha Field Log")
+        XCTAssertTrue(waitForElement("notes.folder.1", in: app).exists)
+        XCTAssertTrue(waitForElement("mobile.toast", in: app).exists)
+
+        // Open sidebar/drawer if compact and confirm folder 1 destination exists without colliding with note 1.
+        let openSidebar = element("mobile.sidebar.open", in: app)
+        if openSidebar.exists && openSidebar.isHittable {
+            openSidebar.tap()
+            XCTAssertTrue(waitForElement("mobile.destination.folder.1", in: app).exists)
+            XCTAssertFalse(element("mobile.destination.note.1", in: app).exists)
+            let closeSidebar = element("mobile.sidebar.close", in: app)
+            if closeSidebar.exists {
+                closeSidebar.tap()
+            }
+        }
+
+        // Switch to Workspace B (same raw folder ID "1" and note ID "1").
+        waitForElement("lab.account.menu", in: app).tap()
+        let slotB = element("lab.account.slot.1", in: app)
+        if slotB.waitForExistence(timeout: 3) {
+            slotB.tap()
+        } else {
+            let labelB = app.buttons["Workspace B"].firstMatch
+            XCTAssertTrue(labelB.waitForExistence(timeout: 4), "Expected Workspace B menu option.")
+            labelB.tap()
+        }
+
+        let cardB = waitForElement("notes.card.1", in: app, timeout: 10)
+        assertLabel(cardB, contains: "Beta Launch Brief")
+        XCTAssertFalse(cardB.label.contains("Alpha Field Log"))
+        // Account A's scoped toast must be cleared on account switch.
+        XCTAssertFalse(element("mobile.toast", in: app).exists)
+        attachScreenshot("05-account-b-library")
+    }
+
+    // MARK: - Comments & chrome rollback
+
+    func testCommentsSheetAndChromeRollback() {
+        let app = launch(arguments: ["open-note-1"])
+        waitForElement("notes.editor.body", in: app)
+
+        let commentsButton = waitForElement("mobile.command.comments", in: app)
+        commentsButton.tap()
+        attachScreenshot("06-comments-sheet")
+        // Verify More button on initial comment if rendered.
+        let commentMore = element("notes.comment.more.c-1", in: app)
+        if commentMore.waitForExistence(timeout: 3) {
+            commentMore.tap()
+            attachScreenshot("07-comment-actions")
+        }
+
+        // Relaunch with rollback flag to verify standalone NativeNotesChrome works cleanly.
+        let nativeApp = launch(arguments: ["native-chrome"])
+        XCTAssertTrue(waitForElement("lab.badge.native", in: nativeApp).exists)
+        XCTAssertTrue(waitForElement("notes.card.1", in: nativeApp).exists)
+        attachScreenshot("08-native-chrome-rollback")
+    }
+
+    // MARK: - Toast launch presets & appearance / layout matrix
+
+    func testToastLaunchPresets() {
+        let standard = launch(arguments: ["toast"])
+        XCTAssertTrue(waitForElement("mobile.toast", in: standard).exists)
+        XCTAssertTrue(waitForElement("mobile.toast.action", in: standard).exists)
+        XCTAssertTrue(waitForElement("mobile.toast.close", in: standard).exists)
+        attachScreenshot("09-preset-toast")
+
+        let errorApp = launch(arguments: ["toast-error"])
+        XCTAssertTrue(waitForElement("mobile.toast", in: errorApp).exists)
+        attachScreenshot("10-preset-toast-error")
+
+        let largeApp = launch(arguments: ["toast-large", "ax5"])
+        XCTAssertTrue(waitForElement("mobile.toast", in: largeApp).exists)
+        attachScreenshot("11-preset-toast-large-ax5")
+    }
+
+    func testAppearanceAndLayoutScreenshots() {
+        let dark = launch(arguments: ["dark", "toast"])
+        XCTAssertTrue(waitForElement("notes.card.1", in: dark).exists)
+        attachScreenshot("12-dark-light-check")
+
+        let rtl = launch(arguments: ["rtl", "toast"])
+        XCTAssertTrue(waitForElement("notes.card.1", in: rtl).exists)
+        attachScreenshot("13-rtl-layout")
+
+        let compact320 = launch(arguments: ["width-320", "toast-large"])
+        XCTAssertTrue(waitForElement("mobile.toast", in: compact320).exists)
+        attachScreenshot("14-fixed-width-320")
+
+        let compact390 = launch(arguments: ["width-390"])
+        XCTAssertTrue(waitForElement("notes.card.1", in: compact390).exists)
+        attachScreenshot("14b-fixed-width-390")
+
+        let compact430 = launch(arguments: ["width-430"])
+        XCTAssertTrue(waitForElement("notes.card.1", in: compact430).exists)
+        attachScreenshot("14c-fixed-width-430")
+
+        let wide = launch(arguments: ["wide"])
+        XCTAssertTrue(waitForElement("notes.card.1", in: wide).exists)
+        attachScreenshot("15-wide-layout")
+
+        let reduced = launch(arguments: ["reduce-motion", "reduce-transparency", "toast"])
+        XCTAssertTrue(waitForElement("mobile.toast", in: reduced).exists)
+        attachScreenshot("16-reduced-motion-transparency")
+    }
+}
