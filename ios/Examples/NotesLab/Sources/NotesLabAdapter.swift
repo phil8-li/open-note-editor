@@ -333,17 +333,23 @@ struct MobileNotesChromeAdapter: NotesChromeAdapter {
 }
 
 /// Keeps one concrete adapter type across renders while supporting runtime rollback
-/// to `NativeNotesChrome`.
+/// to `NativeNotesChrome`. Embeds `rootHeader` inside the root page's content (below
+/// the navigation bar) so `AdaptiveNavigationShell` never shifts vertically or loses
+/// its top safe area during push/pop transitions.
 @MainActor
 struct SwitchableNotesChromeAdapter: NotesChromeAdapter {
     let useMobileUI: Bool
     let mobile: MobileNotesChromeAdapter
     let native: NativeNotesChrome
+    let rootHeader: AnyView
 
     func navigation(_ chrome: NotesNavigationChrome, content: AnyView) -> AnyView {
-        useMobileUI
-            ? mobile.navigation(chrome, content: content)
-            : native.navigation(chrome, content: content)
+        let pageContent: AnyView = chrome.isRoot
+            ? AnyView(VStack(spacing: 0) { rootHeader; content })
+            : content
+        return useMobileUI
+            ? mobile.navigation(chrome, content: pageContent)
+            : native.navigation(chrome, content: pageContent)
     }
 
     func bottomBar(_ chrome: NotesBottomBarChrome, content: AnyView) -> AnyView {

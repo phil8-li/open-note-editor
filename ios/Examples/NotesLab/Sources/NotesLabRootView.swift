@@ -94,16 +94,6 @@ struct NotesLabRootView: View {
         !navigation.path.isEmpty
     }
 
-    private var isViewingNote: Bool {
-        if case .note = navigation.current { return true }
-        return false
-    }
-
-    /// Measured dynamically from the active `MobileNotesChromeAdapter` bottom bar + expanded panel.
-    private var toastBottomClearance: CGFloat {
-        useMobileUIChrome ? chromeMetrics.bottomClearance : 0
-    }
-
     private var chromeAdapter: SwitchableNotesChromeAdapter {
         SwitchableNotesChromeAdapter(
             useMobileUI: useMobileUIChrome,
@@ -111,8 +101,14 @@ struct NotesLabRootView: View {
                 contextPresenter: contextPresenter,
                 chromeMetrics: chromeMetrics
             ),
-            native: NativeNotesChrome()
+            native: NativeNotesChrome(),
+            rootHeader: AnyView(labUtilityStrip)
         )
+    }
+
+    /// Measured dynamically from the active `MobileNotesChromeAdapter` bottom bar + expanded panel.
+    private var toastBottomClearance: CGFloat {
+        useMobileUIChrome ? chromeMetrics.bottomClearance : 0
     }
 
     private var activeTheme: NotesTheme {
@@ -207,26 +203,12 @@ struct NotesLabRootView: View {
 
     @ViewBuilder
     private var configuredRoot: some View {
-        let base = GeometryReader { proxy in
-            // Fixed-width launch arguments are preview frames, not device emulation.
-            // Scale down to fit when narrower screens render e.g. `wide` (900 pt).
-            let targetWidth = config.fixedWidth.map { CGFloat($0) } ?? proxy.size.width
-            let scale = min(1, max(1, proxy.size.width) / max(1, targetWidth))
-            let previewLimit: CGFloat = config.isWide ? 1024 : 900
-            let targetHeight = config.fixedWidth == nil
-                ? proxy.size.height
-                : min(previewLimit, proxy.size.height / scale)
-
-            shellWithChrome
-                .frame(width: targetWidth, height: targetHeight)
-                .scaleEffect(scale)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .background(DesignTokens.color.backgroundSecondary.semantic.color)
-        .background(LabWindowAnchor(consent: formatConsent))
-        .environment(\.layoutDirection, config.isRTL ? .rightToLeft : .leftToRight)
-        .environment(\.mobileReduceMotionOverride, config.reduceMotion ? true : nil)
-        .environment(\.mobileReduceTransparencyOverride, config.reduceTransparency ? true : nil)
+        let base = sizedShell
+            .background(DesignTokens.color.backgroundSecondary.semantic.color)
+            .background(LabWindowAnchor(consent: formatConsent))
+            .environment(\.layoutDirection, config.isRTL ? .rightToLeft : .leftToRight)
+            .environment(\.mobileReduceMotionOverride, config.reduceMotion ? true : nil)
+            .environment(\.mobileReduceTransparencyOverride, config.reduceTransparency ? true : nil)
 
         if config.isDark && config.isAX5 {
             base.preferredColorScheme(.dark).environment(\.dynamicTypeSize, .accessibility5)
@@ -239,46 +221,63 @@ struct NotesLabRootView: View {
         }
     }
 
+    @ViewBuilder
+    private var sizedShell: some View {
+        if let fixedWidth = config.fixedWidth {
+            GeometryReader { proxy in
+                // Fixed-width launch arguments are preview frames, not device emulation.
+                // Scale down to fit when narrower screens render e.g. `wide` (900 pt).
+                let targetWidth = CGFloat(fixedWidth)
+                let scale = min(1, max(1, proxy.size.width) / max(1, targetWidth))
+                let previewLimit: CGFloat = config.isWide ? 1024 : 900
+                let targetHeight = min(previewLimit, proxy.size.height / scale)
+
+                shellWithChrome
+                    .frame(width: targetWidth, height: targetHeight)
+                    .scaleEffect(scale)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            shellWithChrome
+        }
+    }
+
     private var shellWithChrome: some View {
         let expectedScope = scope
         let expectedEpoch = flowEpoch
-        return VStack(spacing: 0) {
-            if !isViewingNote {
-                labUtilityStrip
-            }
-            AdaptiveNavigationShell(
-                destinations: destinations,
-                selection: navigation.activeCollection.destinationID(in: scope),
-                hasSystemBack: hasSystemBack,
-                onSelect: handleDestinationSelect
-            ) { openSidebar in
-                NotesFlow(
-                    host: host,
-                    drafts: drafts,
-                    scope: scope,
-                    navigation: $navigation,
-                    chrome: chromeAdapter,
-                    openSidebar: openSidebar,
-                    onNotesFeedback: useMobileUIChrome
-                        ? { @MainActor feedback in
-                            handleNotesFeedback(
-                                feedback,
-                                expectedScope: expectedScope,
-                                expectedEpoch: expectedEpoch
-                            )
-                        }
-                        : nil
-                )
-                .id(LabFlowIdentity(scope: scope, epoch: flowEpoch))
-                .environment(\.notesTheme, activeTheme)
-            }
-            .environment(\.mobileLayerCoordinator, layerCoordinator)
+        return AdaptiveNavigationShell(
+            destinations: destinations,
+            selection: navigation.activeCollection.destinationID(in: scope),
+            hasSystemBack: hasSystemBack,
+            onSelect: handleDestinationSelect
+        ) { openSidebar in
+            NotesFlow(
+                host: host,
+                drafts: drafts,
+                scope: scope,
+                navigation: $navigation,
+                chrome: chromeAdapter,
+                openSidebar: openSidebar,
+                onNotesFeedback: useMobileUIChrome
+                    ? { @MainActor feedback in
+                        handleNotesFeedback(
+                            feedback,
+                            expectedScope: expectedScope,
+                            expectedEpoch: expectedEpoch
+                        )
+                    }
+                    : nil
+            )
+            .id(LabFlowIdentity(scope: scope, epoch: flowEpoch))
+            .environment(\.notesTheme, activeTheme)
         }
+        .environment(\.mobileLayerCoordinator, layerCoordinator)
         .mobileToast(toastController, bottomClearance: toastBottomClearance)
     }
 
     private var labUtilityStrip: some View {
-        HStack(spacing: 8) {
+        let target = CGFloat(DesignTokens.interaction.touchTarget)
+        return HStack(spacing: 6) {
             Menu {
                 ForEach(LabAccount.all) { account in
                     Button {
@@ -300,12 +299,14 @@ struct NotesLabRootView: View {
                 }
                 .font(DesignTokens.typography.scale.captionSemibold.role.font())
                 .foregroundStyle(DesignTokens.color.textIconPrimary.semantic.color)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 32)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 34)
                 .background(
                     DesignTokens.color.backgroundElevated.semantic.color,
                     in: Capsule()
                 )
+                .frame(minHeight: target)
+                .contentShape(Rectangle())
             }
             .accessibilityLabel("Switch workspace")
             .accessibilityIdentifier("lab.account.menu")
@@ -317,11 +318,13 @@ struct NotesLabRootView: View {
                 Image(systemName: "arrow.left.arrow.right")
                     .font(DesignTokens.typography.scale.captionSemibold.role.font())
                     .foregroundStyle(DesignTokens.color.textIconPrimary.semantic.color)
-                    .frame(minWidth: 32, minHeight: 32)
+                    .frame(width: 34, height: 34)
                     .background(
                         DesignTokens.color.backgroundElevated.semantic.color,
                         in: Circle()
                     )
+                    .frame(minWidth: target, minHeight: target)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Switch to next workspace")
             .accessibilityIdentifier("lab.account.quick-switch")
@@ -333,18 +336,20 @@ struct NotesLabRootView: View {
                     Image(systemName: "bell.badge")
                         .font(DesignTokens.typography.scale.captionSemibold.role.font())
                         .foregroundStyle(DesignTokens.color.textIconPrimary.semantic.color)
-                        .frame(minWidth: 32, minHeight: 32)
+                        .frame(width: 34, height: 34)
                         .background(
                             DesignTokens.color.backgroundElevated.semantic.color,
                             in: Circle()
                         )
+                        .frame(minWidth: target, minHeight: target)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Show scope toast")
                 .accessibilityIdentifier("lab.quick.toast")
             }
 
             if !useMobileUIChrome {
-                statusPill("Native Chrome", color: DesignTokens.color.textIconWarning.semantic.color)
+                statusPill("Native", color: DesignTokens.color.textIconWarning.semantic.color)
                     .accessibilityIdentifier("lab.badge.native")
             }
             if faults.hasActiveFault {
@@ -364,18 +369,20 @@ struct NotesLabRootView: View {
                 }
                 .font(DesignTokens.typography.scale.captionSemibold.role.font())
                 .foregroundStyle(DesignTokens.color.textIconPrimary.semantic.color)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 32)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 34)
                 .background(
                     DesignTokens.color.backgroundElevated.semantic.color,
                     in: Capsule()
                 )
+                .frame(minHeight: target)
+                .contentShape(Rectangle())
             }
             .accessibilityLabel("Open NotesLab controls")
             .accessibilityIdentifier("lab.controls.open")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, 2)
         .background(DesignTokens.color.backgroundSecondary.semantic.color)
         .overlay(alignment: .bottom) {
             Rectangle()
