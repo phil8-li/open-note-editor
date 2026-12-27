@@ -78,12 +78,21 @@ final class NotesLabUITests: XCTestCase {
         XCTAssertFalse(element("mobile.command.auto-format", in: app).exists)
         attachScreenshot("01-library-light")
 
-        // Open note 1.
+        // Open note 1 and type the exact marker (including leading space).
         card1.tap()
         let body = waitForElement("notes.editor.body", in: app)
         let marker = " E2EOK"
         body.tap()
         body.typeText(marker)
+        let typedExp = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", marker),
+            object: body
+        )
+        XCTAssertEqual(
+            XCTWaiter().wait(for: [typedExp], timeout: 5),
+            .completed,
+            "Expected full E2E edit marker (including leading space) to appear intact immediately after typing."
+        )
         attachScreenshot("02-editor-detail")
 
         // D12/E20: Single Share and More controls in top bar; bottom bar commands visible.
@@ -135,16 +144,21 @@ final class NotesLabUITests: XCTestCase {
         let restoredCard = waitForElement("notes.card.1", in: app, timeout: 10)
         XCTAssertFalse(element("mobile.toast.action", in: app).exists)
 
-        // Reopen note 1 and confirm edited text is intact and appears exactly once.
+        // Reopen note 1 and confirm the full marker is intact and appears exactly once.
         restoredCard.tap()
         let reopenedBody = waitForElement("notes.editor.body", in: app)
-        let reopenedValue = (reopenedBody.value as? String) ?? reopenedBody.label
-        XCTAssertTrue(
-            reopenedValue.contains("E2EOK"),
-            "Expected restored note 1 to contain the E2E edit marker."
+        let reopenedExp = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value CONTAINS %@", marker),
+            object: reopenedBody
         )
         XCTAssertEqual(
-            reopenedValue.components(separatedBy: "E2EOK").count,
+            XCTWaiter().wait(for: [reopenedExp], timeout: 6),
+            .completed,
+            "Expected restored note 1 to contain the full E2E edit marker."
+        )
+        let reopenedValue = (reopenedBody.value as? String) ?? reopenedBody.label
+        XCTAssertEqual(
+            reopenedValue.components(separatedBy: marker).count,
             2,
             "Expected marker to appear exactly once after single undo."
         )
@@ -178,7 +192,7 @@ final class NotesLabUITests: XCTestCase {
     // MARK: - Dual-account & ID "1" isolation
 
     func testDualAccountIsolationAndToastInvalidation() {
-        let app = launch()
+        let app = launch(arguments: ["toast-hold", "show-quick-toast"])
         let cardA = waitForElement("notes.card.1", in: app, timeout: 15)
         assertLabel(cardA, contains: "Alpha Field Log")
         XCTAssertTrue(waitForElement("notes.folder.1", in: app).exists)
@@ -195,42 +209,37 @@ final class NotesLabUITests: XCTestCase {
             }
         }
 
-        // Emit a fresh scope toast right before switching and record when it appears
-        // so the test proves it was cleared by the switch rather than its 8 s auto-dismiss timer.
-        waitForElement("lab.controls.open", in: app).tap()
-        scrollToElement("lab.action.toast-scope", in: app).tap()
-        let toastCreatedAt = Date()
-        waitForElement("lab.controls.done", in: app).tap()
-        XCTAssertTrue(waitForElement("mobile.toast", in: app, timeout: 4).exists)
+        // Locate both single-tap controls before emitting the toast to stay well inside its 8 s window.
+        let quickToast = app.buttons["lab.quick.toast"].firstMatch
+        let quickSwitch = app.buttons["lab.account.quick-switch"].firstMatch
+        XCTAssertTrue(quickToast.waitForExistence(timeout: 6), "Expected quick toast button.")
+        XCTAssertTrue(quickSwitch.waitForExistence(timeout: 6), "Expected quick workspace switch button.")
 
-        // Switch immediately to Workspace B (same raw folder ID "1" and note ID "1").
-        waitForElement("lab.account.menu", in: app).tap()
-        let slotB = element("lab.account.slot.1", in: app)
-        if slotB.waitForExistence(timeout: 2) {
-            slotB.tap()
-        } else {
-            let labelB = app.buttons["Workspace B"].firstMatch
-            XCTAssertTrue(labelB.waitForExistence(timeout: 3), "Expected Workspace B menu option.")
-            labelB.tap()
-        }
-
-        // Account A's fresh scoped toast must be cleared immediately on account switch, well before 8 s.
-        // Check dismissal and elapsed time right after the switch tap, before waiting on Workspace B cards.
+        quickToast.tap()
         let toast = element("mobile.toast", in: app)
-        let gonePredicate = NSPredicate(format: "exists == false")
-        let goneExp = XCTNSPredicateExpectation(predicate: gonePredicate, object: toast)
-        XCTAssertEqual(XCTWaiter().wait(for: [goneExp], timeout: 3), .completed, "Expected Account A toast to dismiss on switch.")
-        let elapsed = Date().timeIntervalSince(toastCreatedAt)
-        XCTAssertLessThan(
-            elapsed,
-            7.5,
-            "Toast check took \(elapsed)s; must complete before the 8s auto-dismiss timer to prove switch invalidation."
-        )
+        XCTAssertTrue(toast.waitForExistence(timeout: 3), "Expected Account A scope toast to appear.")
 
-        let cardB = waitForElement("notes.card.1", in: app, timeout: 6)
+        // Single-tap switch to Workspace B; switchAccount also records current.id immediately before
+        // and after setActiveScope on the same MainActor turn (no timer interleaving possible).
+        quickSwitch.tap()
+
+        let goneExp = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: toast)
+        XCTAssertEqual(XCTWaiter().wait(for: [goneExp], timeout: 4), .completed, "Expected Account A toast to dismiss on switch.")
+
+        let cardB = waitForElement("notes.card.1", in: app, timeout: 8)
         assertLabel(cardB, contains: "Beta Launch Brief", timeout: 4)
         XCTAssertFalse(cardB.label.contains("Alpha Field Log"))
         attachScreenshot("05-account-b-library")
+
+        // Verify the same-MainActor-turn diagnostic proves setActiveScope cleared the exact emitted toast ID.
+        app.buttons["lab.controls.open"].firstMatch.tap()
+        let diag = scrollToElement("lab.diag.switch-toast", in: app)
+        let diagText = "\(diag.label) \((diag.value as? String) ?? "")"
+        XCTAssertTrue(
+            diagText.contains("PASS: cleared emitted toast synchronously"),
+            "Expected switchAccount to synchronously clear emitted toast, got: \(diagText)"
+        )
+        waitForElement("lab.controls.done", in: app).tap()
     }
 
     // MARK: - Comments & chrome rollback

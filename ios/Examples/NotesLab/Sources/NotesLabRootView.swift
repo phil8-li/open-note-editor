@@ -15,6 +15,7 @@ struct NotesLabRootView: View {
 
     @State private var scope: NoteScope
     @State private var navigation: NotesNavigationState
+    @State private var toastClock: LabManualToastClock?
     @State private var toastController: MobileToastController
     @State private var layerCoordinator: MobileLayerCoordinator
     @State private var contextPresenter: MobileContextActionPresenter
@@ -32,6 +33,8 @@ struct NotesLabRootView: View {
     @State private var scopeGeneration: UInt64 = 0
     @State private var roundTripStatus: LabRoundTripStatus?
     @State private var harnessMessage: String = ""
+    @State private var lastEmittedScopeToastID: UUID?
+    @State private var lastSwitchToastDiagnostic: String = ""
     @State private var destinationIssueCount: Int = 0
     @State private var recentEvents: [LabHarnessEvent] = []
     @State private var didApplyLaunchPreset = false
@@ -52,13 +55,22 @@ struct NotesLabRootView: View {
 
         let layers = MobileLayerCoordinator()
         let presenter = MobileContextActionPresenter(layers: layers)
-        let controller = MobileToastController()
+        let manualClock: LabManualToastClock? = config.holdToastClock ? LabManualToastClock() : nil
+        let controller: MobileToastController
+        if let manualClock {
+            controller = MobileToastController { duration in
+                try await manualClock.sleep(for: duration)
+            }
+        } else {
+            controller = MobileToastController()
+        }
         controller.setActiveScope(LabKey.scopeKey(for: initialScope))
 
         let draftDir = Self.makeDraftDirectory()
 
         _scope = State(initialValue: initialScope)
         _navigation = State(initialValue: initialNav)
+        _toastClock = State(initialValue: manualClock)
         _toastController = State(initialValue: controller)
         _layerCoordinator = State(initialValue: layers)
         _contextPresenter = State(initialValue: presenter)
@@ -135,6 +147,7 @@ struct NotesLabRootView: View {
                     roundTripStatus: roundTripStatus,
                     destinationIssueCount: destinationIssueCount,
                     harnessMessage: harnessMessage,
+                    lastSwitchToastDiagnostic: lastSwitchToastDiagnostic,
                     recentEvents: recentEvents,
                     onFaultsChanged: { updated in
                         Task { await host.updateFaults(updated) }
@@ -166,18 +179,7 @@ struct NotesLabRootView: View {
                         }
                     },
                     onEmitScopeToast: {
-                        let undoID = UUID()
-                        toastController.show(
-                            MobileToast(
-                                id: undoID,
-                                kind: .info,
-                                message: "Note archived",
-                                action: MobileToastAction(label: "Undo") {
-                                    harnessMessage = "Sample scope undo triggered."
-                                },
-                                scopeKey: LabKey.scopeKey(for: scope)
-                            )
-                        )
+                        emitSampleScopeToast()
                     },
                     onEmitDocumentToast: {
                         let docID = activeNoteID ?? "1"
@@ -308,6 +310,39 @@ struct NotesLabRootView: View {
             .accessibilityLabel("Switch workspace")
             .accessibilityIdentifier("lab.account.menu")
 
+            Button {
+                let nextSlot = (currentAccount.slot + 1) % LabAccount.all.count
+                switchAccount(to: LabAccount.all[nextSlot])
+            } label: {
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(DesignTokens.typography.scale.captionSemibold.role.font())
+                    .foregroundStyle(DesignTokens.color.textIconPrimary.semantic.color)
+                    .frame(minWidth: 32, minHeight: 32)
+                    .background(
+                        DesignTokens.color.backgroundElevated.semantic.color,
+                        in: Circle()
+                    )
+            }
+            .accessibilityLabel("Switch to next workspace")
+            .accessibilityIdentifier("lab.account.quick-switch")
+
+            if config.showQuickToastButton {
+                Button {
+                    emitSampleScopeToast()
+                } label: {
+                    Image(systemName: "bell.badge")
+                        .font(DesignTokens.typography.scale.captionSemibold.role.font())
+                        .foregroundStyle(DesignTokens.color.textIconPrimary.semantic.color)
+                        .frame(minWidth: 32, minHeight: 32)
+                        .background(
+                            DesignTokens.color.backgroundElevated.semantic.color,
+                            in: Circle()
+                        )
+                }
+                .accessibilityLabel("Show scope toast")
+                .accessibilityIdentifier("lab.quick.toast")
+            }
+
             if !useMobileUIChrome {
                 statusPill("Native Chrome", color: DesignTokens.color.textIconWarning.semantic.color)
                     .accessibilityIdentifier("lab.badge.native")
@@ -429,6 +464,22 @@ struct NotesLabRootView: View {
         }
     }
 
+    private func emitSampleScopeToast() {
+        let undoID = UUID()
+        lastEmittedScopeToastID = undoID
+        toastController.show(
+            MobileToast(
+                id: undoID,
+                kind: .info,
+                message: "Note archived",
+                action: MobileToastAction(label: "Undo") {
+                    harnessMessage = "Sample scope undo triggered."
+                },
+                scopeKey: LabKey.scopeKey(for: scope)
+            )
+        )
+    }
+
     private func switchAccount(to account: LabAccount) {
         guard account.scope != scope else { return }
         scopeTask?.cancel()
@@ -443,7 +494,22 @@ struct NotesLabRootView: View {
         scopeGeneration += 1
         let generation = scopeGeneration
 
+        // Capture current toast ID immediately before and after setActiveScope in the same
+        // MainActor turn so no timer can interleave between the two checks.
+        let toastBeforeSwitch = toastController.current?.id
         toastController.setActiveScope(LabKey.scopeKey(for: targetScope))
+        let toastAfterSwitch = toastController.current?.id
+        if let beforeID = toastBeforeSwitch {
+            if toastAfterSwitch == nil {
+                lastSwitchToastDiagnostic = (beforeID == lastEmittedScopeToastID)
+                    ? "PASS: cleared emitted toast synchronously"
+                    : "PASS: cleared active toast synchronously"
+            } else {
+                lastSwitchToastDiagnostic = "FAIL: toast remained after setActiveScope"
+            }
+        } else {
+            lastSwitchToastDiagnostic = "NONE: no active toast at switch"
+        }
         activeNoteID = nil
         navigation = NotesNavigationState(root: .allNotes, path: [])
         scope = targetScope
@@ -480,6 +546,8 @@ struct NotesLabRootView: View {
         activeNoteID = nil
         flowEpoch += 1
         harnessMessage = "Demo data reset."
+        lastEmittedScopeToastID = nil
+        lastSwitchToastDiagnostic = ""
 
         scopeTask = Task {
             await configureHostConsentHandler()
@@ -722,6 +790,7 @@ private struct LabControlsSheet: View {
     let roundTripStatus: LabRoundTripStatus?
     let destinationIssueCount: Int
     let harnessMessage: String
+    let lastSwitchToastDiagnostic: String
     let recentEvents: [LabHarnessEvent]
 
     let onFaultsChanged: @MainActor (LabFaultConfig) -> Void
@@ -752,6 +821,10 @@ private struct LabControlsSheet: View {
                         Text(harnessMessage)
                             .font(.footnote)
                             .accessibilityIdentifier("lab.diag.message")
+                    }
+                    if !lastSwitchToastDiagnostic.isEmpty {
+                        LabeledContent("Switch toast check", value: lastSwitchToastDiagnostic)
+                            .accessibilityIdentifier("lab.diag.switch-toast")
                     }
                 }
 
