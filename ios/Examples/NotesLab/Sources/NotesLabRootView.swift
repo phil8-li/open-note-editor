@@ -258,7 +258,7 @@ struct NotesLabRootView: View {
                     chrome: chromeAdapter,
                     openSidebar: openSidebar,
                     onNotesFeedback: useMobileUIChrome
-                        ? { feedback in
+                        ? { @MainActor feedback in
                             handleNotesFeedback(
                                 feedback,
                                 expectedScope: expectedScope,
@@ -505,69 +505,52 @@ struct NotesLabRootView: View {
         assert(issues.isEmpty, "Invalid sidebar destinations detected in NotesLab.")
     }
 
-    /// Runs rapid consecutive moves on an isolated host (leaving the live `NotesFlow` untouched),
-    /// routes the stale `NotesFeedback` + `NotesUndoOperation` through `toast(for:)` and a local
-    /// `MobileToastController`, and verifies the stale undo emits an `.error` without reverting move 2.
+    /// Runs rapid consecutive moves through a real isolated `NotesLibraryModel` (leaving the live
+    /// `NotesFlow` untouched), retains the *first* emitted `NotesFeedback`, maps it through
+    /// `toast(for:)` into a local `MobileToastController`, performs the stale undo twice (testing
+    /// dedup), and verifies `NotesLibraryModel` emits a follow-up `.error` without reverting move 2.
     private func runIsolatedDoubleMoveUndoCheck(in targetScope: NoteScope) async -> String {
         let isolatedHost = LabSyntheticHost()
-        guard let lib = try? await isolatedHost.library(in: targetScope),
-              let item = lib.items.first(where: { $0.id == "2" }) else {
-            return "FAIL: missing note 2."
+        let tracker = LabFeedbackRecorder()
+        let model = NotesLibraryModel(scope: targetScope, host: isolatedHost) { feedback in
+            tracker.events.append(feedback)
         }
-        let originalFolder = item.folderID
-        let firstFolder: String? = (originalFolder == "1") ? "2" : "1"
+        await model.load()
+        guard let item = model.item("2"),
+              let firstFolder = model.library?.folders.first(where: { $0.id != item.folderID })?.id else {
+            return "FAIL: missing note 2 or target folder."
+        }
         let secondFolder: String? = nil
 
-        let c1 = NoteOperationContext(scope: targetScope, documentID: "2", baseVersion: item.version, operationID: .make())
-        guard let r1 = try? await isolatedHost.mutate(.move(toFolderID: firstFolder), items: [c1]).first,
-              case .success(let v1) = r1.result else {
-            return "FAIL: first move."
+        await model.perform(.move(toFolderID: firstFolder), on: ["2"])
+        guard let firstFeedback = tracker.events.first, firstFeedback.undoOperation != nil else {
+            return "FAIL: move 1 emitted no undo feedback."
         }
 
-        let c2 = NoteOperationContext(scope: targetScope, documentID: "2", baseVersion: v1, operationID: .make())
-        guard let r2 = try? await isolatedHost.mutate(.move(toFolderID: secondFolder), items: [c2]).first,
-              case .success = r2.result else {
-            return "FAIL: second move."
+        await model.perform(.move(toFolderID: secondFolder), on: ["2"])
+        guard model.item("2")?.folderID == secondFolder else {
+            return "FAIL: move 2 did not move note."
         }
+        let countBeforeUndo = tracker.events.count
 
         let localToast = MobileToastController()
         localToast.setActiveScope(LabKey.scopeKey(for: targetScope))
-        let tracker = LabUndoTracker()
-        let staleCtx = NoteOperationContext(scope: targetScope, documentID: "2", baseVersion: v1, operationID: .make())
-        let staleFeedback = NotesFeedback(
-            id: UUID(),
-            kind: .info,
-            message: "Moved note",
-            undoOperation: NotesUndoOperation(context: staleCtx, lifetime: .scope, label: "Undo") {
-                let res = try? await isolatedHost.mutate(.move(toFolderID: originalFolder), items: [staleCtx]).first
-                let outcomeKind: NotesFeedback.Kind
-                if case .success = res?.result {
-                    outcomeKind = .success
-                } else {
-                    outcomeKind = .error
-                    tracker.errorCount += 1
-                }
-                localToast.show(
-                    toast(for: NotesFeedback(id: UUID(), kind: outcomeKind, message: "Undo expired.", undoOperation: nil))
-                )
-                tracker.completed = true
-            }
-        )
-
-        let mapped = toast(for: staleFeedback)
+        let mapped = toast(for: firstFeedback)
         localToast.show(mapped)
         let firstTap = localToast.performAction(id: mapped.id)
         let secondTap = localToast.performAction(id: mapped.id)
 
-        for _ in 0..<40 where !tracker.completed {
+        for _ in 0..<40 where tracker.events.count <= countBeforeUndo {
             try? await Task.sleep(for: .milliseconds(25))
         }
 
+        let followUps = Array(tracker.events.dropFirst(countBeforeUndo))
+        let errorCount = followUps.filter { $0.kind == .error }.count
         let finalFolder = await isolatedHost.folderID(for: "2", in: targetScope)
-        if firstTap && !secondTap && tracker.errorCount == 1 && localToast.current?.kind == .error && finalFolder == secondFolder {
+        if firstTap && !secondTap && errorCount == 1 && finalFolder == secondFolder && model.item("2")?.folderID == secondFolder {
             return "PASS: moves=2 error=1 dedup=ok"
         }
-        return "FAIL: first=\(firstTap) second=\(secondTap) error=\(tracker.errorCount)"
+        return "FAIL: first=\(firstTap) second=\(secondTap) followUps=\(followUps.count) errors=\(errorCount)"
     }
 
     private func refreshHarnessDiagnostics() async {
@@ -621,9 +604,8 @@ private struct LabFlowIdentity: Hashable {
 }
 
 @MainActor
-private final class LabUndoTracker {
-    var errorCount = 0
-    var completed = false
+private final class LabFeedbackRecorder {
+    var events: [NotesFeedback] = []
 }
 
 /// Captures the originating `UIWindow` for this scene without affecting layout or hit-testing.
@@ -714,22 +696,14 @@ private final class LabFormatConsent {
 
     private func waitForTopPresenter() async -> UIViewController? {
         for _ in 0..<20 {
-            let root: UIViewController?
-            if let window {
-                root = window.rootViewController
-            } else {
-                let scene = UIApplication.shared.connectedScenes
-                    .compactMap { $0 as? UIWindowScene }
-                    .first { $0.activationState == .foregroundActive }
-                    ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-                root = scene?.keyWindow?.rootViewController
-            }
-            var top = root
-            while let next = top?.presentedViewController {
-                top = next
-            }
-            if let top, !top.isBeingPresented, !top.isBeingDismissed {
-                return top
+            if let root = window?.rootViewController {
+                var top = root
+                while let next = top.presentedViewController {
+                    top = next
+                }
+                if !top.isBeingPresented, !top.isBeingDismissed {
+                    return top
+                }
             }
             try? await Task.sleep(for: .milliseconds(50))
             if Task.isCancelled { return nil }

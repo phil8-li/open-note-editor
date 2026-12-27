@@ -151,93 +151,52 @@ actor LabSyntheticHost: NotesHost {
         stores[scope]?.items.first(where: { $0.id == documentID })?.folderID
     }
 
-    /// Exercises two consecutive `move` mutations on a dedicated isolated check record and returns
-    /// a real `NotesFeedback` whose `undoOperation` carries the stale version from the first move,
-    /// leaving the live notes list untouched.
-    func runRapidDoubleMoveCheck(in scope: NoteScope, documentID: String = "2") async -> String {
-        guard let item = stores[scope]?.items.first(where: { $0.id == documentID }) else {
-            return "Target note missing."
-        }
-        let originalFolder = item.folderID
-        let targetFirst: String? = (originalFolder == "1") ? "2" : "1"
-        let targetSecond: String? = nil
-
-        let ctx1 = NoteOperationContext(
-            scope: scope,
-            documentID: documentID,
-            baseVersion: item.version,
-            operationID: .make()
-        )
-        guard let res1 = try? await mutate(.move(toFolderID: targetFirst), items: [ctx1]).first,
-              case .success(let v1) = res1.result else {
-            return "First move failed."
-        }
-
-        let ctx2 = NoteOperationContext(
-            scope: scope,
-            documentID: documentID,
-            baseVersion: v1,
-            operationID: .make()
-        )
-        guard let res2 = try? await mutate(.move(toFolderID: targetSecond), items: [ctx2]).first,
-              case .success(let v2) = res2.result else {
-            return "Second move failed."
-        }
-
-        // Stale undo of move 1 targets v1, which is no longer current (v2 is current).
-        let staleUndo = NoteOperationContext(
-            scope: scope,
-            documentID: documentID,
-            baseVersion: v1,
-            operationID: .make()
-        )
-        let staleRes = try? await mutate(.move(toFolderID: originalFolder), items: [staleUndo]).first
-        let currentFolder = folderID(for: documentID, in: scope)
-
-        if case .failure(.stale) = staleRes?.result, currentFolder == targetSecond {
-            let restoreCtx = NoteOperationContext(
-                scope: scope,
-                documentID: documentID,
-                baseVersion: v2,
-                operationID: .make()
-            )
-            _ = try? await mutate(.move(toFolderID: originalFolder), items: [restoreCtx])
-            return "PASS: stale undo rejected; newer move preserved."
-        }
-        return "FAIL: stale undo was not rejected."
-    }
-
     // MARK: - NotesHost
 
-    func capabilities(for target: NotesTarget, in scope: NoteScope) async throws -> NotesCapabilities {
-        var caps = effectiveCapabilities()
-        if case .note(let id) = target {
-            if let item = stores[scope]?.items.first(where: { $0.id == id }), item.isArchived {
-                caps.remove([.edit, .format, .dictate, .attach, .comment, .archive])
-            } else {
-                caps.remove(.restore)
-            }
-            if let snap = stores[scope]?.documents[id], snap.file.isNewerThanReader {
-                caps.remove([.edit, .format, .dictate, .attach])
-            }
+    private static func capabilitiesForItem(_ item: NoteItem, base: NotesCapabilities, isNewerFormat: Bool) -> NotesCapabilities {
+        var caps = base
+        if item.isArchived {
+            caps.remove([.edit, .format, .dictate, .attach, .comment, .resolveComment, .deleteAnyComment, .archive])
+        } else {
+            caps.remove(.restore)
+        }
+        if isNewerFormat {
+            caps.remove([.edit, .format, .dictate, .attach])
         }
         return caps
     }
 
+    func capabilities(for target: NotesTarget, in scope: NoteScope) async throws -> NotesCapabilities {
+        guard let store = stores[scope] else {
+            return []
+        }
+        let base = effectiveCapabilities()
+        switch target {
+        case .library, .collection(.allNotes), .collection(.archive):
+            return base
+        case .collection(.folder(let id)):
+            guard store.folders.contains(where: { $0.id == id }) else {
+                return []
+            }
+            return base
+        case .note(let id), .collection(.note(let id, _)):
+            guard let item = store.items.first(where: { $0.id == id }),
+                  let snap = store.documents[id] else {
+                return []
+            }
+            return Self.capabilitiesForItem(item, base: base, isNewerFormat: snap.file.isNewerThanReader)
+        }
+    }
+
     func library(in scope: NoteScope) async throws -> NotesLibrary {
         guard let store = stores[scope] else {
-            return NotesLibrary(folders: [], items: [], capabilities: effectiveCapabilities())
+            return NotesLibrary(folders: [], items: [], capabilities: [])
         }
         let baseCaps = effectiveCapabilities()
         let items = store.items.map { item -> NoteItem in
             var copy = item
-            var caps = baseCaps
-            if copy.isArchived {
-                caps.remove([.edit, .format, .dictate, .attach, .comment, .archive])
-            } else {
-                caps.remove(.restore)
-            }
-            copy.capabilities = caps
+            let isNewer = store.documents[copy.id]?.file.isNewerThanReader ?? false
+            copy.capabilities = Self.capabilitiesForItem(copy, base: baseCaps, isNewerFormat: isNewer)
             return copy
         }
         let folders = store.folders.map { folder -> NoteFolder in
@@ -510,20 +469,31 @@ actor LabSyntheticHost: NotesHost {
         if faults.isOffline {
             throw NoteFailure.offline
         }
-        let caps = try await capabilities(for: target, in: scope)
-        guard caps.contains(.share) || caps.contains(.copyLink) else {
-            throw NoteFailure.permissionDenied
+        guard let account = LabAccount.all.first(where: { $0.scope == scope }),
+              let store = stores[scope] else {
+            throw NoteFailure.notFound
         }
-        let slot = LabAccount.all.first(where: { $0.scope == scope })?.slot ?? 0
         let suffix: String
         switch target {
         case .library: suffix = "library"
         case .collection(.allNotes): suffix = "all"
         case .collection(.archive): suffix = "archive"
-        case .collection(.folder(let id)): suffix = "folder-\(id)"
-        case .collection(.note(let id, _)), .note(let id): suffix = "note-\(id)"
+        case .collection(.folder(let id)):
+            guard store.folders.contains(where: { $0.id == id }) else {
+                throw NoteFailure.notFound
+            }
+            suffix = "folder-\(id)"
+        case .collection(.note(let id, _)), .note(let id):
+            guard store.items.contains(where: { $0.id == id }) else {
+                throw NoteFailure.notFound
+            }
+            suffix = "note-\(id)"
         }
-        let url = URL(string: "https://example.com/share/ws-\(slot)/\(suffix)")!
+        let caps = try await capabilities(for: target, in: scope)
+        guard caps.contains(.share) || caps.contains(.copyLink) else {
+            throw NoteFailure.permissionDenied
+        }
+        let url = URL(string: "https://example.com/share/ws-\(account.slot)/\(suffix)")!
         return NoteShareLink(url: url, audience: "Workspace members (synthetic demo link)")
     }
 
@@ -541,7 +511,7 @@ actor LabSyntheticHost: NotesHost {
             throw NoteFailure.stale
         }
         let capsBefore = try await capabilities(for: .note(id: ctx.documentID), in: ctx.scope)
-        guard capsBefore.contains(.attach) else {
+        guard capsBefore.contains(.attach) && capsBefore.contains(.edit) else {
             throw NoteFailure.permissionDenied
         }
         if let targetBlockID = upload.targetBlockID, snapBefore.file.block(id: targetBlockID) == nil {
@@ -563,7 +533,7 @@ actor LabSyntheticHost: NotesHost {
             throw NoteFailure.stale
         }
         let capsAfter = try await capabilities(for: .note(id: ctx.documentID), in: ctx.scope)
-        guard capsAfter.contains(.attach) else {
+        guard capsAfter.contains(.attach) && capsAfter.contains(.edit) else {
             throw NoteFailure.permissionDenied
         }
         if let targetBlockID = upload.targetBlockID, snapAfter.file.block(id: targetBlockID) == nil {
@@ -589,8 +559,15 @@ actor LabSyntheticHost: NotesHost {
     }
 
     func authorizeFormat(_ request: NoteFormatRequest) async throws -> Bool {
+        guard let item = stores[request.key.scope]?.items.first(where: { $0.id == request.key.documentID }),
+              stores[request.key.scope]?.documents[request.key.documentID] != nil else {
+            throw NoteFailure.notFound
+        }
+        guard item.version == request.baseVersion else {
+            throw NoteFailure.stale
+        }
         let caps = try await capabilities(for: .note(id: request.key.documentID), in: request.key.scope)
-        guard caps.contains(.format) else {
+        guard caps.contains(.format) && caps.contains(.edit) else {
             throw NoteFailure.permissionDenied
         }
         if let handler = formatAuthorizationHandler {
@@ -605,14 +582,35 @@ actor LabSyntheticHost: NotesHost {
         if faults.isOffline {
             throw NoteFailure.offline
         }
-        let caps = try await capabilities(for: .note(id: request.key.documentID), in: request.key.scope)
-        guard caps.contains(.format) else {
+        guard let itemBefore = stores[request.key.scope]?.items.first(where: { $0.id == request.key.documentID }),
+              stores[request.key.scope]?.documents[request.key.documentID] != nil else {
+            throw NoteFailure.notFound
+        }
+        guard itemBefore.version == request.baseVersion else {
+            throw NoteFailure.stale
+        }
+        let capsBefore = try await capabilities(for: .note(id: request.key.documentID), in: request.key.scope)
+        guard capsBefore.contains(.format) && capsBefore.contains(.edit) else {
             throw NoteFailure.permissionDenied
         }
         if faults.formatDelayMs > 0 {
             try await Task.sleep(for: .milliseconds(faults.formatDelayMs))
         }
         try Task.checkCancellation()
+        if faults.isOffline {
+            throw NoteFailure.offline
+        }
+        guard let itemAfter = stores[request.key.scope]?.items.first(where: { $0.id == request.key.documentID }),
+              stores[request.key.scope]?.documents[request.key.documentID] != nil else {
+            throw NoteFailure.notFound
+        }
+        guard itemAfter.version == request.baseVersion else {
+            throw NoteFailure.stale
+        }
+        let capsAfter = try await capabilities(for: .note(id: request.key.documentID), in: request.key.scope)
+        guard capsAfter.contains(.format) && capsAfter.contains(.edit) else {
+            throw NoteFailure.permissionDenied
+        }
 
         var hasSection = false
         var addedDemoHeading = false
@@ -717,15 +715,13 @@ actor LabSyntheticHost: NotesHost {
         if faults.isOffline {
             throw NoteFailure.offline
         }
-        // Validate live note, version, and per-document rights BEFORE consulting the idempotency cache,
-        // so replays after revocation, deletion, archiving, or stale edits never return cached comment text.
+        // Order: live note exists -> per-document rights -> idempotency cache -> baseVersion.
+        // Replays after revocation fail with .permissionDenied (no cached text leak);
+        // replays of an already-applied comment after an unrelated note edit still return the original result.
         guard var store = stores[context.scope],
               let item = store.items.first(where: { $0.id == context.documentID }),
               store.documents[context.documentID] != nil else {
             throw NoteFailure.notFound
-        }
-        guard item.version == context.baseVersion else {
-            throw NoteFailure.stale
         }
         let caps = try await capabilities(for: .note(id: context.documentID), in: context.scope)
         switch change {
@@ -742,6 +738,9 @@ actor LabSyntheticHost: NotesHost {
         let opKey = operationKey(context)
         if let cached = commentOutcomes[opKey] {
             return cached
+        }
+        guard item.version == context.baseVersion else {
+            throw NoteFailure.stale
         }
         var threads = store.comments[context.documentID] ?? []
 
@@ -823,7 +822,7 @@ actor LabSyntheticHost: NotesHost {
 
     private func effectiveCapabilities() -> NotesCapabilities {
         var caps = Self.fullCapabilities
-        if faults.revokeEditPermission { caps.remove(.edit) }
+        if faults.revokeEditPermission { caps.remove([.edit, .attach, .format]) }
         if faults.revokeFormatPermission { caps.remove(.format) }
         if faults.revokeCommentPermission { caps.remove([.comment, .resolveComment, .deleteAnyComment]) }
         if faults.revokeArchivePermission { caps.remove([.archive, .restore]) }

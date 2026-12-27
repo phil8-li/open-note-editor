@@ -195,28 +195,36 @@ final class NotesLabUITests: XCTestCase {
             }
         }
 
-        // Emit a fresh scope toast right before switching so it cannot expire by timer during the test.
+        // Emit a fresh scope toast right before switching and record when it appears
+        // so the test proves it was cleared by the switch rather than its 8 s auto-dismiss timer.
         waitForElement("lab.controls.open", in: app).tap()
         scrollToElement("lab.action.toast-scope", in: app).tap()
+        let toastCreatedAt = Date()
         waitForElement("lab.controls.done", in: app).tap()
-        XCTAssertTrue(waitForElement("mobile.toast", in: app, timeout: 5).exists)
+        XCTAssertTrue(waitForElement("mobile.toast", in: app, timeout: 4).exists)
 
         // Switch immediately to Workspace B (same raw folder ID "1" and note ID "1").
         waitForElement("lab.account.menu", in: app).tap()
         let slotB = element("lab.account.slot.1", in: app)
-        if slotB.waitForExistence(timeout: 3) {
+        if slotB.waitForExistence(timeout: 2) {
             slotB.tap()
         } else {
             let labelB = app.buttons["Workspace B"].firstMatch
-            XCTAssertTrue(labelB.waitForExistence(timeout: 4), "Expected Workspace B menu option.")
+            XCTAssertTrue(labelB.waitForExistence(timeout: 3), "Expected Workspace B menu option.")
             labelB.tap()
         }
 
-        let cardB = waitForElement("notes.card.1", in: app, timeout: 10)
-        assertLabel(cardB, contains: "Beta Launch Brief")
+        let cardB = waitForElement("notes.card.1", in: app, timeout: 6)
+        assertLabel(cardB, contains: "Beta Launch Brief", timeout: 4)
         XCTAssertFalse(cardB.label.contains("Alpha Field Log"))
-        // Account A's fresh scoped toast must be cleared immediately on account switch.
+        // Account A's fresh scoped toast must be cleared immediately on account switch, well before 8 s.
         XCTAssertFalse(element("mobile.toast", in: app).exists)
+        let elapsed = Date().timeIntervalSince(toastCreatedAt)
+        XCTAssertLessThan(
+            elapsed,
+            7.5,
+            "Toast check took \(elapsed)s; must complete before the 8s auto-dismiss timer to prove switch invalidation."
+        )
         attachScreenshot("05-account-b-library")
     }
 
@@ -231,13 +239,31 @@ final class NotesLabUITests: XCTestCase {
         let commentsButton = waitForElement("mobile.command.comments", in: app)
         commentsButton.tap()
         attachScreenshot("06-comments-sheet")
-        // Verify More button on initial comment exists and opens the action sheet.
-        let commentMoreNotes = element("notes.comment.more.c-1", in: app)
-        let commentMoreMobile = element("mobile.context.more.c-1", in: app)
-        let commentMore = commentMoreNotes.waitForExistence(timeout: 5) ? commentMoreNotes : commentMoreMobile
-        XCTAssertTrue(commentMore.waitForExistence(timeout: 5), "Expected comment More button on initial comment.")
+        // Verify More button on initial comment opens the shared action sheet.
+        let commentMore = waitForElement("notes.comment.more.c-1", in: app, timeout: 5)
         commentMore.tap()
-        attachScreenshot("07-comment-actions")
+        let replyFromMore = element("mobile.context.action.reply", in: app)
+        let replyLabelMore = app.buttons["Reply"].firstMatch
+        XCTAssertTrue(
+            replyFromMore.waitForExistence(timeout: 4) || replyLabelMore.waitForExistence(timeout: 2),
+            "Expected Reply action after tapping comment More button."
+        )
+        attachScreenshot("07-comment-actions-more")
+        let cancelMore = app.buttons["Cancel"].firstMatch
+        if cancelMore.waitForExistence(timeout: 2) {
+            cancelMore.tap()
+        }
+
+        // Verify long-press on the same comment opens the same action sheet.
+        let commentRow = waitForElement("notes.comment.t-1.c-1", in: app, timeout: 5)
+        commentRow.press(forDuration: 0.8)
+        let replyFromPress = element("mobile.context.action.reply", in: app)
+        let replyLabelPress = app.buttons["Reply"].firstMatch
+        XCTAssertTrue(
+            replyFromPress.waitForExistence(timeout: 4) || replyLabelPress.waitForExistence(timeout: 2),
+            "Expected Reply action after long-pressing comment."
+        )
+        attachScreenshot("07b-comment-actions-longpress")
 
         // Relaunch with rollback flag to verify standalone NativeNotesChrome works cleanly.
         let nativeApp = launch(arguments: ["native-chrome"])
