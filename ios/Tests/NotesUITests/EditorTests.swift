@@ -1,0 +1,186 @@
+#if canImport(UIKit)
+import SwiftUI
+import UIKit
+import XCTest
+@testable import NotesUI
+
+/// E04, E19, E21: the real text view in a window, and what the note says afterwards.
+@MainActor final class EditorTests: XCTestCase {
+    private struct Bench {
+        let session: NoteDocumentSession
+        let controller: NoteEditorController
+        let view: NoteTextView
+        let commands: NoteEditorCommands
+        let window: UIWindow
+    }
+
+    private func bench(_ blocks: [NoteBlock]) async -> Bench {
+        let session = NoteDocumentSession(key: testKey, host: UIHost(.new(title: "Title", blocks: blocks)), drafts: UIDrafts())
+        await session.load()
+        let controller = NoteEditorController(session: session)
+        let view = controller.makeView()
+        let commands = NoteEditorCommands()
+        commands.controller = controller
+        controller.commands = commands
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+        let owner = UIViewController()
+        window.rootViewController = owner
+        view.frame = window.bounds
+        owner.view.addSubview(view)
+        window.makeKeyAndVisible()
+        controller.sync()
+        view.layoutIfNeeded()
+        return Bench(session: session, controller: controller, view: view, commands: commands, window: window)
+    }
+
+    private func check(_ bench: Bench, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertNotNil(bench.view.textLayoutManager, "TextKit 1", file: file, line: line)
+        XCTAssertEqual(bench.view.textStorage.string, NoteEditorProjection(file: bench.session.file).text, file: file, line: line)
+        XCTAssertEqual(bench.controller.projection.text, bench.view.textStorage.string, file: file, line: line)
+    }
+
+    /// The way of a key press.
+    private func type(_ text: String, _ bench: Bench) {
+        let range = bench.view.selectedRange
+        if bench.controller.textView(bench.view, shouldChangeTextIn: range, replacementText: text) { bench.view.insertText(text) }
+    }
+
+    func testStaysOnTextKit2AndReadsBack() async {
+        let bench = await bench([paragraph("a", "one"), paragraph("b", "two", type: "heading")])
+        check(bench)
+        bench.view.selectedRange = NSRange(location: 3, length: 0)
+        type("X", bench)
+        XCTAssertEqual(bench.session.file.block(id: "a")?.plainText, "oneX")
+        check(bench)
+        type("\n", bench)
+        XCTAssertEqual(bench.session.file.blocks.count, 3)
+        XCTAssertEqual(bench.view.selectedRange, NSRange(location: 5, length: 0))
+        check(bench)
+        type("👩‍👩‍👧‍👦", bench)
+        XCTAssertEqual(bench.session.file.blocks[1].plainText, "👩‍👩‍👧‍👦")
+        check(bench)
+    }
+
+    func testFormatKeepsSelectionAndFocus() async {
+        let bench = await bench([paragraph("a", "one two"), paragraph("b", "three")])
+        let hadFocus = bench.view.becomeFirstResponder()
+        bench.view.selectedRange = NSRange(location: 4, length: 3)
+        bench.commands.perform(NotesCommandID.bold)
+        XCTAssertEqual(bench.view.selectedRange, NSRange(location: 4, length: 3))
+        XCTAssertEqual(bench.view.isFirstResponder, hadFocus)
+        XCTAssertEqual(NoteEditing.states(in: bench.session.file, selection: bench.session.selection)[NotesCommandID.bold], .on)
+        let font = bench.view.textStorage.attribute(.font, at: 5, effectiveRange: nil) as? UIFont
+        XCTAssertEqual(font?.fontDescriptor.symbolicTraits.contains(.traitBold), true)
+        check(bench)
+        bench.commands.perform(NotesCommandID.bulleted)
+        XCTAssertEqual(bench.session.file.block(id: "a")?.type, "bulletListItem")
+        XCTAssertEqual(bench.view.selectedRange, NSRange(location: 4, length: 3))
+        check(bench)
+        bench.commands.perform(NotesCommandID.undo)
+        bench.commands.perform(NotesCommandID.undo)
+        XCTAssertEqual(bench.session.file.block(id: "a")?.inlineItems, [.text("one two")])
+        check(bench)
+    }
+
+    func testMarksForTheNextLetter() async {
+        let bench = await bench([paragraph("a", "one")])
+        bench.view.selectedRange = NSRange(location: 3, length: 0)
+        bench.commands.perform(NotesCommandID.italic)
+        XCTAssertEqual(bench.commands.pendingStyles?[.italic], true)
+        type("X", bench)
+        guard case .text(let text, let styles)? = bench.session.file.block(id: "a")?.inlineItems?.last?.kind else { return XCTFail() }
+        XCTAssertEqual(text, "X")
+        XCTAssertTrue(styles[.italic])
+        check(bench)
+    }
+
+    func testCompositionIsNotSavedOrOverwritten() async throws {
+        let bench = await bench([paragraph("a", "one"), paragraph("b", "two")])
+        _ = bench.view.becomeFirstResponder()
+        bench.view.selectedRange = NSRange(location: 3, length: 0)
+        bench.view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+        try XCTSkipIf(bench.view.markedTextRange == nil, "This test host has no text input session")
+        XCTAssertTrue(bench.session.composition.isComposing)
+        XCTAssertEqual(bench.session.file.block(id: "a")?.plainText, "one")
+        bench.commands.perform(NotesCommandID.heading2)   // Waits.
+        XCTAssertEqual(bench.session.file.block(id: "a")?.type, "paragraph")
+        bench.view.setMarkedText("你", selectedRange: NSRange(location: 1, length: 0))
+        bench.view.unmarkText()
+        XCTAssertFalse(bench.session.composition.isComposing)
+        XCTAssertEqual(bench.session.file.block(id: "a")?.plainText, "one你")
+        XCTAssertEqual(bench.session.file.block(id: "a")?.type, "heading")
+        check(bench)
+    }
+
+    func testChangeFromElsewhereKeepsTheCaretAtItsWord() async throws {
+        let bench = await bench([paragraph("a", "one"), paragraph("b", "two")])
+        bench.view.selectedRange = NSRange(location: 5, length: 0)
+        try bench.session.apply([.insert(place: .start, blocks: [paragraph("n", "new line")])])
+        bench.controller.syncWhenSettled()
+        XCTAssertEqual(bench.view.selectedRange, NSRange(location: 14, length: 0))
+        check(bench)
+        try bench.session.apply([.remove(ids: ["b"])])
+        bench.controller.syncWhenSettled()
+        check(bench)
+        bench.commands.perform(NotesCommandID.undo)
+        check(bench)
+    }
+
+    func testNewWidthKeepsTextAndSelection() async {
+        let bench = await bench([paragraph("a", String(repeating: "word ", count: 60)), paragraph("b", "two")])
+        bench.view.selectedRange = NSRange(location: 20, length: 7)
+        for width in [844.0, 320.0, 390.0] {
+            bench.view.frame.size.width = width
+            bench.view.layoutIfNeeded()
+            XCTAssertEqual(bench.view.selectedRange, NSRange(location: 20, length: 7))
+        }
+        check(bench)
+    }
+
+    func testReadOnlyNoteTakesNoKey() async throws {
+        let host = UIHost(.new(blocks: [paragraph("a", "one")]))
+        let session = NoteDocumentSession(key: testKey, host: host, drafts: UIDrafts())
+        let controller = NoteEditorController(session: session)
+        let view = controller.makeView()
+        XCTAssertFalse(controller.textView(view, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: "x"))
+        await session.load()
+        controller.sync()
+        XCTAssertTrue(controller.textView(view, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: "x"))
+    }
+
+    func testTitleMetricsSayWhenTheTitleLeft() async {
+        let bench = await bench((0..<80).map { paragraph("p\($0)", "Line \($0)") })
+        var metrics: [NotesTitleMetrics] = []
+        bench.controller.onTitleMetrics = { metrics.append($0) }
+        bench.controller.setHeader(AnyView(Text(verbatim: "Title").font(.largeTitle).frame(height: 80)), insets: .zero)
+        bench.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(metrics.last?.isTitleHidden, false)
+        bench.view.contentOffset = CGPoint(x: 0, y: 400)
+        bench.view.layoutIfNeeded()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(metrics.last?.isTitleHidden, true)
+        XCTAssertGreaterThan(bench.view.textContainerInset.top, 79)
+    }
+
+    func testProtectedBlocksAndLongNotes() async {
+        let unknown = NoteBlock(json: .object(NoteJSONObject([("id", .string("u")), ("type", .string("futureChart")), ("payload", .number(.init(literal: "1.0")))])))
+        let blocks = [paragraph("a", "one"), unknown, NoteEditing.divider()] + (0..<1_000).map { paragraph("p\($0)", "Line \($0)") }
+        let bench = await bench(blocks)
+        check(bench)
+        bench.view.selectedRange = NSRange(location: 0, length: 0)
+        var times: [Double] = []
+        for _ in 0..<60 {
+            let start = ContinuousClock.now
+            type("x", bench)
+            bench.view.layoutIfNeeded()
+            let time = start.duration(to: .now)
+            times.append(Double(time.components.attoseconds) / 1e15 + Double(time.components.seconds) * 1e3)
+        }
+        times.sort()
+        print("E10 simulator | 1,000 blocks, key to layout | n=60 | p50=\(times[30]) ms | p95=\(times[56]) ms")
+        XCTAssertEqual(bench.session.file.block(id: "u"), unknown)
+        check(bench)
+    }
+}
+#endif

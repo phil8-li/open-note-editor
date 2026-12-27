@@ -1,0 +1,822 @@
+#if canImport(UIKit)
+import Observation
+import SwiftUI
+import UIKit
+
+/// The body of a note: one scrolling TextKit 2 text view, with the header inside its scroll content.
+public struct NoteTextEditor: UIViewRepresentable {
+    let session: NoteDocumentSession
+    let isEditable: Bool
+    let contentInsets: UIEdgeInsets
+    let header: AnyView?
+    let onTitleMetrics: @MainActor (NotesTitleMetrics) -> Void
+    var commands: NoteEditorCommands?
+    var onFailure: @MainActor (NoteFailure) -> Void = { _ in }
+
+    /// `header` has the icon and the title, and ends with the last line of the title.
+    public init(session: NoteDocumentSession, isEditable: Bool, contentInsets: UIEdgeInsets = .zero, header: AnyView? = nil,
+                onTitleMetrics: @escaping @MainActor (NotesTitleMetrics) -> Void = { _ in }) {
+        self.session = session
+        self.isEditable = isEditable
+        self.contentInsets = contentInsets
+        self.header = header
+        self.onTitleMetrics = onTitleMetrics
+    }
+
+    public func makeCoordinator() -> NoteEditorController { NoteEditorController(session: session) }
+
+    public func makeUIView(context: Context) -> UITextView {
+        let controller = context.coordinator
+        controller.renderer = NoteTextRenderer(theme: context.environment.notesTheme, strings: context.environment.notesStrings,
+                                               isEditable: isEditable, traits: UITraitCollection.current)
+        let view = controller.makeView()
+        update(controller)
+        controller.sync()
+        controller.observe()
+        return view
+    }
+
+    public func updateUIView(_ view: UITextView, context: Context) {
+        let controller = context.coordinator
+        controller.updateLook(theme: context.environment.notesTheme, strings: context.environment.notesStrings, isEditable: isEditable)
+        update(controller)
+        if controller.lastRevision != session.revision { controller.syncWhenSettled() }
+    }
+
+    private func update(_ controller: NoteEditorController) {
+        controller.onTitleMetrics = onTitleMetrics
+        controller.onFailure = onFailure
+        controller.setHeader(header, insets: contentInsets)
+        commands?.controller = controller
+        controller.commands = commands
+    }
+
+    public static func dismantleUIView(_ view: UITextView, coordinator: NoteEditorController) { coordinator.end() }
+}
+
+/// How a bar outside of the text view reaches it. Commands never move the focus.
+@MainActor @Observable public final class NoteEditorCommands {
+    @ObservationIgnored weak var controller: NoteEditorController?
+    /// Marks that the next typed letter gets.
+    public internal(set) var pendingStyles: NoteStyles?
+    public init() {}
+
+    public func perform(_ commandID: String) { controller?.perform(commandID) }
+    public func setLink(_ href: String?) { controller?.apply { NoteEditing.linkOperations(href, in: $0, selection: $1) } }
+    public func insert(_ blocks: [NoteBlock]) { controller?.insert(blocks) }
+    public func focus() { controller?.textView?.becomeFirstResponder() }
+}
+
+final class NoteTextView: UITextView {
+    weak var controller: NoteEditorController?
+    var headerHost: UIHostingController<AnyView>?
+    var insets: UIEdgeInsets = .zero { didSet { if insets != oldValue { setNeedsLayout() } } }
+
+    /// The note has its own undo steps, which also know the operations. Two of them would fight.
+    override var undoManager: UndoManager? { nil }
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = max(0, bounds.width - insets.left - insets.right)
+        var top = insets.top
+        if let header = headerHost?.view, width > 0 {
+            let height = ceil(headerHost?.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height ?? 0)
+            let frame = CGRect(x: insets.left, y: insets.top, width: width, height: height)
+            if header.frame != frame { header.frame = frame }
+            top += height + 12
+        }
+        let next = UIEdgeInsets(top: top, left: insets.left, bottom: max(insets.bottom, 24), right: insets.right)
+        if textContainerInset != next { textContainerInset = next }
+        controller?.layoutChanged()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        controller?.reportTitle()
+    }
+
+    /// Touches on the title belong to the title.
+    override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        if !(gesture is UIPanGestureRecognizer), let header = headerHost?.view, header.frame.contains(gesture.location(in: self)) { return false }
+        return super.gestureRecognizerShouldBegin(gesture)
+    }
+
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        controller?.willCompose()
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        controller?.compositionChanged()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        controller?.compositionChanged()
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        let undo = UIKeyCommand(action: #selector(undoNote), input: "z", modifierFlags: .command)
+        let redo = UIKeyCommand(action: #selector(redoNote), input: "z", modifierFlags: [.command, .shift])
+        for command in [undo, redo] { command.wantsPriorityOverSystemBehavior = true }
+        return (super.keyCommands ?? []) + [undo, redo]
+    }
+    /// The checkbox and the table of the current paragraph, for VoiceOver and Switch Control.
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get { controller?.accessibilityActions() }
+        set {}
+    }
+    @objc private func undoNote() { controller?.perform(NotesCommandID.undo) }
+    @objc private func redoNote() { controller?.perform(NotesCommandID.redo) }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        switch action {
+        case #selector(toggleBoldface(_:)), #selector(toggleItalics(_:)), #selector(toggleUnderline(_:)): return isEditable
+        default: return super.canPerformAction(action, withSender: sender)
+        }
+    }
+    override func toggleBoldface(_ sender: Any?) { controller?.perform(NotesCommandID.bold) }
+    override func toggleItalics(_ sender: Any?) { controller?.perform(NotesCommandID.italic) }
+    override func toggleUnderline(_ sender: Any?) { controller?.perform(NotesCommandID.underline) }
+}
+
+/// Keeps text view and session the same. The text view makes simple changes itself, and this reads them back as operations.
+@MainActor public final class NoteEditorController: NSObject, UITextViewDelegate, NSTextStorageDelegate, UIGestureRecognizerDelegate {
+    let session: NoteDocumentSession
+    private(set) var textView: NoteTextView?
+    var renderer = NoteTextRenderer(theme: NotesTheme(), strings: NotesStrings(), isEditable: true, traits: .current)
+    var commands: NoteEditorCommands?
+    var onTitleMetrics: @MainActor (NotesTitleMetrics) -> Void = { _ in }
+    var onFailure: @MainActor (NoteFailure) -> Void = { _ in }
+    private(set) var projection: NoteEditorProjection
+    private(set) var lastRevision: UInt64 = .max
+
+    private let layoutDelegate = NoteLayoutDelegate()
+    private let placeholder = UILabel()
+    private var isApplying = false
+    private var isEnded = false
+    private var isSyncQueued = false
+    /// The old text that native edits touched since the last reading: its start, and how much text after it is the same.
+    private var dirty: (start: Int, tail: Int)?
+    private var lastMetrics: NotesTitleMetrics?
+    private var lastTyping: ContinuousClock.Instant?
+    private var traitRegistration: (any UITraitChangeRegistration)?
+
+    init(session: NoteDocumentSession) {
+        self.session = session
+        projection = NoteEditorProjection(file: NoteFile(envelope: .blockArray, blocks: []))
+    }
+
+    // MARK: view
+
+    func makeView() -> NoteTextView {
+        let view = NoteTextView(usingTextLayoutManager: true)
+        textView = view
+        view.controller = self
+        view.delegate = self
+        view.textStorage.delegate = self
+        view.textLayoutManager?.delegate = layoutDelegate
+        view.backgroundColor = .clear
+        view.alwaysBounceVertical = true
+        view.keyboardDismissMode = .interactive
+        view.textContainer.lineFragmentPadding = 0
+        view.adjustsFontForContentSizeCategory = false   // The renderer sets each size.
+        view.allowsEditingTextAttributes = false
+        view.textDragInteraction?.isEnabled = false
+        view.accessibilityIdentifier = "notes.editor.body"
+        view.isEditable = renderer.isEditable
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        tap.delegate = self
+        view.addGestureRecognizer(tap)
+
+        placeholder.textColor = .placeholderText
+        placeholder.isAccessibilityElement = false
+        view.addSubview(placeholder)
+        traitRegistration = view.registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self, UITraitLayoutDirection.self]) {
+            [weak self] (view: NoteTextView, _: UITraitCollection) in
+            self?.renderer.traits = view.traitCollection
+            self?.session.composition.whenSettled { self?.restyle() }
+        }
+        return view
+    }
+
+    func end() {
+        readBack()
+        isEnded = true
+        textView?.delegate = nil
+        textView?.textStorage.delegate = nil
+        textView?.controller = nil
+        commands?.controller = nil
+    }
+
+    func setHeader(_ header: AnyView?, insets: UIEdgeInsets) {
+        guard let textView else { return }
+        textView.insets = insets
+        if let header {
+            if let host = textView.headerHost {
+                host.rootView = header
+            } else {
+                let host = UIHostingController(rootView: header)
+                host.safeAreaRegions = []
+                host.view.backgroundColor = .clear
+                textView.headerHost = host
+                textView.addSubview(host.view)
+            }
+        } else if let host = textView.headerHost {
+            host.view.removeFromSuperview()
+            textView.headerHost = nil
+        }
+        textView.setNeedsLayout()
+    }
+
+    func updateLook(theme: NotesTheme, strings: NotesStrings, isEditable: Bool) {
+        renderer.theme = theme
+        renderer.strings = strings
+        guard let textView else { return }
+        if renderer.isEditable != isEditable {
+            renderer.isEditable = isEditable
+            textView.isEditable = isEditable
+            session.composition.whenSettled { [weak self] in self?.restyle() }
+        }
+    }
+
+    func layoutChanged() {
+        guard let textView else { return }
+        let inset = textView.textContainerInset, width = textView.bounds.width - inset.left - inset.right
+        placeholder.font = .preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
+        placeholder.text = renderer.strings.bodyPlaceholder
+        placeholder.isHidden = !(projection.length == 0 && projection.lines.count == 1 && projection.lines[0].block.type == "paragraph" && renderer.isEditable)
+            || textView.markedTextRange != nil
+        placeholder.frame = CGRect(x: inset.left, y: inset.top, width: max(0, width), height: placeholder.intrinsicContentSize.height)
+        reportTitle()
+    }
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) { reportTitle() }
+
+    /// Only when the answer to "is the title above the bar" can change, so scrolling does not redraw the page.
+    func reportTitle() {
+        guard let textView, textView.window != nil, let header = textView.headerHost?.view else { return }
+        let metrics = NotesTitleMetrics(
+            documentKey: NotesKey.document(session.key),
+            titleLastLineMaxY: header.convert(CGPoint(x: 0, y: header.bounds.maxY), to: nil).y,
+            viewportTop: textView.convert(CGPoint(x: 0, y: textView.bounds.minY + textView.adjustedContentInset.top), to: nil).y)
+        if let last = lastMetrics, last.documentKey == metrics.documentKey, last.isTitleHidden == metrics.isTitleHidden,
+           abs(last.viewportTop - metrics.viewportTop) < 0.5 { return }
+        lastMetrics = metrics
+        // A layout pass can be a part of a SwiftUI update, which may not change state.
+        Task { @MainActor [weak self] in
+            guard let self, !self.isEnded, self.lastMetrics == metrics else { return }
+            self.onTitleMetrics(metrics)
+        }
+    }
+
+    // MARK: session to view
+
+    func observe() {
+        withObservationTracking { _ = session.revision } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isEnded else { return }
+                self.syncWhenSettled()
+                self.observe()
+            }
+        }
+    }
+
+    /// A remote change, an undo or a load waits for the input method.
+    func syncWhenSettled() {
+        guard !isSyncQueued else { return }
+        isSyncQueued = true
+        session.composition.whenSettled { [weak self] in
+            self?.isSyncQueued = false
+            self?.sync()
+        }
+    }
+
+    /// Replaces only the paragraphs that differ, and keeps the selection at its place in the note.
+    func sync(selection wanted: NoteSelection? = nil) {
+        guard let textView, !isEnded, lastRevision != session.revision || wanted != nil else { return }
+        readBack()
+        let old = projection, next = NoteEditorProjection(file: session.file)
+        let before = textView.selectedRange
+        let kept = wanted ?? old.selection(from: before.location, to: before.location + before.length)
+        projection = next
+        lastRevision = session.revision
+        if textView.textStorage.length != old.length { reset() } else if let change = next.textChange(from: old) { replace(change) }
+        if let kept, let a = next.offset(of: kept.anchor), let b = next.offset(of: kept.head) {
+            select(min(a, b), max(a, b))
+        } else {
+            select(min(before.location, next.length), min(before.location, next.length))
+        }
+        layoutChanged()
+    }
+
+    private func replace(_ change: NoteEditorProjection.TextChange) {
+        guard let textView else { return }
+        let text = NSMutableAttributedString(string: "")
+        if change.startsWithBreak { text.append(lineBreak(after: max(0, change.lines.lowerBound - 1))) }
+        for index in change.lines {
+            text.append(renderer.attributed(projection.lines[index]))
+            if index < projection.lines.count - 1 { text.append(lineBreak(after: index)) }
+        }
+        edit { $0.replaceCharacters(in: NSRange(location: change.from, length: change.to - change.from), with: text) }
+        if textView.textStorage.length != projection.length { reset() }
+    }
+
+    private func lineBreak(after index: Int) -> NSAttributedString {
+        NSAttributedString(string: "\n", attributes: renderer.paragraphAttributes(projection.lines[index]))
+    }
+
+    /// Only when the text view and the note disagree, which would send later edits to a wrong place.
+    private func reset() {
+        let text = NSMutableAttributedString(string: "")
+        for (index, line) in projection.lines.enumerated() {
+            text.append(renderer.attributed(line))
+            if index < projection.lines.count - 1 { text.append(lineBreak(after: index)) }
+        }
+        edit { $0.replaceCharacters(in: NSRange(location: 0, length: $0.length), with: text) }
+    }
+
+    private func edit(_ change: (NSTextStorage) -> Void) {
+        guard let textView else { return }
+        let wasApplying = isApplying
+        isApplying = true
+        let storage = textView.textStorage
+        storage.beginEditing()
+        change(storage)
+        storage.endEditing()
+        isApplying = wasApplying
+        dirty = nil
+    }
+
+    private func rerender(line index: Int) {
+        let line = projection.lines[index]
+        let range = NSRange(location: projection.start(of: index), length: line.length)
+        guard let textView, range.location + range.length <= textView.textStorage.length else { return }
+        let selected = textView.selectedRange
+        edit { $0.replaceCharacters(in: range, with: renderer.attributed(line)) }
+        select(selected.location, selected.location + selected.length)
+    }
+
+    /// Fonts and colors after a change of text size or appearance. The characters stay.
+    private func restyle() {
+        guard let textView, textView.textStorage.length == projection.length else { return }
+        let selected = textView.selectedRange
+        edit { storage in
+            for (index, line) in projection.lines.enumerated() {
+                let start = projection.start(of: index), text = renderer.attributed(line)
+                text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
+                    storage.setAttributes(attributes, range: NSRange(location: start + range.location, length: range.length))
+                }
+                if index < projection.lines.count - 1 { storage.setAttributes(renderer.paragraphAttributes(line), range: NSRange(location: start + line.length, length: 1)) }
+            }
+        }
+        select(selected.location, selected.location + selected.length)
+        layoutChanged()
+    }
+
+    private func select(_ from: Int, _ to: Int) {
+        guard let textView else { return }
+        let length = textView.textStorage.length
+        let range = NSRange(location: min(from, length), length: max(0, min(to, length) - min(from, length)))
+        let wasApplying = isApplying
+        isApplying = true
+        if textView.selectedRange != range { textView.selectedRange = range }
+        isApplying = wasApplying
+        updateTypingAttributes()
+    }
+
+    private func publishSelection() {
+        guard let textView else { return }
+        let range = textView.selectedRange
+        let next = projection.selection(from: range.location, to: range.location + range.length)
+        if session.selection != next { session.selection = next }
+        updateTypingAttributes()
+    }
+
+    private func updateTypingAttributes() {
+        guard let textView, textView.markedTextRange == nil else { return }
+        let index = projection.lineIndex(at: textView.selectedRange.location), line = projection.lines[index]
+        let base = renderer.paragraphAttributes(line)
+        guard line.isEditable, let position = projection.position(at: textView.selectedRange.location) else { textView.typingAttributes = base; return }
+        textView.typingAttributes = renderer.attributes(commands?.pendingStyles ?? NoteEditing.styles(at: position, in: session.file), in: base)
+    }
+
+    // MARK: view to session
+
+    public nonisolated func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorage.EditActions, range editedRange: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        let length = textStorage.length
+        // The storage of a text view changes on the main thread only.
+        MainActor.assumeIsolated {
+            guard !isApplying else { return }
+            let start = editedRange.location, tail = length - editedRange.location - editedRange.length
+            dirty = dirty.map { (min($0.start, start), min($0.tail, tail)) } ?? (start, tail)
+        }
+    }
+
+    public func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        guard !isApplying else { return true }
+        if view.markedTextRange != nil { return true }   // Read when the composition ends.
+        guard session.isEditable else { return false }
+        if lastRevision != session.revision { sync() }
+        readBack()
+        if projection.isSimple(from: range.location, to: range.location + range.length, text: text) { return true }
+        let caret = view.selectedRange.length == 0 ? view.selectedRange.location : nil
+        change(range.location, range.location + range.length, text, caret: caret)
+        return false
+    }
+
+    /// Changes that touch more than one block are made in the note first.
+    private func change(_ from: Int, _ to: Int, _ text: String, caret: Int?) {
+        let edit = projection.edit(from: from, to: to, text: text, caret: caret, styles: commands?.pendingStyles, in: session.file)
+        guard !edit.operations.isEmpty else { select(edit.caret, edit.caret); return }
+        do {
+            try session.apply(edit.operations)
+            sync()
+            commands?.pendingStyles = nil
+            select(edit.caret, edit.caret)
+            publishSelection()
+            textView?.scrollRangeToVisible(NSRange(location: min(edit.caret, projection.length), length: 0))
+        } catch { failed(error) }
+    }
+
+    private func failed(_ error: any Error) {
+        onFailure(error as? NoteFailure ?? .service(message: ""))
+    }
+
+    public func textViewDidChange(_ view: UITextView) {
+        guard !isApplying else { return }
+        compositionChanged()
+    }
+
+    /// The old selection covers more than one block: take it out first, so that the composition stays in one paragraph.
+    func willCompose() {
+        guard let textView, textView.markedTextRange == nil, session.isEditable else { return }
+        let range = textView.selectedRange
+        guard range.length > 0 || !projection.lines[projection.lineIndex(at: range.location)].isEditable,
+              !projection.isSimple(from: range.location, to: range.location + range.length, text: "x") else { return }
+        change(range.location, range.location + range.length, range.length == 0 ? "\n" : "", caret: nil)
+    }
+
+    func compositionChanged() {
+        guard let textView, !isApplying else { return }
+        if textView.markedTextRange != nil {
+            session.composition.setComposing(true)
+            placeholder.isHidden = true
+            return
+        }
+        readBack()
+        publishSelection()
+        if session.composition.isComposing { session.composition.setComposing(false) }
+        layoutChanged()
+    }
+
+    /// Reads the paragraphs that the text view changed. The storage is right, and only the note is behind.
+    private func readBack() {
+        guard let textView, let dirty, textView.markedTextRange == nil else { return }
+        self.dirty = nil
+        let length = textView.textStorage.length, oldLength = projection.length
+        let oldEnd = max(dirty.start, oldLength - dirty.tail), newEnd = max(dirty.start, length - dirty.tail)
+        let first = projection.lineIndex(at: min(dirty.start, oldLength)), last = projection.lineIndex(at: min(oldEnd, oldLength))
+        let line = projection.lines[first], start = projection.start(of: first)
+        let storage = textView.textStorage.mutableString
+        let paragraph = first == last ? storage.substring(with: NSRange(location: start, length: max(0, line.length + length - oldLength))) : ""
+
+        do {
+            if first == last, line.isEditable, !paragraph.contains("\n"), !paragraph.contains("\r") {
+                let pending = commands?.pendingStyles
+                let operations = projection.change(line: first, to: paragraph, styles: pending, in: session.file)
+                if operations.isEmpty { return }
+                // A pause starts a new undo step.
+                let now = ContinuousClock.now
+                if let lastTyping, lastTyping.duration(to: now) > .seconds(1.5) { session.endTypingStep() }
+                lastTyping = now
+                try session.apply(operations, coalesce: true)
+                lastRevision = session.revision
+                if line.blockID.isEmpty { projection = NoteEditorProjection(file: session.file) }
+                else if let block = session.file.block(id: line.blockID) { projection.update(line: first, block: block) }
+                commands?.pendingStyles = nil
+                let isSame = projection.lines[first].text.utf16.elementsEqual(paragraph.utf16)
+                if !isSame {
+                    // For example a protected character that was pasted.
+                    lastRevision = .max
+                    resync(oldRange: first..<(first + 1), storageEnd: start + paragraph.utf16.count)
+                } else if pending != nil {
+                    rerender(line: first)
+                }
+                return
+            }
+            let text = storage.substring(with: NSRange(location: dirty.start, length: newEnd - dirty.start))
+            let edit = projection.edit(from: dirty.start, to: oldEnd, text: text, in: session.file)
+            if !edit.operations.isEmpty { try session.apply(edit.operations) }
+            projection = NoteEditorProjection(file: session.file)
+            lastRevision = session.revision
+            reset()
+            select(edit.caret, edit.caret)
+        } catch {
+            // The note did not take it, for example after the rights ended. Show the note again.
+            projection = NoteEditorProjection(file: session.file)
+            lastRevision = session.revision
+            let caret = textView.selectedRange.location
+            reset()
+            select(min(caret, projection.length), min(caret, projection.length))
+            failed(error)
+        }
+    }
+
+    private func resync(oldRange: Range<Int>, storageEnd: Int) {
+        guard let textView else { return }
+        let index = oldRange.lowerBound, start = projection.start(of: index), caret = textView.selectedRange.location
+        edit { $0.replaceCharacters(in: NSRange(location: start, length: storageEnd - start), with: renderer.attributed(projection.lines[index])) }
+        lastRevision = session.revision
+        select(min(caret, projection.length), min(caret, projection.length))
+    }
+
+    public func textViewDidChangeSelection(_ view: UITextView) {
+        guard !isApplying, dirty == nil, view.markedTextRange == nil else { return }
+        if session.composition.isComposing { compositionChanged(); return }
+        let before = session.selection
+        publishSelection()
+        if session.selection != before {
+            if commands?.pendingStyles != nil { commands?.pendingStyles = nil; updateTypingAttributes() }
+            session.endTypingStep()
+        }
+    }
+
+    // MARK: commands
+
+    /// The selection as positions in the note. A command changes these, and the text view keeps the focus.
+    private var selection: NoteSelection? {
+        guard let textView else { return nil }
+        return projection.selection(from: textView.selectedRange.location, to: textView.selectedRange.location + textView.selectedRange.length)
+    }
+
+    func apply(_ operations: @escaping @MainActor (NoteFile, NoteSelection) -> [NoteOperation]) {
+        session.composition.whenSettled { [weak self] in
+            guard let self, !self.isEnded, self.session.isEditable else { return }
+            self.readBack()
+            guard let selection = self.selection else { return }
+            let list = operations(self.session.file, selection)
+            guard !list.isEmpty else { return }
+            do {
+                try self.session.apply(list)
+                self.sync(selection: selection)
+                self.publishSelection()
+            } catch { self.failed(error) }
+        }
+    }
+
+    func perform(_ commandID: String) {
+        switch commandID {
+        case NotesCommandID.undo: travel { $0.undo() }
+        case NotesCommandID.redo: travel { $0.redo() }
+        case NotesCommandID.dismissKeyboard: _ = textView?.window?.endEditing(true)
+        default:
+            if let flag = NoteEditing.flag(for: commandID), let textView, textView.selectedRange.length == 0 {
+                session.composition.whenSettled { [weak self] in self?.togglePending(flag) }
+            } else {
+                apply { NoteEditing.operations(for: commandID, in: $0, selection: $1) }
+            }
+        }
+    }
+
+    private func togglePending(_ flag: NoteStyles.Flag) {
+        guard session.isEditable, let commands, let position = selection?.head else { return }
+        var styles = commands.pendingStyles ?? NoteEditing.styles(at: position, in: session.file)
+        let isOn = !styles[flag]
+        if flag == .code, isOn { styles = NoteStyles() }
+        styles[flag] = isOn
+        if flag != .code, isOn { styles[.code] = false }
+        commands.pendingStyles = styles
+        updateTypingAttributes()
+    }
+
+    private func travel(_ step: @escaping @MainActor (NoteDocumentSession) -> Void) {
+        session.composition.whenSettled { [weak self] in
+            guard let self, !self.isEnded else { return }
+            self.readBack()
+            step(self.session)
+            self.sync(selection: self.session.selection)
+            self.publishSelection()
+        }
+    }
+
+    func insert(_ blocks: [NoteBlock]) {
+        session.composition.whenSettled { [weak self] in
+            guard let self, !self.isEnded else { return }
+            self.readBack()
+            do {
+                try self.session.apply(NoteEditing.insertion(of: blocks, in: self.session.file, selection: self.session.selection))
+                self.sync()
+                self.publishSelection()
+            } catch { self.failed(error) }
+        }
+    }
+
+    /// The same commands in the menu of a text selection.
+    public func textView(_ view: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard range.length > 0, session.isEditable else { return UIMenu(children: suggestedActions) }
+        let states = NoteEditing.states(in: session.file, selection: selection)
+        let strings = renderer.strings
+        let items: [(String, String, String)] = [
+            (NotesCommandID.bold, strings.bold, "bold"), (NotesCommandID.italic, strings.italic, "italic"),
+            (NotesCommandID.underline, strings.underline, "underline"), (NotesCommandID.strike, strings.strike, "strikethrough"),
+            (NotesCommandID.code, strings.code, "chevron.left.forwardslash.chevron.right")
+        ]
+        let actions = items.map { id, label, image in
+            let state: UIMenuElement.State = states[id] == .on ? .on : states[id] == .mixed ? .mixed : .off
+            return UIAction(title: label, image: UIImage(systemName: image), state: state) { [weak self] _ in self?.perform(id) }
+        }
+        return UIMenu(children: suggestedActions + [UIMenu(title: strings.format, image: UIImage(systemName: "textformat"), children: actions)])
+    }
+
+    // MARK: taps on markers and tables
+
+    private func lineIndex(at point: CGPoint) -> Int? {
+        guard let textView, let layout = textView.textLayoutManager else { return nil }
+        let inset = textView.textContainerInset
+        let place = CGPoint(x: max(0, point.x - inset.left), y: point.y - inset.top)
+        guard place.y >= 0, let fragment = layout.textLayoutFragment(for: place), fragment.layoutFragmentFrame.maxY >= place.y,
+              let content = layout.textContentManager else { return nil }
+        return projection.lineIndex(at: content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location))
+    }
+
+    private func isMarker(_ point: CGPoint, _ index: Int) -> Bool {
+        guard let textView else { return false }
+        let line = projection.lines[index]
+        guard line.block.type == "checkListItem", let decoration = renderer.paragraphAttributes(line)[.noteDecoration] as? NoteDecoration else { return false }
+        let x = decoration.isRightToLeft ? textView.bounds.width - textView.textContainerInset.right - point.x : point.x - textView.textContainerInset.left
+        return x < decoration.indent && x > decoration.indent - 44
+    }
+
+    public func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let textView else { return false }
+        let point = touch.location(in: textView)
+        guard session.isEditable, session.composition.isComposing == false, let index = lineIndex(at: point) else { return false }
+        return isMarker(point, index) || projection.lines[index].block.access == .table
+    }
+    public func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { false }
+    public func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool { other is UITapGestureRecognizer }
+
+    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        guard let textView, let index = lineIndex(at: gesture.location(in: textView)) else { return }
+        let line = projection.lines[index]
+        if isMarker(gesture.location(in: textView), index) { toggleCheck(line) } else if line.block.access == .table { openTable(line.blockID) }
+    }
+
+    private func toggleCheck(_ line: NoteEditorLine) {
+        let isOn = line.block.props["checked"]?.boolValue == true
+        apply { _, _ in [.update(id: line.blockID, blockType: nil, props: NoteJSONObject([("checked", .bool(!isOn))]))] }
+    }
+
+    func accessibilityActions() -> [UIAccessibilityCustomAction] {
+        guard let textView, session.isEditable else { return [] }
+        let line = projection.lines[projection.lineIndex(at: textView.selectedRange.location)]
+        if line.block.type == "checkListItem" {
+            return [UIAccessibilityCustomAction(name: renderer.strings.toggleCheck) { [weak self] _ in self?.toggleCheck(line); return true }]
+        }
+        if line.block.access == .table {
+            return [UIAccessibilityCustomAction(name: renderer.strings.editTable) { [weak self] _ in self?.openTable(line.blockID); return true }]
+        }
+        return []
+    }
+
+    func openTable(_ blockID: String) {
+        guard let textView, case .table(let table)? = session.file.block(id: blockID)?.content else { return }
+        var responder: UIResponder? = textView
+        while let next = responder, !(next is UIViewController) { responder = next.next }
+        guard let owner = responder as? UIViewController, owner.presentedViewController == nil else { return }
+        let sheet = NoteTableEditor(table: table) { [weak self] cells in
+            guard let self else { return }
+            self.apply { file, _ in
+                guard case .table(let current)? = file.block(id: blockID)?.content else { return [] }
+                return cells.compactMap { cell, text in
+                    guard let items = current[cell], let change = NoteInlineText.difference(from: NoteInlineText.plain(items), to: text) else { return nil }
+                    return .replaceText(id: blockID, cell: cell, from: change.from, to: change.to, expect: change.expect, text: change.text)
+                }
+            }
+        }
+        .environment(\.notesStrings, renderer.strings)
+        .environment(\.notesTheme, renderer.theme)
+        owner.present(UIHostingController(rootView: sheet), animated: true)
+    }
+}
+
+/// The cells of a table as text fields. All changes are one undo step.
+struct NoteTableEditor: View {
+    let table: NoteTableContent
+    let onDone: @MainActor ([NoteCellIndex: String]) -> Void
+    @State private var texts: [NoteCellIndex: String] = [:]
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.notesStrings) private var strings
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                ForEach(0..<table.rowCount, id: \.self) { row in
+                    Section {
+                        ForEach(0..<table.columnCount(row: row), id: \.self) { column in
+                            let cell = NoteCellIndex(row: row, column: column)
+                            TextField(strings.cell(cell), text: Binding(
+                                get: { texts[cell] ?? NoteInlineText.plain(table[cell] ?? []) }, set: { texts[cell] = $0 }), axis: .vertical)
+                                .accessibilityLabel(strings.cell(cell))
+                        }
+                    }
+                }
+            }
+            .navigationTitle(strings.editTable)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(strings.cancel) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(strings.done) { onDone(texts); dismiss() } }
+            }
+        }
+    }
+}
+
+/// The large title. It tells the session when an input method composes, so that no half word is saved.
+struct NoteTitleField: UIViewRepresentable {
+    let session: NoteDocumentSession
+    let text: String
+    let isEditable: Bool
+    let onReturn: @MainActor () -> Void
+    @Environment(\.notesStrings) private var strings
+    @Environment(\.notesTheme) private var theme
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView(usingTextLayoutManager: true)
+        view.delegate = context.coordinator
+        view.isScrollEnabled = false
+        view.backgroundColor = .clear
+        view.textContainerInset = .zero
+        view.textContainer.lineFragmentPadding = 0
+        view.adjustsFontForContentSizeCategory = true
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.accessibilityIdentifier = "notes.editor.title"
+        let label = context.coordinator.placeholder
+        label.textColor = .placeholderText
+        label.adjustsFontForContentSizeCategory = true
+        label.isAccessibilityElement = false
+        view.addSubview(label)
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.session = session
+        coordinator.onReturn = onReturn
+        let font = UIFontMetrics(forTextStyle: .title1).scaledFont(for: .systemFont(ofSize: 28, weight: .bold))
+        if view.font != font { view.font = font }
+        view.textColor = UIColor(theme.primaryText)
+        view.isEditable = isEditable
+        view.accessibilityLabel = strings.titlePlaceholder
+        view.accessibilityHint = isEditable ? nil : strings.titleReadOnly
+        view.accessibilityTraits.insert(.header)
+        if view.markedTextRange == nil, !view.text.utf16.elementsEqual(text.utf16) {
+            let selected = view.selectedRange
+            view.text = text
+            view.selectedRange = NSRange(location: min(selected.location, view.text.utf16.count), length: 0)
+        }
+        coordinator.placeholder.font = font
+        coordinator.placeholder.text = strings.titlePlaceholder
+        coordinator.placeholder.sizeToFit()
+        coordinator.placeholder.isHidden = !view.text.isEmpty
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        return CGSize(width: width, height: ceil(uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height))
+    }
+
+    @MainActor final class Coordinator: NSObject, UITextViewDelegate {
+        weak var session: NoteDocumentSession?
+        var onReturn: @MainActor () -> Void = {}
+        let placeholder = UILabel()
+
+        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            if text == "\n" { onReturn(); return false }
+            if text.contains(where: \.isNewline) {
+                view.replaceSelection(with: text.components(separatedBy: .newlines).joined(separator: " "))
+                return false
+            }
+            return true
+        }
+
+        func textViewDidChange(_ view: UITextView) {
+            placeholder.isHidden = !view.text.isEmpty
+            guard let session else { return }
+            if view.markedTextRange != nil { session.composition.setComposing(true); return }
+            try? session.setTitle(view.text)
+            session.composition.setComposing(false)
+        }
+
+        func textViewDidEndEditing(_ view: UITextView) { textViewDidChange(view) }
+    }
+}
+
+private extension UITextView {
+    func replaceSelection(with text: String) {
+        if let range = selectedTextRange { replace(range, withText: text) }
+    }
+}
+#endif

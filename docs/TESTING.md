@@ -21,6 +21,8 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 - The speech server has its own tests, without a model or a GPU: `cd server && uv run pytest test_server.py -q`. They need a Mac with Apple Silicon, because its packages do.
 - The site: `npm run build:site`, `npm run check:site`, `node scripts/aeo-gen.mjs --check`, `node scripts/aeo-audit.mjs`.
 
+**The Swift package:** `swift test` runs its core on Linux, and `node ios/Scripts/verify-e11-roundtrip.mjs` sends notes from the web engine to the native core and back. It needs a Swift 6 toolchain. The views need a Mac with Xcode 16 and an iOS 18 simulator: [commands](../ios/README.md#check-it).
+
 **Before you say that a change is done:** `npm run check` and `npm run test:integration`. For a change of sync or of operations also `npm run test:stress`.
 
 ## Which file tests what
@@ -58,4 +60,4 @@ Read the file list. For a real check, run `npm pack`, install the file in an emp
 
 ## What no test covers
 
-Real phones, Safari, Firefox, a real input method, a screen reader, a microphone, a speech model, a real network, a server with a database, a paper print. If you check one by hand, write down the version, the device and the steps in [HANDOFF.md](HANDOFF.md).
+Real phones, also for the Swift package, Safari, Firefox, a real input method, a screen reader, a microphone, a speech model, a real network, a server with a database, a paper print. If you check one by hand, write down the version, the device and the steps in [HANDOFF.md](HANDOFF.md).

@@ -42,6 +42,8 @@ What the package bounds, what it does not promise, and what your app does for ea
 
 **Access.** `editable={false}`, a valid operation and a valid batch are no permission.
 
+**iOS.** `NotesUI` edits text, lists, headings and table cells. It has no sync client, and shows images as cards: [what is not supported](../ios/README.md#not-supported). Its operation errors have the codes of the engine below.
+
 ## Bounds
 
 | What | Bound | Then |

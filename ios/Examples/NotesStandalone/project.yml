@@ -1,0 +1,53 @@
+name: NotesStandalone
+options:
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+packages:
+  NotesUI:
+    path: ../../..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGNING_ALLOWED: "NO"
+    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.0"
+targets:
+  NotesStandalone:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: NotesUI
+        product: NotesUI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.notes-standalone
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        GENERATE_INFOPLIST_FILE: "YES"
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: "YES"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        TARGETED_DEVICE_FAMILY: "1,2"
+  NotesStandaloneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [NotesStandaloneUITests]
+    dependencies:
+      - target: NotesStandalone
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.notes-standalone.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: NotesStandalone
+schemes:
+  NotesStandalone:
+    build:
+      targets:
+        NotesStandalone: all
+        NotesStandaloneUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets: [NotesStandaloneUITests]
