@@ -10,7 +10,7 @@ on:
       ods_ref:
         description: "Commit SHA, branch, or tag of phil8-li/open-design-system for NotesLab (defaults to pinned SHA)"
         required: false
-        default: "c0d71220d0621eecb6da6627ab214245e4ba05fa"
+        default: "083f1382f5ef09195816035ced3bf6ad1c869c79"
         type: string
       runner:
         description: "macOS runner label (default: macos-15-intel for Xcode 16 + iOS 18)"
@@ -32,7 +32,7 @@ concurrency:
 
 env:
   # Pinned full commit SHA of phil8-li/open-design-system used by NotesLab on push/PR.
-  DEFAULT_ODS_SHA: c0d71220d0621eecb6da6627ab214245e4ba05fa
+  DEFAULT_ODS_SHA: 083f1382f5ef09195816035ced3bf6ad1c869c79
 
 jobs:
   # Standalone verification: NEVER checks out open-design-system.
