@@ -99,7 +99,9 @@ import XCTest
         // On iOS 18 the first tap can be consumed by keyboard presentation.
         // Focus first so the double tap selects the word instead of placing a caret.
         word.tap()
-        XCTAssertTrue(any("notes.command.format").isHittable)
+        // The keyboard moves the toolbar. Wait for the button to accept a tap.
+        let format = any("notes.command.format")
+        XCTAssertTrue(format.wait(for: \.isHittable, toEqual: true, timeout: 10))
         word.doubleTap()
         let hadKeyboard = app.keyboards.firstMatch.exists
         tap("notes.command.format")
