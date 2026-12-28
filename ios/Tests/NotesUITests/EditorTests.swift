@@ -216,6 +216,39 @@ import XCTest
         XCTAssertEqual(bench.session.file.block(id: "a")?.plainText, "oneX")
     }
 
+    func testShorterEditorKeepsTheSelectedWordAboveTheFormatPanel() async throws {
+        let bench = await bench((0..<25).map { paragraph("p\($0)", "Selected word") })
+        let view = bench.view
+        view.insets = UIEdgeInsets(top: 160, left: 12, bottom: 24, right: 12)
+        view.layoutIfNeeded()
+        XCTAssertTrue(view.becomeFirstResponder())
+        let word = NSRange(location: 0, length: 8)
+        view.selectedRange = word
+        view.layoutIfNeeded()
+        view.frame.size.height = 120
+        view.layoutIfNeeded()
+        let rect = view.firstRect(for: try XCTUnwrap(view.selectedTextRange))
+        XCTAssertLessThanOrEqual(rect.maxY, view.bounds.maxY - view.adjustedContentInset.bottom + 1)
+        XCTAssertGreaterThanOrEqual(rect.minY, view.bounds.minY + view.adjustedContentInset.top - 1)
+        XCTAssertEqual(view.selectedRange, word)
+        XCTAssertTrue(view.isFirstResponder)
+    }
+
+    func testShorterEditorDoesNotJumpToAnOffscreenSelection() async throws {
+        let bench = await bench((0..<100).map { paragraph("p\($0)", "Word number \($0)") })
+        let view = bench.view
+        XCTAssertTrue(view.becomeFirstResponder())
+        view.selectedRange = NSRange(location: view.textStorage.length - 2, length: 1)
+        view.layoutIfNeeded()
+        view.setContentOffset(.zero, animated: false)
+        view.layoutIfNeeded()
+        let rect = view.firstRect(for: try XCTUnwrap(view.selectedTextRange))
+        XCTAssertGreaterThan(rect.minY, view.bounds.maxY)
+        view.frame.size.height = 180
+        view.layoutIfNeeded()
+        XCTAssertEqual(view.contentOffset.y, 0, accuracy: 1)
+    }
+
     func testNewWidthKeepsTheFirstVisibleLine() async {
         let bench = await bench((0..<120).map { paragraph("p\($0)", "Line \($0) " + String(repeating: "word ", count: 20)) })
         func firstLine() -> Int? {

@@ -77,6 +77,8 @@ final class NoteTextView: UITextView {
     override var undoManager: UndoManager? { nil }
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
+    private var previousViewport: CGRect = .zero
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let width = max(0, bounds.width - insets.left - insets.right)
@@ -90,6 +92,22 @@ final class NoteTextView: UITextView {
         let next = UIEdgeInsets(top: top, left: insets.left, bottom: max(insets.bottom, 24), right: insets.right)
         if textContainerInset != next { textContainerInset = next }
         controller?.layoutChanged()
+        keepSelectionInView()
+    }
+
+    // The keyboard and command panel can reduce the viewport without changing
+    // the selection. Only follow a selection that was on screen before the resize.
+    private func keepSelectionInView() {
+        let visible = bounds.inset(by: adjustedContentInset)
+        let prior = previousViewport
+        previousViewport = visible
+        guard visible.height > 0, visible.height < prior.height, visible.width == prior.width,
+              isFirstResponder, !isTracking, !isDecelerating, markedTextRange == nil,
+              let range = selectedTextRange else { return }
+        let line = range.isEmpty ? caretRect(for: range.start) : firstRect(for: range)
+        guard !line.isNull, line.height > 0, line.intersects(prior), line.maxY > visible.maxY else { return }
+        let margin = min(12, max(0, (visible.height - line.height) / 2))
+        scrollRectToVisible(line.insetBy(dx: 0, dy: -margin), animated: false)
     }
 
     override func safeAreaInsetsDidChange() {
