@@ -128,7 +128,7 @@ async function main() {
       })
       await page.goto(`${srv.url}?utm_source=x&utm_campaign=noop`, { waitUntil: "networkidle" })
       await page.waitForTimeout(300)
-      await page.click("#hero-copy-install")
+      await page.click("#copy-install")
       const noop = await page.evaluate(() => ({ events: window.__events.length, pathType: typeof window.goatcounter.path }))
       assert.deepEqual(noop, { events: 0, pathType: "undefined" }, "empty site code must be a strict no-op")
       await ctx.close()
@@ -164,15 +164,13 @@ async function main() {
         })
       })
 
-      // Click install button twice rapidly to prove immunity to aria-label mutation
-      await page.click("#hero-copy-install")
-      await page.click("#cmd-headless-install [data-copy]")
-      await page.click("#cmd-headless-install [data-copy]")
-      await page.click('[data-cmd-mode="clone"]')
-      await page.click("#cmd-headless-clone [data-copy]")
-      await page.click("#cmd-headless-clone [data-copy]")
-      await page.click("#tab-headless")
-      await page.click(".hl-code-wrap [data-copy]")
+      // Copy twice rapidly to prove immunity to label mutation.
+      await page.click('#copy-install')
+      await page.click('#copy-engine')
+      await page.click('#copy-engine')
+      await page.click('[data-copy-text="git clone"]')
+      await page.click('[data-copy-text="git clone"]')
+      await page.click('[data-copy-from="#quickstart"]')
       await page.click('a[href="https://github.com/phil8-li/open-note-editor"]')
       await page.click('a[href="./compare/"]')
       await page.click('a[href="./setup.md"]')
@@ -194,8 +192,8 @@ async function main() {
       for (const id of ["#sm-dmg", "#sm-zip", "#sm-tgz", "#sm-rel", "#sm-hash"]) await page.click(id)
 
       // Demo interaction twice -> must fire once
-      await page.click("#tab-contract")
-      await page.click("#tab-transitions")
+      await page.click('[data-value=meeting]')
+      await page.click('[data-value=changed]')
 
       // Scroll 50% and 90%
       await page.evaluate(() => {

@@ -274,7 +274,9 @@ function buildIndexMd(entity, dateModified) {
     "",
     "## Live browser playground and demo",
     "",
-    `Both the embedded playground on [${entity.url}#playground](${entity.url}#playground) and the full-screen editor at [${entity.demoUrl}](${entity.demoUrl}) run 100% client-side with ${c.demoSampleNotes} sample notes (Editorial essay, Product review, EN + 中文 sync, Voice mode sync) and ${c.voiceSampleTranscripts} bilingual voice transcript samples (EN + 中文 mixed, English product review, 中文项目复盘) in Stream or Instant playback.`,
+    `[Check that no word changed](${entity.url}#demo) formats meeting notes, English and Chinese, or your own text locally. A fourth example shows a rejected change.`,
+    "",
+    `The full-screen editor at [${entity.demoUrl}](${entity.demoUrl}) runs in the browser with ${c.demoSampleNotes} sample notes (Editorial essay, Product review, EN + 中文 sync, Voice mode sync) and ${c.voiceSampleTranscripts} bilingual voice transcript samples (EN + 中文 mixed, English product review, 中文项目复盘) in Stream or Instant playback.`,
     "",
     "- **Format note** executes the deterministic `draftStructure` rule engine validated through the real `proposeNoteFormat` contract (no live LLM API call).",
     "- **Voice mode** uses the built-in `bilingual-heuristic-v1` formatter and optional browser Web Speech API dictation when invoked. Static hosting never polls `127.0.0.1:8765` or uploads audio files; run `npm run voice:server` locally on Apple Silicon for Qwen3-ASR and Qwen3-4B.",
@@ -355,7 +357,7 @@ function buildIndexMd(entity, dateModified) {
   lines.push(`- Repository source code: [MIT License](${entity.codeRepository}/blob/main/LICENSE) (Copyright 2026 Haoyang Li).`)
   lines.push(`- ${entity.upstreamLicenseNote}`)
   lines.push("- Standalone UI uses `@phil8-li/open-design-system` and `@phil8-li/open-icon-library` as optional peers; `./react` and `./core` work without them.")
-  lines.push("- Bundled landing-page web fonts Inter and Instrument Sans are licensed under SIL OFL 1.1. Custom editor icon geometry follows Lucide under the ISC License. Fast-justify includes a subset of TeX US-English Liang hyphenation patterns.")
+  lines.push("- Bundled landing-page web fonts Instrument Sans and Fragment Mono are licensed under SIL OFL 1.1. Custom editor icon geometry follows Lucide under the ISC License. Fast-justify includes a subset of TeX US-English Liang hyphenation patterns.")
   lines.push("- Optional local voice server models are downloaded at runtime from Hugging Face and are not redistributed in the repository.")
   lines.push("")
 
@@ -739,15 +741,15 @@ function buildCompareHtml(entity, dateModified) {
     .join("\n")
 
   return `<!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(desc)}">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
-  <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#ffffff">
   <link rel="canonical" href="${escapeHtml(entity.compareUrl)}">
   <link rel="icon" href="../favicon.ico" sizes="any">
   <link rel="icon" type="image/svg+xml" href="../favicon.svg">
@@ -767,446 +769,39 @@ function buildCompareHtml(entity, dateModified) {
   <meta name="twitter:description" content="${escapeHtml(desc)}">
   <meta name="twitter:image" content="${escapeHtml(entity.ogImage)}">
   <meta name="twitter:image:alt" content="${escapeHtml(entity.ogImageAlt)}">
-  <link rel="preload" href="../fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="../fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/InstrumentSans-wdth-wght-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/FragmentMono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <script type="application/ld+json">
 ${safeJson}
   </script>
-  <style>
-    @font-face {
-      font-family: "Instrument Sans";
-      src: url("../fonts/InstrumentSans-latin.woff2") format("woff2");
-      font-weight: 400 700;
-      font-style: normal;
-      font-display: swap;
-    }
-    @font-face {
-      font-family: "Inter";
-      src: url("../fonts/InterVariable-latin.woff2") format("woff2");
-      font-weight: 100 900;
-      font-style: normal;
-      font-display: swap;
-    }
-    :root {
-      color-scheme: dark;
-      --bg: #000000;
-      --surface: #0a0a0a;
-      --surface-2: #141414;
-      --text: #fafafa;
-      --text-2: #a1a1aa;
-      --text-3: #8a8a93;
-      --accent: #60a5fa;
-      --accent-text: #8ab4f8;
-      --accent-fill: #1d4ed8;
-      --accent-on: #ffffff;
-      --line: rgb(255 255 255 / 0.09);
-      --line-strong: rgb(255 255 255 / 0.16);
-      --btn-ink: #0b0b0b;
-      --btn-fill-hover: #ffffff;
-      --nav-frost: rgb(0 0 0 / 0.78);
-      --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-      --display: "Instrument Sans", var(--font);
-      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-      --wrap: 1120px;
-      --wrap-wide: 1240px;
-      --gutter: clamp(16px, 4vw, 40px);
-      --radius-control: 10px;
-      --radius-table: 14px;
-      --radius-frame: 20px;
-      --ease-hover: cubic-bezier(0.4, 0, 0.2, 1);
-    }
-    @media (prefers-contrast: more) {
-      :root {
-        --text-2: var(--text);
-        --text-3: var(--text);
-        --line: rgb(255 255 255 / 0.34);
-        --line-strong: rgb(255 255 255 / 0.56);
-        --nav-frost: rgb(0 0 0 / 0.96);
-      }
-    }
-    @media (prefers-reduced-transparency: reduce) {
-      :root { --nav-frost: var(--bg); }
-    }
-    *, *::before, *::after { box-sizing: border-box; }
-    html {
-      background: var(--bg);
-      color: var(--text);
-      font-family: var(--font);
-      font-size: 16px;
-      line-height: 1.625;
-      font-feature-settings: "cv11", "ss01";
-      -webkit-text-size-adjust: 100%;
-      -webkit-tap-highlight-color: transparent;
-      -webkit-font-smoothing: antialiased;
-      scroll-behavior: smooth;
-      scroll-padding-block-start: 80px;
-    }
-    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-    body { margin: 0; width: 100%; background: var(--bg); color: var(--text); overflow-x: clip; }
-    main:focus { outline: none; }
-    a {
-      color: var(--text);
-      text-decoration-color: rgb(255 255 255 / 0.32);
-      text-underline-offset: 3px;
-      text-decoration-thickness: 1px;
-      transition: color 150ms var(--ease-hover), text-decoration-color 150ms var(--ease-hover);
-    }
-    @media (hover: hover) and (pointer: fine) {
-      a:hover { text-decoration-color: currentColor; }
-    }
-    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
-    .skip-link {
-      position: fixed;
-      top: -120px;
-      left: 16px;
-      z-index: 120;
-      padding: 10px 16px;
-      border-radius: var(--radius-control);
-      background: var(--text);
-      color: var(--btn-ink);
-      font-size: 0.875rem;
-      font-weight: 600;
-      text-decoration: none;
-    }
-    .skip-link:focus { top: 14px; }
-    .wrap {
-      width: 100%;
-      max-width: calc(var(--wrap-wide) + 2 * var(--gutter));
-      margin-inline: auto;
-      padding-inline: var(--gutter);
-    }
-    .site-nav {
-      position: sticky;
-      top: 0;
-      z-index: 40;
-      background: var(--nav-frost);
-      -webkit-backdrop-filter: blur(18px) saturate(1.6);
-      backdrop-filter: blur(18px) saturate(1.6);
-      border-bottom: 1px solid var(--line);
-    }
-    .nav-inner {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px 24px;
-      min-height: 64px;
-      padding-block: 10px;
-      flex-wrap: wrap;
-    }
-    .brand-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
-    .brand {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      min-height: 32px;
-      text-decoration: none;
-      font: 600 0.9375rem/1 var(--display);
-      letter-spacing: -0.02em;
-      color: var(--text);
-      white-space: nowrap;
-    }
-    .crumb-sep { color: var(--text-3); font-family: var(--mono); font-size: 0.8125rem; }
-    .crumb-cur { color: var(--text-2); font-size: 0.875rem; white-space: nowrap; }
-    .nav-links { display: flex; align-items: center; gap: 10px 18px; flex-wrap: wrap; }
-    .nav-links a:not(.btn) {
-      text-decoration: none;
-      color: var(--text-2);
-      font-size: 0.875rem;
-      white-space: nowrap;
-      min-height: 32px;
-      display: inline-flex;
-      align-items: center;
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .nav-links a:not(.btn):hover { color: var(--text); }
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      min-height: 44px;
-      padding: 0 18px;
-      border: 1px solid transparent;
-      border-radius: var(--radius-control);
-      font: 500 0.9375rem/1 var(--font);
-      letter-spacing: -0.01em;
-      text-decoration: none;
-      white-space: nowrap;
-      touch-action: manipulation;
-      transition: background-color 150ms var(--ease-hover), border-color 150ms var(--ease-hover), color 150ms var(--ease-hover);
-    }
-    .btn-sm { min-height: 36px; padding: 0 14px; font-size: 0.875rem; }
-    .btn-primary { background: var(--text); color: var(--btn-ink); }
-    .btn-secondary {
-      background: rgb(255 255 255 / 0.03);
-      color: var(--text);
-      border-color: var(--line-strong);
-    }
-    @media (hover: hover) and (pointer: fine) {
-      .btn-primary:hover { background: var(--btn-fill-hover); text-decoration: none; }
-      .btn-secondary:hover { background: rgb(255 255 255 / 0.07); text-decoration: none; }
-    }
-    .band { width: 100%; padding-block: clamp(48px, 6.5vw, 88px); border-bottom: 1px solid var(--line); }
-    .band-0 { background: var(--bg); }
-    .band-1 { background: var(--surface); }
-    .hero { padding-block: clamp(48px, 6.5vw, 84px) clamp(36px, 4.5vw, 60px); }
-    h1 {
-      margin: 0 0 18px;
-      font: 500 clamp(2rem, 4.6vw, 3.375rem)/1.12 var(--display);
-      letter-spacing: -0.035em;
-      color: var(--text);
-      text-wrap: balance;
-      max-width: 24ch;
-    }
-    .lead {
-      margin: 0 0 26px;
-      font-size: clamp(1rem, 1.3vw, 1.125rem);
-      line-height: 1.62;
-      color: var(--text-2);
-      max-width: 72ch;
-      text-wrap: pretty;
-    }
-    .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
-    .meta-strip {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 10px 20px;
-      padding-top: 18px;
-      border-top: 1px solid var(--line);
-      font-size: 0.875rem;
-      color: var(--text-3);
-    }
-    .meta-strip a { color: var(--accent-text); min-height: 32px; display: inline-flex; align-items: center; }
-    @media (hover: hover) and (pointer: fine) {
-      .meta-strip a:hover { color: var(--text); }
-    }
-    .section-head { margin-bottom: 28px; }
-    h2 {
-      margin: 0 0 10px;
-      font: 500 clamp(1.625rem, 3vw, 2.375rem)/1.14 var(--display);
-      letter-spacing: -0.03em;
-      color: var(--text);
-      text-wrap: balance;
-    }
-    .section-summary {
-      margin: 0;
-      font-size: 0.96875rem;
-      line-height: 1.6;
-      color: var(--text-2);
-      max-width: 72ch;
-      text-wrap: pretty;
-    }
-    h3 {
-      margin: 0 0 8px;
-      font: 600 1.0625rem/1.32 var(--display);
-      letter-spacing: -0.015em;
-      color: var(--text);
-    }
-    .scroll-hint { display: none; margin: 0 0 10px; font-family: var(--mono); font-size: 0.8125rem; color: var(--text-3); }
-    @media (max-width: 1180px) { .scroll-hint { display: block; } }
-    .table-scroll {
-      width: 100%;
-      overflow-x: auto;
-      -webkit-overflow-scrolling: touch;
-      border: 1px solid var(--line-strong);
-      border-radius: var(--radius-table);
-      background: var(--bg);
-    }
-    table {
-      width: 100%;
-      border-collapse: separate;
-      border-spacing: 0;
-      text-align: left;
-      font-size: 0.875rem;
-      line-height: 1.5;
-    }
-    caption {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      padding: 0;
-      margin: -1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-      border: 0;
-    }
-    .compare-table { min-width: 1040px; font-size: 0.84375rem; line-height: 1.48; }
-    .support-table { min-width: 740px; }
-    .entry-table { min-width: 860px; }
-    thead th {
-      padding: 14px;
-      font-size: 0.8125rem;
-      font-weight: 600;
-      color: var(--text);
-      border-bottom: 1px solid var(--line-strong);
-      vertical-align: bottom;
-    }
-    tbody th, tbody td {
-      padding: 13px 14px;
-      vertical-align: top;
-      border-bottom: 1px solid var(--line);
-    }
-    tbody tr:last-child th, tbody tr:last-child td { border-bottom: 0; }
-    tbody th { font-weight: 500; color: var(--text); width: 172px; }
-    .entry-table tbody th { width: 320px; }
-    tbody td { color: var(--text-2); }
-    .num { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text); }
-    .compare-table thead th:first-child,
-    .compare-table tbody th,
-    .support-table thead th:first-child,
-    .support-table tbody th {
-      position: sticky;
-      left: 0;
-      z-index: 2;
-      background: var(--bg);
-      border-right: 1px solid var(--line);
-    }
-    .compare-table .col-featured {
-      position: relative;
-      z-index: 1;
-      background: var(--surface-2);
-      color: var(--text);
-      border-left: 1px solid var(--line-strong);
-      border-right: 1px solid var(--line-strong);
-    }
-    .compare-table thead .col-featured { box-shadow: inset 0 2px 0 0 var(--accent); }
-    .featured-tag { display: inline-flex; align-items: center; gap: 7px; color: var(--accent-text); }
-    .featured-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
-    .table-note {
-      margin: 16px 0 0;
-      font-size: 0.875rem;
-      line-height: 1.55;
-      color: var(--text-3);
-      max-width: 84ch;
-    }
-    code {
-      font-family: var(--mono);
-      font-size: 0.86em;
-      color: var(--text);
-      word-break: break-word;
-    }
-    .fit-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      border: 1px solid var(--line-strong);
-      border-radius: var(--radius-frame);
-      overflow: hidden;
-      background: rgb(255 255 255 / 0.02);
-    }
-    .fit-cell { padding: 24px 26px; border-bottom: 1px solid var(--line); }
-    .fit-cell:nth-child(odd) { border-right: 1px solid var(--line); }
-    .fit-cell:nth-last-child(-n+2) { border-bottom: 0; }
-    .fit-cell.span-2 { grid-column: 1 / -1; border-right: 0; border-bottom: 0; }
-    .fit-cell p { margin: 0; font-size: 0.9375rem; line-height: 1.6; color: var(--text-2); text-wrap: pretty; }
-    @media (max-width: 760px) {
-      .fit-grid { grid-template-columns: minmax(0, 1fr); }
-      .fit-cell:nth-child(odd) { border-right: 0; }
-      .fit-cell:nth-last-child(-n+2) { border-bottom: 1px solid var(--line); }
-      .fit-cell:last-child { border-bottom: 0; }
-      .fit-cell.span-2 { grid-column: auto; }
-      .compare-table tbody th, .support-table tbody th { width: 132px; }
-      .entry-table tbody th { width: 196px; }
-      .nav-inner { flex-wrap: nowrap; }
-      .nav-links a:not(.btn) { display: none; }
-    }
-    .alt-heading { margin-top: 44px; margin-bottom: 18px; }
-    .alt-list {
-      border: 1px solid var(--line-strong);
-      border-radius: var(--radius-frame);
-      overflow: hidden;
-      background: rgb(255 255 255 / 0.02);
-    }
-    .alt-row {
-      display: grid;
-      grid-template-columns: minmax(190px, 260px) minmax(0, 1fr);
-      gap: 8px 24px;
-      padding: 20px 26px;
-      border-bottom: 1px solid var(--line);
-    }
-    .alt-row:last-child { border-bottom: 0; }
-    .alt-name { margin: 0; font: 600 0.96875rem/1.4 var(--display); color: var(--text); }
-    .alt-body { margin: 0; font-size: 0.9375rem; line-height: 1.6; color: var(--text-2); text-wrap: pretty; }
-    @media (max-width: 680px) {
-      .alt-row { grid-template-columns: minmax(0, 1fr); padding: 18px 20px; }
-      .nav-links { gap: 8px 14px; }
-    }
-    @media (max-width: 520px) {
-      .crumb-sep, .crumb-cur { display: none; }
-      .nav-inner { gap: 10px 12px; }
-    }
-    .sub-heading { margin: 36px 0 14px; font-size: 1.125rem; }
-    .qa-list { border-top: 1px solid var(--line-strong); }
-    .qa-item { padding-block: 22px; border-bottom: 1px solid var(--line); }
-    .qa-item h3 { margin: 0 0 10px; font-size: 1.125rem; font-weight: 500; }
-    .qa-a { margin: 0; font-size: 0.96875rem; line-height: 1.65; color: var(--text-2); max-width: 78ch; text-wrap: pretty; }
-    .site-footer { background: var(--bg); padding-block: clamp(40px, 5vw, 64px); }
-    .footer-row {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 16px 28px;
-      padding-bottom: 24px;
-      border-bottom: 1px solid var(--line);
-    }
-    .footer-links {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px 22px;
-      font-size: 0.875rem;
-    }
-    .footer-links a { color: var(--text-2); text-decoration: none; min-height: 32px; display: inline-flex; align-items: center; }
-    @media (hover: hover) and (pointer: fine) {
-      .footer-links a:hover { color: var(--text); text-decoration: underline; }
-    }
-    .footer-meta {
-      margin-top: 20px;
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 8px 18px;
-      font-size: 0.84375rem;
-      color: var(--text-3);
-    }
-  </style>
+  <link rel="stylesheet" href="../styles.css">
+  <script type="module">
+    import { initFamily } from "../family-motion.js"
+    initFamily()
+  </script>
 </head>
-<body>
+<body id="top">
   <a class="skip-link" href="#main">Skip to content</a>
-
-  <header class="site-nav">
-    <div class="wrap nav-inner">
-      <div class="brand-group">
-        <a class="brand" href="../"><img src="../favicon.svg" width="24" height="24" alt="">Open Note Editor</a>
-        <span class="crumb-sep" aria-hidden="true">/</span>
-        <span class="crumb-cur">Compare</span>
-      </div>
-      <nav class="nav-links" aria-label="Comparison sections">
-        <a href="#comparison">Matrix</a>
-        <a href="#fit">When it fits</a>
-        <a href="#entrypoints">Entry points</a>
-        <a href="#faq">FAQ</a>
-        <a href="../setup.md">Setup guide</a>
-        <a class="btn btn-primary btn-sm" href="../demo/">Try the demo</a>
-      </nav>
-    </div>
+  <header class="nav" data-nav data-on="paper">
+    <div class="nav-id"><a class="nav-name" href="../">Open Note Editor</a></div>
+    <nav class="nav-links" aria-label="Comparison sections">
+      <a data-wide href="#comparison">Matrix</a>
+      <a data-wide href="#fit">When it fits</a>
+      <a data-wide href="#entrypoints">Entry points</a>
+      <a href="#faq">FAQ</a>
+      <a data-wide href="../setup.md">Setup guide</a>
+      <a href="../demo/">Try the demo</a>
+    </nav>
   </header>
-
   <main id="main" tabindex="-1">
-    <section class="band band-0 hero" aria-labelledby="page-title">
-      <div class="wrap">
-        <h1 id="page-title">Compare Open Note Editor with other React block editors</h1>
+    <article class="wrap doc">
+        <h1 class="section-title" id="page-title">Compare Open Note Editor with other React block editors</h1>
         <p class="lead">Open Note Editor by Haoyang (Phil) Li is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.</p>
-        <div class="hero-actions">
-          <a class="btn btn-primary" href="../#playground">Try the editor</a>
-          <a class="btn btn-secondary" href="../demo/">Full-screen demo</a>
-          <a class="btn btn-secondary" href="../setup.md">Setup for agents</a>
-          <a class="btn btn-secondary" href="${escapeHtml(entity.codeRepository)}" target="_blank" rel="noopener">GitHub</a>
+        <div class="steps-foot">
+          <a class="btn" href="../#playground">Try the editor</a>
+          <a class="link" href="../demo/">Full-screen demo</a>
+          <a class="link" href="../setup.md">Setup for agents</a>
+          <a class="link" href="${escapeHtml(entity.codeRepository)}" target="_blank" rel="noopener">GitHub</a>
         </div>
         <div class="meta-strip">
           <span>Updated <time datetime="${escapeHtml(dateModified)}">${escapeHtml(longDate)}</time></span>
@@ -1214,17 +809,14 @@ ${safeJson}
           <a href="./index.md">Read as Markdown</a>
           <a href="../llms.txt">llms.txt</a>
         </div>
-      </div>
-    </section>
 
     <section class="band band-1" id="comparison" aria-labelledby="h-comparison">
-      <div class="wrap">
         <div class="section-head">
           <h2 id="h-comparison">How Open Note Editor compares side by side</h2>
           <p class="section-summary">Compare document model, styling surface, exact-text AI validation, headless agent support, transitions, bilingual typography, voice capture, collaboration, distribution, and licensing.</p>
         </div>
         <p class="scroll-hint" aria-hidden="true">Scroll horizontally to view all columns</p>
-        <div class="table-scroll" tabindex="0" role="region" aria-label="Block editor comparison table">
+        <div class="table" tabindex="0" role="region" aria-label="Block editor comparison table">
           <table class="compare-table">
             <caption>Comparison of Open Note Editor, BlockNote, Tiptap, Plate, Lexical, Editor.js, and hosted note apps across architecture, capabilities, distribution, and licensing</caption>
             <thead>
@@ -1239,11 +831,9 @@ ${compRows}
           </table>
         </div>
         <p class="table-note">${escapeHtml(entity.comparison.note)}</p>
-      </div>
     </section>
 
     <section class="band band-0" id="fit" aria-labelledby="h-fit">
-      <div class="wrap">
         <div class="section-head">
           <h2 id="h-fit">When Open Note Editor fits well</h2>
           <p class="section-summary">Pick Open Note Editor when your application needs strict formatting validation, bilingual typography or voice notes, and full ownership of storage and models.</p>
@@ -1259,18 +849,16 @@ ${fitsHtml}
         <div class="alt-list">
 ${altHtml}
         </div>
-      </div>
     </section>
 
     <section class="band band-1" id="entrypoints" aria-labelledby="h-entrypoints">
-      <div class="wrap">
         <div class="section-head">
           <h2 id="h-entrypoints">Package entry points and supported runtimes</h2>
           <p class="section-summary">Import only the layer your app requires. The standalone root entry pairs with Open Design System and Open Icon Library; <code>./react</code> and <code>./core</code> work without either peer.</p>
         </div>
 
         <h3 class="sub-heading">JavaScript and TypeScript entry points</h3>
-        <div class="table-scroll" tabindex="0" role="region" aria-label="Package entry points table">
+        <div class="table" tabindex="0" role="region" aria-label="Package entry points table">
           <table class="support-table entry-table">
             <caption>Primary JavaScript and TypeScript entry points exported by @phil8-li/open-note-editor</caption>
             <thead>
@@ -1290,7 +878,7 @@ ${entryRows}
         <p class="table-note">${escapeHtml(entity.extraExportsNote)}</p>
 
         <h3 class="sub-heading">Supported runtimes and environments</h3>
-        <div class="table-scroll" tabindex="0" role="region" aria-label="Supported runtimes table">
+        <div class="table" tabindex="0" role="region" aria-label="Supported runtimes table">
           <table class="support-table">
             <caption>Runtimes, frameworks, and voice environments supported by Open Note Editor</caption>
             <thead>
@@ -1306,11 +894,9 @@ ${runtimeRows}
             </tbody>
           </table>
         </div>
-      </div>
     </section>
 
     <section class="band band-0" id="faq" aria-labelledby="h-faq">
-      <div class="wrap">
         <div class="section-head">
           <h2 id="h-faq">Questions about Open Note Editor</h2>
           <p class="section-summary">Direct answers about exact-text AI formatting, installation, entry points, voice mode, transitions, licensing, and contributing.</p>
@@ -1318,15 +904,14 @@ ${runtimeRows}
         <div class="qa-list">
 ${faqHtml}
         </div>
-      </div>
     </section>
+    </article>
   </main>
 
-  <footer class="site-footer">
-    <div class="wrap">
-      <div class="footer-row">
-        <a class="brand" href="../"><img src="../favicon.svg" width="24" height="24" alt="">Open Note Editor</a>
-        <ul class="footer-links">
+  <footer class="footer stage-section" data-compact>
+    <div class="utility">
+      <nav aria-label="Project">
+        <ul>
           <li><a href="../">Home</a></li>
           <li><a href="../#playground">Live playground</a></li>
           <li><a href="../demo/">Full-screen demo</a></li>
@@ -1336,10 +921,11 @@ ${faqHtml}
           <li><a href="${escapeHtml(entity.codeRepository)}" target="_blank" rel="noopener">GitHub</a></li>
           <li><a href="${escapeHtml(entity.codeRepository)}/blob/main/INTEGRATION.md" target="_blank" rel="noopener">Integration guide</a></li>
         </ul>
-      </div>
-      <div class="footer-meta">
+      </nav>
+      <div class="utility-end">
         <span>Open Note Editor by <a href="${escapeHtml(entity.owner.url)}" target="_blank" rel="noopener">${escapeHtml(entity.owner.name)}</a> (${escapeHtml(entity.owner.alternateName)}) · MIT License (BlockNote deps MPL-2.0) · ${c.jsTestCases} JS tests</span>
         <span>Updated <time datetime="${escapeHtml(dateModified)}">${escapeHtml(longDate)}</time></span>
+        <a href="#top">Back to top ↑</a>
       </div>
     </div>
   </footer>

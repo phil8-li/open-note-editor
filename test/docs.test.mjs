@@ -139,9 +139,13 @@ test("versions, entries and counts in the documentation and on the site are thos
   assert.ok(read("README.md").includes(`version ${manifest.version}.`))
   const home = read("site/index.html")
   for (const text of [
-    `v${manifest.version} &middot; ${counts.jsTestCases} JS + ${counts.pythonTestCases} Py tests`, `<dt>${counts.jsTestCases}</dt>`,
-    `Extend the ${counts.jsTestCases} JavaScript test cases`, `<dt>${names["./core"]}</dt>`,
+    `<li>v${manifest.version}</li>`, `<li>${counts.jsTestCases} JavaScript tests</li>`,
+    `<li>${counts.pythonTestCases} Python tests</li>`, `<li>${counts.featuredBlockTypes} block types</li>`,
   ]) assert.ok(home.includes(text), `site/index.html: ${text}`)
+  for (const entry of [".", "./engine", "./core"]) {
+    const row = home.split("\n").find(line => line.includes(`<th scope="row"><code>${entry}</code></th>`))
+    assert.ok(row?.includes(`<td>${names[entry]}</td>`), `site/index.html: runtime exports for ${entry}`)
+  }
   const guide = entity.faq.find(({ q }) => q.includes("contribute")).a
   assert.ok(guide.includes(`all ${counts.jsTestFiles} JavaScript test files / ${counts.jsTestCases} test cases`))
 
