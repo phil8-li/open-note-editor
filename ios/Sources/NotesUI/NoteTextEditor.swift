@@ -300,6 +300,8 @@ final class NoteTextView: UITextView {
     private func restoreTop() {
         guard let textView, let topAnchor, let layout = textView.textLayoutManager, let content = layout.textContentManager,
               let place = content.location(content.documentRange.location, offsetBy: topAnchor.offset) else { return }
+        // Reflow the viewport around the saved paragraph before reading its new frame.
+        _ = layout.textViewportLayoutController.relocateViewport(to: place)
         layout.ensureLayout(for: NSTextRange(location: place))
         guard let fragment = layout.textLayoutFragment(for: place) else { return }
         let distance = min(topAnchor.distance, max(0, fragment.layoutFragmentFrame.height - 1))

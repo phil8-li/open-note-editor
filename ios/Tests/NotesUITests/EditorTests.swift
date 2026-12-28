@@ -228,7 +228,7 @@ import XCTest
         let before = firstLine()
         XCTAssertNotNil(before)
         XCTAssertGreaterThan(before ?? 0, 3)
-        for width in [844.0, 390.0] {
+        for width in [844.0, 390.0, 844.0, 320.0, 390.0] {
             bench.view.frame.size.width = width
             bench.view.layoutIfNeeded()
             XCTAssertEqual(Double(firstLine() ?? -9), Double(before ?? 0), accuracy: 1, "\(width)")
