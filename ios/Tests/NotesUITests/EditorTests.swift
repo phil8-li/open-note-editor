@@ -428,6 +428,57 @@ import XCTest
         XCTAssertGreaterThan(bench.view.textContainerInset.top, 79)
     }
 
+    func testProtectedSelectionCopyCutPasteBackspaceAndComposition() async throws {
+        let b = await bench([paragraph("a", "one"), paragraph("p", "keep"), paragraph("b", "two", type: "heading")])
+        b.session.blockProtection = .init(ids: ["p"])
+        b.controller.sync()
+        b.commands.focus()
+        let original = b.session.file, revision = b.session.revision
+        var announcements: [String] = []
+        b.controller.announce = { announcements.append($0) }
+        b.view.selectedRange = NSRange(location: 4, length: 4)
+        XCTAssertEqual(b.view.text(in: try XCTUnwrap(b.view.selectedTextRange)), "keep")
+        XCTAssertTrue(b.view.canPerformAction(#selector(UIResponderStandardEditActions.copy(_:)), withSender: nil))
+        b.view.cut(nil)
+        XCTAssertEqual(b.view.selectedRange, NSRange(location: 4, length: 4))
+        XCTAssertEqual(announcements, [NotesStrings().protectedBlock])
+
+        let across = NSRange(location: 2, length: 8)
+        b.view.selectedRange = across
+        for replacement in ["", "replace", "paste\ntext"] {
+            XCTAssertFalse(b.controller.textView(b.view, shouldChangeTextIn: across, replacementText: replacement))
+            XCTAssertEqual(b.view.selectedRange, across)
+        }
+        b.view.setMarkedText("x", selectedRange: NSRange(location: 1, length: 0))
+        XCTAssertNil(b.view.markedTextRange)
+        XCTAssertEqual(b.view.selectedRange, across)
+        b.view.selectedRange = NSRange(location: 9, length: 0)
+        XCTAssertFalse(b.controller.textView(b.view, shouldChangeTextIn: NSRange(location: 8, length: 1), replacementText: ""))
+        XCTAssertEqual(b.view.selectedRange, NSRange(location: 9, length: 0))
+        XCTAssertEqual(b.session.file, original)
+        XCTAssertEqual(b.session.revision, revision)
+        XCTAssertEqual(announcements.count, 6)
+        XCTAssertFalse(b.view.textDragInteraction?.isEnabled == true)
+        check(b)
+    }
+
+    func testUnannouncedNativeReplacementIsRolledBack() async {
+        let b = await bench([paragraph("a", "one"), paragraph("p", "keep"), paragraph("b", "two")])
+        b.session.blockProtection = .init(ids: ["p"])
+        b.controller.sync()
+        var announcements: [String] = []
+        b.controller.announce = { announcements.append($0) }
+        let original = b.session.file
+        for range in [NSRange(location: 4, length: 4), NSRange(location: 1, length: 9)] {
+            b.view.textStorage.replaceCharacters(in: range, with: "correction")
+            b.controller.textViewDidChange(b.view)
+            XCTAssertEqual(b.session.file, original)
+            XCTAssertFalse(b.session.canUndo)
+            check(b)
+        }
+        XCTAssertEqual(announcements, Array(repeating: NotesStrings().protectedBlock, count: 2))
+    }
+
     func testProtectedBlocksAndLongNotes() async {
         let unknown = NoteBlock(json: .object(NoteJSONObject([("id", .string("u")), ("type", .string("futureChart")), ("payload", .number(.init(literal: "1.0")))])))
         let blocks = [paragraph("a", "one"), unknown, NoteEditing.divider()] + (0..<1_000).map { paragraph("p\($0)", "Line \($0)") }

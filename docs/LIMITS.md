@@ -4,6 +4,12 @@ What the package bounds, what it does not promise, and what your app does for ea
 
 ## Known limits
 
+**Protected blocks on the phone**
+
+- [Block protection](NATIVE-IOS.md#protected-blocks) applies to local edits and follows block ids, including temporary ids for the current file. The host chooses ids again when a file opens. Protection is never serialized. Check permissions separately when saving.
+- A forbidden operation throws `NoteOperationError` with code `protected-block`. The whole batch fails before the ledger, revision or undo history changes. A protected subtree cannot be moved, including by moving an ancestor. Siblings may be inserted or removed beside it, so its numeric index can change.
+- A replacement of an ancestor must keep its id and complete child list intact. A split or join that would rewrite that list is refused. Changing the policy or adding a protected root clears both history stacks.
+
 **Phone editor selection**
 
 [Panel bookmarks](NATIVE-IOS.md) expire when the editor changes binding, session or revision. Restoration also requires editable, settled input and unambiguous block positions at character boundaries. After an approved edit, supply its new target and revision explicitly. A failed restore returns `false`.

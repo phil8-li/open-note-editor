@@ -91,7 +91,7 @@ public struct NoteFormatProposal: Equatable, Sendable {
     }
 }
 
-public enum NoteFormatError: Error, Hashable, Sendable { case invalidPlan, stale, notPermitted, composing, nothingToFormat }
+public enum NoteFormatError: Error, Hashable, Sendable { case invalidPlan, stale, notPermitted, composing, nothingToFormat, protectedBlock }
 
 public enum NoteFormatEngine {
     /// The same sentence as in the web package. Apps compare it.
@@ -102,21 +102,22 @@ public enum NoteFormatEngine {
     static let maximumSegments = 600
 
     /// Whole blocks, also when only a part of one is selected. An empty selection means the whole note.
-    public static func sources(in file: NoteFile, selection: NoteSelection?) -> [NoteFormatSource] {
+    public static func sources(in file: NoteFile, selection: NoteSelection?, protection: NoteBlockProtection = .init()) -> [NoteFormatSource] {
         var allowed: Set<ByteKey>?
         if let selection, !selection.isCollapsed {
             allowed = Set(NoteEditing.spans(of: selection, in: file).filter { $0.from < $0.to || $0.isWhole }.map { ByteKey($0.blockID) })
         }
         var result: [NoteFormatSource] = []
-        collect(file.blocks, allowed, &result)
+        collect(file.blocks, allowed, &result, protection)
         return result
     }
 
-    private static func collect(_ blocks: [NoteBlock], _ allowed: Set<ByteKey>?, _ result: inout [NoteFormatSource]) {
+    private static func collect(_ blocks: [NoteBlock], _ allowed: Set<ByteKey>?, _ result: inout [NoteFormatSource], _ protection: NoteBlockProtection = .init()) {
         for block in blocks {
+            if protection.protects(block) { continue }
             guard kinds.contains(block.type), block.access == .text else {
                 // A list inside a quote is formatted, and the blocks below a list item stay as they are.
-                if block.hasChildren, block.access == .text, !kinds.contains(block.type) { collect(block.children, allowed, &result) }
+                if block.hasChildren, block.access == .text, !kinds.contains(block.type) { collect(block.children, allowed, &result, protection) }
                 continue
             }
             guard block.props["isToggleable"]?.boolValue != true, let id = block.id, let text = block.plainText,
@@ -301,7 +302,7 @@ public enum NoteFormatEngine {
     private func start(_ generation: UInt64) {
         guard session.isEditable, let version = session.version else { fail(.stale); return }
         let selection = session.selection.flatMap { $0.isCollapsed ? nil : $0 }
-        let sources = NoteFormatEngine.sources(in: session.file, selection: selection)
+        let sources = NoteFormatEngine.sources(in: session.file, selection: selection, protection: session.blockProtection)
         guard !sources.isEmpty else { fail(.nothingToFormat); return }
         guard !NoteFormatEngine.isTooLong(sources) else { fail(.invalidPlan); return }
         let request = NoteFormatRequest(key: session.key, baseVersion: version, revision: session.revision, generation: generation,
@@ -371,7 +372,11 @@ public enum NoteFormatEngine {
         guard granted.contains([.edit, .format]) else { fail(.notPermitted); throw NoteFormatError.notPermitted }
         let operations = NoteFormatEngine.operations(accepting: proposal)
         guard !operations.isEmpty else { throw NoteFormatError.nothingToFormat }
-        do { try session.apply(operations) } catch { fail(.stale); throw NoteFormatError.stale }
+        do { try session.apply(operations) } catch {
+            let reason: NoteFormatError = (error as? NoteOperationError)?.code == .protectedBlock ? .protectedBlock : .stale
+            fail(reason)
+            throw reason
+        }
         serviceFailure = nil
         currentRequest = nil
         phase = .idle

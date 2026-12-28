@@ -2,6 +2,27 @@
 
 The status describes the default editor and its public hooks. **Done** means the package implements the behavior, **partly** means the host must supply part of it, and **missing** means there is no built-in interaction. The owner column names the source file responsible for the behavior or the nearest integration point. Device behavior still needs testing.
 
+## Protected blocks
+
+Every block with `access == .readOnly` and all its descendants are protected automatically. A readable table still supports cell editing, and an image can normally be removed. To protect both kinds too, implement this optional method on `NotesHost`. It runs when the session opens a file or draft, including in `NotesFlow`.
+
+```swift
+@MainActor
+func blockProtection(for key: NoteDocumentKey, in file: NoteFile) -> NoteBlockProtection {
+    let lines = NoteEditorProjection(file: file).lines
+    return NoteBlockProtection(ids: lines.compactMap { line in
+        let access = line.block.access
+        return access == .table || access == .media ? line.block.id : nil
+    })
+}
+```
+
+For a standalone editor, pass `blockProtection: .init(ids: ["chart", "summary"])` to `NoteDocumentSession` or assign `session.blockProtection`. An explicit set replaces the host's choices for that session. Read-only protection always applies. Use `protection: session.blockProtection` when building your own `NoteEditorProjection` or calling `NoteOperationEngine.apply` directly.
+
+Backspace stops at a protected boundary. Deletion, cut, paste and replacement across a protected line are refused in full. The selection stays available for Copy. Protected text still renders as text. The editor announces `NotesStrings.protectedBlock` when it refuses an edit. A host handling dictation or its own commands can use the same message for `NoteOperationError.Code.protectedBlock`.
+
+Ordinary edits beside a protected block still support undo and redo. Changing the protection set or introducing a new protected root starts a fresh history so an older snapshot cannot overwrite it. [Limits and errors](LIMITS.md#known-limits)
+
 ## Editing tools
 
 | Status | Requirement and current behavior | Owner |

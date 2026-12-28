@@ -110,6 +110,19 @@ import XCTest
         XCTAssertFalse(session.canUndo)
     }
 
+    func testFormatSkipsProtectedTextAndRechecksAtConfirmation() async throws {
+        let (model, session, _) = await model()
+        session.blockProtection = .init(ids: ["b1"])
+        let proposal = await review(model)
+        XCTAssertEqual(proposal?.request.blockIDs, ["b2"])
+        model.decideAll(.accepted)
+        session.blockProtection = .init(ids: ["b1", "b2"])
+        do { try await model.confirm(); XCTFail() }
+        catch { XCTAssertEqual(error as? NoteFormatError, .protectedBlock) }
+        XCTAssertEqual(session.file, Fixture.note("one", "two"))
+        XCTAssertFalse(session.canUndo)
+    }
+
     func testLateAnswerAfterAnEdit() async throws {
         let (model, session, host) = await model()
         let gate = Gate()

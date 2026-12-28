@@ -181,6 +181,8 @@ public protocol NotesHost: Sendable {
     func capabilities(for target: NotesTarget, in scope: NoteScope) async throws -> NotesCapabilities
     func library(in scope: NoteScope) async throws -> NotesLibrary
     func loadDocument(_ key: NoteDocumentKey) async throws -> NoteSnapshot
+    /// Called when a file or draft opens, including in NotesFlow. The default protects read-only blocks.
+    @MainActor func blockProtection(for key: NoteDocumentKey, in file: NoteFile) -> NoteBlockProtection
     /// The same operation id twice is one write and the same answer.
     func save(_ file: NoteFile, context: NoteOperationContext) async throws -> NoteSaveResult
     func operationOutcome(_ context: NoteOperationContext) async throws -> NoteOperationOutcome
@@ -196,8 +198,9 @@ public protocol NotesHost: Sendable {
     func commit(_ change: NoteCommentChange, context: NoteOperationContext) async throws -> [NoteCommentThread]
 }
 
-/// Optional services. All throw `NoteFailure.unsupported`.
+/// Default block protection and optional services.
 public extension NotesHost {
+    @MainActor func blockProtection(for key: NoteDocumentKey, in file: NoteFile) -> NoteBlockProtection { .init() }
     func createNote(in folderID: String?, scope: NoteScope, operationID: NoteOperationID, file: NoteFile) async throws -> NoteItem { throw NoteFailure.unsupported }
     func shareLink(for target: NotesTarget, in scope: NoteScope) async throws -> NoteShareLink { throw NoteFailure.unsupported }
     func uploadAttachment(_ upload: NoteAttachmentUpload) async throws -> NoteAttachment { throw NoteFailure.unsupported }
