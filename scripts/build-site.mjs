@@ -20,6 +20,7 @@ const STATIC_FILES = [
   "styles.css",
   "favicon.ico",
   "favicon.svg",
+  "family-motion.js", // The comparison page uses just the shared shell.
   "track.js",
   "index.md",
   "setup.md",
@@ -69,7 +70,7 @@ async function main() {
     minify: true,
     format: "esm",
     target: "es2022",
-    external: ["./playground.js", "./track.js"],
+    external: ["./track.js"],
     metafile: true,
   })
 
@@ -118,7 +119,10 @@ async function main() {
   }
 
   const heroImports = heroResult.metafile.outputs[".site/app.js"]?.inputs || {}
-  const leaked = Object.keys(heroImports).filter(p => /node_modules\/(react|@blocknote|@tiptap|@mantine)/.test(p))
+  // esbuild lists re-exports even when tree shaking removes every byte
+  // (e.g. @tiptap/pm/model in the headless format validator).
+  const leaked = Object.keys(heroImports).filter(p =>
+    heroImports[p].bytesInOutput !== 0 && /node_modules\/(react|@blocknote|@tiptap|@mantine|prosemirror-)/.test(p))
   if (leaked.length > 0) {
     throw new Error(`Hero bundle leaked heavy editor dependency: ${leaked.join(", ")}`)
   }

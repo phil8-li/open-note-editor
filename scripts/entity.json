@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedDate": "2026-12-25",
+  "updatedDate": "2026-12-28",
   "name": "Open Note Editor",
   "packageName": "@phil8-li/open-note-editor",
   "siteName": "Open Note Editor",
@@ -8,7 +8,7 @@
   "demoUrl": "https://phil8-li.github.io/open-note-editor/demo/",
   "compareUrl": "https://phil8-li.github.io/open-note-editor/compare/",
   "ogImage": "https://phil8-li.github.io/open-note-editor/assets/og.jpg",
-  "ogImageAlt": "Open Note Editor landing page on warm alabaster parchment showing the headline 'Format notes. Keep every word.' above the peeking live NoteEditor sheet with a Format note button and the 0 words altered rejection check.",
+  "ogImageAlt": "Open Note Editor shows a raw note behind a formatted sheet with matching text highlighted and a check that reads 0 words altered.",
   "title": "Open Note Editor — React 19 block editor for AI formatting",
   "description": "Open Note Editor by Haoyang (Phil) Li: open-source React 19 block editor with exact-text AI formatting, Fast-justify, bilingual voice notes, and a headless core.",
   "githubDescription": "Open-source React 19 block editor on BlockNote and ProseMirror, with AI formatting that keeps every word, a headless document engine with reviewable proposals, optional offline sync, and bilingual voice notes.",
@@ -479,7 +479,7 @@
     },
     {
       "q": "What license does Open Note Editor use?",
-      "a": "Source code in this repository is licensed under the MIT License (Copyright 2026 Haoyang Li). The package depends on upstream @blocknote/core, @blocknote/mantine, and @blocknote/react (0.54.0), which are licensed under MPL-2.0. Bundled landing-page web fonts Inter and Instrument Sans use SIL OFL 1.1, and custom editor icon paths follow Lucide geometry under the ISC License."
+      "a": "Source code in this repository is licensed under the MIT License (Copyright 2026 Haoyang Li). The package depends on upstream @blocknote/core, @blocknote/mantine, and @blocknote/react (0.54.0), which are licensed under MPL-2.0. Bundled landing-page web fonts Instrument Sans and Fragment Mono use SIL OFL 1.1, and custom editor icon paths follow Lucide geometry under the ISC License."
     },
     {
       "q": "What happens if a user edits a note while an AI model is generating a format plan?",
@@ -487,7 +487,7 @@
     },
     {
       "q": "Does the live demo on GitHub Pages call a hosted LLM or upload audio?",
-      "a": "No. The live landing-page playground and full-screen /demo/ route run in the browser using the deterministic draftStructure formatter validated through proposeNoteFormat, plus the built-in bilingual-heuristic-v1 voice formatter and three sample transcripts. Optional microphone dictation uses your browser's Web Speech API only when you start it, and static hosting never polls localhost or uploads audio files."
+      "a": "No. The landing page and full-screen /demo/ route run in the browser using the deterministic draftStructure formatter validated through proposeNoteFormat. The full editor at /demo/ also includes the built-in bilingual-heuristic-v1 voice formatter and three sample transcripts. Optional microphone dictation uses your browser's Web Speech API only when you start it, and static hosting never polls localhost or uploads audio files."
     },
     {
       "q": "How do voice mode and the optional local MLX server work?",

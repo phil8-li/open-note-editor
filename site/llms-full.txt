@@ -5,7 +5,7 @@
 - **Canonical website:** https://phil8-li.github.io/open-note-editor/
 - **LLM index:** https://phil8-li.github.io/open-note-editor/llms.txt
 - **Source repository (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-25
+- **Last updated:** 2026-12-28
 
 ---
 
@@ -21,11 +21,13 @@ Open Note Editor (`@phil8-li/open-note-editor`, v0.3.0) by [Phil Li](https://www
 - **Coding-agent setup guide:** [https://phil8-li.github.io/open-note-editor/setup.md](https://phil8-li.github.io/open-note-editor/setup.md)
 - **LLM index:** [https://phil8-li.github.io/open-note-editor/llms.txt](https://phil8-li.github.io/open-note-editor/llms.txt)
 - **Source repository (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-25
+- **Last updated:** 2026-12-28
 
 ## Live browser playground and demo
 
-Both the embedded playground on [https://phil8-li.github.io/open-note-editor/#playground](https://phil8-li.github.io/open-note-editor/#playground) and the full-screen editor at [https://phil8-li.github.io/open-note-editor/demo/](https://phil8-li.github.io/open-note-editor/demo/) run 100% client-side with 4 sample notes (Editorial essay, Product review, EN + 中文 sync, Voice mode sync) and 3 bilingual voice transcript samples (EN + 中文 mixed, English product review, 中文项目复盘) in Stream or Instant playback.
+[Check that no word changed](https://phil8-li.github.io/open-note-editor/#demo) formats meeting notes, English and Chinese, or your own text locally. A fourth example shows a rejected change.
+
+The full-screen editor at [https://phil8-li.github.io/open-note-editor/demo/](https://phil8-li.github.io/open-note-editor/demo/) runs in the browser with 4 sample notes (Editorial essay, Product review, EN + 中文 sync, Voice mode sync) and 3 bilingual voice transcript samples (EN + 中文 mixed, English product review, 中文项目复盘) in Stream or Instant playback.
 
 - **Format note** executes the deterministic `draftStructure` rule engine validated through the real `proposeNoteFormat` contract (no live LLM API call).
 - **Voice mode** uses the built-in `bilingual-heuristic-v1` formatter and optional browser Web Speech API dictation when invoked. Static hosting never polls `127.0.0.1:8765` or uploads audio files; run `npm run voice:server` locally on Apple Silicon for Qwen3-ASR and Qwen3-4B.
@@ -144,7 +146,7 @@ See [setup.md](https://phil8-li.github.io/open-note-editor/setup.md) for the ful
 - Repository source code: [MIT License](https://github.com/phil8-li/open-note-editor/blob/main/LICENSE) (Copyright 2026 Haoyang Li).
 - Upstream runtime dependencies @blocknote/core, @blocknote/mantine, and @blocknote/react (0.54.0) are licensed under MPL-2.0.
 - Standalone UI uses `@phil8-li/open-design-system` and `@phil8-li/open-icon-library` as optional peers; `./react` and `./core` work without them.
-- Bundled landing-page web fonts Inter and Instrument Sans are licensed under SIL OFL 1.1. Custom editor icon geometry follows Lucide under the ISC License. Fast-justify includes a subset of TeX US-English Liang hyphenation patterns.
+- Bundled landing-page web fonts Instrument Sans and Fragment Mono are licensed under SIL OFL 1.1. Custom editor icon geometry follows Lucide under the ISC License. Fast-justify includes a subset of TeX US-English Liang hyphenation patterns.
 - Optional local voice server models are downloaded at runtime from Hugging Face and are not redistributed in the repository.
 
 ## Links
@@ -172,7 +174,7 @@ For AI coding agents and developers. Execute the steps in order and show each co
 - Repository (MIT): https://github.com/phil8-li/open-note-editor
 - Version: 0.3.0
 - Pinned `open-note-editor` commit: `1ddd7ec0943a513c3bf76493ff6f96b44f381ea5`
-- Last updated: 2026-12-25
+- Last updated: 2026-12-28
 
 ## 1. Check prerequisites
 
@@ -371,7 +373,7 @@ Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-w
 - **Coding-agent setup:** https://phil8-li.github.io/open-note-editor/setup.md
 - **LLM index:** https://phil8-li.github.io/open-note-editor/llms.txt
 - **GitHub (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-25
+- **Last updated:** 2026-12-28
 
 ## Side-by-side comparison
 
@@ -465,7 +467,7 @@ Import @phil8-li/open-note-editor for the standalone NoteEditor component with O
 
 ### What license does Open Note Editor use?
 
-Source code in this repository is licensed under the MIT License (Copyright 2026 Haoyang Li). The package depends on upstream @blocknote/core, @blocknote/mantine, and @blocknote/react (0.54.0), which are licensed under MPL-2.0. Bundled landing-page web fonts Inter and Instrument Sans use SIL OFL 1.1, and custom editor icon paths follow Lucide geometry under the ISC License.
+Source code in this repository is licensed under the MIT License (Copyright 2026 Haoyang Li). The package depends on upstream @blocknote/core, @blocknote/mantine, and @blocknote/react (0.54.0), which are licensed under MPL-2.0. Bundled landing-page web fonts Instrument Sans and Fragment Mono use SIL OFL 1.1, and custom editor icon paths follow Lucide geometry under the ISC License.
 
 ### What happens if a user edits a note while an AI model is generating a format plan?
 
@@ -473,7 +475,7 @@ Blocks that the user changed keep the user's version, and the other blocks are f
 
 ### Does the live demo on GitHub Pages call a hosted LLM or upload audio?
 
-No. The live landing-page playground and full-screen /demo/ route run in the browser using the deterministic draftStructure formatter validated through proposeNoteFormat, plus the built-in bilingual-heuristic-v1 voice formatter and three sample transcripts. Optional microphone dictation uses your browser's Web Speech API only when you start it, and static hosting never polls localhost or uploads audio files.
+No. The landing page and full-screen /demo/ route run in the browser using the deterministic draftStructure formatter validated through proposeNoteFormat. The full editor at /demo/ also includes the built-in bilingual-heuristic-v1 voice formatter and three sample transcripts. Optional microphone dictation uses your browser's Web Speech API only when you start it, and static hosting never polls localhost or uploads audio files.
 
 ### How do voice mode and the optional local MLX server work?
 
