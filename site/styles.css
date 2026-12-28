@@ -612,3 +612,6 @@ html:not(.notes-ready) .demo { grid-template-columns: 1fr; }
 .doc .col-featured { background: var(--rule); padding-left: 12px; }
 .doc .sub-heading { margin-top: 2rem; }
 .doc .scroll-hint, .doc .table-note { font-size: var(--text-meta); margin-top: 16px; }
+@media (max-width: 640px) {
+  .doc :is(.doc-meta, .meta-strip, nav.meta) a { display: inline-flex; align-items: center; min-height: 44px; }
+}
