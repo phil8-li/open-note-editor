@@ -5,3 +5,8 @@ node_modules/
 .DS_Store
 *.tsbuildinfo
 .env*
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj
+/open-design-system/

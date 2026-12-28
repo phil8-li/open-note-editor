@@ -115,6 +115,28 @@ Ana owns the release.
 
 `session.toFile()` gives the JSON to store. The same proposal works in the open editor: [Proposals in the editor](docs/ENGINE.md#proposals-in-the-editor).
 
+## Quick start: iOS
+
+`NotesUI` is a Swift package without dependencies for iOS 18. It opens and saves the same JSON, and your app provides the storage.
+
+```swift
+import NotesUI
+import SwiftUI
+
+struct NotesTab: View {
+    let host: any NotesHost
+    let drafts: any NoteDraftStoring
+    let scope: NoteScope
+    @State private var navigation = NotesNavigationState()
+
+    var body: some View {
+        NotesFlow(host: host, drafts: drafts, scope: scope, navigation: $navigation).id(scope)
+    }
+}
+```
+
+[What the host does, what is not supported, and how to test it](ios/README.md)
+
 ## The ideas in one screen
 
 | Word | Meaning |
@@ -148,6 +170,7 @@ Ana owns the release.
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | What was tested; what was measured |
 | [docs/MIGRATION.md](docs/MIGRATION.md), [CHANGELOG.md](CHANGELOG.md) | Upgrade, downgrade, rollback; changes |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/HANDOFF.md](docs/HANDOFF.md), [docs/TESTING.md](docs/TESTING.md) | For people who change the package |
+| [ios/README.md](ios/README.md) | NotesUI, the Swift package for iOS 18 |
 | [AGENTS.md](AGENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md) | Rules for coding agents; how to contribute |
 
 Runnable files: [`examples/headless-engine.mjs`](examples/headless-engine.mjs), [`examples/offline-note.mjs`](examples/offline-note.mjs), [`examples/collab-three-peers.mjs`](examples/collab-three-peers.mjs) and the server handler [`examples/format-handler.mjs`](examples/format-handler.mjs). Two complete applications with their own tests: [speech into a shared note](examples/voice-to-document/README.md) and [review of the changes of an assistant](examples/ai-review/README.md).
