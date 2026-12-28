@@ -71,13 +71,12 @@ public struct NoteTextEditor: UIViewRepresentable {
 final class NoteTextView: UITextView {
     weak var controller: NoteEditorController?
     var headerHost: UIHostingController<AnyView>?
+    private var previousViewport: CGRect = .zero
     var insets: UIEdgeInsets = .zero { didSet { if insets != oldValue { setNeedsLayout() } } }
 
     /// The note has its own undo steps, which also know the operations. Two of them would fight.
     override var undoManager: UndoManager? { nil }
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
-
-    private var previousViewport: CGRect = .zero
 
     override func layoutSubviews() {
         super.layoutSubviews()
