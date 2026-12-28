@@ -181,6 +181,7 @@ final class NoteTextView: UITextView {
     private var observation = 0
     /// The first visible paragraph, for a change of the width.
     private var topAnchor: (offset: Int, distance: CGFloat)?
+    private var restoringTop = false
     private var lastWidth: CGFloat = 0
     private var traitRegistration: (any UITraitChangeRegistration)?
 
@@ -308,7 +309,7 @@ final class NoteTextView: UITextView {
     private func rememberTop() {
         guard let textView, let layout = textView.textLayoutManager, let content = layout.textContentManager else { return }
         let inset = textView.textContainerInset
-        guard textView.bounds.width - inset.left - inset.right == lastWidth else { return }
+        guard !restoringTop, textView.bounds.width - inset.left - inset.right == lastWidth else { return }
         let y = textView.bounds.minY + textView.adjustedContentInset.top - inset.top
         guard y > 0, let fragment = layout.textLayoutFragment(for: CGPoint(x: 0, y: y)) else { topAnchor = nil; return }
         topAnchor = (content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location), y - fragment.layoutFragmentFrame.minY)
@@ -317,9 +318,19 @@ final class NoteTextView: UITextView {
     private func restoreTop() {
         guard let textView, let topAnchor, let layout = textView.textLayoutManager, let content = layout.textContentManager,
               let place = content.location(content.documentRange.location, offsetBy: topAnchor.offset) else { return }
-        // Reflow the viewport around the saved paragraph before reading its new frame.
+        guard !restoringTop else { return }
+        restoringTop = true
+        defer { restoringTop = false }
+        // TextKit can report an estimated origin for an empty range on iOS 18.
+        // Measure through the anchor, without laying out an entire long note.
+        let start = max(0, topAnchor.offset - 8192)
+        let end = min(textView.textStorage.length, topAnchor.offset + 1)
         _ = layout.textViewportLayoutController.relocateViewport(to: place)
-        layout.ensureLayout(for: NSTextRange(location: place))
+        if let first = content.location(content.documentRange.location, offsetBy: start),
+           let last = content.location(content.documentRange.location, offsetBy: end),
+           let range = NSTextRange(location: first, end: last) {
+            layout.ensureLayout(for: range)
+        }
         guard let fragment = layout.textLayoutFragment(for: place) else { return }
         let distance = min(topAnchor.distance, max(0, fragment.layoutFragmentFrame.height - 1))
         let y = fragment.layoutFragmentFrame.minY + distance + textView.textContainerInset.top - textView.adjustedContentInset.top
