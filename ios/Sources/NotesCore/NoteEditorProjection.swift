@@ -106,6 +106,21 @@ public struct NoteEditorProjection: Sendable {
         return starts[index] + min(position.utf16Offset, lines[index].length)
     }
 
+    /// A panel must never silently redirect an invalid endpoint to the nearest character or another block.
+    public func exactRange(of selection: NoteSelection) -> Range<Int>? {
+        func resolve(_ position: NoteTextPosition) -> Int? {
+            guard position.cell == nil, !position.blockID.isEmpty else { return nil }
+            var found: Int?
+            for index in lines.indices where sameBytes(lines[index].blockID, position.blockID) {
+                guard found == nil, NoteTextBoundary.isBoundary(position.utf16Offset, in: lines[index].text) else { return nil }
+                found = starts[index] + position.utf16Offset
+            }
+            return found
+        }
+        guard let a = resolve(selection.anchor), let b = resolve(selection.head) else { return nil }
+        return min(a, b)..<max(a, b)
+    }
+
     public func selection(from: Int, to: Int) -> NoteSelection? {
         guard let anchor = position(at: from), let head = position(at: to) else { return nil }
         return NoteSelection(anchor: anchor, head: head)

@@ -4,6 +4,10 @@ What the package bounds, what it does not promise, and what your app does for ea
 
 ## Known limits
 
+**Phone editor selection**
+
+[Panel bookmarks](NATIVE-IOS.md) expire when the editor changes binding, session or revision. Restoration also requires editable, settled input and unambiguous block positions at character boundaries. After an approved edit, supply its new target and revision explicitly. A failed restore returns `false`.
+
 **Long notes**
 
 - Above 2,000 top-level blocks, the browser's own search and a screen reader's browse mode see only the blocks in the page: about one and a half screens on each side of the view, and the blocks near the caret. `findNoteText` reads the whole note. `windowing="off"` puts every block into the page, and is slow in long notes.

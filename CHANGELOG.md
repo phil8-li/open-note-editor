@@ -4,6 +4,8 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 
 ## Unreleased
 
+- Standalone [phone editors](docs/NATIVE-IOS.md) can bind commands, attach keyboard tools, swap input views and restore focus and selection after a panel.
+
 - **`NotesUI`, a [Swift package for iOS 18](ios/README.md).** Library, folders, editor, comments, reviewed formats, drafts and conflicts, on the same note JSON. Unknown blocks, keys, key order and number text are kept. `node ios/Scripts/verify-e11-roundtrip.mjs` compares it with the web engine. The npm package does not contain it and did not change.
 - **Optional [strict operation ledger](docs/ENGINE.md#strict-operation-ids).** Detect a changed payload or destination under one id. Report missing proof as `unknown` and refused proposal hunks in `refused`. Sessions save bounded evidence; editors can save `noteOperationLedgerRecord(state)`. The default id-only behavior and sync storage format are unchanged.
 - **Companion [per-hunk proposal provenance and relocation](docs/ENGINE.md#per-hunk-provenance-and-relocation).** `bindNoteProvenance`, `readNoteProvenance`, `reviewNoteProposal`, and `relocateNoteHunk` track source versions per hunk and transitive `needs` dependencies beside an unchanged `NoteProposal`, keep missing proof strictly `unknown`, and relocate pending `replaceText`/`insert`/`move` hunks explicitly without guessing duplicates or overwriting user edits.

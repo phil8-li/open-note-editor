@@ -4,6 +4,20 @@ import XCTest
 
 /// E04, E21: UTF-16 positions, commands, and text view changes as operations.
 final class EditingTests: XCTestCase {
+    func testExactSelectionRange() {
+        let view = NoteEditorProjection(file: .new(blocks: [plain("a", "a🌱"), plain("b", "end")]))
+        let start = NoteTextPosition(blockID: "a", utf16Offset: 1)
+        let end = NoteTextPosition(blockID: "b", utf16Offset: 2)
+        XCTAssertEqual(view.exactRange(of: .init(anchor: end, head: start)), 1..<6)
+        XCTAssertEqual(view.exactRange(of: .init(caret: start)), 1..<1)
+        for offset in [-1, 2, 4] {
+            XCTAssertNil(view.exactRange(of: .init(caret: .init(blockID: "a", utf16Offset: offset))))
+        }
+        XCTAssertNil(view.exactRange(of: .init(caret: .init(blockID: "gone", utf16Offset: 0))))
+        let ambiguous = NoteEditorProjection(file: .new(blocks: [plain("a", "one"), plain("a", "two")]))
+        XCTAssertNil(ambiguous.exactRange(of: .init(caret: start)))
+    }
+
     func testBoundaries() {
         let text = "a👩‍👩‍👧‍👦e\u{301}\r\nक्षि🇩🇪"
         var offsets: Set<Int> = [0]
