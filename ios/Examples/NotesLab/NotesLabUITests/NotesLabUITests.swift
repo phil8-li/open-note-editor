@@ -27,6 +27,16 @@ final class NotesLabUITests: XCTestCase {
         app.descendants(matching: .any)[id].firstMatch
     }
 
+    // On iPhone Duo the system Back button can live outside the navigation
+    // bar. The first toolbar button in that layout is Share.
+    private func systemBack(in app: XCUIApplication) -> XCUIElement {
+        let system = app.buttons["BackButton"].firstMatch
+        if system.waitForExistence(timeout: 2) { return system }
+        return app.navigationBars.firstMatch.buttons.matching(
+            NSPredicate(format: "identifier != %@ AND identifier != %@", "mobile.nav.share", "mobile.nav.more")
+        ).firstMatch
+    }
+
     private func waitForElement(_ id: String, in app: XCUIApplication, timeout: TimeInterval = 10) -> XCUIElement {
         let el = element(id, in: app)
         XCTAssertTrue(el.waitForExistence(timeout: timeout), "Expected element '\(id)' to exist.")
@@ -117,7 +127,7 @@ final class NotesLabUITests: XCTestCase {
         XCTAssertTrue(navBar.waitForExistence(timeout: 10), "Expected navigation bar on first visit.")
         let firstNavBarMinY = navBar.frame.minY
         XCTAssertGreaterThanOrEqual(firstNavBarMinY, 20, "Navigation bar must start below the status bar on first visit (minY=\(firstNavBarMinY)).")
-        let firstBack = navBar.buttons.element(boundBy: 0)
+        let firstBack = systemBack(in: app)
         let firstShare = app.buttons["mobile.nav.share"]
         let firstMore = app.buttons["mobile.nav.more"]
         XCTAssertTrue(firstBack.waitForExistence(timeout: 10) && firstBack.isHittable)
@@ -141,7 +151,7 @@ final class NotesLabUITests: XCTestCase {
         }
 
         // Navigate back to library.
-        let backButton = app.navigationBars.firstMatch.buttons.element(boundBy: 0)
+        let backButton = systemBack(in: app)
         XCTAssertTrue(backButton.waitForExistence(timeout: 10))
         backButton.tap()
         let refreshedCard1 = waitForElement("notes.card.1", in: app)
@@ -197,7 +207,7 @@ final class NotesLabUITests: XCTestCase {
         let secondNavBarMinY = secondNavBar.frame.minY
         XCTAssertGreaterThanOrEqual(secondNavBarMinY, 20, "Navigation bar must start below the status bar on second visit (minY=\(secondNavBarMinY)).")
         XCTAssertEqual(secondNavBarMinY, firstNavBarMinY, accuracy: 1.0, "Navigation bar shifted between first and second visit.")
-        let secondBack = secondNavBar.buttons.element(boundBy: 0)
+        let secondBack = systemBack(in: app)
         let secondShare = app.buttons["mobile.nav.share"]
         let secondMore = app.buttons["mobile.nav.more"]
         XCTAssertTrue(secondBack.waitForExistence(timeout: 10) && secondBack.isHittable)
