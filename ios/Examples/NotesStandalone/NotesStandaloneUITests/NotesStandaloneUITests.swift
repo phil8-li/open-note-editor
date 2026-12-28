@@ -96,6 +96,10 @@ import XCTest
         let body = any("notes.editor.body")
         // The first word of the first line.
         let word = body.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 70, dy: any("notes.editor.title").frame.maxY - body.frame.minY + 24))
+        // On iOS 18 the first tap can be consumed by keyboard presentation.
+        // Focus first so the double tap selects the word instead of placing a caret.
+        word.tap()
+        XCTAssertTrue(any("notes.command.format").isHittable)
         word.doubleTap()
         let hadKeyboard = app.keyboards.firstMatch.exists
         tap("notes.command.format")
@@ -110,6 +114,7 @@ import XCTest
         let before = text("notes.editor.body")
         bold.tap()
         waits(bold, selected: true)
+        XCTAssertTrue(any("notes.command.undo").isEnabled, "Formatting changed the note, not just the typing style")
         XCTAssertEqual(app.keyboards.firstMatch.exists, hadKeyboard)
         XCTAssertEqual(text("notes.editor.body"), before)
         picture("format-bold")

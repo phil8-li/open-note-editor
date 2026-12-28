@@ -71,6 +71,7 @@ public struct NoteTextEditor: UIViewRepresentable {
 final class NoteTextView: UITextView {
     weak var controller: NoteEditorController?
     var headerHost: UIHostingController<AnyView>?
+    private var previousViewport: CGRect = .zero
     var insets: UIEdgeInsets = .zero { didSet { if insets != oldValue { setNeedsLayout() } } }
 
     /// The note has its own undo steps, which also know the operations. Two of them would fight.
@@ -90,6 +91,22 @@ final class NoteTextView: UITextView {
         let next = UIEdgeInsets(top: top, left: insets.left, bottom: max(insets.bottom, 24), right: insets.right)
         if textContainerInset != next { textContainerInset = next }
         controller?.layoutChanged()
+        keepSelectionInView()
+    }
+
+    // The keyboard and command panel can reduce the viewport without changing
+    // the selection. Only follow a selection that was on screen before the resize.
+    private func keepSelectionInView() {
+        let visible = bounds.inset(by: adjustedContentInset)
+        let prior = previousViewport
+        previousViewport = visible
+        guard visible.height > 0, visible.height < prior.height, visible.width == prior.width,
+              isFirstResponder, !isTracking, !isDecelerating, markedTextRange == nil,
+              let range = selectedTextRange else { return }
+        let line = range.isEmpty ? caretRect(for: range.start) : firstRect(for: range)
+        guard !line.isNull, line.height > 0, line.intersects(prior), line.maxY > visible.maxY else { return }
+        let margin = min(12, max(0, (visible.height - line.height) / 2))
+        scrollRectToVisible(line.insetBy(dx: 0, dy: -margin), animated: false)
     }
 
     override func safeAreaInsetsDidChange() {
@@ -164,6 +181,7 @@ final class NoteTextView: UITextView {
     private var observation = 0
     /// The first visible paragraph, for a change of the width.
     private var topAnchor: (offset: Int, distance: CGFloat)?
+    private var restoringTop = false
     private var lastWidth: CGFloat = 0
     private var traitRegistration: (any UITraitChangeRegistration)?
 
@@ -291,7 +309,7 @@ final class NoteTextView: UITextView {
     private func rememberTop() {
         guard let textView, let layout = textView.textLayoutManager, let content = layout.textContentManager else { return }
         let inset = textView.textContainerInset
-        guard textView.bounds.width - inset.left - inset.right == lastWidth else { return }
+        guard !restoringTop, textView.bounds.width - inset.left - inset.right == lastWidth else { return }
         let y = textView.bounds.minY + textView.adjustedContentInset.top - inset.top
         guard y > 0, let fragment = layout.textLayoutFragment(for: CGPoint(x: 0, y: y)) else { topAnchor = nil; return }
         topAnchor = (content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location), y - fragment.layoutFragmentFrame.minY)
@@ -300,11 +318,30 @@ final class NoteTextView: UITextView {
     private func restoreTop() {
         guard let textView, let topAnchor, let layout = textView.textLayoutManager, let content = layout.textContentManager,
               let place = content.location(content.documentRange.location, offsetBy: topAnchor.offset) else { return }
-        layout.ensureLayout(for: NSTextRange(location: place))
-        guard let fragment = layout.textLayoutFragment(for: place) else { return }
-        let distance = min(topAnchor.distance, max(0, fragment.layoutFragmentFrame.height - 1))
-        let y = fragment.layoutFragmentFrame.minY + distance + textView.textContainerInset.top - textView.adjustedContentInset.top
-        textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: max(-textView.adjustedContentInset.top, y)), animated: false)
+        guard !restoringTop else { return }
+        restoringTop = true
+        defer { restoringTop = false }
+        // TextKit can report an estimated origin for an empty range on iOS 18.
+        // Measure through the anchor, without laying out an entire long note.
+        let start = max(0, topAnchor.offset - 8192)
+        let end = min(textView.textStorage.length, topAnchor.offset + 1)
+        _ = layout.textViewportLayoutController.relocateViewport(to: place)
+        if let first = content.location(content.documentRange.location, offsetBy: start),
+           let last = content.location(content.documentRange.location, offsetBy: end),
+           let range = NSTextRange(location: first, end: last) {
+            layout.ensureLayout(for: range)
+        }
+        // Moving the viewport can replace estimated fragment origins. Read the
+        // measured position again before UIKit draws the first frame.
+        for _ in 0..<2 {
+            layout.textViewportLayoutController.layoutViewport()
+            guard let fragment = layout.textLayoutFragment(for: place) else { return }
+            let distance = min(topAnchor.distance, max(0, fragment.layoutFragmentFrame.height - 1))
+            let y = max(0, fragment.layoutFragmentFrame.minY + distance + textView.textContainerInset.top)
+                - textView.adjustedContentInset.top
+            if abs(textView.contentOffset.y - y) < 0.5 { break }
+            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: y), animated: false)
+        }
     }
 
     /// Only when the answer to "is the title above the bar" can change, so scrolling does not redraw the page.
