@@ -331,10 +331,17 @@ final class NoteTextView: UITextView {
            let range = NSTextRange(location: first, end: last) {
             layout.ensureLayout(for: range)
         }
-        guard let fragment = layout.textLayoutFragment(for: place) else { return }
-        let distance = min(topAnchor.distance, max(0, fragment.layoutFragmentFrame.height - 1))
-        let y = fragment.layoutFragmentFrame.minY + distance + textView.textContainerInset.top - textView.adjustedContentInset.top
-        textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: max(-textView.adjustedContentInset.top, y)), animated: false)
+        // Moving the viewport can replace estimated fragment origins. Read the
+        // measured position again before UIKit draws the first frame.
+        for _ in 0..<2 {
+            layout.textViewportLayoutController.layoutViewport()
+            guard let fragment = layout.textLayoutFragment(for: place) else { return }
+            let distance = min(topAnchor.distance, max(0, fragment.layoutFragmentFrame.height - 1))
+            let y = max(0, fragment.layoutFragmentFrame.minY + distance + textView.textContainerInset.top)
+                - textView.adjustedContentInset.top
+            if abs(textView.contentOffset.y - y) < 0.5 { break }
+            textView.setContentOffset(CGPoint(x: textView.contentOffset.x, y: y), animated: false)
+        }
     }
 
     /// Only when the answer to "is the title above the bar" can change, so scrolling does not redraw the page.

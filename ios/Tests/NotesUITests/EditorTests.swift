@@ -240,23 +240,35 @@ import XCTest
         XCTAssertTrue(view.becomeFirstResponder())
         view.selectedRange = NSRange(location: view.textStorage.length - 2, length: 1)
         view.layoutIfNeeded()
-        view.setContentOffset(.zero, animated: false)
+        view.setContentOffset(CGPoint(x: 0, y: -view.adjustedContentInset.top), animated: false)
         view.layoutIfNeeded()
         let rect = view.firstRect(for: try XCTUnwrap(view.selectedTextRange))
         XCTAssertGreaterThan(rect.minY, view.bounds.maxY)
         view.frame.size.height = 180
         view.layoutIfNeeded()
-        XCTAssertEqual(view.contentOffset.y, 0, accuracy: 1)
+        XCTAssertEqual(view.contentOffset.y + view.adjustedContentInset.top, 0, accuracy: 1)
     }
 
     func testNewWidthKeepsTheFirstVisibleLine() async {
+        await checkReadingPosition(topInset: nil)
+        await checkReadingPosition(topInset: 0)
+        await checkReadingPosition(topInset: 59)
+    }
+
+    private func checkReadingPosition(topInset: CGFloat?) async {
         let bench = await bench((0..<120).map { paragraph("p\($0)", "Line \($0) " + String(repeating: "word ", count: 20)) })
+        if let topInset {
+            bench.view.contentInsetAdjustmentBehavior = .never
+            bench.view.contentInset.top = topInset
+        }
+        bench.view.layoutIfNeeded()
+        let initialInset = bench.view.adjustedContentInset.top
         func firstLine() -> Int? {
             guard let layout = bench.view.textLayoutManager, let content = layout.textContentManager,
-                  let fragment = layout.textLayoutFragment(for: CGPoint(x: 0, y: bench.view.contentOffset.y - bench.view.textContainerInset.top)) else { return nil }
+                  let fragment = layout.textLayoutFragment(for: CGPoint(x: 0, y: bench.view.contentOffset.y + bench.view.adjustedContentInset.top - bench.view.textContainerInset.top)) else { return nil }
             return bench.controller.projection.lineIndex(at: content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location))
         }
-        bench.view.contentOffset = CGPoint(x: 0, y: 2_000)
+        bench.view.contentOffset = CGPoint(x: 0, y: 2_000 - initialInset)
         bench.view.layoutIfNeeded()
         let before = firstLine()
         XCTAssertNotNil(before)
@@ -264,7 +276,7 @@ import XCTest
         for (step, width) in [844.0, 390.0, 844.0, 320.0, 390.0, 844.0, 390.0].enumerated() {
             bench.view.frame.size.width = width
             bench.view.layoutIfNeeded()
-            XCTAssertEqual(Double(firstLine() ?? -9), Double(before ?? 0), accuracy: 1, "step \(step) width \(width)")
+            XCTAssertEqual(Double(firstLine() ?? -9), Double(before ?? 0), accuracy: 1, "step \(step) width \(width) inset \(initialInset)")
         }
     }
 
@@ -321,11 +333,17 @@ import XCTest
         bench.controller.onTitleMetrics = { metrics.append($0) }
         bench.controller.setHeader(AnyView(Text(verbatim: "Title").font(.largeTitle).frame(height: 80)), insets: .zero)
         bench.view.layoutIfNeeded()
-        try? await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<200 {
+            if metrics.last?.isTitleHidden == false { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertEqual(metrics.last?.isTitleHidden, false)
         bench.view.contentOffset = CGPoint(x: 0, y: 400)
         bench.view.layoutIfNeeded()
-        try? await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<200 {
+            if metrics.last?.isTitleHidden == true { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertEqual(metrics.last?.isTitleHidden, true)
         XCTAssertGreaterThan(bench.view.textContainerInset.top, 79)
     }
