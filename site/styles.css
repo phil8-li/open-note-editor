@@ -214,6 +214,8 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; }
 .hero-status { min-height: 1.5em; color: var(--on-stage-3); font: 400 var(--text-meta) / 1.5 var(--font-mono); }
 .hero-scene[data-title="bottom"] { grid-template: "stage" minmax(300px, 1fr) "copy" auto "act" auto / minmax(0, 1fr); }
 .hero-scene[data-title="bottom"] .hero-act { margin-top: 18px; }
+/* Scene shadows stay behind the text and buttons next to them. */
+.hero-act, .footer-close { position: relative; z-index: 1; }
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
   /* Keyboard focus jumps, so smooth scrolling never leaves the focused control off screen. */
@@ -276,6 +278,7 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; }
 .demo-preview { display: grid; min-height: clamp(360px, 44vw, 600px); padding: clamp(24px, 5vw, 64px); align-items: center; }
 .demo-preview > * { min-width: 0; }
 .demo-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; margin-top: 16px; color: var(--ink-3); }
+.demo-bar .link { color: var(--ink); }
 
 /* ---------- Quickstart ---------- */
 .steps { border-top: 1px solid var(--rule-strong); }
@@ -536,7 +539,7 @@ html:not(.notes-ready) .demo { grid-template-columns: 1fr; }
   transform: translate(-50%, -58%) perspective(34em) rotateX(calc(56deg - 4deg * var(--ty, 0))) rotateZ(calc(-8deg + 3deg * var(--tx, 0)));
 }
 .last-page p + p { margin-top: 0.7em; }
-.last-page .check { bottom: -0.35em; right: 1.7em; transform: translateZ(0.1em) rotateX(-26deg); transform-origin: center bottom; font-size: 0.86em; }
+.last-page .check { box-shadow: none; bottom: -0.35em; right: 1.7em; transform: translateZ(0.1em) rotateX(-26deg); transform-origin: center bottom; font-size: 0.86em; }
 @container (max-width: 760px) {
   .last-page { width: 96cqw; font-size: min(5cqw, 6.2cqh); transform: translate(-52%, -55%) perspective(32em) rotateX(42deg) rotateZ(-6deg); padding: 1.3em 1.25em 2.75em; }
   .last-page .check { right: 2em; font-size: 0.88em; transform: translateZ(0.1em) rotateX(-14deg); }
