@@ -83,7 +83,15 @@ export function initScroll() {
       html.classList.toggle("hero-flows", still || hero.offsetHeight > vh + 1);
     }
     // A pinned footer taller than the screen would hide its own top for good. That one scrolls normally.
-    footer?.classList.toggle("is-under", !still && footer.offsetHeight <= small);
+    const under = Boolean(footer) && !still && footer.offsetHeight <= small;
+    if (footer && footer.classList.contains("is-under") !== under) {
+      // The footer moves behind the page, where nobody sees it. Hide it for two frames, or browsers count a layout shift.
+      if (main.getBoundingClientRect().bottom > vh) {
+        footer.style.visibility = "hidden";
+        requestAnimationFrame(() => requestAnimationFrame(() => { footer.style.visibility = ""; }));
+      }
+      footer.classList.toggle("is-under", under);
+    }
     for (const beat of beats) {
       beat.root.style.setProperty("--steps", beat.frames.length);
       beat.root.classList.add("is-pinned");
