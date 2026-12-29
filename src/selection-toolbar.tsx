@@ -45,7 +45,7 @@ const TEXT_STYLES: readonly { style: TextStyleName; label: string; shortcut: str
   { style: "code", label: "Code", shortcut: "Mod-e", Icon: Code2 },
 ]
 
-const ToolbarContext = createContext<SelectionToolbarProps>({})
+const ToolbarContext = createContext<SelectionToolbarProps & { reposition?: () => void }>({})
 const LIST_ENTRIES = TURN_INTO_BLOCK_TYPES.filter(entry => entry.id.endsWith("ListItem"))
 const ALIGNMENTS = [
   { choice: "left", label: "Left", Icon: AlignLeftIcon },
@@ -54,10 +54,10 @@ const ALIGNMENTS = [
   { choice: "justify", label: "Justify (note default)", Icon: AlignJustifyIcon },
 ] as const
 
-function useToolbarLayout() {
+function useToolbarLayout(boundary?: HTMLElement | null, reposition?: () => void) {
   const dom = useEditorDOMElement()
   const compact = useMemo(() => matchMedia(COMPACT_TOOLBAR_QUERY), [])
-  const measure = useCallback(() => Math.floor(getSelectionBoundary(dom).width), [dom])
+  const measure = useCallback(() => Math.floor(getSelectionBoundary(dom, 8, boundary).width), [dom, boundary])
   const [width, setWidth] = useState(measure)
   const [touch, setTouch] = useState(compact.matches)
   useLayoutEffect(() => {
@@ -66,8 +66,18 @@ function useToolbarLayout() {
       setWidth(measure())
       setTouch(compact.matches)
     }
-    const observer = new ResizeObserver(update)
-    for (let el: HTMLElement | null = dom ?? null; el; el = el.parentElement) observer.observe(el)
+    // Lay out on the next frame. Moving the bar can toggle a pane's scrollbar,
+    // which would resize an observed ancestor while sizes are still delivered.
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0
+        update()
+        // A pane can shrink around a fixed-width column without resizing the bar.
+        reposition?.()
+      })
+    })
+    for (let el: HTMLElement | null = boundary ?? dom ?? null; el; el = el.parentElement) observer.observe(el, { box: "border-box" })
     compact.addEventListener("change", update)
     window.addEventListener("resize", update)
     window.addEventListener("scroll", update, true)
@@ -75,6 +85,7 @@ function useToolbarLayout() {
     window.visualViewport?.addEventListener("scroll", update)
     update()
     return () => {
+      cancelAnimationFrame(frame)
       observer.disconnect()
       compact.removeEventListener("change", update)
       window.removeEventListener("resize", update)
@@ -82,7 +93,7 @@ function useToolbarLayout() {
       window.visualViewport?.removeEventListener("resize", update)
       window.visualViewport?.removeEventListener("scroll", update)
     }
-  }, [compact, dom, measure])
+  }, [boundary, compact, dom, measure, reposition])
   const layout = touch ? "touch" : width < 560 ? "small" : width < 720 ? "narrow" : "wide"
   return { layout, width } as const
 }
@@ -391,15 +402,30 @@ function SelectionAutoFormatButton({ eligibility }: { eligibility: ExecutableSel
   )
 }
 
+// A host may render a fragment or a component that adds buttons after mount.
+function hostMenuItems(root: HTMLDivElement | null) {
+  if (!root) return
+  const sync = () => {
+    for (const button of root.querySelectorAll("button")) {
+      button.setAttribute("role", "menuitem")
+      button.tabIndex = -1
+    }
+  }
+  sync()
+  const observer = new MutationObserver(sync)
+  observer.observe(root, { childList: true, subtree: true })
+  return () => observer.disconnect()
+}
+
 /** Stable module-level toolbar so BlockNote's FormattingToolbarController never remounts it. */
 function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
   const editor = useBlockNoteEditor<any, any, any>() // eslint-disable-line @typescript-eslint/no-explicit-any
   const Components = useComponentsContext()
   const surfaceState = useEditorSurfaceState(editor)
-  const { onComment, toolbarItems } = useContext(ToolbarContext)
+  const { onComment, toolbarItems, boundary, reposition } = useContext(ToolbarContext)
   const actions = useNoteActions()
   const justify = actions?.textJustify ?? "left"
-  const { layout, width } = useToolbarLayout()
+  const { layout, width } = useToolbarLayout(boundary, reposition)
   const barRef = useRef<HTMLDivElement | null>(null)
   const subOpenRef = useRef(false)
   const onSubOpenChange = useCallback((open: boolean) => { subOpenRef.current = open }, [])
@@ -490,7 +516,7 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
         }}>{label}</Menu.Item>
     ))}
   </>
-  const host = toolbarItems && <div className="one-tb-host" onMouseDown={event => {
+  const host = toolbarItems && <div ref={layout === "wide" ? undefined : hostMenuItems} className="one-tb-host" onMouseDown={event => {
     if ((event.target as Element).closest("button")) event.preventDefault()
   }}>{toolbarItems}</div>
   const link = <SelectionLinkButton active={snapshot.linkActive} disabled={snapshot.linkDisabled} />
@@ -648,16 +674,22 @@ export function NoteFormattingToolbarController(props: SelectionToolbarProps) {
     }
   }, [formattingExt, surfaceState.activeOwner.kind, surfaceStore])
 
+  const updatePosition = useRef<(() => void) | null>(null)
+  const reposition = useCallback(() => updatePosition.current?.(), [])
   const floatingUIOptions = useMemo<FloatingUIOptions>(() => ({
     useFloatingOptions: {
-      middleware: noteToolbarMiddleware(editor, 8, 8, { selection: true }),
+      middleware: noteToolbarMiddleware(editor, 8, 8, { selection: true, boundary: props.boundary }),
+      whileElementsMounted: props.boundary ? (_reference, _floating, update) => {
+        updatePosition.current = update
+        return () => { updatePosition.current = null }
+      } : undefined,
     },
     useDismissProps: { outsidePress: false },
     elementProps: { id: barId },
     useTransitionStylesProps: toolbarTransition,
-  }), [barId, editor, toolbarTransition])
+  }), [barId, editor, props.boundary, toolbarTransition])
 
-  return <ToolbarContext.Provider value={props}>
+  return <ToolbarContext.Provider value={props.boundary ? { ...props, reposition } : props}>
     {!actions && <NoteLinkToolbarController selectionOnly />}
     {focused && <FormattingToolbarController formattingToolbar={SelectionFormattingToolbar} floatingUIOptions={floatingUIOptions} />}
   </ToolbarContext.Provider>

@@ -116,8 +116,12 @@ function belowToolbar(rect: RectBox, root?: HTMLElement | null) {
 
 // The text column can be narrower than the editor. Use the same horizontal
 // bounds for choosing controls and for shifting the floating surface.
-export function getSelectionBoundary(dom: HTMLElement | undefined, padding = 8): RectBox {
+export function getSelectionBoundary(dom: HTMLElement | undefined, padding = 8, boundary?: HTMLElement | null): RectBox {
   const root = dom?.closest<HTMLElement>(".one-editor")
+  if (boundary) {
+    const rect = boundary.getBoundingClientRect()
+    return intersectRects(rect, belowToolbar(getScrollportRect(boundary, padding, rect), root))
+  }
   const pane = (root ?? dom)?.getBoundingClientRect()
   const port = belowToolbar(getScrollportRect(dom, padding, root ? undefined : pane), root)
   if (!pane) return port
@@ -194,12 +198,12 @@ export function noteToolbarMiddleware(
   editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
   distance = 8,
   padding = 8,
-  options?: { maxBlockVar?: string; minHeight?: number; selection?: boolean },
+  options?: { maxBlockVar?: string; minHeight?: number; selection?: boolean; boundary?: HTMLElement | null },
 ): NonNullable<NonNullable<FloatingUIOptions["useFloatingOptions"]>["middleware"]> {
   const maxBlockVar = options?.maxBlockVar
   const minHeight = options?.minHeight ?? 64
   const getBoundary = () => options?.selection
-    ? getSelectionBoundary(editor.domElement, padding)
+    ? getSelectionBoundary(editor.domElement, padding, options.boundary)
     : getEditorSafeBoundaryRect(editor, padding)
 
   const middlewares: NonNullable<NonNullable<FloatingUIOptions["useFloatingOptions"]>["middleware"]> = [
@@ -222,6 +226,7 @@ export function noteToolbarMiddleware(
         if (prev?.done) return {}
         const floating = state.elements?.floating as HTMLElement | undefined
         const refEl = state.elements?.reference as { getBoundingClientRect?: () => DOMRect } | undefined
+        if (options?.selection) floating?.style.setProperty("--one-selection-width", `${safe.width}px`)
         if (maxBlockVar && floating && !prev?.triedOpposite) {
           // Clear previous max-height cap before deciding placement so a prior tight placement does not prevent flipping.
           floating.style.removeProperty(maxBlockVar)
@@ -289,6 +294,8 @@ export function noteToolbarMiddleware(
 
   middlewares.push({
     name: "oneShift",
+    // Floating UI compares functions by source. Replace captured bounds when the host swaps panes.
+    options: options?.boundary ? Symbol("selection boundary") : undefined,
     async fn(state: any): Promise<any> { // eslint-disable-line @typescript-eslint/no-explicit-any
       const boundary = getBoundary()
       let x = state.x as number

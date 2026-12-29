@@ -6,6 +6,8 @@ What the package bounds, what it does not promise, and what your app does for ea
 
 **Selection toolbar**
 
+A custom `boundary` limits the bar to the visible part of the pane. It does not change the compact controls on touch screens or small windows.
+
 On coarse pointers and at window widths up to 560 px the compact controls stay in place. Narrow desktop panes keep the desktop actions and use icons for the block type and Format below 560 px of available space. A selection crossing a table or image cannot be converted to a list or another block type. The desktop Comment shortcut ignores a caret, AltGr, key repeats and text composition. The callback receives no stored range. Capture the selection before moving focus and map it across later edits. Colors shows only the text and highlight styles supported by an editable schema. Clear formatting removes the toolbar’s inline styles and preserves links, host marks and block structure.
 
 **Protected blocks on the phone**

@@ -4,9 +4,11 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 
 ## Unreleased
 
+- `NoteFormattingToolbarController` accepts an optional `boundary` element. Its visible area determines which controls fit and how far the bar can move beyond a narrow text column.
+
 - The selection toolbar fits the visible editor pane and leaves composing keys to the input method. List and block conversion are unavailable across tables or images. The CSS classes `one-turn-into-check` and `one-selection-bar-hint` have been removed.
 
-- The [desktop selection toolbar](docs/API.md#selection-toolbar-in-a-custom-surface) shows the current style, list and alignment controls, and a More menu. Pass `onComment` for Comment and Mod+Alt+M, or `toolbarItems` for custom controls before Comment on wide screens. Import `NoteFormattingToolbarController` from `./toolbar` and load `./toolbar.css` for a custom surface. The full editor already includes these styles. The bar hides while focus is elsewhere. Hosts draw their own draft highlight, as the comments entry does. Nested list conversion resolves the selected blocks once. Selecting a whole link shows its URL and lets you remove it. The link button and Mod+K both ignore multi-cell selections. `./react` still needs neither UI package.
+- The [desktop selection toolbar](docs/API.md#selection-toolbar-in-a-custom-surface) shows the current style, list and alignment controls, and a More menu. Pass `onComment` for Comment and Mod+Alt+M, or `toolbarItems` for custom controls before Comment on wide screens. Import `NoteFormattingToolbarController` from `./toolbar` and load `./toolbar.css` for a custom surface. The full editor already includes these styles. The bar hides while focus is elsewhere. Hosts draw their own draft highlight. Nested list conversion resolves the selected blocks once. Undo separates typing from the preceding block conversion. Mixed links open with an empty URL and a Remove link button. The form fits a 320 px pane. Color arrows follow the writing direction and More treats host buttons as menu items. The link button and Mod+K both ignore multi-cell selections. `./react` still needs neither UI package.
 
 - Hosts with an exhaustive switch over `NoteFormatError` or `NoteOperationError.Code` must handle the new `.protectedBlock` case.
 

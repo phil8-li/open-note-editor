@@ -29,12 +29,15 @@ function describeCell(index) {
   const kindLabel = row === 0 ? "Text" : "Highlight";
   return `${kindLabel}: ${colorLabel(NOTE_COLORS[col])}`;
 }
-function moveSwatchFocus(index, key, cols = COLS) {
+function moveSwatchFocus(index, key, cols = COLS, rtl = false) {
   const safeCols = Math.max(1, Math.min(COLS, cols));
   const safe = (index % TOTAL_CELLS + TOTAL_CELLS) % TOTAL_CELLS;
   const visualRows = Math.ceil(TOTAL_CELLS / safeCols);
   const vRow = Math.floor(safe / safeCols);
   const vCol = safe % safeCols;
+  if (rtl && (key === "ArrowLeft" || key === "ArrowRight")) {
+    key = key === "ArrowLeft" ? "ArrowRight" : "ArrowLeft";
+  }
   switch (key) {
     case "ArrowRight": {
       const nextCol = (vCol + 1) % safeCols;
@@ -143,7 +146,8 @@ function ColorSwatchGrid({
       return;
     }
     const coarse = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
-    const next = moveSwatchFocus(index, event.key, coarse ? 5 : COLS);
+    const rtl = getComputedStyle(event.currentTarget).direction === "rtl";
+    const next = moveSwatchFocus(index, event.key, coarse ? 5 : COLS, rtl);
     if (next === null) return;
     event.preventDefault();
     event.stopPropagation();

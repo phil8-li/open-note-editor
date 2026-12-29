@@ -15,6 +15,7 @@ import { canComment, clearSelectionFormatting, isCommentShortcut, selectedTextBl
 import { moveSwatchFocus, NOTE_COLORS } from "../dist/color-menu.js"
 import { NOTE_BLOCK_TYPES } from "../dist/editor-ui.js"
 import { buildSlashMenuItems, CATALOG_TO_BN_KEY, ONE_MORE_BLOCKS_KEY } from "../dist/insert-menu.js"
+import { canApplyLink, selectedLinkUrl } from "../dist/link-controller.js"
 import { findWordUnderCaret, normalizeLinkUrl } from "../dist/link-toolbar.js"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -113,6 +114,37 @@ test("ColorSwatchGrid roving focus navigates 2x10 grid cleanly", () => {
   assert.equal(moveSwatchFocus(15, "Home"), 10)
   assert.equal(moveSwatchFocus(12, "End"), 19)
   assert.equal(moveSwatchFocus(0, "Enter"), null)
+  for (const columns of [5, 10]) {
+    assert.equal(moveSwatchFocus(10, "ArrowRight", columns, true), 10 + columns - 1)
+    assert.equal(moveSwatchFocus(10, "ArrowLeft", columns, true), 11)
+    assert.equal(moveSwatchFocus(10, "ArrowUp", columns, true), 10 - columns)
+  }
+})
+
+test("a selection URL requires the same link on all text across styles and blocks", () => {
+  const link = (content, href = "/a") => ({ type: "link", href, content })
+  const editor = BlockNoteEditor.create({ initialContent: [
+    { type: "paragraph", content: [link("A"), link("B", "/b"), " ", link("C")] },
+    { type: "paragraph", content: [link([{ type: "text", text: "D", styles: { bold: true } }]), link("E")] },
+  ] })
+  const { doc } = editor.prosemirrorState
+  const url = (from, to) => selectedLinkUrl({ doc, selection: TextSelection.create(doc, from, to) })
+  assert.equal(url(3, 5), "")
+  assert.equal(url(6, 4), "")
+  assert.equal(url(5, 7), "")
+  assert.equal(url(13, 6), "/a")
+  assert.equal(url(3, 13), "")
+  assert.ok(canApplyLink(doc, 3, 13))
+  for (const middle of [
+    { type: "codeBlock", content: "code" },
+    { type: "paragraph", content: [{ type: "text", text: "code", styles: { code: true } }] },
+  ]) {
+    const { doc } = BlockNoteEditor.create({ initialContent: [
+      { type: "paragraph", content: [link("A")] }, middle, { type: "paragraph", content: [link("B")] },
+    ] }).prosemirrorState
+    assert.equal(canApplyLink(doc, 3, doc.content.size - 3), false)
+    assert.equal(canApplyLink(doc, 3, 4), true)
+  }
 })
 
 test("link toolbar helpers detect words under caret and normalize URLs safely", () => {
@@ -238,6 +270,26 @@ test("alignment and list conversion include selected descendants only, in either
   assert.deepEqual(aligned, ["center", "center", "left"])
   assert.ok(executeTurnIntoBlocks(editor, ids, { type: "numberedListItem" }))
   assert.deepEqual(["p", "c", "s"].map(id => editor.getBlock(id).type), ["numberedListItem", "numberedListItem", "paragraph"])
+})
+
+test("typing immediately after a conversion undoes separately from the entire conversion", () => {
+  for (const ids of [["a"], ["a", "b"]]) {
+    const editor = BlockNoteEditor.create({ initialContent: ids.map(id => ({ id, type: "paragraph", content: "word" })) })
+    const view = editor.prosemirrorView
+    view.updateState(view.state.reconfigure({ plugins: [history({ newGroupDelay: 60000 })] }))
+    const original = view.state.doc
+    Object.defineProperty(editor, "prosemirrorView", { configurable: true, value: { composing: true } })
+    assert.equal(executeTurnIntoBlocks(editor, ids, { type: "bulletListItem" }), false)
+    delete editor.prosemirrorView
+    assert.ok(view.state.doc.eq(original))
+    assert.ok(executeTurnIntoBlocks(editor, ids, { type: "bulletListItem" }))
+    const converted = view.state.doc
+    view.dispatch(view.state.tr.insertText("!", 7))
+    assert.ok(undo(view.state, tr => view.dispatch(tr)))
+    assert.ok(view.state.doc.eq(converted))
+    assert.ok(undo(view.state, tr => view.dispatch(tr)))
+    assert.ok(view.state.doc.eq(original))
+  }
 })
 
 test("nested list conversion resolves all targets in one walk and makes one change", t => {

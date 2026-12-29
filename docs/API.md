@@ -52,7 +52,7 @@ Stylesheets: `./style.css` for the editor. Alone, if you use only that part: `./
 | `initialVoiceRecords`, `onVoiceRecordSave`, `voiceHandleRef` | records, callback, ref | Saved transcripts, and control from code |
 | `collabHistory` | hooks | Your own undo, for a host whose history is not ProseMirror's |
 | `onComment` | `() => void` | Adds Comment and Mod+Alt+M for selected text on desktop. Read the selection from `editorRef.current` in the callback. The host opens and saves comments. |
-| `toolbarItems` | React nodes | On desktop, host controls follow Format when present. Comment comes last. Below 720 px of visible editor width, alignment and host controls move into More. Use labelled buttons for Up and Down navigation there. |
+| `toolbarItems` | React nodes | On desktop, host controls follow Format when present. Comment comes last. Below 720 px of visible editor width, alignment and host controls move into More. Supply labelled buttons. More gives them the menu item role and includes them in Up and Down navigation. |
 
 **Keyboard.** Mod is Command on a Mac, else Control. Mod+/ opens the block menu, Mod+Shift+Up and Down move a block, Mod+D duplicates it, Mod+Enter toggles a to-do, Tab and Shift+Tab nest, F10 or Alt+F10 focuses the toolbar. Left and Right move between buttons, Home and End jump to the first and last. Escape closes an open menu first. With `requestFormat`, Mod+Shift+F formats the selection and Mod+Shift+Enter the note.
 
@@ -64,16 +64,18 @@ Install Open Icon Library for `./toolbar`. Import `./toolbar.css` to style the b
 
 Disable the default formatting toolbar so only one bar appears. Read the live selection before moving focus to the comment field.
 
+If the text column is narrower than its pane, pass the pane element as `boundary?: HTMLElement | null` to `NoteFormattingToolbarController`. The bar uses the part visible inside the viewport and clipping ancestors to choose its layout and stay inside the pane. A 640 px column in a fully visible 1100 px pane gets the wide desktop bar. Omit `boundary` or pass `null` to keep the default editor bounds.
+
 ```tsx
 import "@phil8-li/open-note-editor/toolbar.css"
 import { NoteEditorSurface, useCreateNoteEditor } from "@phil8-li/open-note-editor/react"
 import { NoteFormattingToolbarController } from "@phil8-li/open-note-editor/toolbar"
 
-export function WritingArea({ comment }: { comment: (from: number, to: number) => void }) {
+export function WritingArea({ comment, pane }: { comment: (from: number, to: number) => void, pane?: HTMLElement | null }) {
   const editor = useCreateNoteEditor()
   return (
     <NoteEditorSurface editor={editor} formattingToolbar={false}>
-      <NoteFormattingToolbarController onComment={() => {
+      <NoteFormattingToolbarController boundary={pane} onComment={() => {
         const { from, to } = editor.prosemirrorState.selection
         comment(from, to)
       }} />
@@ -84,9 +86,9 @@ export function WritingArea({ comment }: { comment: (from: number, to: number) =
 
 The stylesheet follows the surface theme and has defaults for missing tokens. Set `--popover`, `--popover-foreground`, `--border`, `--ring` and `--radius-3xl` on a common ancestor of the editor and its portal, such as `:root`, to match your app.
 
-The bar hides when focus leaves the editor, toolbar and its menus. It returns when the editor regains focus if the selection still qualifies. The host draws and clears the draft highlight. The comments entry already does this.
+The bar hides when focus leaves the editor, toolbar and its menus. It returns when the editor regains focus if the selection still qualifies. The host draws and clears the draft highlight.
 
-Select link text to edit its URL, or clear the URL and press Enter to remove the link from the selected text. The link button and Mod+K are disabled for a multi-cell selection.
+The link form shows a URL only when all selected text shares it. Clear that URL and press Enter to unlink the selection. For mixed links or a mix of linked and plain text, the field opens empty. Pressing Enter leaves the links alone. Type a URL to link the whole selection or choose Remove link to unlink it. If part of the selection excludes links, such as code, applying a URL leaves the whole selection unchanged. The link button and Mod+K are disabled for a multi-cell selection.
 
 ## ./core
 

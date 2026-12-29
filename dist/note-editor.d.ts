@@ -138,5 +138,5 @@ export type NoteEditorProps = ({
      * Without it the editor takes no files, and says so. Give it at mount; a later function replaces it.
      */
     uploadFile?: (file: File, blockId?: string) => Promise<string | Record<string, any>>;
-} & SelectionToolbarProps;
+} & Omit<SelectionToolbarProps, "boundary">;
 export declare function NoteEditor(props: NoteEditorProps): import("react").JSX.Element;

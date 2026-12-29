@@ -37,7 +37,7 @@ function Surface({ blocks, controls, theme, colors }) {
   </div>
 }
 let id = 0
-host.mount = async ({ theme = "light", type = "numberedListItem", surface = false, extra = true, styles = {}, colors, href, compose, initialBlocks, text = "Keep this sentence." } = {}) => {
+host.mount = async ({ theme = "light", type = "numberedListItem", surface = false, boundary, extra = true, styles = {}, colors, href, compose, initialBlocks, text = "Keep this sentence." } = {}) => {
   document.documentElement.classList.toggle("dark", theme === "dark")
   host.editor = null
   host.comments = []
@@ -51,7 +51,7 @@ host.mount = async ({ theme = "light", type = "numberedListItem", surface = fals
       onClick={() => host.pins.push(host.editor.getSelectedText())}>Pin</button>
   } : {}
   const blocks = initialBlocks ?? [{ id: "a", type, content: [href ? { type: "link", href, content: text } : { type: "text", text, styles }] }]
-  root.render(surface ? <Surface key={++id} colors={colors} blocks={blocks} controls={controls} theme={theme} />
+  root.render(surface ? <Surface key={++id} colors={colors} blocks={blocks} controls={{ ...controls, boundary }} theme={theme} />
     : <host.NoteEditor key={++id} noteId="sample" initialBlocks={blocks} theme={theme}
         editorRef={value => { host.editor = value }} {...controls} requestFormat={extra ? async () => ({ blocks: [] }) : undefined} />)
   await host.wait(() => host.editor?.domElement?.isConnected)
@@ -134,6 +134,33 @@ test("one row in both themes, with the current style, pressed list and a single 
   }
 })
 
+test("a 640px column uses the wide toolbar and shifts within its 1100px boundary", async () => {
+  await resize(1280)
+  assert.deepEqual(await page.run(async () => {
+    const pane = document.querySelector("#root")
+    const original = pane.style.cssText
+    try {
+      Object.assign(pane.style, { boxSizing: "border-box", maxWidth: "1100px", height: "500px", padding: "100px 40px 0 420px", marginLeft: "60px" })
+      await host.mount({ surface: true, boundary: pane, text: "M".repeat(30) + "Keep this" })
+      const column = document.querySelector(".one-editor")
+      const widths = [column.offsetWidth, pane.offsetWidth]
+      host.select(42, 33)
+      const fits = () => {
+        const bar = document.querySelector(".one-selection-bar")?.getBoundingClientRect()
+        const bounds = pane.getBoundingClientRect()
+        return bar && bar.right > column.getBoundingClientRect().right && bar.right <= bounds.right &&
+          bar.left >= bounds.left && bar.top >= bounds.top && bar.bottom <= bounds.bottom
+      }
+      await host.wait(fits)
+      column.style.width = "640px"
+      pane.style.maxWidth = "1080px"
+      await host.wait(fits)
+      return [...widths, document.querySelector(".one-selection-bar-wrap").dataset.layout,
+        !!host.button("Align"), !!host.button("Pin")]
+    } finally { pane.style.cssText = original }
+  }), [640, 1100, "wide", true, true])
+})
+
 test("a 320px split pane keeps desktop actions inside and moves host buttons into arrow navigation", async () => {
   await resize(1280)
   for (const surface of [false, true]) {
@@ -162,6 +189,7 @@ test("a 320px split pane keeps desktop actions inside and moves host buttons int
         await host.wait(() => !host.button("Align") && check())
         host.button("More").click()
         const pin = await host.wait(() => host.button("Pin"))
+        if (pin.getAttribute("role") !== "menuitem" || pin.tabIndex !== -1) throw Error("Host button outside menu focus order")
         const menu = pin.closest('[role="menu"]')
         for (const name of ["Strikethrough", "Code", "Clear formatting", "Center"]) {
           if (!menu.innerText.includes(name)) throw Error("Missing " + name)
@@ -256,6 +284,13 @@ test("IME keys leave the bar, open menus, color grid and link draft alone, and R
       if (name === "More") await host.wait(() => target.closest('[role="menu"]').contains(document.activeElement))
       else await host.wait(() => document.activeElement === target)
       await check(target)
+      if (name === "Colors") {
+        target.closest(".one-swatches").dir = "rtl"
+        press(target, "ArrowLeft")
+        if (document.activeElement !== target.nextElementSibling) throw Error("RTL swatch left")
+        press(document.activeElement, "ArrowRight")
+        if (document.activeElement !== target) throw Error("RTL swatch right")
+      }
       press(target, "Escape")
       await host.wait(() => !document.querySelector(selector))
     }
@@ -382,6 +417,69 @@ test("each formatting command changes the selection and undoes in one step", asy
       return [result, host.original.eq(host.editor.prosemirrorState.doc)]
     })
     assert.deepEqual(change, [expected, true], item || trigger)
+  }
+})
+
+test("link form and input fit inside a 320px editor on a wide screen", async () => {
+  await resize(1280)
+  for (const surface of [false, true]) {
+    await page.run(async surface => {
+      const pane = document.querySelector("#root")
+      const original = pane.style.cssText
+      try {
+        Object.assign(pane.style, { width: "320px", overflow: "auto", height: "500px" })
+        await host.mount({ surface })
+        host.button("createLink").click()
+        const input = await host.wait(() => document.querySelector(".one-link-input"))
+        await host.wait(() => document.activeElement === input)
+        const bounds = pane.getBoundingClientRect()
+        await host.wait(() => [input, input.closest(".one-link-popover")].every(el => {
+          const r = el.getBoundingClientRect()
+          return r.width > 0 && r.left >= bounds.left && r.right <= bounds.right
+        }))
+      } finally { pane.style.cssText = original }
+    }, surface)
+  }
+})
+
+test("mixed links require an explicit replacement or removal, even across blocks", async () => {
+  await resize(1024)
+  for (const action of ["unchanged", "replace", "remove"]) {
+    await page.run(async action => {
+      const a = { type: "link", href: "/a", content: "Alpha" }
+      const b = { type: "link", href: "/b", content: "Bravo" }
+      const across = action === "replace"
+      const blocks = across ? [{ type: "paragraph", content: [a, " and "] }, { type: "paragraph", content: [b] }]
+        : [{ type: "paragraph", content: action === "remove" ? ["Start ", a, b] : [a, " and ", b] }]
+      await host.mount({ surface: true, initialBlocks: blocks })
+      const doc = host.original = host.editor.prosemirrorState.doc
+      let end
+      doc.descendants((node, pos) => { if (node.isText) end = pos + node.nodeSize })
+      host.select(3, end)
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      host.button("createLink").click()
+      const input = await host.wait(() => document.querySelector(".one-link-input"))
+      await host.wait(() => document.activeElement === input)
+      if (input.value !== "") throw Error("Prefilled a mixed selection")
+      if (action === "remove") input.closest(".one-link-form").querySelector('[aria-label="Remove link"]').click()
+    }, action)
+    if (action === "replace") await page.type("/new")
+    if (action !== "remove") await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter" })
+    await page.run(async action => {
+      await host.wait(() => !document.querySelector(".one-link-input") && host.editor.isFocused())
+      const { doc, selection } = host.editor.prosemirrorState
+      if (selection.anchor <= selection.head) throw Error("Lost backward selection")
+      if (action === "unchanged" && !doc.eq(host.original)) throw Error("Enter edited links")
+      if (action !== "unchanged") {
+        doc.descendants(node => {
+          if (!node.isText) return
+          const href = node.marks.find(mark => mark.type.name === "link")?.attrs.href
+          if (href !== (action === "replace" ? "/new" : undefined)) throw Error("Wrong link")
+        })
+        host.editor.undo()
+        if (!host.editor.prosemirrorState.doc.eq(host.original)) throw Error("Link undo failed")
+      }
+    }, action)
   }
 })
 

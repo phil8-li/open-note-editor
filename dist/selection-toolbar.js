@@ -91,10 +91,10 @@ var ALIGNMENTS = [
   { choice: "right", label: "Right", Icon: AlignRightIcon },
   { choice: "justify", label: "Justify (note default)", Icon: AlignJustifyIcon }
 ];
-function useToolbarLayout() {
+function useToolbarLayout(boundary, reposition) {
   const dom = useEditorDOMElement();
   const compact = useMemo(() => matchMedia(COMPACT_TOOLBAR_QUERY), []);
-  const measure = useCallback(() => Math.floor(getSelectionBoundary(dom).width), [dom]);
+  const measure = useCallback(() => Math.floor(getSelectionBoundary(dom, 8, boundary).width), [dom, boundary]);
   const [width, setWidth] = useState(measure);
   const [touch, setTouch] = useState(compact.matches);
   useLayoutEffect(() => {
@@ -102,8 +102,15 @@ function useToolbarLayout() {
       setWidth(measure());
       setTouch(compact.matches);
     };
-    const observer = new ResizeObserver(update);
-    for (let el = dom ?? null; el; el = el.parentElement) observer.observe(el);
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        update();
+        reposition?.();
+      });
+    });
+    for (let el = boundary ?? dom ?? null; el; el = el.parentElement) observer.observe(el, { box: "border-box" });
     compact.addEventListener("change", update);
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
@@ -111,6 +118,7 @@ function useToolbarLayout() {
     window.visualViewport?.addEventListener("scroll", update);
     update();
     return () => {
+      cancelAnimationFrame(frame);
       observer.disconnect();
       compact.removeEventListener("change", update);
       window.removeEventListener("resize", update);
@@ -118,7 +126,7 @@ function useToolbarLayout() {
       window.visualViewport?.removeEventListener("resize", update);
       window.visualViewport?.removeEventListener("scroll", update);
     };
-  }, [compact, dom, measure]);
+  }, [boundary, compact, dom, measure, reposition]);
   const layout = touch ? "touch" : width < 560 ? "small" : width < 720 ? "narrow" : "wide";
   return { layout, width };
 }
@@ -397,14 +405,27 @@ function SelectionAutoFormatButton({ eligibility }) {
     ) })
   ] });
 }
+function hostMenuItems(root) {
+  if (!root) return;
+  const sync = () => {
+    for (const button of root.querySelectorAll("button")) {
+      button.setAttribute("role", "menuitem");
+      button.tabIndex = -1;
+    }
+  };
+  sync();
+  const observer = new MutationObserver(sync);
+  observer.observe(root, { childList: true, subtree: true });
+  return () => observer.disconnect();
+}
 function SelectionFormattingToolbar(_props) {
   const editor = useBlockNoteEditor();
   const Components = useComponentsContext();
   const surfaceState = useEditorSurfaceState(editor);
-  const { onComment, toolbarItems } = useContext(ToolbarContext);
+  const { onComment, toolbarItems, boundary, reposition } = useContext(ToolbarContext);
   const actions = useNoteActions();
   const justify = actions?.textJustify ?? "left";
-  const { layout, width } = useToolbarLayout();
+  const { layout, width } = useToolbarLayout(boundary, reposition);
   const barRef = useRef(null);
   const subOpenRef = useRef(false);
   const onSubOpenChange = useCallback((open) => {
@@ -496,7 +517,7 @@ function SelectionFormattingToolbar(_props) {
       choice
     ))
   ] });
-  const host = toolbarItems && /* @__PURE__ */ jsx("div", { className: "one-tb-host", onMouseDown: (event) => {
+  const host = toolbarItems && /* @__PURE__ */ jsx("div", { ref: layout === "wide" ? void 0 : hostMenuItems, className: "one-tb-host", onMouseDown: (event) => {
     if (event.target.closest("button")) event.preventDefault();
   }, children: toolbarItems });
   const link = /* @__PURE__ */ jsx(SelectionLinkButton, { active: snapshot.linkActive, disabled: snapshot.linkDisabled });
@@ -674,15 +695,23 @@ function NoteFormattingToolbarController(props) {
       formattingExt.store.setState(false);
     }
   }, [formattingExt, surfaceState.activeOwner.kind, surfaceStore]);
+  const updatePosition = useRef(null);
+  const reposition = useCallback(() => updatePosition.current?.(), []);
   const floatingUIOptions = useMemo(() => ({
     useFloatingOptions: {
-      middleware: noteToolbarMiddleware(editor, 8, 8, { selection: true })
+      middleware: noteToolbarMiddleware(editor, 8, 8, { selection: true, boundary: props.boundary }),
+      whileElementsMounted: props.boundary ? (_reference, _floating, update) => {
+        updatePosition.current = update;
+        return () => {
+          updatePosition.current = null;
+        };
+      } : void 0
     },
     useDismissProps: { outsidePress: false },
     elementProps: { id: barId },
     useTransitionStylesProps: toolbarTransition
-  }), [barId, editor, toolbarTransition]);
-  return /* @__PURE__ */ jsxs(ToolbarContext.Provider, { value: props, children: [
+  }), [barId, editor, props.boundary, toolbarTransition]);
+  return /* @__PURE__ */ jsxs(ToolbarContext.Provider, { value: props.boundary ? { ...props, reposition } : props, children: [
     !actions && /* @__PURE__ */ jsx(NoteLinkToolbarController, { selectionOnly: true }),
     focused && /* @__PURE__ */ jsx(FormattingToolbarController, { formattingToolbar: SelectionFormattingToolbar, floatingUIOptions })
   ] });
