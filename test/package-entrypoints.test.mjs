@@ -1,15 +1,28 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { resolve } from "node:path"
+import { tmpdir } from "node:os"
+import { dirname, join, resolve, sep } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { build } from "esbuild"
 import { demoDependencies } from "../scripts/demo-dependencies.mjs"
+import { codeBlocks } from "./doc-samples.mjs"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 const manifest = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"))
 const uiPeers = ["@phil8-li/open-design-system", "@phil8-li/open-icon-library"]
+
+function runNpm(args, cwd) {
+  const command = process.env.npm_execpath ? process.execPath : "npm"
+  const prefix = process.env.npm_execpath ? [process.env.npm_execpath] : []
+  return execFileSync(command, [...prefix, ...args], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, npm_config_update_notifier: "false" },
+  })
+}
 
 test("the standalone demo uses the documented asset and design releases", async () => {
   const readme = await readFile(resolve(root, "README.md"), "utf8")
@@ -56,17 +69,77 @@ test("the demo bundles just one Tiptap core for BlockNote core and React", async
 })
 
 test("the consumer tarball includes every declared entry point", () => {
-  const command = process.env.npm_execpath ? process.execPath : "npm"
-  const prefix = process.env.npm_execpath ? [process.env.npm_execpath] : []
-  const [pack] = JSON.parse(execFileSync(command, [
-    ...prefix, "pack", "--dry-run", "--json", "--offline", "--ignore-scripts",
-  ], { cwd: root, encoding: "utf8" }))
+  const [pack] = JSON.parse(runNpm([
+    "pack", "--dry-run", "--json", "--offline", "--ignore-scripts",
+  ], root))
   const files = new Set(pack.files.map(file => file.path))
   assert.ok(files.size > 0)
   for (const [name, entry] of Object.entries(manifest.exports)) {
     for (const target of typeof entry === "string" ? [entry] : Object.values(entry)) {
       assert.ok(files.has(target.replace(/^\.\//, "")), `${name} must ship ${target}`)
     }
+  }
+})
+
+test("installing the packed tarball in a fresh directory outside the repo runs the README Node.js quick-start verbatim", async () => {
+  const readme = await readFile(resolve(root, "README.md"), "utf8")
+  const section = readme.split(/^## Quick start: a note in Node\.js\r?$/m)[1]?.split(/^## /m)[0]
+  assert.ok(section, "README must have a Node.js quick-start section")
+  const blocks = codeBlocks(section)
+  const scriptIndex = blocks.findIndex(block => block.language === "js")
+  assert.ok(scriptIndex >= 0, "README Node.js quick-start must include a js block")
+  const script = blocks[scriptIndex]
+  const expected = blocks[scriptIndex + 1]
+  assert.equal(expected?.language, "text", "README Node.js quick-start must include its printed output block")
+
+  const sandbox = mkdtempSync(join(tmpdir(), "one-readme-install-"))
+  const packDir = join(sandbox, "pack")
+  const cacheDir = join(sandbox, "cache")
+  const appDir = join(sandbox, "app")
+  try {
+    assert.ok(!resolve(appDir).startsWith(resolve(root) + sep), "install directory must live outside the repository")
+    mkdirSync(packDir, { recursive: true })
+    mkdirSync(cacheDir, { recursive: true })
+    mkdirSync(appDir, { recursive: true })
+
+    const [pack] = JSON.parse(runNpm([
+      "pack", "--pack-destination", packDir, "--json", "--offline", "--ignore-scripts",
+    ], root))
+    const tarball = join(packDir, pack.filename)
+
+    // Pre-link only declared runtime dependencies and required peers from the workspace
+    // (excluding devDependencies and optional @phil8-li UI peers) so npm install --offline
+    // works deterministically even when the npm cache holds no registry packument metadata.
+    const requiredPeers = Object.keys(manifest.peerDependencies ?? {})
+      .filter(name => !manifest.peerDependenciesMeta?.[name]?.optional)
+    const allowedDeps = [...Object.keys(manifest.dependencies ?? {}), ...requiredPeers]
+    for (const name of allowedDeps) {
+      assert.ok(!name.startsWith("@phil8-li/"), `unexpected workspace dependency ${name}`)
+      const target = resolve(root, "node_modules", name)
+      assert.ok(existsSync(target), `missing workspace dependency ${name}`)
+      const link = join(appDir, "node_modules", name)
+      mkdirSync(dirname(link), { recursive: true })
+      symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir")
+    }
+
+    runNpm([
+      "install", "--offline", "--cache", cacheDir, "--no-audit", "--no-fund", "--ignore-scripts", tarball,
+    ], appDir)
+
+    const installed = join(appDir, "node_modules", manifest.name)
+    assert.ok(lstatSync(installed).isDirectory() && !lstatSync(installed).isSymbolicLink(), "tarball must be unpacked, not symlinked")
+    for (const peer of uiPeers) {
+      assert.equal(existsSync(join(appDir, "node_modules", peer)), false, `optional peer ${peer} must stay absent`)
+    }
+    assert.equal(existsSync(join(appDir, "node_modules", "esbuild")), false, "devDependencies must stay absent")
+
+    writeFileSync(join(appDir, "agent.mjs"), script.text, "utf8")
+    const env = { ...process.env, NO_COLOR: "1" }
+    delete env.FORCE_COLOR
+    const stdout = execFileSync(process.execPath, ["agent.mjs"], { cwd: appDir, encoding: "utf8", env })
+    assert.equal(stdout, expected.text)
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true })
   }
 })
 
