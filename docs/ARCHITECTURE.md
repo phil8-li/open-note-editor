@@ -79,5 +79,6 @@ Each layer imports only what is below it. The document layer imports no React an
 | `src/use-voice-note.ts`, `src/voice-*.ts*`, `src/local-voice-provider.ts`, `src/external-voice-provider.ts` | Voice |
 | `src/fast-justify.ts` | Line breaking, as decorations |
 | `src/*-transition.ts`, `src/content-transform.ts` | Animations of a format |
+| `src/library.tsx` | Opt-in React previews; `folder-geometry.ts` projects the lip, `folder-flight.ts` draws one copy, `note-move.tsx` scopes gestures to a mounted library |
 | `src/table-layout.ts`, `src/mobile-posture.ts` | Pure helpers for tables and phones |
 | `server/` | Speech server in Python. [Guide](../server/README.md) |

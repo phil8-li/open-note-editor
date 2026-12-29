@@ -259,3 +259,14 @@ test("the ./sync entry ships with its example and does not load the editor", asy
   const stdout = execFileSync(process.execPath, [resolve(root, "examples/offline-note.mjs")], { cwd: root, encoding: "utf8" })
   assert.match(stdout, /Restored on both devices/)
 })
+
+test("the client library only imports React and ships its example and Rare UI notice", async () => {
+  assert.deepEqual(manifest.exports["./library"], { types: "./dist/library.d.ts", default: "./dist/library.js" })
+  assert.match(await readFile(resolve(root, "dist/library.js"), "utf8"), /^"use client"/)
+  assert.deepEqual([...new Set(await externalImports("./library"))].sort(), ["react", "react/jsx-runtime"])
+  for (const name of ["Folder", "FolderRow", "NoteCard", "NoteLibrary"]) assert.ok((await exportedNames("./library")).has(name))
+  for (const file of ["src/LICENSE-rare-ui.txt", "examples/library.tsx"]) assert.ok(manifest.files.includes(file))
+  const notice = await readFile(resolve(root, "src/LICENSE-rare-ui.txt"), "utf8")
+  assert.match(notice, /Copyright \(c\) 2026 Swami Malode/)
+  assert.ok((await readFile(resolve(root, "LICENSE"), "utf8")).includes(notice))
+})

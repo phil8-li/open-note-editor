@@ -126,7 +126,7 @@ node --input-type=module -e 'import * as core from "@phil8-li/open-note-editor/c
 
 Expected output: `function function`.
 
-- **In a cloned repository (Option C):** run the build and all JavaScript tests (`40` files, `554` test cases):
+- **In a cloned repository (Option C):** run the build and all JavaScript tests (`41` files, `559` test cases):
 
 ```sh
 npm test
@@ -174,9 +174,10 @@ cd server && uv run pytest test_server.py -q
 | `@phil8-li/open-note-editor/blueprint` | 16 | Dotted SVG wireframe and heading glyph outline transition |
 | `@phil8-li/open-note-editor/content-transform` | 45 | Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade |
 | `@phil8-li/open-note-editor/fast-justify` | 19 | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
+| `@phil8-li/open-note-editor/library` | 10 | Paper folders, note cards and moves by drag, keyboard or menu |
 | `@phil8-li/open-note-editor/mobile-posture` | 18 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (27 package.json exports total).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Nine CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (29 package.json exports total).
 
 ## 6. If a step fails
 

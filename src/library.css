@@ -1,0 +1,482 @@
+/* Load after palette.css and tokens.css. The track borrows its host's gutters. */
+[data-slot="folder-row"] {
+  container: ods-folders / inline-size;
+  min-inline-size: 0;
+}
+.ods-folder-track {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: var(--space-3xl);
+  padding-block: var(--space-xl);
+}
+[data-slot="folder"] {
+  container: ods-folder / inline-size;
+  --art: 144px;
+  display: block;
+  position: relative;
+  flex: none;
+  inline-size: var(--art);
+  max-inline-size: 100%;
+  color: var(--foreground);
+}
+[data-slot="folder"][data-size="120"] { --art: 120px; }
+[data-slot="folder"][data-size="88"] { --art: 88px; }
+
+@container ods-folders (width < 768px) {
+  .ods-folder-track {
+    --start: var(--folder-gutter-start, var(--space-3xl));
+    --end: var(--folder-gutter-end, var(--space-3xl));
+    flex-wrap: nowrap;
+    gap: var(--space-2xs);
+    margin-inline: calc(-1 * var(--start)) calc(-1 * var(--end));
+    padding-inline: var(--start) var(--end);
+    scroll-padding-inline: var(--start) var(--end);
+    margin-block: calc(-1 * var(--space-lg));
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  .ods-folder-track::-webkit-scrollbar { display: none; }
+  .ods-folder-track > [data-slot="folder"]:is(:not([data-size]), [data-size="88"]) {
+    --art: 88px;
+    --track: max(var(--art), 6.25rem * var(--native-text-scale, 1));
+    margin-inline-end: calc(var(--track) - var(--art));
+  }
+}
+
+.ods-folder-art {
+  container-type: size;
+  position: relative;
+  display: block;
+  inline-size: min(100%, var(--art));
+  aspect-ratio: 144 / 112;
+  pointer-events: none;
+  transform-origin: bottom;
+  color: var(--border);
+  --paper: var(--content-canvas-bg, var(--canvas));
+  --back: color-mix(in srgb, var(--foreground) 4.5%, var(--paper));
+  --rim: var(--ring);
+  --edge: 1;
+  /* Equal diagonal inset for a circular corner. */
+  --corner: .5432;
+}
+@supports (corner-shape: squircle) {
+  .ods-folder-art { --corner: 1; }
+}
+[data-slot="folder"][data-state="open"] .ods-folder-art {
+  color: var(--rim);
+  --edge: 2;
+}
+[data-slot="folder"][data-state="receiving"] .ods-folder-art {
+  transition: color var(--ods-receipt-ms) var(--ease-reveal);
+}
+@property --ods-receipt {
+  syntax: "<number>";
+  initial-value: 0;
+  inherits: false;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ods-folder-art {
+    scale: 1 calc(1 - .025 * sin(var(--ods-receipt) * 180deg));
+    transition: scale var(--ods-close-ms) var(--ease-reveal);
+  }
+  [data-slot="folder"][data-state="receiving"] .ods-folder-art {
+    --ods-receipt: 1;
+    transition: --ods-receipt var(--ods-reveal-ms) var(--ease-reveal), color var(--ods-receipt-ms) var(--ease-reveal);
+  }
+}
+
+/* One doubled drawing plane keeps the edge crisp and halves the elevation.
+   The smallest size uses the same snapped coordinates as the phone drawing. */
+.ods-folder-stage {
+  --w: 288px;
+  --h: 224px;
+  --lip: 64px;
+  --depth: 800px;
+  --pocket-radius: var(--radius-8xl);
+  --sheet-radius: var(--radius-5xl);
+  --sheet-w: 192px;
+  --sheet-h: 152px;
+  --step-x: 10px;
+  --pair: 4px;
+  --trio: 8px;
+  --peek: 16px;
+  --spread: 36px;
+  --rise: -32px;
+  --rear: -8px;
+  --front: -12px;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--w);
+  height: var(--h);
+  perspective: var(--depth);
+  transform-origin: top left;
+  transform: scale(tan(atan2(100cqw, var(--w))), tan(atan2(100cqh, var(--h))));
+}
+.ods-folder-stage + .ods-folder-stage,
+.ods-folder-stage > svg + svg { display: none; }
+.ods-folder-stage > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: var(--back);
+  stroke: currentColor;
+  stroke-width: var(--edge);
+}
+@container ods-folder (width <= 120px) {
+  .ods-folder-art { aspect-ratio: 120 / 94; }
+  .ods-folder-stage {
+    --w: 240px;
+    --h: 188px;
+    --lip: 54px;
+    --depth: 668px;
+    --pocket-radius: var(--radius-7xl);
+    --sheet-radius: var(--radius-3xl);
+    --sheet-w: 160px;
+    --sheet-h: 128px;
+    --step-x: 8px;
+    --pair: 2px;
+    --trio: 6px;
+    --peek: 14px;
+    --spread: 30px;
+    --rise: -26px;
+    --rear: -6px;
+    --front: -10px;
+    --ground: var(--elev-2);
+  }
+  .ods-folder-stage > svg:first-child { display: none; }
+  .ods-folder-stage > svg + svg { display: block; }
+}
+
+.ods-folder-sheets {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(-100% -100% 8%);
+}
+.ods-folder-sheets i, .ods-folder-flap, .ods-folder-flap::before, .ods-folder-flap::after {
+  position: absolute;
+  box-sizing: border-box;
+  corner-shape: var(--corner-smoothing-shape);
+}
+.ods-folder-sheets i {
+  --offset: 0;
+  --dy: 0px;
+  --tilt: -1deg;
+  --x: 2px;
+  --y: var(--rise);
+  --angle: -1deg;
+  --order: 1;
+  width: var(--sheet-w);
+  height: var(--sheet-h);
+  left: calc((100% - var(--sheet-w)) / 2);
+  top: 0;
+  background: var(--paper);
+  border: 2px solid var(--border);
+  border-radius: calc(2 * var(--sheet-radius) * var(--corner));
+  --rest-x: calc(var(--offset) * var(--step-x));
+  --rest-y: calc(var(--lip) - var(--peek) + var(--dy));
+  transform: translate(
+    calc(var(--rest-x) + (var(--x) - var(--rest-x)) * var(--up)),
+    calc(var(--rest-y) + (var(--y) - var(--rest-y)) * var(--up))
+  ) rotate(calc(var(--tilt) + (var(--angle) - var(--tilt)) * var(--up)));
+}
+.ods-folder-sheets i:first-child:not(:only-child) {
+  --offset: 1;
+  --dy: calc(-1 * var(--pair));
+  --tilt: 1.5deg;
+  --x: var(--spread);
+  --y: var(--rear);
+  --angle: 13deg;
+}
+.ods-folder-sheets i:last-child:not(:only-child) {
+  --offset: -1;
+  --dy: 4px;
+  --tilt: -1.5deg;
+  --x: calc(-1 * var(--spread));
+  --y: var(--front);
+  --angle: -10deg;
+}
+.ods-folder-sheets i:first-child:nth-last-child(3) { --offset: 2; --dy: calc(-1 * var(--trio)); }
+.ods-folder-sheets i:nth-child(2) { --order: 2; }
+.ods-folder-sheets i:last-child:nth-child(3) { --offset: -2; --dy: 8px; --order: 3; }
+.ods-folder-sheets i::before {
+  content: "";
+  position: absolute;
+  left: 14%;
+  top: 15%;
+  width: 72%;
+  height: 32px;
+  background: color-mix(in srgb, var(--foreground) 8%, var(--paper));
+  clip-path: polygon(0 0,55% 0,55% 4px,0 4px,0 14px,100% 14px,100% 18px,0 18px,0 28px,76% 28px,76% 32px,0 32px);
+  opacity: var(--up);
+}
+.ods-folder-flap {
+  inset: var(--lip) 0 0;
+  transform-origin: bottom;
+  border-radius: calc(2 * var(--pocket-radius) * var(--corner));
+  box-shadow: var(--ground, none);
+}
+.ods-folder-flap::before, .ods-folder-flap::after {
+  content: "";
+  inset: 0;
+  border-radius: inherit;
+}
+.ods-folder-flap::before {
+  box-shadow: 0 -2px 6px oklch(var(--sem-elevation-ink) / 4%);
+  clip-path: inset(-10px 0 50%);
+}
+.ods-folder-flap::after {
+  background: var(--paper);
+  border: calc(2px * var(--edge)) solid currentColor;
+}
+
+/* The same raised pose serves the active rim and a hovered receipt. */
+[data-state="open"] > .ods-folder-art, [data-held] > .ods-folder-art { --raised: 1; }
+@media (hover: hover) {
+  [data-slot="folder"][data-state="receiving"]:hover > .ods-folder-art { --raised: 1; }
+}
+.ods-folder-stage { --up: var(--raised, 0); }
+.ods-folder-flap { transform: rotateX(calc(-33.75deg * var(--up))); }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* rotateX(0) keeps a 3D compositing layer alive on every idle folder. A transition
+     from none has the same zero-degree starting pose, without that scroll cost. */
+  [data-slot="folder"][data-state="closed"]:not([data-held]) .ods-folder-flap { transform: none; }
+  .ods-folder-flap, .ods-folder-sheets i, .ods-folder-sheets i::before {
+    transition: transform var(--ods-close-ms) var(--ease-reveal), opacity var(--ods-close-ms) var(--ease-reveal);
+  }
+  .ods-folder-flap {
+    transition-duration: calc(var(--ods-close-ms) + (var(--ods-hinge-ms) - var(--ods-close-ms)) * var(--up));
+  }
+  .ods-folder-sheets i, .ods-folder-sheets i::before {
+    transition-duration: calc(var(--ods-close-ms) + (var(--ods-lift-ms) - var(--ods-close-ms)) * var(--up));
+    transition-delay: calc(var(--up) * var(--order) * var(--ods-lift-ms) / 12);
+  }
+  [data-state="open"] > .ods-folder-art .ods-folder-sheets i,
+  [data-state="open"] > .ods-folder-art .ods-folder-sheets i::before {
+    transition-timing-function: cubic-bezier(.22, 1, .36, 1.1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ods-folder-stage {
+    --up: 0;
+    opacity: calc(1 - var(--raised, 0));
+    /* The base sheet resets every duration. Only dissolve the fixed drawings. */
+    transition-property: opacity;
+    transition-duration: var(--ods-receipt-ms) !important;
+    transition-timing-function: var(--ease-reveal);
+  }
+  .ods-folder-stage + .ods-folder-stage {
+    display: block;
+    --up: 1;
+    opacity: var(--raised, 0);
+  }
+}
+
+/* The action is a sibling of the drawing and the label. */
+.ods-folder-name {
+  display: block;
+  margin-block-start: var(--space-sm);
+  padding-inline: var(--space-3xs);
+  overflow-wrap: anywhere;
+  font-size: var(--type-body-sm-size);
+  font-weight: var(--type-caption-weight);
+  line-height: calc(var(--space-xl) * var(--native-text-scale, 1));
+  letter-spacing: var(--type-body-sm-tracking);
+}
+[data-slot="folder"], .one-note-card, .one-note-destinations { font-family: var(--font-sans); }
+.ods-folder-name:has(~ .ods-folder-action) { padding-inline-end: min(50%, 2.5rem); }
+.ods-folder-open {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+.ods-folder-clip { display: block; min-inline-size: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .ods-folder-clip { overflow: hidden; white-space: nowrap; --dir: -1; --end: right; }
+  .ods-folder-clip:dir(rtl) { --dir: 1; --end: left; --start-edge: right; }
+  .ods-folder-clip bdi {
+    display: inline-block;
+    transition: transform 250ms var(--ease-reveal);
+  }
+  [data-slot="folder"]:is(:hover, :focus-within) .ods-folder-clip bdi {
+    transform: translateX(calc(var(--dir) * var(--travel, 0px)));
+    transition: transform var(--glide, .8s) cubic-bezier(.45, 0, .55, 1) 300ms;
+  }
+  .ods-folder-clip[data-clipped] {
+    mask-image: linear-gradient(to var(--end), transparent, currentColor var(--space-sm),
+      currentColor calc(100% - var(--space-sm)), transparent);
+    mask-size: calc(100% + var(--space-sm)) 100%;
+    mask-position: var(--end);
+  }
+  [data-slot="folder"]:is(:hover, :focus-within) .ods-folder-clip[data-clipped] {
+    mask-position: var(--start-edge, left);
+    transition: mask-position var(--glide, .8s) cubic-bezier(.45, 0, .55, 1) 300ms;
+  }
+}
+.ods-folder-action {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-end: 0;
+  display: grid;
+  place-items: center;
+  width: var(--touch-target);
+  height: var(--touch-target);
+}
+.ods-folder-action > :is(button, a) {
+  min-inline-size: 100%;
+  min-block-size: 100%;
+}
+.ods-folder-open:focus-visible, .ods-folder-action > :focus-visible, .ods-folder-track:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+@container ods-folder (width <= 88px) {
+  .ods-folder-name {
+    box-sizing: border-box;
+    inline-size: var(--track, 100%);
+    margin: var(--space-xs) 0 0;
+    font-size: var(--type-caption-size);
+    line-height: var(--type-caption-leading);
+  }
+  .ods-folder-action {
+    inset-block: calc(100cqw * 94 / 120 - var(--touch-target)) auto;
+  }
+  .ods-folder-action > :is(button, a) {
+    border-radius: 50%;
+    corner-shape: round;
+    padding: var(--space-sm);
+    background-clip: content-box;
+  }
+}
+@media (forced-colors: active) {
+  .ods-folder-art {
+    forced-color-adjust: none;
+    --paper: Canvas;
+    --back: Canvas;
+    --rim: Highlight;
+    color: CanvasText;
+  }
+  .ods-folder-sheets i { border-color: CanvasText; }
+  .ods-folder-sheets i::before, .ods-folder-flap::before { display: none; }
+  .ods-folder-flap { box-shadow: none; }
+}
+
+/* Card and pocket share one paper material. No stylesheet or JS from the editor is needed. */
+.one-note-card {
+  --corner: .5432;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  gap: var(--space-sm);
+  box-sizing: border-box;
+  min-inline-size: 0;
+  min-block-size: calc(3 * var(--touch-target));
+  padding: var(--space-lg);
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+  background: var(--content-canvas-bg, var(--canvas));
+  border-radius: calc(var(--radius-3xl) * var(--corner));
+  corner-shape: var(--corner-smoothing-shape);
+  box-shadow: var(--elev-2);
+}
+@supports (corner-shape: squircle) {
+  .one-note-card { --corner: 1; }
+}
+.one-note-card > strong {
+  font-size: var(--type-h4-size);
+  font-weight: var(--type-h4-weight);
+  line-height: var(--type-h4-leading);
+  letter-spacing: var(--type-h4-tracking);
+}
+.one-note-card:has(.one-card-move) > strong { padding-inline-end: var(--touch-target); }
+.one-note-card button, .one-note-destinations button {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  border: none;
+  text-align: start;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+.one-card-open::after { content: ""; position: absolute; inset: 0; }
+.one-card-thumbnail { overflow: hidden; border-radius: var(--radius-md); }
+.one-card-thumbnail > :is(img, svg) { display: block; width: 100%; height: auto; }
+.one-card-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  white-space: pre-line;
+  font-size: var(--type-body-sm-size);
+  line-height: var(--type-body-sm-leading);
+  letter-spacing: var(--type-body-sm-tracking);
+  color: var(--card-body-foreground);
+}
+.one-card-date {
+  margin-block-start: auto;
+  color: var(--muted-foreground);
+  font-size: var(--type-caption-size);
+  line-height: var(--type-caption-leading);
+}
+.one-note-card .one-card-move {
+  position: absolute;
+  inset-block-start: var(--space-2xs);
+  inset-inline-end: var(--space-2xs);
+  inline-size: var(--touch-target);
+  block-size: var(--touch-target);
+  text-align: center;
+  color: var(--muted-foreground);
+  border-radius: var(--radius-lg);
+}
+.one-note-destinations {
+  padding: var(--space-md);
+  inline-size: min(20rem, 80vw);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3xl);
+  color: var(--foreground);
+  background: var(--popover);
+  box-shadow: var(--elev-2);
+  overflow-wrap: anywhere;
+}
+.one-note-destinations strong { display: block; padding: var(--space-md); }
+.one-note-destinations button {
+  display: block;
+  inline-size: 100%;
+  min-block-size: var(--touch-target);
+  padding-inline: var(--space-md);
+  border-radius: var(--radius-lg);
+}
+.one-note-card .one-card-move:hover, .one-note-destinations button:hover { background: var(--row-hover); }
+.one-note-card:has(.one-card-open:focus-visible), .one-card-move:focus-visible, .one-note-destinations button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.one-card-open:focus-visible { outline: none; }
+.one-note-card[data-moving] { visibility: hidden; }
+[data-slot="note-flight"] {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 2147483647;
+  pointer-events: none;
+  transform-origin: top left;
+}
+.ods-folder-incoming {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(-100% -100% 8%);
+}
+.ods-folder-incoming > [data-slot="note-flight"] { position: absolute; z-index: auto; }
+@media (forced-colors: active) {
+  .one-note-card, .one-note-destinations { border: 1px solid CanvasText; box-shadow: none; }
+  .ods-folder-clip[data-clipped] { mask-image: none; }
+}

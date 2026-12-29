@@ -184,8 +184,10 @@ npm ci
 npm run demo
 ```
 
-Open `http://127.0.0.1:8094`. The format button uses fixed rules, not a model. The page `mobile-studio.html` shows phone and foldable layouts.
+Open `http://127.0.0.1:8094`. The format button uses fixed rules, not a model. The page `mobile-studio.html` shows phone and foldable layouts. Try `library.html` for [folders, note cards and moves](docs/API.md#folders-and-note-cards) without an editor.
 
 ## License
 
 The code is [MIT](LICENSE), copyright 2026 Haoyang Li. The runtime dependencies `@blocknote/core`, `@blocknote/mantine` and `@blocknote/react` 0.54.0 are MPL-2.0. The optional UI packages are [Open Design System](https://phil8-li.github.io/open-design-system/) and [Open Icon Library](https://phil8-li.github.io/open-icon-library/). Icon paths follow Lucide (ISC). Fast-justify contains a part of the TeX hyphenation patterns for US English. Speech models are downloaded by you from Hugging Face and are not part of this repository. The names `siri-wave` and `gemini` only name two animations and imply no endorsement by Apple Inc. or Google LLC.
+
+The folder pocket and fan of sheets adapt [Rare UI](https://github.com/swamimalode07/rare-ui/blob/3737a455939eeafa60dc3b5950803a55eaa69474/components/ui/folder-component.tsx) by Swami Malode ([MIT notice](src/LICENSE-rare-ui.txt)).
