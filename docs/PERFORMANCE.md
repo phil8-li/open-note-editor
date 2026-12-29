@@ -113,3 +113,7 @@ Bundles by esbuild 0.28.1, minified, after gzip, without the dependencies. A tes
 | `proposeNoteFormat`, `createNoteFormatTransaction` from `./core` | 3,399 |
 
 The goals were 15 kB for the engine and 6 kB for sync. Both are missed. In the engine, the block commands and the format code are part of it. In sync, the rules for moved blocks, for an undo, for the reports and for the storage checks take about two thirds: each one stopped a loss that random tests had found.
+
+## Folders and note cards
+
+At `cb17cdc`, run `npm run build` and `node scripts/bench-library.mjs`. On Linux x64, 64-core x86_64, Node 24.23.0 and headless Chrome 159 at 1280 × 900, the frame interval was **16.70 ms median and 16.70 ms p95**. The script mounts 100 folders and 500 cards together, warms up for 20 frames, then measures 480 animation-frame intervals while scrolling 22,968 px to the final note and back. It fails above 20 ms p95. The idle pocket uses no transform: even a zero-degree 3D rotation kept a compositor layer alive for every closed folder.

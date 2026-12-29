@@ -328,6 +328,29 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | `TextJustifyMode` | type | `.` `./core` `./fast-justify` `./react` |  |
 | `TextMeasurer` | type | `.` `./core` `./fast-justify` `./react` |  |
 
+## src/folder
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `Folder` | function | `./library` | A paper folder. |
+| `FolderRow` | function | `./library` | `({ children }: { children: ReactNode; }): import("react").JSX.Element` |
+| `FolderProps` | type | `./library` |  |
+| `FolderState` | type | `./library` |  |
+
+## src/folder-geometry
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `flightProgress` | function | `./library` | Invert the x coordinate of cubic-bezier(.22, 1, .36, 1) for elapsed time 0..1. |
+| `folderFlightFrame` | function | `./library` | A card in viewport coordinates. |
+| `folderLipY` | function | `./library` | Project a bottom hinge onto the art plane; the perspective origin is its center. |
+| `folderGeometry` | value | `./library` | Reference points, before the phone drawing is scaled to fit its container. |
+| `folderMotion` | value | `./library` | Motion durations in milliseconds. |
+| `FolderDock` | type | `./library` |  |
+| `FolderFlight` | type | `./library` |  |
+| `FolderGeometry` | type | `./library` |  |
+| `FolderMotion` | type | `./library` |  |
+
 ## src/format-detector
 
 | Name | Kind | Entries | About |
@@ -428,6 +451,13 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | `ScrollMinimizeState` | type | `./mobile-posture` |  |
 | `VisualKeyboard` | type | `./mobile-posture` |  |
 
+## src/note-card
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `NoteCard` | function | `./library` | A paper preview. |
+| `NoteCardProps` | type | `./library` |  |
+
 ## src/note-editor
 
 | Name | Kind | Entries | About |
@@ -440,6 +470,15 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | `NoteEditorVoiceHandle` | type | `.` | Imperative voice controls for hosts and demos: samples, uploaded clips, and the note view. |
 | `NoteEditorVoiceOptions` | type | `.` | Options for the built-in local voice provider (`npm run voice:server`). |
 | `NoteFormatRequestContext` | type | `.` | Tells `requestFormat` what is being formatted. |
+
+## src/note-move
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `NoteLibrary` | function | `./library` | Scope moves to the mounted cards and folders without owning the host's data. |
+| `useMoveNote` | function | `./library` | Connect a host's own menu or keyboard shortcut to the same release and receipt as drag. |
+| `MoveNote` | type | `./library` | Called at release, not on arrival. |
+| `NoteLibraryProps` | type | `./library` |  |
 
 ## src/operation-id
 

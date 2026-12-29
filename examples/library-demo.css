@@ -1,0 +1,24 @@
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background: var(--background);
+  color: var(--foreground);
+}
+#root { max-width: 1080px !important; margin: auto; }
+main { padding: var(--space-3xl); }
+header { display: flex; align-items: center; justify-content: space-between; }
+h1 { font-size: var(--type-h1-size); margin: 0; }
+h2 { font-size: var(--type-h3-size); }
+header button {
+  background: var(--secondary);
+  border-radius: var(--radius-pill);
+  padding-inline: var(--space-lg);
+  border: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  min-height: var(--touch-target);
+}
+p { color: var(--muted-foreground); line-height: var(--type-body-leading); margin-bottom: var(--space-2xl); }
+section { display: grid; gap: var(--space-lg); grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); }
+section:empty::before { content: "No notes here yet."; color: var(--muted-foreground); }

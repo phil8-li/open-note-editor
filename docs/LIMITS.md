@@ -10,6 +10,10 @@ What the package bounds, what it does not promise, and what your app does for ea
 - A forbidden operation throws `NoteOperationError` with code `protected-block`. The whole batch fails before the ledger, revision or undo history changes. A protected subtree cannot be moved, including by moving an ancestor. Siblings may be inserted or removed beside it, so its numeric index can change.
 - A replacement of an ancestor must keep its id and complete child list intact. A split or join that would rewrite that list is refused. Changing the policy or adding a protected root clears both history stacks.
 
+**Folders and cards**
+
+[Library moves](API.md#folders-and-note-cards) work only within one mounted `NoteLibrary`. The next move replaces the current animation, not a save already started. External drags are ignored. A folder shows at most three sheets. Keep the note in the source list until the save succeeds: stopping a flight cannot undo an update made by the host.
+
 **Phone editor selection**
 
 [Panel bookmarks](NATIVE-IOS.md) expire when the editor changes binding, session or revision. Restoration also requires editable, settled input and unambiguous block positions at character boundaries. After an approved edit, supply its new target and revision explicitly. A failed restore returns `false`.

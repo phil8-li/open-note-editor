@@ -64,11 +64,11 @@
     "featuredBlockTypes": 16,
     "convertibleBlockTypes": 10,
     "extraSlashMenuEntries": 7,
-    "packageExports": 27,
-    "jsExports": 18,
-    "cssExports": 8,
+    "packageExports": 29,
+    "jsExports": 19,
+    "cssExports": 9,
     "metadataExports": 1,
-    "packageFilesEntries": 13,
+    "packageFilesEntries": 17,
     "runtimeDependencies": 4,
     "canonicalTransitions": 3,
     "legacyTransitionAliases": 2,
@@ -80,8 +80,8 @@
     "rootRuntimeExports": 127,
     "coreRuntimeExports": 145,
     "reactRuntimeExports": 178,
-    "jsTestFiles": 40,
-    "jsTestCases": 554,
+    "jsTestFiles": 41,
+    "jsTestCases": 559,
     "pythonTestFunctions": 51,
     "pythonTestCases": 61,
     "demoSampleNotes": 4,
@@ -246,6 +246,13 @@
       "role": "Bilingual Knuth-Plass justification engine and ProseMirror plugin"
     },
     {
+      "path": "@phil8-li/open-note-editor/library",
+      "kind": "JS/TS (client)",
+      "runtimeExports": "10",
+      "peers": "React 19",
+      "role": "Paper folders, note cards and moves by drag, keyboard or menu"
+    },
+    {
       "path": "@phil8-li/open-note-editor/mobile-posture",
       "kind": "JS/TS (client)",
       "runtimeExports": "18",
@@ -253,7 +260,7 @@
       "role": "React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize)"
     }
   ],
-  "extraExportsNote": "Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (27 package.json exports total).",
+  "extraExportsNote": "Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Nine CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (29 package.json exports total).",
   "runtimes": [
     {
       "environment": "React 19 and Next.js",
@@ -503,7 +510,7 @@
     },
     {
       "q": "How can I verify changes or contribute to the repository?",
-      "a": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 40 JavaScript test files / 554 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
+      "a": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 41 JavaScript test files / 559 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
     }
   ]
 }

@@ -16,6 +16,7 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 
 - The browser tests need Google Chrome or Chromium. `CHROME_BIN` sets the path.
 - `npm test` alone skips one test, the soak.
+- `npm run build` then `node scripts/bench-library.mjs` scrolls 100 folders and 500 cards down and back in Chrome. The script prints the median and p95 frame interval and fails above 20 ms p95.
 - `node scripts/bench-editor.mjs` measures the mounted editor in Chrome: [PERFORMANCE.md](PERFORMANCE.md#how-it-was-measured).
 - A page that does not answer for 3 minutes fails its test, and Chrome is closed. In CI, a job ends after 45 minutes.
 - The speech server has its own tests, without a model or a GPU: `cd server && uv run pytest test_server.py -q`. They need a Mac with Apple Silicon, because its packages do.
@@ -35,6 +36,7 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 | Formats | `auto-format`, `agent`, `format-detector`, `format-undo`, `note-commits` |
 | Long notes, line breaking | `block-window`, `fast-justify` |
 | Voice | `voice-format`, `voice-recovery`, `server-lock` |
+| Library previews, geometry, drag, menu and keyboard moves | `library`, `browser/library` |
 | Interface parts | `menus`, `block-controls`, `editor-ui`, `floating-position`, `inert-editor-shell`, `mobile-posture`, `table-layout` |
 | Animations | `format-transition`, `content-transform`, `siri-transition`, `siri-wave-transition`, `gemini-transition`, `waves-transition`, `blueprint-transition` |
 | Package | `package-entrypoints`, `package-size`, `css-package` |
