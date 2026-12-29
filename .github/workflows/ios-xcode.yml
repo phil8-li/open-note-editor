@@ -38,7 +38,8 @@ jobs:
   # Standalone verification: NEVER checks out open-design-system.
   notesui-standalone:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
-    timeout-minutes: 60
+    # On Intel, package checks can take 35 minutes before the iPhone UI suite starts.
+    timeout-minutes: 100
     steps:
       - name: Checkout open-note-editor
         uses: actions/checkout@v4
