@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Folder artwork in display points, with the origin at the top left.
 /// Scale the phone drawing as a unit for compact rows, including its perspective.

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 import NotesCore
 
 /// The highlighted drop target, the receipt after release, or an idle folder.
