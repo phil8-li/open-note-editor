@@ -173,3 +173,98 @@ test("a pinned menu bounds the caption glide, and forced colors preserve the dro
       getComputedStyle(art.querySelector(".ods-folder-flap"), ":after").borderTopWidth]
   }), ["none", "none", "4px"])
 })
+
+test("slow saves keep data-moving hidden until settlement without letting late failures disturb a newer move", async t => {
+  const slowFixture = `
+import "@phil8-li/open-design-system/css/palette.css"
+import "@phil8-li/open-design-system/css/tokens.css"
+import "@phil8-li/open-note-editor/library.css"
+import { Folder, FolderRow, NoteCard, NoteLibrary, useMoveNote } from "@phil8-li/open-note-editor/library"
+import { createRoot } from "react-dom/client"
+import { flushSync } from "react-dom"
+const host = window.host = { pending: [], errors: [], pause: ms => new Promise(resolve => setTimeout(resolve, ms)) }
+addEventListener("error", e => host.errors.push(e.message))
+addEventListener("unhandledrejection", e => host.errors.push(String(e.reason)))
+function Bridge() { host.move = useMoveNote(); return null }
+const persist = () => new Promise((resolve, reject) => { host.pending.push({ resolve, reject }) })
+flushSync(() => createRoot(document.querySelector("#root")).render(
+  <NoteLibrary onMoveNote={persist}>
+    <Bridge />
+    <FolderRow>
+      <Folder folderId="reading" name="Reading" count={1} motion={{ flight: 400 }} />
+      <Folder folderId="travel" name="Travel" count={0} />
+    </FolderRow>
+    <section style={{ display: "grid", gridTemplateColumns: "250px 250px", gap: 16 }}>
+      <NoteCard noteId="alpha" title="Alpha" excerpt="First note" date="Monday" />
+      <NoteCard noteId="beta" title="Beta" excerpt="Second note" date="Tuesday" />
+    </section>
+  </NoteLibrary>
+))
+host.ready = true
+`
+  const page = await openHost('import "sample:slow.tsx"', { "sample:slow.tsx": slowFixture })
+  t.after(page.close)
+  const result = await page.run(async () => {
+    const [alpha, beta] = document.querySelectorAll('[data-slot="note-card"]')
+    const [reading, travel] = document.querySelectorAll('[data-slot="folder"]')
+    const flight = () => document.querySelector('[data-slot="note-flight"]')
+    const source = alpha.getBoundingClientRect()
+    host.move("alpha", "reading")
+    const copy0 = flight()
+    const rect0 = copy0.getBoundingClientRect()
+    const origin = getComputedStyle(copy0).transformOrigin.split(" ").map(parseFloat)
+    let tilted = null
+    for (let i = 0; i < 20 && !tilted; i++) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const copy = flight()
+      if (!copy || copy.closest(".ods-folder-incoming")) break
+      const matrix = new DOMMatrix(getComputedStyle(copy).transform)
+      if (Math.abs(matrix.b) > 0.001) {
+        const box = copy.getBoundingClientRect()
+        tilted = {
+          dx: box.left + box.width / 2 - (source.width / 2 + matrix.e),
+          dy: box.top + box.height / 2 - (source.height / 2 + matrix.f),
+        }
+      }
+    }
+    // Wait past flight (400 ms) + receipt (150 ms) while persistence is still pending.
+    await host.pause(620)
+    const at620 = [reading.dataset.state, !!flight(), alpha.hasAttribute("data-moving"), getComputedStyle(alpha).visibility]
+    host.pending[0].resolve(true)
+    await host.pause(20)
+    const afterResolve = [alpha.hasAttribute("data-moving"), getComputedStyle(alpha).visibility]
+
+    // Start a slow move on alpha, then a newer move on beta; late rejection of alpha must only unhide alpha.
+    host.move("alpha", "travel")
+    await host.pause(520)
+    host.move("beta", "reading")
+    await host.pause(30)
+    host.pending[1].reject(new Error("offline"))
+    await host.pause(30)
+    const isolated = [alpha.hasAttribute("data-moving"), beta.hasAttribute("data-moving"), reading.dataset.state, !!flight()]
+
+    // Re-moving beta while its previous save is still pending keeps beta hidden when the stale promise settles.
+    host.move("beta", "travel")
+    const reusedCopyHidden = flight()?.hasAttribute("data-moving") ?? false
+    host.pending[2].resolve(false)
+    await host.pause(30)
+    const sameCardOwned = [beta.hasAttribute("data-moving"), reusedCopyHidden, travel.dataset.state]
+    host.pending[3].reject(new Error("offline"))
+    await host.pause(30)
+    const afterFinalReject = [beta.hasAttribute("data-moving"), travel.dataset.state, !!flight(), host.errors]
+    return {
+      startDelta: [rect0.left - source.left, rect0.top - source.top, rect0.width - source.width, rect0.height - source.height],
+      originDelta: [origin[0] - source.width / 2, origin[1] - source.height / 2],
+      tilted, at620, afterResolve, isolated, sameCardOwned, afterFinalReject,
+    }
+  })
+  for (const delta of [...result.startDelta, ...result.originDelta]) near(delta, 0, 0.05)
+  assert.ok(result.tilted, "expected a rotated mid-flight sample before docking")
+  near(result.tilted.dx, 0, 0.05)
+  near(result.tilted.dy, 0, 0.05)
+  assert.deepEqual(result.at620, ["closed", false, true, "hidden"])
+  assert.deepEqual(result.afterResolve, [false, "visible"])
+  assert.deepEqual(result.isolated, [false, true, "open", true])
+  assert.deepEqual(result.sameCardOwned, [true, false, "open"])
+  assert.deepEqual(result.afterFinalReject, [false, "closed", false, []])
+})

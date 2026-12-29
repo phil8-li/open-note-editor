@@ -468,7 +468,7 @@
   left: 0;
   z-index: 2147483647;
   pointer-events: none;
-  transform-origin: top left;
+  transform-origin: center;
 }
 .ods-folder-incoming {
   position: absolute;

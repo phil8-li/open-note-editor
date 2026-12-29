@@ -10,6 +10,7 @@ var Gestures = class {
   choose;
   folders = /* @__PURE__ */ new Map();
   cards = /* @__PURE__ */ new Map();
+  moving = /* @__PURE__ */ new Map();
   drag;
   over;
   active;
@@ -48,14 +49,27 @@ var Gestures = class {
       point = { x: event.clientX, y: event.clientY };
       check();
     };
+    const token = {};
+    let pending = true, animating = true;
+    const show = () => {
+      if (this.moving.get(card) === token) {
+        this.moving.delete(card);
+        delete card.dataset.moving;
+      }
+    };
+    const maybeShow = () => {
+      if (!animating && !pending) show();
+    };
     const stop = () => {
       window.clearTimeout(receipt);
       remove?.();
+      animating = false;
+      maybeShow();
       doc.removeEventListener("pointermove", pointer);
       doc.removeEventListener("scroll", check, true);
       window.removeEventListener("blur", stop);
       folder.phase(void 0);
-      this.active = void 0;
+      if (this.active?.stop === stop) this.active = void 0;
     };
     this.active = { folder, stop };
     if (point && !matchMedia("(pointer: coarse)").matches) {
@@ -68,6 +82,8 @@ var Gestures = class {
       keepOpen = !!over();
       folder.phase(keepOpen ? "receiving-held" : "receiving");
       receipt = window.setTimeout(() => {
+        animating = false;
+        maybeShow();
         if (!keepOpen || !over()) {
           stop();
           return;
@@ -78,8 +94,16 @@ var Gestures = class {
       }, timing.receipt);
     };
     if (!reduced && timing.flight > 0) remove = flyCard(card, folder.node, timing.flight, arrive);
+    this.moving.set(card, token);
+    card.dataset.moving = "";
+    const settle = () => {
+      pending = false;
+      maybeShow();
+    };
     const reject = () => {
+      pending = false;
       if (this.active?.stop === stop) stop();
+      else maybeShow();
     };
     try {
       const result = persist(noteId, folderId);
@@ -87,9 +111,12 @@ var Gestures = class {
         reject();
         return false;
       }
-      if (result) Promise.resolve(result).then((ok) => {
-        if (ok === false) reject();
-      }, reject);
+      if (result != null && typeof result.then === "function") {
+        Promise.resolve(result).then((ok) => {
+          if (ok === false) reject();
+          else settle();
+        }, reject);
+      } else settle();
       if (!remove && this.active?.stop === stop) {
         if (reduced && !point) receipt = window.setTimeout(arrive, timing.receipt);
         else arrive();
@@ -116,6 +143,8 @@ function NoteLibrary({ children, onMoveNote, moveLabel = "Move to folder", cance
   useLayoutEffect(() => () => {
     gestures.endDrag();
     gestures.active?.stop();
+    for (const card of gestures.moving.keys()) delete card.dataset.moving;
+    gestures.moving.clear();
   }, [gestures]);
   useLayoutEffect(() => {
     if (source) dialog.current?.showModal();

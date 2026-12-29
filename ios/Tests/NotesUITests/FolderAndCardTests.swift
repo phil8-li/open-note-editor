@@ -78,6 +78,30 @@ final class FolderInteractionTests: XCTestCase {
         XCTAssertEqual(FolderCaptionMetrics.duration(overflow: 64), 2)
         XCTAssertEqual(FolderCaptionMetrics.duration(overflow: 300), 7)
     }
+
+    @MainActor func testSourceCardIsHiddenOnlyDuringFlight() {
+        let road = NoteItem(id: "road", folderID: nil, title: "Journey", excerpt: "", icon: NoteIcon(),
+                            modifiedAt: .distantPast, version: NoteVersion(rawValue: "v1"), capabilities: [.read, .move])
+        let sea = NoteItem(id: "sea", folderID: nil, title: "Coast", excerpt: "", icon: NoteIcon(),
+                           modifiedAt: .distantPast, version: NoteVersion(rawValue: "v1"), capabilities: [.read, .move])
+        let box = CGRect(x: 20, y: 200, width: 160, height: 180)
+        var drop = FolderDrop()
+        XCTAssertFalse(drop.hides("road"))
+        let first = drop.begin(folder: "travel", flight: FolderFlight(item: road, source: box))
+        XCTAssertTrue(drop.hides("road"))
+        XCTAssertFalse(drop.hides("sea"))
+        let second = drop.begin(folder: "reading", flight: FolderFlight(item: sea, source: box))
+        XCTAssertFalse(drop.hides("road"))
+        XCTAssertTrue(drop.hides("sea"))
+        drop.cancel(first)
+        XCTAssertTrue(drop.hides("sea"))
+        drop.arrive(second)
+        XCTAssertFalse(drop.hides("sea"))
+        let third = drop.begin(folder: "travel", flight: FolderFlight(item: road, source: box))
+        XCTAssertTrue(drop.hides("road"))
+        drop.cancel(third)
+        XCTAssertFalse(drop.hides("road"))
+    }
 }
 
 #if canImport(UIKit)

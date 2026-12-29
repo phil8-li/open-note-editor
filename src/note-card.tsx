@@ -26,6 +26,7 @@ export function NoteCard({ noteId, title, excerpt, date, thumbnail, onOpen, unti
     return () => {
       if (gestures.drag?.node === node) gestures.endDrag()
       gestures.cards.delete(noteId)
+      if (gestures.moving.delete(node)) delete node.dataset.moving
     }
   }, [gestures, noteId])
   const choose = () => gestures?.choose({ id: noteId!, node: ref.current! })

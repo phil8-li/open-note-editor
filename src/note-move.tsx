@@ -25,6 +25,7 @@ type Card = { id: string; node: HTMLElement }
 class Gestures {
   readonly folders = new Map<string, Destination>()
   readonly cards = new Map<string, HTMLElement>()
+  readonly moving = new Map<HTMLElement, object>()
   drag?: Card
   over?: Destination
   active?: { folder: Destination; stop: () => void }
@@ -69,14 +70,25 @@ class Gestures {
       point = { x: event.clientX, y: event.clientY }
       check()
     }
+    const token = {}
+    let pending = true, animating = true
+    const show = () => {
+      if (this.moving.get(card) === token) {
+        this.moving.delete(card)
+        delete card.dataset.moving
+      }
+    }
+    const maybeShow = () => { if (!animating && !pending) show() }
     const stop = () => {
       window.clearTimeout(receipt)
       remove?.()
+      animating = false
+      maybeShow()
       doc.removeEventListener("pointermove", pointer)
       doc.removeEventListener("scroll", check, true)
       window.removeEventListener("blur", stop)
       folder.phase(undefined)
-      this.active = undefined
+      if (this.active?.stop === stop) this.active = undefined
     }
     this.active = { folder, stop }
     if (point && !matchMedia("(pointer: coarse)").matches) {
@@ -89,6 +101,8 @@ class Gestures {
       keepOpen = !!over()
       folder.phase(keepOpen ? "receiving-held" : "receiving")
       receipt = window.setTimeout(() => {
+        animating = false
+        maybeShow()
         if (!keepOpen || !over()) { stop(); return }
         remove?.()
         held = true
@@ -97,11 +111,20 @@ class Gestures {
     }
     // Take the snapshot before calling the host: persisting may remove the card synchronously.
     if (!reduced && timing.flight > 0) remove = flyCard(card, folder.node, timing.flight, arrive)
-    const reject = () => { if (this.active?.stop === stop) stop() }
+    this.moving.set(card, token)
+    card.dataset.moving = ""
+    const settle = () => { pending = false; maybeShow() }
+    const reject = () => {
+      pending = false
+      if (this.active?.stop === stop) stop()
+      else maybeShow()
+    }
     try {
       const result = persist(noteId, folderId)
       if (result === false) { reject(); return false }
-      if (result) Promise.resolve(result).then(ok => { if (ok === false) reject() }, reject)
+      if (result != null && typeof (result as PromiseLike<unknown>).then === "function") {
+        Promise.resolve(result).then(ok => { if (ok === false) reject(); else settle() }, reject)
+      } else settle()
       if (!remove && this.active?.stop === stop) {
         if (reduced && !point) receipt = window.setTimeout(arrive, timing.receipt)
         else arrive()
@@ -125,7 +148,12 @@ export function NoteLibrary({ children, onMoveNote, moveLabel = "Move to folder"
   const dialog = useRef<HTMLDialogElement>(null)
   const context = useMemo(() => ({ gestures, moveLabel }), [gestures, moveLabel])
   useLayoutEffect(() => { gestures.persist = onMoveNote }, [gestures, onMoveNote])
-  useLayoutEffect(() => () => { gestures.endDrag(); gestures.active?.stop() }, [gestures])
+  useLayoutEffect(() => () => {
+    gestures.endDrag()
+    gestures.active?.stop()
+    for (const card of gestures.moving.keys()) delete card.dataset.moving
+    gestures.moving.clear()
+  }, [gestures])
   useLayoutEffect(() => { if (source) dialog.current?.showModal() }, [source])
   return (
     <LibraryContext.Provider value={context}>

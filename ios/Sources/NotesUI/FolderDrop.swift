@@ -45,6 +45,8 @@ struct FolderDrop {
 
     func incoming(for id: String) -> FolderFlight? { destination == id ? flight : nil }
 
+    func hides(_ id: String) -> Bool { flight?.item.id == id }
+
     mutating func target(_ id: String, active: Bool) {
         if active { targetID = id }
         else if targetID == id { targetID = nil }

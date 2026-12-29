@@ -13,12 +13,12 @@ export function flyCard(card: HTMLElement, folder: HTMLElement, duration: number
   copy.draggable = false
   copy.setAttribute("aria-hidden", "true")
   copy.dataset.slot = "note-flight"
+  delete copy.dataset.moving
   copy.removeAttribute("id")
   for (const child of copy.querySelectorAll("[id]")) child.removeAttribute("id")
   copy.style.width = `${source.width}px`
   copy.style.height = `${source.height}px`
   doc.body.append(copy)
-  card.dataset.moving = ""
   const start = performance.now()
   let dock: FolderDock | undefined, animation: number
   const step = (time: number) => {
@@ -41,13 +41,14 @@ export function flyCard(card: HTMLElement, folder: HTMLElement, duration: number
       y = (y - target.y) * stage.offsetHeight / target.height
       scale *= ratio
     }
-    copy.style.transform = `translate(${x}px, ${y}px) scale(${scale}) rotate(${frame.degrees}deg)`
+    const tx = x + (scale - 1) * source.width / 2
+    const ty = y + (scale - 1) * source.height / 2
+    copy.style.transform = `translate(${tx}px, ${ty}px) scale(${scale}) rotate(${frame.degrees}deg)`
     animation = requestAnimationFrame(step)
   }
   step(start)
   return () => {
     cancelAnimationFrame(animation)
     copy.remove()
-    delete card.dataset.moving
   }
 }

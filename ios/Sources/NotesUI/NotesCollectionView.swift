@@ -225,8 +225,11 @@ struct NotesCollectionView: View {
         .draggable(NotesKey.dragged(item.id, in: model.scope))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.visible[item.id] = $0 }
         .onDisappear { frames.visible[item.id] = nil }
+        let hidden = drop.hides(item.id)
         return chrome.contextActions(NotesContextChrome(targetID: item.id, actions: model.isSelecting ? [] : NotesItemActions.actions(for: item, strings: strings, canSelect: true),
                                                         showsMoreButton: !model.isSelecting) { itemAction($1, $0) }, content: AnyView(content))
+            .opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!hidden)
     }
 
     // MARK: commands

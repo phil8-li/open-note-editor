@@ -25,6 +25,7 @@ declare class Gestures {
     readonly choose: (card: Card | null) => void;
     readonly folders: Map<string, Destination>;
     readonly cards: Map<string, HTMLElement>;
+    readonly moving: Map<HTMLElement, object>;
     drag?: Card;
     over?: Destination;
     active?: {
