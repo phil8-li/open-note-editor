@@ -3537,7 +3537,9 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, 
     if (body && resizeObserver) {
       resizeObserver.observe(body)
       const clip = horizontalClip(body)
-      if (clip) resizeObserver.observe(clip)
+      // The bar can show the pane's scrollbar until it is moved in the same frame.
+      // Only the pane's own width matters here, not the room its scrollbar takes.
+      if (clip) resizeObserver.observe(clip, { box: "border-box" })
     }
 
     tiptap.on("transaction", onTransaction)

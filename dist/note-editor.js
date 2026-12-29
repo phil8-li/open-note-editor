@@ -3131,7 +3131,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, 
     if (body && resizeObserver) {
       resizeObserver.observe(body);
       const clip = horizontalClip(body);
-      if (clip) resizeObserver.observe(clip);
+      if (clip) resizeObserver.observe(clip, { box: "border-box" });
     }
     tiptap.on("transaction", onTransaction);
     dom?.addEventListener("keydown", onKeyDown, true);

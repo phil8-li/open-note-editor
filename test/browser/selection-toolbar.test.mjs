@@ -141,10 +141,11 @@ test("a 640px column uses the wide toolbar and shifts within its 1100px boundary
     const original = pane.style.cssText
     try {
       Object.assign(pane.style, { boxSizing: "border-box", maxWidth: "1100px", height: "500px", padding: "100px 40px 0 420px", marginLeft: "60px" })
-      await host.mount({ surface: true, boundary: pane, text: "M".repeat(30) + "Keep this" })
+      // Text at the right edge puts the bar beyond the column with any font.
+      await host.mount({ surface: true, boundary: pane, initialBlocks: [
+        { id: "a", type: "paragraph", props: { textAlignment: "right" }, content: "Keep this" }] })
       const column = document.querySelector(".one-editor")
       const widths = [column.offsetWidth, pane.offsetWidth]
-      host.select(42, 33)
       const fits = () => {
         const bar = document.querySelector(".one-selection-bar")?.getBoundingClientRect()
         const bounds = pane.getBoundingClientRect()
@@ -161,8 +162,17 @@ test("a 640px column uses the wide toolbar and shifts within its 1100px boundary
   }), [640, 1100, "wide", true, true])
 })
 
-test("a 320px split pane keeps desktop actions inside and moves host buttons into arrow navigation", async () => {
+test("a 320px split pane keeps desktop actions inside and moves host buttons into arrow navigation", async t => {
   await resize(1280)
+  // Scrollbars that take room, as on Linux and Windows, change the pane while the bar moves.
+  await page.send("Emulation.setScrollbarsHidden", { hidden: false })
+  await page.run(() => {
+    const style = document.createElement("style")
+    style.id = "classic-scrollbars"
+    style.textContent = "*{scrollbar-width:auto!important;scrollbar-color:auto!important}::-webkit-scrollbar{width:15px;height:15px}"
+    document.head.append(style)
+  })
+  t.after(() => page.run(() => document.querySelector("#classic-scrollbars").remove()))
   for (const surface of [false, true]) {
     assert.deepEqual(await page.run(async surface => {
       const pane = document.querySelector("#root")
