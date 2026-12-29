@@ -106,6 +106,101 @@ test("an approved text change does not follow its words into an edited paragraph
   assert.equal(result.transaction.doc.textContent, "Now: The red door.Second.Still Nested.")
   // A `replace` or `remove` would lose the nested edit, so there it counts.
   assert.deepEqual(outcomes(applyApprovedNoteProposal(state, read, propose(read, [{ type: "remove", ids: ["b"] }]))), { h1: "changed" })
+  assert.deepEqual(result.conflicts.map(({ hunkId, reason }) => [hunkId, reason]), [["h1", "block-changed"]])
+})
+
+test("a dependent text change also stops when its paragraph was edited after an earlier hunk", () => {
+  // Partial acceptance via first.proposal and via the original proposal with a ledger.
+  for (const useOriginal of [false, true]) {
+    let state = open([para("a", "The red door.")], [history(), createNoteOperationLedger()])
+    const read = state.doc, proposal = propose(read, [
+      type("a"),
+      { type: "replaceText", id: "a", from: 4, to: 7, expect: "red", text: "green" },
+    ])
+    const first = applyApprovedNoteProposal(state, read, proposal, ["h1"])
+    state = state.apply(first.transaction)
+    state = edit(state, { type: "replaceText", id: "a", from: 0, to: 0, expect: "", text: "It is NOT: " })
+    const rest = applyApprovedNoteProposal(state, read, useOriginal ? proposal : first.proposal, ["h2"])
+    assert.equal(rest.transaction, null)
+    assert.deepEqual(rest.accepted, [])
+    assert.deepEqual(outcomes(rest), { h2: "changed" })
+    assert.deepEqual(rest.conflicts, [{ hunkId: "h2", blockId: "a", reason: "block-changed" }])
+    assert.equal(state.doc.textContent, "It is NOT: The red door.")
+  }
+
+  // Chained replaceText hunks: applying h1, then editing the paragraph, must stop h2.
+  let state = open([para("a", "The red door is open.")])
+  const read = state.doc, chained = propose(read, [
+    { type: "replaceText", id: "a", from: 4, to: 7, expect: "red", text: "blue" },
+    { type: "replaceText", id: "a", from: 17, to: 21, expect: "open", text: "shut" },
+  ])
+  const first = applyApprovedNoteProposal(state, read, chained, ["h1"])
+  state = state.apply(first.transaction)
+  state = edit(state, { type: "replaceText", id: "a", from: 0, to: 0, expect: "", text: "Do NOT assume: " })
+  const rest = applyApprovedNoteProposal(state, read, first.proposal, ["h2"])
+  assert.equal(rest.transaction, null)
+  assert.deepEqual(outcomes(rest), { h2: "changed" })
+  assert.deepEqual(rest.conflicts, [{ hunkId: "h2", blockId: "a", reason: "block-changed" }])
+  assert.equal(state.doc.textContent, "Do NOT assume: The blue door is open.")
+})
+
+test("ledgerless replace retries stay duplicates, strict-ledger judging is not skipped, and unrelated anchor children do not block a move", () => {
+  // Without a ledger, retrying a multi-block replace with the original pending proposal is a duplicate via hasOperationBlocks.
+  let state = open([para("a", "One. Two.")])
+  const read = state.doc, split = propose(read, [
+    { type: "replace", id: "a", blocks: [para("a", "One."), { type: "paragraph", content: "Two." }] },
+  ], "split")
+  const first = applyApprovedNoteProposal(state, read, split)
+  assert.deepEqual(outcomes(first), { h1: "applied" })
+  state = state.apply(first.transaction)
+  const retry = applyApprovedNoteProposal(state, read, split)
+  assert.equal(retry.transaction, null)
+  assert.deepEqual(retry.accepted, [])
+  assert.deepEqual(retry.conflicts, [])
+  assert.deepEqual(outcomes(retry), { h1: "duplicate" })
+  assert.equal(retry.proposal.hunks[0].status, "accepted")
+
+  // On a strict ledger, a changed block must still let ledger.judge refuse a conflicting payload or evicted opId.
+  const strict = { documentId: "doc-1" }
+  let strictState = open([para("a", "One."), para("b", "Two.")], [history(), createNoteOperationLedger({ strict, limit: 1 })])
+  const strictRead = strictState.doc
+  const p1 = propose(strictRead, [{ type: "replaceText", id: "a", from: 0, to: 3, expect: "One", text: "First" }], "p1")
+  const applied = applyApprovedNoteProposal(strictState, strictRead, p1)
+  strictState = strictState.apply(applied.transaction)
+  const conflicting = propose(strictRead, [{ type: "replaceText", id: "a", from: 0, to: 3, expect: "One", text: "Other" }], "p1")
+  const conflictRes = applyApprovedNoteProposal(strictState, strictRead, conflicting)
+  assert.equal(conflictRes.transaction, null)
+  assert.equal(conflictRes.refused?.length, 1)
+  assert.equal(conflictRes.refused[0].hunkId, "h1")
+  assert.equal(conflictRes.refused[0].status, "conflict")
+  // Evict p1/h1 from the limit-1 strict ledger, then retry p1 while block a differs from read: must report unknown refusal.
+  const p2 = propose(strictState.doc, [{ type: "update", id: "b", blockType: "quote" }], "p2")
+  strictState = strictState.apply(applyApprovedNoteProposal(strictState, strictState.doc, p2).transaction)
+  const evictedRes = applyApprovedNoteProposal(strictState, strictRead, p1)
+  assert.equal(evictedRes.transaction, null)
+  assert.equal(evictedRes.refused?.[0].status, "unknown")
+
+  // A move anchored after `b` is not blocked when an unrelated descendant of `b` has a duplicate id.
+  let moveState = open([para("m", "Move me."), para("b", "Anchor.", { children: [para("dup", "Child.")] })])
+  const moveRead = moveState.doc
+  const moveProposal = propose(moveRead, [{ type: "move", ids: ["m"], place: { after: "b" } }], "mv")
+  moveState = moveState.apply(moveState.tr.insert(1, moveState.doc.nodeAt(at(moveState.doc, "dup"))))
+  const moved = applyApprovedNoteProposal(moveState, moveRead, moveProposal)
+  assert.deepEqual(outcomes(moved), { h1: "applied" })
+  assert.ok(moved.transaction)
+
+  // An independent replace must stay `changed` when a block was nested into it after approval,
+  // even if an earlier hunk in the same batch removes that nested block.
+  let nestState = open([para("x", "Mover."), para("y", "Target.", { children: [para("z", "Child.")] })])
+  const nestRead = nestState.doc
+  const nestProposal = propose(nestRead, [
+    { type: "remove", ids: ["x"] },
+    { type: "replace", id: "y", blocks: [para("y", "Replaced.", { children: [para("z", "Child.")] })] },
+  ], "nest")
+  nestState = edit(nestState, { type: "move", ids: ["x"], place: { inside: "y" } })
+  const nestRes = applyApprovedNoteProposal(nestState, nestRead, nestProposal)
+  assert.deepEqual(outcomes(nestRes), { h1: "moved", h2: "changed" })
+  assert.deepEqual(nestRes.conflicts, [{ hunkId: "h2", blockId: "y", reason: "block-changed" }])
 })
 
 test("only a block that left its place is `moved`: edits around it, and a parent that moves, do not count", () => {

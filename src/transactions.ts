@@ -158,7 +158,7 @@ export function mapVoiceInsertionAnchor(
   const kept = inside.deleted ? null : findEnclosingBlockContainer(tr.doc, inside.pos)
   const now = kept ?? findBlockContainerById(tr.doc, anchor.blockId), nextBody = now?.node.firstChild
   const next = nextBody && followOffset(body.content, nextBody.content, offset)
-  if (!next || !(kept || nextBody.eq(body) || (rewritesNote(tr) && next.same * 2 >= body.content.size))) {
+  if (!next || !(kept || nextBody.eq(body) || (rewritesNote(tr) && next.same > 0 && next.same * 2 >= body.content.size))) {
     return { ...anchor, pos: place.pos, valid: false }
   }
   return {

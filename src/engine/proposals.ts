@@ -164,10 +164,8 @@ const includesChildren = (op: NoteOperation) => op.type === "replace" || op.type
 const placeAnchor = (p: NotePlace) => ("before" in p ? p.before : "after" in p ? p.after : "inside" in p ? p.inside : null)
 
 function referencedIds(op: NoteOperation): { readIds: string[]; anchorIds: string[] } {
-  if (op.type === "insert") { const a = placeAnchor(op.place); return { readIds: [], anchorIds: a ? [a] : [] } }
-  if (op.type === "remove") return { readIds: Array.from(new Set(op.ids)), anchorIds: [] }
-  if (op.type === "move") { const a = placeAnchor(op.place); return { readIds: Array.from(new Set(op.ids)), anchorIds: a ? [a] : [] } }
-  return { readIds: [op.id], anchorIds: [] }
+  const a = "place" in op ? placeAnchor(op.place) : null
+  return { readIds: "ids" in op ? [...new Set(op.ids)] : "id" in op ? [op.id] : [], anchorIds: a ? [a] : [] }
 }
 
 function validateSources(sources: readonly NoteSource[] | undefined, counters?: { chars: number }): NoteSource[] {
@@ -621,6 +619,7 @@ function evaluateHunk(
   doc: ProseMirrorNode,
   hunk: NoteHunk,
   acceptedIds: ReadonlySet<string>,
+  exact?: boolean,
 ): { ready: true; operation: NoteOperation } | { ready: false; conflict: NoteHunkConflict } {
   for (const needed of hunk.needs) {
     if (!acceptedIds.has(needed)) return { ready: false, conflict: { hunkId: hunk.id, blockId: null, reason: "needs-hunk" } }
@@ -637,7 +636,7 @@ function evaluateHunk(
     const now = expectedFp && readFingerprint(hunk.operation, found.node)
     if (now === expectedFp) continue
 
-    if (hunk.operation.type === "replaceText" && blockId === hunk.operation.id) {
+    if (!exact && hunk.operation.type === "replaceText" && blockId === hunk.operation.id) {
       const body = textPlace(found.node, hunk.operation.cell)?.body
       // With other labels or another number of rows, the text can be in the wrong row.
       const isSameCell = !hunk.operation.cell || now.split(".")[1] === expectedFp.split(".")[1]
@@ -720,22 +719,12 @@ export function previewNoteProposal(
   return simulateHunks(state, valid, targets)
 }
 
-/**
- * Accepts the chosen ready hunks as one undo step.
- * Hosts that want post-undo duplicate protection across restarts should install `createNoteOperationLedger()`.
- */
-export function acceptNoteProposal(
+function acceptProposal(
   state: EditorState,
   proposal: NoteProposal,
   hunkIds?: readonly string[],
-): {
-  transaction: Transaction | null
-  proposal: NoteProposal
-  accepted: string[]
-  conflicts: NoteHunkConflict[]
-  /** Strict ledgers only. A refused hunk stays pending and cannot satisfy another hunk's needs. */
-  refused?: ({ hunkId: string } & NoteOperationRefusal)[]
-} {
+  exact?: boolean,
+) {
   const { proposal: valid } = validateProposal(proposal)
   if (valid.status === "cancelled") throw new NoteProposalError("proposal-closed", "Cannot accept a cancelled proposal.")
   const targets = selectHunks(valid, hunkIds)
@@ -810,7 +799,9 @@ export function acceptNoteProposal(
       continue
     }
     const cleanHunk = verdict?.status === "new" ? { ...hunk, operation: verdict.operations[0] } : hunk
-    const ev = evaluateHunk(tr.doc, cleanHunk, acceptedSet)
+    // An independent approved hunk must still match the live note before earlier hunks in this batch ran.
+    let ev = evaluateHunk(tr.doc, cleanHunk, acceptedSet, exact)
+    if (ev.ready && exact && !cleanHunk.needs.length && tr.docChanged) ev = evaluateHunk(state.doc, cleanHunk, acceptedSet, true)
     if (!ev.ready) { conflicts.push(ev.conflict); continue }
     try {
       const applied = applyNoteOperations(EditorState.create({ schema: state.schema, doc: tr.doc }), [ev.operation])
@@ -843,6 +834,25 @@ export function acceptNoteProposal(
   } satisfies NoteOperationMeta)
 
   return { transaction: tr, ...result }
+}
+
+/**
+ * Accepts the chosen ready hunks as one undo step.
+ * Hosts that want post-undo duplicate protection across restarts should install `createNoteOperationLedger()`.
+ */
+export function acceptNoteProposal(
+  state: EditorState,
+  proposal: NoteProposal,
+  hunkIds?: readonly string[],
+): {
+  transaction: Transaction | null
+  proposal: NoteProposal
+  accepted: string[]
+  conflicts: NoteHunkConflict[]
+  /** Strict ledgers only. A refused hunk stays pending and cannot satisfy another hunk's needs. */
+  refused?: ({ hunkId: string } & NoteOperationRefusal)[]
+} {
+  return acceptProposal(state, proposal, hunkIds)
 }
 
 type PlacedBlock = { id: string; node: ProseMirrorNode; parent: string; at: number; twice?: boolean; before?: PlacedBlock; stays?: boolean }
@@ -890,22 +900,18 @@ export function applyApprovedNoteProposal(
 
   const stopped = new Map<string, NoteHunkOutcome>()
   const targets = selectHunks(valid, hunkIds).filter(h => h.status !== "rejected")
-  for (const { id: hunkId, status, operation, base, needs } of targets) {
+  for (const { id: hunkId, status, operation, base } of targets) {
     if (status === "accepted" || ledger?.has(`${valid.id}/${hunkId}`)) continue
     for (const blockId in base) {
       const now = is.get(blockId)
       let twice = now?.twice
-      // `replace` writes the nested blocks again. An id that is also somewhere else does not say which one is meant.
-      if (includesChildren(operation)) now?.node.descendants(node => { twice ||= is.get(node.attrs.id)?.twice })
-      if (twice) stopped.set(hunkId, { hunkId, blockId, outcome: "duplicate" })
-      // `acceptNoteProposal` finds a text again in an edited paragraph. Here the person approved another paragraph.
-      else if (now && base[blockId] && !needs.length && base[blockId] !== readFingerprint(operation, now.node)) {
-        stopped.set(hunkId, { hunkId, blockId, outcome: "changed" })
-      }
+      // `replace`, `remove` and `move` touch nested blocks. An id that is also somewhere else does not say which one is meant.
+      if (base[blockId] && includesChildren(operation)) now?.node.descendants(node => { twice ||= is.get(node.attrs.id)?.twice })
+      if (twice) { stopped.set(hunkId, { hunkId, blockId, outcome: "duplicate" }); break }
     }
   }
 
-  const result = acceptNoteProposal(state, valid, targets.map(h => h.id).filter(id => !stopped.has(id)))
+  const result = acceptProposal(state, valid, targets.map(h => h.id).filter(id => !stopped.has(id)), true)
   const copies = new Set(Array.from(is.values(), ({ id, node }) => was.has(id) ? "" : fingerprint(node, false)))
   return {
     ...result,

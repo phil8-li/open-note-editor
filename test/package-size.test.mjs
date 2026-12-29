@@ -6,7 +6,7 @@
 // The opt-in strict ledger adds 3,486 bytes for payload and scope checks, strict JSON canonicalization, synchronous SHA-256 and bounded eviction.
 // Companion per-hunk provenance, explicit hunk relocation, and strict ledger import hardening add 2,340 bytes to the full `./engine` bundle:
 // 28,405 measured bytes, staying under the 28,899 limit. `provenance.ts` stays decoupled so the three-function limit stays 11,930.
-// `applyApprovedNoteProposal` says for each approved hunk what happened: 28,871 bytes, inside the limit, because the provenance checks got shorter.
+// `applyApprovedNoteProposal` says for each approved hunk what happened: 28,878 bytes, inside the limit, because the provenance checks got shorter.
 // ./sync grew by 7.2 kB. 2.9 of them: an undo keeps the words of others and follows a moved block. 1.4: a last check that
 // counts the words after a rebase or an undo, and reports or keeps each one that would be lost. The other 2.8: edits of two people in one word no longer mix, a
 // block id is never there twice, and a text that two people moved to different places is there once. Random rounds lost

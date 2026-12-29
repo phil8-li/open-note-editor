@@ -153,6 +153,11 @@ test("a binding that writes the whole note again keeps the place, and follows an
   session.edit(rewrite([para("a", "First."), para("b", "Hello Alpha beta gamma."), para("c", "Last.")]))
   assert.deepEqual(session.place(), ["b", "Hello Alpha beta ", "gamma."])
   assert.equal(session.edit(rewrite([para("a", "First."), other()])).place(), "stale")
+
+  // An empty paragraph stays valid when still empty, but ends if replaced with unrelated text under the same id.
+  const empty = open([para("a", "First."), para("b", "")], "b")
+  assert.deepEqual(empty.edit(rewrite([para("new", "Above."), para("a", "First."), para("b", "")])).place(), ["b", "", ""])
+  assert.equal(empty.edit(rewrite([para("a", "First."), other()])).place(), "stale")
 })
 
 test("random splits, joins, moves, inserts and deletes (1,000 rounds): the place stays before its letter, and ends only with its block", () => {

@@ -97,16 +97,8 @@ ${cell}`;
 var includesChildren = (op) => op.type === "replace" || op.type === "remove" || op.type === "move";
 var placeAnchor = (p) => "before" in p ? p.before : "after" in p ? p.after : "inside" in p ? p.inside : null;
 function referencedIds(op) {
-  if (op.type === "insert") {
-    const a = placeAnchor(op.place);
-    return { readIds: [], anchorIds: a ? [a] : [] };
-  }
-  if (op.type === "remove") return { readIds: Array.from(new Set(op.ids)), anchorIds: [] };
-  if (op.type === "move") {
-    const a = placeAnchor(op.place);
-    return { readIds: Array.from(new Set(op.ids)), anchorIds: a ? [a] : [] };
-  }
-  return { readIds: [op.id], anchorIds: [] };
+  const a = "place" in op ? placeAnchor(op.place) : null;
+  return { readIds: "ids" in op ? [...new Set(op.ids)] : "id" in op ? [op.id] : [], anchorIds: a ? [a] : [] };
 }
 function validateSources(sources, counters) {
   if (sources === void 0) return [];
@@ -496,7 +488,7 @@ function alreadyContainsReplacement(text, first, expect, replacement) {
   }
   return false;
 }
-function evaluateHunk(doc, hunk, acceptedIds) {
+function evaluateHunk(doc, hunk, acceptedIds, exact) {
   for (const needed of hunk.needs) {
     if (!acceptedIds.has(needed)) return { ready: false, conflict: { hunkId: hunk.id, blockId: null, reason: "needs-hunk" } };
   }
@@ -509,7 +501,7 @@ function evaluateHunk(doc, hunk, acceptedIds) {
     if (!found) return { ready: false, conflict: { hunkId: hunk.id, blockId, reason: "block-missing" } };
     const now = expectedFp && readFingerprint(hunk.operation, found.node);
     if (now === expectedFp) continue;
-    if (hunk.operation.type === "replaceText" && blockId === hunk.operation.id) {
+    if (!exact && hunk.operation.type === "replaceText" && blockId === hunk.operation.id) {
       const body = textPlace(found.node, hunk.operation.cell)?.body;
       const isSameCell = !hunk.operation.cell || now.split(".")[1] === expectedFp.split(".")[1];
       if (body && isSameCell && hunk.operation.expect.length > 0) {
@@ -571,7 +563,7 @@ function previewNoteProposal(state, proposal, hunkIds) {
   if (valid.status === "cancelled" || !targets.length) return { doc: state.doc, conflicts: [] };
   return simulateHunks(state, valid, targets);
 }
-function acceptNoteProposal(state, proposal, hunkIds) {
+function acceptProposal(state, proposal, hunkIds, exact) {
   const { proposal: valid } = validateProposal(proposal);
   if (valid.status === "cancelled") throw new NoteProposalError("proposal-closed", "Cannot accept a cancelled proposal.");
   const targets = selectHunks(valid, hunkIds);
@@ -645,7 +637,8 @@ function acceptNoteProposal(state, proposal, hunkIds) {
       continue;
     }
     const cleanHunk = verdict?.status === "new" ? { ...hunk, operation: verdict.operations[0] } : hunk;
-    const ev = evaluateHunk(tr.doc, cleanHunk, acceptedSet);
+    let ev = evaluateHunk(tr.doc, cleanHunk, acceptedSet, exact);
+    if (ev.ready && exact && !cleanHunk.needs.length && tr.docChanged) ev = evaluateHunk(state.doc, cleanHunk, acceptedSet, true);
     if (!ev.ready) {
       conflicts.push(ev.conflict);
       continue;
@@ -675,6 +668,9 @@ function acceptNoteProposal(state, proposal, hunkIds) {
     author: valid.author
   });
   return { transaction: tr, ...result };
+}
+function acceptNoteProposal(state, proposal, hunkIds) {
+  return acceptProposal(state, proposal, hunkIds);
 }
 function placeBlocks(node, parent = "", out = /* @__PURE__ */ new Map()) {
   node.forEach((child) => {
@@ -706,21 +702,21 @@ function applyApprovedNoteProposal(state, read, proposal, hunkIds) {
   for (const run of runs.values()) for (let block = run.at(-1); block; block = block.before) block.stays = true;
   const stopped = /* @__PURE__ */ new Map();
   const targets = selectHunks(valid, hunkIds).filter((h) => h.status !== "rejected");
-  for (const { id: hunkId, status, operation, base, needs } of targets) {
+  for (const { id: hunkId, status, operation, base } of targets) {
     if (status === "accepted" || ledger?.has(`${valid.id}/${hunkId}`)) continue;
     for (const blockId in base) {
       const now = is.get(blockId);
       let twice = now?.twice;
-      if (includesChildren(operation)) now?.node.descendants((node) => {
+      if (base[blockId] && includesChildren(operation)) now?.node.descendants((node) => {
         twice ||= is.get(node.attrs.id)?.twice;
       });
-      if (twice) stopped.set(hunkId, { hunkId, blockId, outcome: "duplicate" });
-      else if (now && base[blockId] && !needs.length && base[blockId] !== readFingerprint(operation, now.node)) {
-        stopped.set(hunkId, { hunkId, blockId, outcome: "changed" });
+      if (twice) {
+        stopped.set(hunkId, { hunkId, blockId, outcome: "duplicate" });
+        break;
       }
     }
   }
-  const result = acceptNoteProposal(state, valid, targets.map((h) => h.id).filter((id) => !stopped.has(id)));
+  const result = acceptProposal(state, valid, targets.map((h) => h.id).filter((id) => !stopped.has(id)), true);
   const copies = new Set(Array.from(is.values(), ({ id, node }) => was.has(id) ? "" : fingerprint(node, false)));
   return {
     ...result,

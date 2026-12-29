@@ -192,7 +192,9 @@ function evaluateEntryOpportunity(
   if (entry.dense) return makeOpportunity(entry.id, "dense-paragraph")
   if (!next || next.isRich || !TEXT_SIBLING_KINDS.has(next.kind)) return null
   // "Name:" above "Robin" is a field, not a heading. Prose below makes the difference.
-  const isHeading = entry.colonLabel && next.kind === "paragraph" ? introduces(entry.text, next.text) : entry.headingCandidate
+  const isHeading = /[:：]\s*$/u.test(entry.text) && next.kind === "paragraph"
+    ? entry.colonLabel && introduces(entry.text, next.text)
+    : entry.headingCandidate
   if (isHeading) {
     return makeOpportunity(entry.id, "section-heading")
   }
@@ -304,8 +306,9 @@ function isSectionHeadingCandidateText(text: string): boolean {
 /** A line with a colon at its end can be longer than another heading, and can have a period in a number. */
 function isColonLabelText(text: string): boolean {
   const trimmed = text.trim()
-  return trimmed.length > 2 && trimmed.length <= 80
+  return trimmed.length >= 2 && trimmed.length <= 80
     && /[:：]$/u.test(trimmed)
+    && !/^[:：]+$/u.test(trimmed)
     && !/[\r\n\uFFFC。！？]|[.!?]["”'’)]*\s/u.test(trimmed)
     && !HEADING_DISQUALIFYING_PREFIX_RE.test(trimmed)
 }

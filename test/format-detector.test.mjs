@@ -538,11 +538,13 @@ test("a line that ends with a colon and is much shorter than the next paragraph 
   for (const line of [
     "How we choose:",
     "How we choose:  ",
+    "Q:",
     "Version 2.0 goals:",
     "How the group chooses what it does next and why:", // 48 characters
     "How the group chooses what it does next, and why it says no:", // longer than other headings may be
   ]) assert.equal(colonReason(line), "section-heading", line)
   assert.equal(colonReason("\u9009\u62E9\u65B9\u6CD5\uFF1A", CJK_BODY), "section-heading")
+  assert.equal(colonReason("\u6CE8\uFF1A", CJK_BODY), "section-heading")
   assert.equal(colonReason("How we choose\uFF1A", CJK_BODY), "section-heading")
   // A list after the line works as before.
   assert.equal(colonReason("Things to bring:", "Tent", "bulletListItem"), "section-heading")
@@ -551,6 +553,9 @@ test("a line that ends with a colon and is much shorter than the next paragraph 
 test("a colon line before a short line, or a line that is not a label, is not offered as a heading", () => {
   for (const [line, next] of [
     ["Name:", "Robin"],
+    ["Q:", "Yes"],
+    ["\u6CE8\uFF1A", "\u65E0"],
+    ["::", BODY],
     ["Date:", "The third of May"],
     ["Goals for this month:", "Finish the garden and paint the door."],
     ["The group met, talked for an hour, and in the end wrote down this:", "It is better to do one thing well than to begin three things at once and end none."],
