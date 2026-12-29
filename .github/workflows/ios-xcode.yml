@@ -89,10 +89,19 @@ jobs:
         with:
           node-version: 24
           cache: npm
+          # Namespace the npm cache separately from full devDependency installs so
+          # this standalone job never restores or writes the @phil8-li/open-design-system dev tarball.
+          cache-dependency-path: |
+            package-lock.json
+            ios/Scripts/verify-e11-roundtrip.mjs
 
-      - name: Install Node dependencies for E11 round-trip verification
+      - name: Install Node runtime dependencies for E11 round-trip verification
         id: npm_ci
-        run: npm ci
+        run: |
+          set -euo pipefail
+          npm ci --omit=dev
+          test ! -d open-design-system
+          test ! -d node_modules/@phil8-li/open-design-system
 
       - name: Select and boot iOS 18+ iPhone simulator
         id: sims
@@ -249,6 +258,7 @@ jobs:
         run: |
           set -euo pipefail
           test ! -d open-design-system
+          test ! -d node_modules/@phil8-li/open-design-system
           node ios/Scripts/verify-e11-roundtrip.mjs
 
       - name: Export screenshot attachments from xcresult bundles
@@ -340,19 +350,23 @@ jobs:
       - name: Ensure XcodeGen is installed
         run: |
           set -euo pipefail
+          xcodegen_works() {
+            command -v xcodegen >/dev/null 2>&1 && xcodegen --version >/dev/null 2>&1
+          }
           CACHE_DIR="$RUNNER_TEMP/xcodegen-bin"
-          if ! command -v xcodegen >/dev/null 2>&1 && [[ -d "$CACHE_DIR" ]]; then
+          if ! xcodegen_works && [[ -d "$CACHE_DIR" ]]; then
             XG_EXE="$(find "$CACHE_DIR" -maxdepth 3 -type f -name xcodegen -print -quit || true)"
             if [[ -n "$XG_EXE" ]]; then
               chmod +x "$XG_EXE"
               if "$XG_EXE" --version >/dev/null 2>&1; then
                 XG_BIN="$(dirname "$XG_EXE")"
                 export PATH="$XG_BIN:$PATH"
+                hash -r
                 echo "$XG_BIN" >> "$GITHUB_PATH"
               fi
             fi
           fi
-          if ! command -v xcodegen >/dev/null 2>&1; then
+          if ! xcodegen_works; then
             XG_DIR="$RUNNER_TEMP/xcodegen-pkg"
             rm -rf "$XG_DIR" "$CACHE_DIR"
             mkdir -p "$XG_DIR"
@@ -371,6 +385,7 @@ jobs:
                   XG_EXE="$(find "$CACHE_DIR" -maxdepth 3 -type f -name xcodegen -print -quit)"
                   XG_BIN="$(dirname "$XG_EXE")"
                   export PATH="$XG_BIN:$PATH"
+                  hash -r
                   echo "$XG_BIN" >> "$GITHUB_PATH"
                 else
                   rm -rf "$XG_DIR"
@@ -381,9 +396,10 @@ jobs:
             else
               rm -rf "$XG_DIR"
             fi
-            if ! command -v xcodegen >/dev/null 2>&1 || ! xcodegen --version >/dev/null 2>&1; then
+            if ! xcodegen_works; then
               echo "Prebuilt XcodeGen unavailable; falling back to Homebrew."
               brew install xcodegen
+              hash -r
             fi
           fi
           xcodegen --version
@@ -597,19 +613,23 @@ jobs:
       - name: Ensure XcodeGen is installed
         run: |
           set -euo pipefail
+          xcodegen_works() {
+            command -v xcodegen >/dev/null 2>&1 && xcodegen --version >/dev/null 2>&1
+          }
           CACHE_DIR="$RUNNER_TEMP/xcodegen-bin"
-          if ! command -v xcodegen >/dev/null 2>&1 && [[ -d "$CACHE_DIR" ]]; then
+          if ! xcodegen_works && [[ -d "$CACHE_DIR" ]]; then
             XG_EXE="$(find "$CACHE_DIR" -maxdepth 3 -type f -name xcodegen -print -quit || true)"
             if [[ -n "$XG_EXE" ]]; then
               chmod +x "$XG_EXE"
               if "$XG_EXE" --version >/dev/null 2>&1; then
                 XG_BIN="$(dirname "$XG_EXE")"
                 export PATH="$XG_BIN:$PATH"
+                hash -r
                 echo "$XG_BIN" >> "$GITHUB_PATH"
               fi
             fi
           fi
-          if ! command -v xcodegen >/dev/null 2>&1; then
+          if ! xcodegen_works; then
             XG_DIR="$RUNNER_TEMP/xcodegen-pkg"
             rm -rf "$XG_DIR" "$CACHE_DIR"
             mkdir -p "$XG_DIR"
@@ -628,6 +648,7 @@ jobs:
                   XG_EXE="$(find "$CACHE_DIR" -maxdepth 3 -type f -name xcodegen -print -quit)"
                   XG_BIN="$(dirname "$XG_EXE")"
                   export PATH="$XG_BIN:$PATH"
+                  hash -r
                   echo "$XG_BIN" >> "$GITHUB_PATH"
                 else
                   rm -rf "$XG_DIR"
@@ -638,9 +659,10 @@ jobs:
             else
               rm -rf "$XG_DIR"
             fi
-            if ! command -v xcodegen >/dev/null 2>&1 || ! xcodegen --version >/dev/null 2>&1; then
+            if ! xcodegen_works; then
               echo "Prebuilt XcodeGen unavailable; falling back to Homebrew."
               brew install xcodegen
+              hash -r
             fi
           fi
           xcodegen --version
