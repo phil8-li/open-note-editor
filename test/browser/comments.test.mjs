@@ -126,8 +126,28 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
       document.querySelector(".one-comment-highlight.is-active").textContent]
   }), ["unfinished", 3, "tomorrow", "tomorrow"])
   await key("Escape")
-  assert.deepEqual(await page.run(() => [host.controller.view.hasFocus(), host.controller.getSnapshot().draft,
-    document.querySelectorAll(".one-comment-highlight").length]), [true, null, 0])
+  assert.deepEqual(await page.run(() => {
+    const { draft, parked } = host.controller.getSnapshot()
+    return [host.controller.view.hasFocus(), draft, parked.range.quote, document.querySelectorAll(".one-comment-highlight").length,
+      document.querySelector(".one-comment-preview .one-comment-status").textContent,
+      document.querySelector(".one-comment-preview .one-comment-body").textContent]
+  }), [true, null, "tomorrow", 0, "Draft", "unfinished"])
+  await page.run(() => { host.select(); host.controller.start() })
+  await tick()
+  assert.equal(await page.run(() => document.activeElement.value), "unfinished")
+  await page.run(() => document.querySelector('.one-comment-field [aria-label="Close"]').click())
+  await tick()
+  await page.run(() => document.querySelector(".one-comment-preview").click())
+  await tick()
+  assert.equal(await page.run(() => document.activeElement.value), "unfinished")
+  await page.run(() => document.querySelector('[aria-label="Discard"]').click())
+  await tick()
+  assert.deepEqual(await page.run(() => [host.controller.view.hasFocus(), host.controller.getSnapshot().parked,
+    document.querySelector(".one-comment-card")]), [true, null, null])
+  await page.run(() => { host.select(); host.controller.start() })
+  await tick()
+  await key("Escape")
+  assert.equal(await page.run(() => host.controller.getSnapshot().parked), null)
   await page.run(() => { host.select(); host.controller.start() })
   await tick()
   await page.type("明天")
@@ -149,6 +169,11 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
   await key("Tab")
   assert.match(await page.run(() => document.querySelector(".one-comment-composer").innerText), /answer here/)
   await page.type("Review")
+  await key("Escape")
+  assert.match(await page.run(() => document.querySelector(".one-comment-preview").innerText), /Draft/)
+  await page.run(() => document.querySelector(".one-comment-preview").click())
+  await tick()
+  assert.equal(await page.run(() => document.activeElement.value), "@Assistant Review")
   await key("Enter")
   assert.deepEqual(await page.run(() => [host.threads[0].range.quote, host.threads[0].comments.length,
     document.querySelector(".one-comment-mention").textContent]), ["Plan", 2, "@Assistant"])
@@ -159,6 +184,8 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
       document.querySelector("aside").style.width = width + "px"
       await host.wait(() => document.querySelector(".one-comment-layer").dataset.layout === layout)
     }, width, layout)
+    assert.equal(await page.run(() => [...document.querySelectorAll('[data-open] .one-comment-head [aria-label="Close"]')]
+      .filter(button => button.offsetWidth > 0).length), layout === "popover" ? 1 : 0)
   }
   await page.run(() => {
     Object.defineProperty(visualViewport, "width", { configurable: true, value: 260 })
@@ -178,6 +205,14 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
 
   await page.run(() => host.change(true))
   await tick()
+  await page.run(() => host.controller.activate(host.threads[0].id))
+  await tick()
+  assert.deepEqual(await page.run(() => {
+    const card = document.querySelector("[data-open]")
+    const close = card.querySelector('.one-comment-head [aria-label="Close"]')
+    close.click()
+    return [!!card.querySelector("textarea"), host.controller.getSnapshot().active]
+  }), [false, null])
   await page.run(() => host.select())
   await key("m", modAlt)
   assert.equal(await page.run(() => document.activeElement.placeholder), "Comment")
@@ -288,6 +323,10 @@ createRoot(document.getElementById("root")).render(<App />)
   await page.run(() => host.controller.activate("questions"))
   await tick()
   assert.match(await page.run(() => document.querySelector("[data-open]").innerText), /Try again/)
+  await page.type("Reply later")
+  await page.run(() => host.controller.activate("rhythm"))
+  await tick()
+  assert.match(await page.run(() => document.querySelector('[data-thread="questions"]').textContent), /Draft/)
   // Add an identical quote at the old offset. Reopening from the seed would select the wrong one.
   await page.run(() => {
     const view = host.controller.view
@@ -299,8 +338,14 @@ createRoot(document.getElementById("root")).render(<App />)
   await page.run(() => host.switch("editorial-essay"))
   await tick()
   assert.equal(await page.run(() => host.controller.getSnapshot().anchors.get("rhythm").from), 40)
+  await page.run(() => host.controller.activate("questions"))
+  await tick()
+  assert.equal(await page.run(() => document.activeElement.value), "Reply later")
+  await page.run(() => document.querySelector('[data-open] [aria-label="Discard"]').click())
+  await tick()
   await page.run(() => host.controller.activate("rhythm"))
   await tick()
+  assert.doesNotMatch(await page.run(() => document.querySelector('[data-thread="questions"]').textContent), /Draft/)
   const before = await page.run(() => {
     const view = host.controller.view
     const text = view.state.doc.textContent
@@ -328,16 +373,25 @@ import "@phil8-li/open-note-editor/comments.css"
 import { NoteCommentCard } from "@phil8-li/open-note-editor/comments"
 import { createRoot } from "react-dom/client"
 const author = { id: "a", name: "A", kind: "assistant" }
-const thread = { id: "t", comments: [{ author, body: "Review", id: "e", createdAt: "" }] }
-window.host = { get ready() { return !!document.querySelector("textarea") }, closed: false }
-createRoot(document.querySelector("#root")).render(<>
+const thread = { id: "t", comments: [
+  { author, body: "Review", id: "e", createdAt: "", suggestion: { text: "Check" } },
+  { author, body: "", id: "job", state: "working", createdAt: "" },
+] }
+const drafts = new Map()
+window.host = { get ready() { return !!document.querySelector("textarea") }, closed: false, drafts }
+const root = createRoot(document.querySelector("#root"))
+host.render = (active = true, key = 1) => root.render(<>
   <span style={{ color: "var(--foreground)" }}>Ink</span>
   <div style={{ color: "HighlightText" }}>
     <span className="one-comment-highlight is-active">Quote</span>
   </div>
-  <NoteCommentCard thread={thread} status="attached" capabilities={{ comment: true }}
-    mentions={[author]} onClose={() => host.closed = true} reply={(_, draft) => { host.reply = draft }} />
+  <NoteCommentCard key={key} active={active} thread={thread} status="attached" drafts={drafts}
+    capabilities={{ comment: true, applySuggestion: true }} labels={{ draft: "Unsent", discard: "Remove draft" }}
+    mentions={[author]} onClose={() => host.closed = true} stop={entry => { host.stopped = entry.id }}
+    applySuggestion={() => host.reject ? Promise.reject(new Error("Unavailable")) : false}
+    reply={(_, draft) => { host.reply = draft; return new Promise(done => host.finish = done) }} />
 </>)
+host.render()
 ` })
   t.after(page.close)
   for (const dark of [false, true]) {
@@ -359,6 +413,38 @@ createRoot(document.querySelector("#root")).render(<>
   await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 })
   await page.run(() => document.querySelector(".one-comment-send").click())
   assert.deepEqual(await page.run(() => host.reply), { body: "@A" })
+  const tick = () => page.run(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))))
+  await tick()
+  assert.deepEqual(await page.run(() => {
+    document.querySelector(".one-comment-entry .one-comment-status button").click()
+    return [host.stopped, document.querySelector(".one-comment-send").disabled]
+  }), ["job", true])
+  await page.run(() => host.render(false))
+  await tick()
+  assert.match(await page.run(() => document.querySelector(".one-comment-preview").innerText), /Unsent/)
+  await page.run(() => host.finish())
+  await tick()
+  assert.deepEqual(await page.run(() => [host.drafts.get("t") ?? null,
+    document.querySelector(".one-comment-preview").innerText.includes("Unsent")]), [null, false])
+  await page.run(() => host.render())
+  await tick()
+  for (const reject of [false, true]) {
+    await page.run(reject => { host.reject = reject; document.querySelector(".one-comment-tools button").click() }, reject)
+    await tick()
+    assert.match(await page.run(() => document.querySelector('[role="alert"]').innerText), /didn’t work/)
+  }
+  await page.type("Later")
+  await page.run(() => document.querySelector(".one-comment-send").click())
+  await page.run(() => host.render(true, 2))
+  await tick()
+  await page.run(() => document.querySelector("textarea").select())
+  await page.type("Newer")
+  await page.run(() => host.finish())
+  await tick()
+  assert.equal(await page.run(() => host.drafts.get("t").body), "Newer")
+  await page.run(() => document.querySelector('[aria-label="Remove draft"]').click())
+  await tick()
+  assert.deepEqual(await page.run(() => [document.querySelector("textarea").value, host.drafts.get("t") ?? null]), ["", null])
 })
 
 test("the demo keeps edits to a thread when crossing the phone breakpoint", async t => {

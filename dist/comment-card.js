@@ -42,6 +42,8 @@ var noteCommentLabels = {
   error: "That didn\u2019t work.",
   changed: "The original text changed",
   detached: "Detached",
+  draft: "Draft",
+  discard: "Discard",
   relativeTime(date) {
     const minutes = Math.floor((Date.now() - date.getTime()) / 6e4);
     if (minutes < 1) return "Just now";
@@ -68,7 +70,13 @@ function canAskAgain(state) {
 function body(entry) {
   return commentParts(entry).map((part, i) => part.id ? /* @__PURE__ */ jsx("span", { className: "one-comment-mention", children: part.text }, i) : part.text);
 }
-function Preview({ thread, labels, reason, onActivate }) {
+function DraftPreview({ draft, labels }) {
+  return /* @__PURE__ */ jsxs("span", { className: "one-comment-draft", children: [
+    /* @__PURE__ */ jsx("span", { className: "one-comment-status", children: labels.draft }),
+    /* @__PURE__ */ jsx("span", { className: "one-comment-body", children: body(draft) })
+  ] });
+}
+function Preview({ thread, labels, reason, onActivate, draft }) {
   const first = thread.comments[0];
   const text = useRef(null);
   const [clipped, setClipped] = useState(false);
@@ -94,10 +102,11 @@ function Preview({ thread, labels, reason, onActivate }) {
         !first.body && (first.state ? labels[first.state] : first.suggestion?.text)
       ] }),
       (clipped || thread.comments.length > 1 || first.suggestion) && /* @__PURE__ */ jsx("span", { className: "one-comment-more", children: labels.showMore })
-    ] }) : labels.comment
+    ] }) : !draft && labels.comment,
+    draft && /* @__PURE__ */ jsx(DraftPreview, { draft, labels })
   ] });
 }
-function Menu({ labels, remove, copy }) {
+function Menu({ labels, remove, copy, copying, removing }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef(null);
   const menu = useRef(null);
@@ -106,7 +115,7 @@ function Menu({ labels, remove, copy }) {
     trigger.current?.focus({ preventScroll: true });
   }
   useLayoutEffect(() => {
-    if (open) menu.current?.querySelector("button")?.focus({ preventScroll: true });
+    if (open) menu.current?.querySelector("button:enabled")?.focus({ preventScroll: true });
   }, [open]);
   if (!copy && !remove) return null;
   return /* @__PURE__ */ jsxs("div", { className: "one-comment-actions", onBlur: (event) => {
@@ -119,7 +128,8 @@ function Menu({ labels, remove, copy }) {
       close();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      const buttons = Array.from(menu.current.querySelectorAll("button"));
+      const buttons = Array.from(menu.current.querySelectorAll("button:enabled"));
+      if (!buttons.length) return;
       const index = buttons.indexOf(event.target);
       buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length].focus();
     }
@@ -146,14 +156,14 @@ function Menu({ labels, remove, copy }) {
         className: "one-comment-menu",
         onMouseDown: (event) => event.preventDefault(),
         children: [
-          copy && /* @__PURE__ */ jsxs("button", { role: "menuitem", type: "button", onClick: () => {
+          copy && /* @__PURE__ */ jsxs("button", { role: "menuitem", type: "button", disabled: copying, onClick: () => {
             close();
             copy();
           }, children: [
             /* @__PURE__ */ jsx(CopyIcon, { ...icon }),
             labels.copyText
           ] }),
-          remove && /* @__PURE__ */ jsxs("button", { role: "menuitem", type: "button", className: "one-comment-delete", onClick: () => {
+          remove && /* @__PURE__ */ jsxs("button", { role: "menuitem", type: "button", disabled: removing, className: "one-comment-delete", onClick: () => {
             close();
             remove();
           }, children: [
@@ -164,6 +174,22 @@ function Menu({ labels, remove, copy }) {
       }
     )
   ] });
+}
+function Close({ label, onClose }) {
+  return /* @__PURE__ */ jsx(
+    "button",
+    {
+      type: "button",
+      className: "one-comment-close",
+      "aria-label": label,
+      title: label,
+      onClick: onClose,
+      children: /* @__PURE__ */ jsx(XIcon, { ...icon })
+    }
+  );
+}
+function NoteCommentComposer({ labels, ...props }) {
+  return /* @__PURE__ */ jsx("div", { className: "one-comment-card", children: /* @__PURE__ */ jsx(Composer, { ...props, composing: true, recipient: "", labels: { ...noteCommentLabels, ...labels } }) });
 }
 function Composer({ labels, draft, change, send, mentions, pending, composing, onClose, blocked, recipient }) {
   const id = useId();
@@ -176,7 +202,7 @@ function Composer({ labels, draft, change, send, mentions, pending, composing, o
   const match = draft.body.slice(0, end).match(/(?:^|[^a-z0-9_])@([^@\s]*)$/i);
   const query = match?.[1];
   const options = [];
-  if (query !== void 0) {
+  if (!pending && query !== void 0) {
     const needle = query.toLowerCase();
     for (const person of mentions) {
       if (person.name.toLowerCase().includes(needle)) options.push(person);
@@ -295,16 +321,7 @@ function Composer({ labels, draft, change, send, mentions, pending, composing, o
           }
         }
       ),
-      composing && onClose && /* @__PURE__ */ jsx(
-        "button",
-        {
-          type: "button",
-          "aria-label": labels.close,
-          title: labels.close,
-          onClick: onClose,
-          children: /* @__PURE__ */ jsx(XIcon, { ...icon })
-        }
-      ),
+      composing && onClose && /* @__PURE__ */ jsx(Close, { label: labels.close, onClose }),
       /* @__PURE__ */ jsx(
         "button",
         {
@@ -328,10 +345,14 @@ function NoteCommentCard(props) {
   return /* @__PURE__ */ jsx(Card, { ...props }, props.thread.id);
 }
 function Card(props) {
-  const { thread, capabilities, status, active = true, composing, onActivate, onClose } = props;
+  const { thread, capabilities, status, active = true, composing, onActivate, onClose, drafts } = props;
   const labels = { ...noteCommentLabels, ...props.labels };
-  const [draft, setDraft] = useState({ body: "" });
-  const [pending, setPending] = useState(false);
+  const draftId = composing ? "new" : thread.id;
+  const [draft, setDraft] = useState(() => {
+    const saved = drafts?.get(draftId);
+    return saved ? { body: saved.body, ...saved.mentions && { mentions: saved.mentions } } : { body: "" };
+  });
+  const [pending, setPending] = useState([]);
   const [failed, setFailed] = useState();
   const [copied, setCopied] = useState(false);
   const card = useRef(null);
@@ -357,21 +378,42 @@ function Card(props) {
     const timer = setTimeout(() => setCopied(false), 1800);
     return () => clearTimeout(timer);
   }, [copied]);
+  function busy(kind, id) {
+    return pending.some((a) => a.kind === kind && (!("id" in a) || a.id === id));
+  }
+  function change(next) {
+    setDraft(next);
+    const value = composing && thread.range ? { ...next, range: thread.range } : next;
+    drafts?.set(draftId, next.body.trim() ? value : void 0);
+    if (failed?.kind === "send") setFailed(void 0);
+  }
+  function discard() {
+    change({ body: "" });
+    if (composing) (props.onDiscard ?? onClose)?.();
+    else card.current?.querySelector("textarea")?.focus({ preventScroll: true });
+  }
   async function run(action) {
-    if (pending) return;
-    setFailed(void 0);
+    if (busy(action.kind, "id" in action ? action.id : void 0)) return;
+    if (failed?.kind === action.kind) setFailed(void 0);
     setCopied(false);
-    setPending(true);
+    setPending((actions) => [...actions, action]);
     try {
       const { kind } = action;
       if (kind === "send") {
         if (!canComment || !draft.body.trim() || composing && status !== "attached") return;
         card.current?.querySelector("textarea")?.focus({ preventScroll: true });
-        const id = composing ? await props.create(thread.range, draft) : await props.reply(thread.id, draft);
-        if (!card.current) return;
-        setDraft({ body: "" });
+        const range = composing && props.getRange ? props.getRange() : thread.range;
+        if (composing && !range) return setFailed(action);
+        const id = composing ? await props.create(range, draft) : await props.reply(thread.id, draft);
+        if (drafts) {
+          const current = drafts.get(draftId);
+          if (current?.body !== draft.body || JSON.stringify(current.mentions) !== JSON.stringify(draft.mentions)) return;
+          drafts.set(draftId, void 0);
+        }
         if (!card.current?.isConnected) return;
-        if (composing && typeof id === "string" && props.onCreated) props.onCreated(id);
+        setDraft({ body: "" });
+        if (composing && card.current.dataset.active === "false") props.onDiscard?.();
+        else if (composing && typeof id === "string" && props.onCreated) props.onCreated(id);
         else if (composing) onClose?.();
       } else if (kind === "resolve" || kind === "reopen") {
         if (kind !== resolution || !canResolve) return;
@@ -383,7 +425,7 @@ function Card(props) {
         if (kind === "delete" && (entry.canDelete ?? capabilities.delete)) await props.delete?.(entry);
         if (kind === "stop" && capabilities.comment && entry.state === "working") await props.stop?.(entry);
         if (kind === "retry" && capabilities.comment && canAskAgain(entry.state)) await props.retry?.(entry);
-        if (kind === "replace" && canReplace && status === "attached" && entry.suggestion) await canReplace(thread.id, entry);
+        if (kind === "replace" && canReplace && status === "attached" && entry.suggestion && await canReplace(thread.id, entry) === false) setFailed(action);
         if (kind === "copy" || kind === "copyText") {
           const text = kind === "copy" ? entry.suggestion?.text : entry.body;
           if (!text) return;
@@ -394,7 +436,7 @@ function Card(props) {
     } catch {
       setFailed(action);
     } finally {
-      setPending(false);
+      setPending((actions) => actions.filter((a) => a !== action));
     }
   }
   return /* @__PURE__ */ jsx(
@@ -413,11 +455,21 @@ function Card(props) {
           onClose();
         }
       },
-      children: !active ? /* @__PURE__ */ jsx(Preview, { thread, labels, reason, onActivate }) : /* @__PURE__ */ jsxs(Fragment, { children: [
+      children: !active ? /* @__PURE__ */ jsx(
+        Preview,
+        {
+          thread,
+          labels,
+          reason,
+          onActivate,
+          draft: draft.body.trim() ? draft : void 0
+        }
+      ) : /* @__PURE__ */ jsxs(Fragment, { children: [
         reason && /* @__PURE__ */ jsxs("div", { className: "one-comment-status", id: reasonId, children: [
           reason,
           thread.range?.quote && /* @__PURE__ */ jsx("div", { className: "one-comment-quote", children: thread.range.quote })
         ] }),
+        !thread.comments.length && onClose && (!composing || !canComment) && /* @__PURE__ */ jsx(Close, { label: labels.close, onClose }),
         !!thread.comments.length && /* @__PURE__ */ jsx(
           "div",
           {
@@ -438,7 +490,7 @@ function Card(props) {
                       type: "button",
                       "aria-label": labels[resolution],
                       title: labels[resolution],
-                      disabled: pending,
+                      disabled: busy(resolution),
                       onClick: () => run({ kind: resolution }),
                       children: thread.resolved ? /* @__PURE__ */ jsx(RotateCcw, { ...icon }) : /* @__PURE__ */ jsx(Check, { ...icon })
                     }
@@ -447,10 +499,13 @@ function Card(props) {
                     Menu,
                     {
                       labels,
+                      copying: busy("copyText", id),
+                      removing: busy("delete", id),
                       copy: entry.body ? () => run({ kind: "copyText", id }) : void 0,
                       remove: (entry.canDelete ?? capabilities.delete) && props.delete ? () => run({ kind: "delete", id }) : void 0
                     }
-                  )
+                  ),
+                  i === 0 && !composing && onClose && /* @__PURE__ */ jsx(Close, { label: labels.close, onClose })
                 ] }),
                 entry.body && /* @__PURE__ */ jsx("div", { className: "one-comment-body", children: body(entry) }),
                 state && /* @__PURE__ */ jsxs("div", { className: "one-comment-status", children: [
@@ -459,8 +514,8 @@ function Card(props) {
                     " ",
                     entry.reason
                   ] }),
-                  capabilities.comment && state === "working" && props.stop && /* @__PURE__ */ jsx("button", { type: "button", disabled: pending, onClick: () => run({ kind: "stop", id }), children: labels.stop }),
-                  capabilities.comment && canAskAgain(state) && props.retry && /* @__PURE__ */ jsx("button", { type: "button", disabled: pending, onClick: () => run({ kind: "retry", id }), children: state === "failed" ? labels.retry : labels.askAgain })
+                  capabilities.comment && state === "working" && props.stop && /* @__PURE__ */ jsx("button", { type: "button", disabled: busy("stop", id), onClick: () => run({ kind: "stop", id }), children: labels.stop }),
+                  capabilities.comment && canAskAgain(state) && props.retry && /* @__PURE__ */ jsx("button", { type: "button", disabled: busy("retry", id), onClick: () => run({ kind: "retry", id }), children: state === "failed" ? labels.retry : labels.askAgain })
                 ] }),
                 suggestion && /* @__PURE__ */ jsxs(Fragment, { children: [
                   /* @__PURE__ */ jsx("div", { className: "one-comment-quote", children: suggestion.text }),
@@ -469,7 +524,7 @@ function Card(props) {
                       "button",
                       {
                         type: "button",
-                        disabled: pending || status !== "attached",
+                        disabled: busy("replace", id) || status !== "attached",
                         title: reason,
                         "aria-describedby": reason ? reasonId : void 0,
                         onClick: () => run({ kind: "replace", id }),
@@ -480,7 +535,7 @@ function Card(props) {
                       "button",
                       {
                         type: "button",
-                        disabled: pending || !suggestion.text,
+                        disabled: busy("copy", id) || !suggestion.text,
                         onClick: () => run({ kind: "copy", id }),
                         children: labels.copy
                       }
@@ -497,18 +552,17 @@ function Card(props) {
             labels,
             recipient: thread.comments[0]?.author?.name ?? labels.deletedAccount,
             draft,
-            change: (next) => {
-              setDraft(next);
-              if (failed?.kind === "send") setFailed(void 0);
-            },
+            change,
             send: () => run({ kind: "send" }),
             mentions: props.mentions,
-            pending,
+            pending: busy("send"),
             composing,
             blocked: composing ? reason : void 0,
             onClose
           }
         ),
+        !canComment && !!draft.body.trim() && /* @__PURE__ */ jsx(DraftPreview, { draft, labels }),
+        !!draft.body.trim() && /* @__PURE__ */ jsx("div", { className: "one-comment-status one-comment-discard", children: /* @__PURE__ */ jsx("button", { type: "button", "aria-label": labels.discard, disabled: busy("send"), onClick: discard, children: labels.discard }) }),
         failed && /* @__PURE__ */ jsxs("div", { role: "alert", className: "one-comment-status", children: [
           labels.error,
           /* @__PURE__ */ jsx(
@@ -528,5 +582,6 @@ function Card(props) {
 }
 export {
   NoteCommentCard,
+  NoteCommentComposer,
   noteCommentLabels
 };

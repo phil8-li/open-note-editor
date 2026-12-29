@@ -5,7 +5,7 @@ import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "re
 import {
   commentParts, editCommentDraft, insertCommentMention,
   type NoteCommentDraft, type NoteCommentEntry, type NoteCommentOptions,
-  type NoteCommentPerson, type NoteCommentThread,
+  type NoteCommentPerson, type NoteCommentRange, type NoteCommentThread,
 } from "./comment-model.ts"
 import { NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.ts"
 
@@ -19,7 +19,7 @@ export const noteCommentLabels = {
   showMore: "Show more", mentions: "Mentions", assistantHint: "The assistant will answer here.",
   working: "Working…", sending: "Sending…", stop: "Stop", failed: "The reply failed.",
   stopped: "Stopped", idle: "Not started", askAgain: "Ask again", retry: "Try again", replace: "Replace", copy: "Copy", error: "That didn’t work.",
-  changed: "The original text changed", detached: "Detached",
+  changed: "The original text changed", detached: "Detached", draft: "Draft", discard: "Discard",
   relativeTime(date: Date) {
     const minutes = Math.floor((Date.now() - date.getTime()) / 60000)
     if (minutes < 1) return "Just now"
@@ -38,6 +38,9 @@ export type NoteCommentCardProps = NoteCommentOptions & {
   onActivate?: () => void
   onCreated?: (threadId: string) => void
   onClose?: () => void
+  onDiscard?: () => void
+  /** Read the mapped selection again just before creating the thread. */
+  getRange?: () => NoteCommentRange | null
   labels?: Partial<NoteCommentLabels>
 }
 
@@ -63,13 +66,21 @@ function canAskAgain(state: NoteCommentEntry["state"]) {
   return state === "failed" || state === "stopped" || state === "idle"
 }
 
-function body(entry: NoteCommentEntry) {
+function body(entry: NoteCommentDraft) {
   return commentParts(entry).map((part, i) => part.id
     ? <span className="one-comment-mention" key={i}>{part.text}</span> : part.text)
 }
 
-function Preview({ thread, labels, reason, onActivate }: {
+function DraftPreview({ draft, labels }: { draft: NoteCommentDraft; labels: NoteCommentLabels }) {
+  return <span className="one-comment-draft">
+    <span className="one-comment-status">{labels.draft}</span>
+    <span className="one-comment-body">{body(draft)}</span>
+  </span>
+}
+
+function Preview({ thread, labels, reason, onActivate, draft }: {
   thread: NoteCommentThread; labels: NoteCommentLabels; reason?: string; onActivate?: () => void
+  draft?: NoteCommentDraft
 }) {
   const first = thread.comments[0]
   const text = useRef<HTMLSpanElement>(null)
@@ -95,11 +106,14 @@ function Preview({ thread, labels, reason, onActivate }: {
       </span>
       {(clipped || thread.comments.length > 1 || first.suggestion) &&
         <span className="one-comment-more">{labels.showMore}</span>}
-    </> : labels.comment}
+    </> : !draft && labels.comment}
+    {draft && <DraftPreview draft={draft} labels={labels} />}
   </button>
 }
 
-function Menu({ labels, remove, copy }: { labels: NoteCommentLabels; remove?: () => void; copy?: () => void }) {
+function Menu({ labels, remove, copy, copying, removing }: {
+  labels: NoteCommentLabels; remove?: () => void; copy?: () => void; copying: boolean; removing: boolean
+}) {
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
@@ -108,7 +122,7 @@ function Menu({ labels, remove, copy }: { labels: NoteCommentLabels; remove?: ()
     trigger.current?.focus({ preventScroll: true })
   }
   useLayoutEffect(() => {
-    if (open) menu.current?.querySelector("button")?.focus({ preventScroll: true })
+    if (open) menu.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true })
   }, [open])
   if (!copy && !remove) return null
   return <div className="one-comment-actions" onBlur={event => {
@@ -121,7 +135,8 @@ function Menu({ labels, remove, copy }: { labels: NoteCommentLabels; remove?: ()
       close()
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault()
-      const buttons = Array.from(menu.current!.querySelectorAll("button"))
+      const buttons = Array.from(menu.current!.querySelectorAll<HTMLButtonElement>("button:enabled"))
+      if (!buttons.length) return
       const index = buttons.indexOf(event.target as HTMLButtonElement)
       buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length].focus()
     }
@@ -130,13 +145,32 @@ function Menu({ labels, remove, copy }: { labels: NoteCommentLabels; remove?: ()
       aria-expanded={open} onClick={() => setOpen(!open)}><Ellipsis {...icon} /></button>
     {open && <div role="menu" aria-label={labels.more} ref={menu} className="one-comment-menu"
       onMouseDown={event => event.preventDefault()}>
-      {copy && <button role="menuitem" type="button" onClick={() => { close(); copy() }}>
+      {copy && <button role="menuitem" type="button" disabled={copying} onClick={() => { close(); copy() }}>
         <CopyIcon {...icon} />{labels.copyText}
       </button>}
-      {remove && <button role="menuitem" type="button" className="one-comment-delete" onClick={() => { close(); remove() }}>
+      {remove && <button role="menuitem" type="button" disabled={removing} className="one-comment-delete" onClick={() => { close(); remove() }}>
         <Trash2 {...icon} />{labels.delete}
       </button>}
     </div>}
+  </div>
+}
+
+function Close({ label, onClose }: { label: string; onClose: () => void }) {
+  return <button type="button" className="one-comment-close" aria-label={label} title={label}
+    onClick={onClose}><XIcon {...icon} /></button>
+}
+
+/** Controlled new comment field for a host page or sheet. */
+export function NoteCommentComposer({ labels, ...props }: {
+  mentions: readonly NoteCommentPerson[]
+  draft: NoteCommentDraft
+  change: (next: NoteCommentDraft) => void
+  send: () => void
+  pending: boolean
+  labels?: Partial<NoteCommentLabels>
+}) {
+  return <div className="one-comment-card">
+    <Composer {...props} composing recipient="" labels={{ ...noteCommentLabels, ...labels }} />
   </div>
 }
 
@@ -155,7 +189,7 @@ function Composer({ labels, draft, change, send, mentions, pending, composing, o
   const match = draft.body.slice(0, end).match(/(?:^|[^a-z0-9_])@([^@\s]*)$/i)
   const query = match?.[1]
   const options: NoteCommentPerson[] = []
-  if (query !== undefined) {
+  if (!pending && query !== undefined) {
     const needle = query.toLowerCase()
     for (const person of mentions) {
       if (person.name.toLowerCase().includes(needle)) options.push(person)
@@ -246,8 +280,7 @@ function Composer({ labels, draft, change, send, mentions, pending, composing, o
           setEnd(selectionStart === selectionEnd ? selectionStart : 0)
         }} onBlur={() => setEnd(0)} onKeyDown={keyDown}
         onCompositionStart={() => { ime.current = true }} onCompositionEnd={() => { ime.current = false }} />
-      {composing && onClose && <button type="button" aria-label={labels.close} title={labels.close}
-        onClick={onClose}><XIcon {...icon} /></button>}
+      {composing && onClose && <Close label={labels.close} onClose={onClose} />}
       <button type="button" className="one-comment-send" data-corner-shape="round" aria-label={labels.send}
         title={blocked || labels.send} disabled={pending || !!blocked || !draft.body.trim()}
         onClick={() => { if (!ime.current) send() }}><ArrowUp {...icon} /></button>
@@ -265,10 +298,14 @@ export function NoteCommentCard(props: NoteCommentCardProps) {
 }
 
 function Card(props: NoteCommentCardProps) {
-  const { thread, capabilities, status, active = true, composing, onActivate, onClose } = props
+  const { thread, capabilities, status, active = true, composing, onActivate, onClose, drafts } = props
   const labels = { ...noteCommentLabels, ...props.labels }
-  const [draft, setDraft] = useState<NoteCommentDraft>({ body: "" })
-  const [pending, setPending] = useState(false)
+  const draftId = composing ? "new" : thread.id
+  const [draft, setDraft] = useState<NoteCommentDraft>(() => {
+    const saved = drafts?.get(draftId)
+    return saved ? { body: saved.body, ...(saved.mentions && { mentions: saved.mentions }) } : { body: "" }
+  })
+  const [pending, setPending] = useState<Action[]>([])
   const [failed, setFailed] = useState<Action>()
   const [copied, setCopied] = useState(false)
   const card = useRef<HTMLDivElement>(null)
@@ -295,21 +332,43 @@ function Card(props: NoteCommentCardProps) {
     return () => clearTimeout(timer)
   }, [copied])
 
+  function busy(kind: Action["kind"], id?: string) {
+    return pending.some(a => a.kind === kind && (!("id" in a) || a.id === id))
+  }
+  function change(next: NoteCommentDraft) {
+    setDraft(next)
+    const value = composing && thread.range ? { ...next, range: thread.range } : next
+    drafts?.set(draftId, next.body.trim() ? value : undefined)
+    if (failed?.kind === "send") setFailed(undefined)
+  }
+  function discard() {
+    change({ body: "" })
+    if (composing) (props.onDiscard ?? onClose)?.()
+    else card.current?.querySelector("textarea")?.focus({ preventScroll: true })
+  }
   async function run(action: Action) {
-    if (pending) return
-    setFailed(undefined)
+    if (busy(action.kind, "id" in action ? action.id : undefined)) return
+    if (failed?.kind === action.kind) setFailed(undefined)
     setCopied(false)
-    setPending(true)
+    setPending(actions => [...actions, action])
     try {
       const { kind } = action
       if (kind === "send") {
         if (!canComment || !draft.body.trim() || composing && status !== "attached") return
         card.current?.querySelector("textarea")?.focus({ preventScroll: true })
-        const id = composing ? await props.create(thread.range!, draft) : await props.reply(thread.id, draft)
-        if (!card.current) return
-        setDraft({ body: "" })
+        const range = composing && props.getRange ? props.getRange() : thread.range
+        if (composing && !range) return setFailed(action)
+        const id = composing ? await props.create(range!, draft) : await props.reply(thread.id, draft)
+        // The note may have been closed and edited again while the request ran.
+        if (drafts) {
+          const current = drafts.get(draftId)
+          if (current?.body !== draft.body || JSON.stringify(current.mentions) !== JSON.stringify(draft.mentions)) return
+          drafts.set(draftId, undefined)
+        }
         if (!card.current?.isConnected) return
-        if (composing && typeof id === "string" && props.onCreated) props.onCreated(id)
+        setDraft({ body: "" })
+        if (composing && card.current.dataset.active === "false") props.onDiscard?.()
+        else if (composing && typeof id === "string" && props.onCreated) props.onCreated(id)
         else if (composing) onClose?.()
       } else if (kind === "resolve" || kind === "reopen") {
         if (kind !== resolution || !canResolve) return
@@ -321,7 +380,8 @@ function Card(props: NoteCommentCardProps) {
         if (kind === "delete" && (entry.canDelete ?? capabilities.delete)) await props.delete?.(entry)
         if (kind === "stop" && capabilities.comment && entry.state === "working") await props.stop?.(entry)
         if (kind === "retry" && capabilities.comment && canAskAgain(entry.state)) await props.retry?.(entry)
-        if (kind === "replace" && canReplace && status === "attached" && entry.suggestion) await canReplace(thread.id, entry)
+        if (kind === "replace" && canReplace && status === "attached" && entry.suggestion &&
+          await canReplace(thread.id, entry) === false) setFailed(action)
         if (kind === "copy" || kind === "copyText") {
           const text = kind === "copy" ? entry.suggestion?.text : entry.body
           if (!text) return
@@ -332,7 +392,7 @@ function Card(props: NoteCommentCardProps) {
     } catch {
       setFailed(action)
     } finally {
-      setPending(false)
+      setPending(actions => actions.filter(a => a !== action))
     }
   }
 
@@ -344,11 +404,13 @@ function Card(props: NoteCommentCardProps) {
       onClose()
     }
   }}>
-    {!active ? <Preview thread={thread} labels={labels} reason={reason} onActivate={onActivate} /> : <>
+    {!active ? <Preview thread={thread} labels={labels} reason={reason} onActivate={onActivate}
+      draft={draft.body.trim() ? draft : undefined} /> : <>
       {reason && <div className="one-comment-status" id={reasonId}>
         {reason}
         {thread.range?.quote && <div className="one-comment-quote">{thread.range.quote}</div>}
       </div>}
+      {!thread.comments.length && onClose && (!composing || !canComment) && <Close label={labels.close} onClose={onClose} />}
       {!!thread.comments.length && <div className="one-comment-entries" ref={entries}
         role="log" aria-live="polite" aria-relevant="additions text" aria-label={labels.comment}>
         {thread.comments.map((entry, i) => {
@@ -357,40 +419,44 @@ function Card(props: NoteCommentCardProps) {
             <div className="one-comment-head">
               <Author entry={entry} labels={labels} />
               {i === 0 && canResolve && <button type="button" aria-label={labels[resolution]}
-                title={labels[resolution]} disabled={pending} onClick={() => run({ kind: resolution })}>
+                title={labels[resolution]} disabled={busy(resolution)} onClick={() => run({ kind: resolution })}>
                 {thread.resolved ? <RotateCcw {...icon} /> : <Check {...icon} />}
               </button>}
-              <Menu labels={labels} copy={entry.body ? () => run({ kind: "copyText", id }) : undefined}
+              <Menu labels={labels} copying={busy("copyText", id)} removing={busy("delete", id)}
+                copy={entry.body ? () => run({ kind: "copyText", id }) : undefined}
                 remove={(entry.canDelete ?? capabilities.delete) && props.delete ? () => run({ kind: "delete", id }) : undefined} />
+              {i === 0 && !composing && onClose && <Close label={labels.close} onClose={onClose} />}
             </div>
             {entry.body && <div className="one-comment-body">{body(entry)}</div>}
             {state && <div className="one-comment-status">
               {labels[state]}{state === "failed" && entry.reason && <> {entry.reason}</>}
               {capabilities.comment && state === "working" && props.stop &&
-                <button type="button" disabled={pending} onClick={() => run({ kind: "stop", id })}>{labels.stop}</button>}
+                <button type="button" disabled={busy("stop", id)} onClick={() => run({ kind: "stop", id })}>{labels.stop}</button>}
               {capabilities.comment && canAskAgain(state) && props.retry &&
-                <button type="button" disabled={pending} onClick={() => run({ kind: "retry", id })}>
+                <button type="button" disabled={busy("retry", id)} onClick={() => run({ kind: "retry", id })}>
                   {state === "failed" ? labels.retry : labels.askAgain}
                 </button>}
             </div>}
             {suggestion && <>
               <div className="one-comment-quote">{suggestion.text}</div>
               <div className="one-comment-tools">
-                {canReplace && <button type="button" disabled={pending || status !== "attached"} title={reason}
+                {canReplace && <button type="button" disabled={busy("replace", id) || status !== "attached"} title={reason}
                   aria-describedby={reason ? reasonId : undefined}
                   onClick={() => run({ kind: "replace", id })}>{labels.replace}</button>}
-                <button type="button" disabled={pending || !suggestion.text}
+                <button type="button" disabled={busy("copy", id) || !suggestion.text}
                   onClick={() => run({ kind: "copy", id })}>{labels.copy}</button>
               </div>
             </>}
           </div>
         })}
       </div>}
-      {canComment && <Composer labels={labels} recipient={thread.comments[0]?.author?.name ?? labels.deletedAccount} draft={draft} change={next => {
-        setDraft(next)
-        if (failed?.kind === "send") setFailed(undefined)
-      }} send={() => run({ kind: "send" })} mentions={props.mentions} pending={pending}
+      {canComment && <Composer labels={labels} recipient={thread.comments[0]?.author?.name ?? labels.deletedAccount}
+        draft={draft} change={change} send={() => run({ kind: "send" })} mentions={props.mentions} pending={busy("send")}
         composing={composing} blocked={composing ? reason : undefined} onClose={onClose} />}
+      {!canComment && !!draft.body.trim() && <DraftPreview draft={draft} labels={labels} />}
+      {!!draft.body.trim() && <div className="one-comment-status one-comment-discard">
+        <button type="button" aria-label={labels.discard} disabled={busy("send")} onClick={discard}>{labels.discard}</button>
+      </div>}
       {failed && <div role="alert" className="one-comment-status">
         {labels.error}<button type="button" disabled={failed.kind === "replace" && status !== "attached"}
           onClick={() => run(failed)}>{labels.retry}</button>

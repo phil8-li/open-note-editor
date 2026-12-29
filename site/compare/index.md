@@ -52,7 +52,7 @@
 | --- | --- | --- | --- | --- |
 | `@phil8-li/open-note-editor` | JS/TS (client) | 127 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
 | `@phil8-li/open-note-editor/react` | JS/TS (client) | 178 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
-| `@phil8-li/open-note-editor/comments` | JS/TS (client) | 6 | React 19, ODS, OIL | Optional selection comments, mentions and reusable thread cards |
+| `@phil8-li/open-note-editor/comments` | JS/TS (client) | 8 | React 19, ODS, OIL | Optional selection comments, mentions and reusable thread cards |
 | `@phil8-li/open-note-editor/toolbar` | JS/TS (client) | 1 | React 19, OIL | Optional selection toolbar for a hosted BlockNote surface |
 | `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 145 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
 | `@phil8-li/open-note-editor/engine` | JS/TS (Node/SSR) | 35 | None | Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export |
@@ -128,4 +128,4 @@ It has no cloud storage, no hosted backend, no CRDT and no shared cursors. The o
 
 ### How can I verify changes or contribute to the repository?
 
-Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 41 JavaScript test files / 585 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.
+Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 41 JavaScript test files / 592 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.

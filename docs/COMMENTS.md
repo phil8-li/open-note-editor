@@ -4,7 +4,7 @@ Use `./comments` with either React editor. The host supplies people, permission 
 
 ## Mount
 
-Install the UI peers from the [README](../README.md#install). Load the design tokens, editor styles and then `./comments.css`. Use one controller per mounted editor. Key this component by note id to reset drafts and bookmarks when switching notes.
+Install the UI peers from the [README](../README.md#install). Load the design tokens, editor styles and then `./comments.css`. Use one controller per mounted editor. Key the mounted editor and comments by note id. To resume drafts after switching notes, supply a separate draft store for each note.
 
 ```tsx
 import { useState } from "react"
@@ -40,15 +40,49 @@ export function Body({ controller }: { controller: NoteCommentsController }) {
 }
 ```
 
-Choose **Comment** in the selection toolbar, press **Mod+Alt+M** (Command+Option+M on Mac, Ctrl+Alt+M elsewhere) or call `controller.start()`. With a text selection this starts a comment. With a caret in a highlight this opens the shortest visible thread, even without permission to comment. You can also click a highlight or call `controller.activate(id)`. All of these actions return to an unfinished comment and restore its mapped selection. An empty draft can be replaced. Escape and `controller.close()` restore the mapped selection. If the host removes the active thread, focus returns to the editor only when the card had focus.
+Choose **Comment** in the selection toolbar, press **Mod+Alt+M** (Command+Option+M on Mac, Ctrl+Alt+M elsewhere) or call `controller.start()`. With a text selection this starts a comment. With a caret in a highlight this opens the shortest visible thread, even without permission to comment. You can also click a highlight or call `controller.activate(id)`. Starting with a selection resumes an unfinished new comment. Opening another thread keeps the unfinished draft on its own card. An empty draft can be replaced. Escape and `controller.close()` restore the mapped selection. If the host removes the active thread, focus returns to the editor only when the card had focus.
 
 A viewer with `capabilities.comment` can comment in a read-only note. `start()` returns false if it cannot act, including during composition. Disconnecting hides the old state and defers the reset until composition ends.
 
-A right margin of at least 340 CSS pixels holds 320-pixel cards. Keep the margin in the same scrolling container as the text. With less room or no margin, the active card floats by the selection and scrolls within the visual viewport. Supply the threads you want visible. Resolved threads have no resting highlight. A host list can open detached and resolved items by id.
+A right margin of at least 340 CSS pixels holds 320-pixel cards. Keep the margin in the same scrolling container as the text. With less room or no margin, the active card floats by the selection and scrolls within the visual viewport. A popover has a Close button even in read-only mode. Existing threads in the margin omit it. Supply the threads you want visible. Resolved threads have no resting highlight. A host list can open detached and resolved items by id.
+
+## Versioned storage format
+
+A `NoteCommentThread` has a stable string `id`, a nullable `range`, a boolean `resolved` and ordered `comments`. Store the complete `NoteCommentRange` beside the note. A selection of the second “cat” in “cat / cat” gives this record.
+
+```json
+{
+  "version": 1,
+  "start": { "blockId": "a", "offset": 6 },
+  "end": { "blockId": "a", "offset": 9 },
+  "quote": "cat",
+  "before": "cat / ",
+  "after": "",
+  "unique": false,
+  "revision": "r7"
+}
+```
+
+Offsets are ProseMirror content offsets, end exclusive. Text uses UTF-16 units. `quote` is complete, with newlines for block and hard breaks and one object replacement character per other inline leaf. `before` and `after` hold up to 64 UTF-16 units within the respective endpoint blocks, without splitting a surrogate pair. `unique` records whether the quote occurred just once in its block at creation.
+
+The host may supply an opaque `revision` string. Pass it to `NoteComments` only while the document equals that saved revision. Use `undefined` while edits are unsaved. Two absent revisions never prove a match.
+
+On load, both block ids must occur exactly once. In one block the editor accepts exact offsets and text at the same revision, a single occurrence of the full context and quote, or a quote that was unique and still occurs once. A range crossing blocks must match the full quote between its endpoints, including intervening blocks. A missing block or null range is detached. Ambiguity, unknown versions and mismatches show “The original text changed” and disable Replace. Deleting “ / cat” in the example leaves the comment changed on reload.
+
+During editing, the editor maps the span and checks its text. If it changes, the editor waits for the quote to return in the mapped span or for the uniquely identified endpoint blocks to regain their exact content and the quote at the last attached offsets. Moving an unchanged block and undoing a deletion can both restore a highlight. The editor never searches for another copy during typing.
+
+Read live `from`, `to` and `status` from `controller.getSnapshot()?.anchors.get(id)`. The stored `range` stays at its original capture. At save time, use `commentRange(doc, from, to, revision)` on that same document for attached threads and preserve the original `unique` flag. Retain the previous range and its revision for changed or detached threads. A host can subscribe with `controller.subscribe(listener)`.
+
+## Drafts
+
+Escape, Close and switching threads keep nonblank text and mentions. The closed card shows **Draft**. Open it to continue, or choose **Discard** to clear it. On narrow screens use the comment shortcut with a selection or call `controller.resumeDraft()` to reopen a new draft. An empty draft just closes. A rejected send keeps the text and offers a retry.
+
+The default store lives on the controller. The optional `drafts` prop accepts a synchronous `NoteCommentDraftStore` with `get(id)` and `set(id, value)`. Reserve `"new"` for the new comment, whose value includes its `range`. Replies use the thread id. A value of `undefined` clears that draft. Keep the store outside the keyed component to survive a note switch. The [demo](../examples/demo-comments.tsx) uses one map per note.
+
+For a page-level comment, render `NoteCommentComposer` with `mentions`, a controlled `draft`, `change(nextDraft)`, `send()`, `pending` and optional `labels`. The host owns the submit action and clears the draft after success.
 
 ## Records and actions
 
-- A `NoteCommentThread` has a stable string `id`, a nullable `range`, a boolean `resolved` and ordered `comments`. A range holds `start` and `end` points with `blockId` and ProseMirror `offset`, plus the exact `quote`. End is exclusive. Text uses UTF-16 offsets. Block breaks and hard breaks read as newlines. Other inline leaves count as one object replacement character.
 - A `NoteCommentEntry` has a unique string `id`, an `author` (or `null` for a deleted account), ISO `createdAt`, plain `body` and optional `mentions`, `state` and `suggestion: { text }`. Each person has `id`, `name`, and `kind` of `person` or `assistant`. Add an optional React `avatar` at render time and leave it out of JSON.
 - The draft contains plain text and optional sorted, nonoverlapping mention spans. Persist both. Each span includes the @ and excludes the following space. Use the supplied id to look up the recipient on your server. Editing a name turns it back into text. The pure `commentParts(draft)` function returns text runs, with an id on mentioned runs. No HTML parsing is involved.
 
@@ -75,6 +109,6 @@ Capabilities default to false. Supply callbacks for supported actions. Append th
 
 In the [demo](../examples/demo-comments.tsx), open “horizontal rhythm” in Editorial essay to try Replace and Undo. Open “Open questions” to retry a failed reply. Choose Assistant from the @ menu to get a simulated reply in the same thread.
 
-Replace calls the host. Recheck the current range and quote before applying a checked operation. Read mapped positions from `controller.getSnapshot()?.anchors.get(id)` and persist updated ranges beside the corresponding note revision. A host can subscribe with `controller.subscribe(listener)`.
+Replace calls the host. Recheck the live range and quote before applying a checked operation. Return `false` or reject if the edit was not applied. The card displays an error and offers a retry. Actions track pending work independently so Stop stays available during a send.
 
-For a compact host sheet, use `NoteCommentCard` with the same options, `thread`, its current `status` (`attached`, `changed` or `detached`) and `onClose`. For a new thread pass `composing` and an empty thread with the selected range. To use decorations without the desktop layer, call `controller.connect(threads, canComment)` after mount and on host updates, run its returned cleanup if present and call `controller.disconnect()` on unmount. The snapshot supplies `active` and `draft`. Key your composer by `draft.id` and pass a third argument to `connect` that focuses an unfinished draft and returns true when it does so. Override strings or the relative time formatter through `labels` on either component. The `reply` template defaults to “Reply to {name}” and uses the first author’s name or `deletedAccount`. See [limits](LIMITS.md#comments).
+For a compact host sheet, use `NoteCommentCard` with the same options, `thread`, its current `status` (`attached`, `changed` or `detached`) and `onClose`. For a new thread pass `composing` and an empty thread with the selected range. To use decorations without the desktop layer, call `controller.connect(threads, canComment)` after mount and on host updates, run its returned cleanup if present and call `controller.disconnect()` on unmount. The snapshot supplies `active`, the open `draft` and a closed `parked` draft. Read the mapped selection with `controller.draftRange()` when sending. Key your composer by `draft.id` and pass a third argument to `connect` that focuses an unfinished draft and returns true when it does so. The optional fourth and fifth arguments are the revision and draft store. Set `--one-comment-mark` to change the highlight color. Override strings (including `draft` and `discard`) or the relative time formatter through `labels` on either component. The `reply` template defaults to “Reply to {name}” and uses the first author’s name or `deletedAccount`. See [limits](LIMITS.md#comments).

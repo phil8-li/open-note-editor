@@ -10,7 +10,7 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 | --- | ---: | --- | --- |
 | `.` | 127 | `NoteEditor` with its interface, voice panel, hooks | React 19, both UI packages |
 | `./react` | 178 | Your BlockNote interface: `NoteEditorSurface`, `NoteEditorBody`, `useCreateNoteEditor`, `useVoiceNote`, `useDictationDraft`, and all animations | React 19 |
-| `./comments` | 6 | [Anchored comments](COMMENTS.md), mentions, margin layout and thread cards | React 19, icon library and design tokens |
+| `./comments` | 8 | [Anchored comments](COMMENTS.md), mentions, margin layout and thread cards | React 19, icon library and design tokens |
 | `./toolbar` | 1 | `NoteFormattingToolbarController` for a custom surface | React 19, Open Icon Library |
 | `./engine` | 35 | Notes without a page: operations, proposals, provenance, versions, search | |
 | `./sync` | 8 | Offline edits and several devices | |

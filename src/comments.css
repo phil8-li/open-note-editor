@@ -65,10 +65,13 @@
   cursor: default;
 }
 .one-comment-card:focus-visible,
-.one-comment-card button:focus-visible,
-.one-comment-field:focus-within {
+.one-comment-card button:focus-visible {
   outline: var(--one-focus-width, 2px) solid var(--one-focus-ring, var(--ring));
   outline-offset: var(--one-focus-offset, 2px);
+}
+.one-comment-field:focus-within {
+  outline: 1px solid var(--one-focus-ring, var(--ring));
+  outline-offset: -1px;
 }
 .one-comment-card .one-comment-preview {
   display: block;
@@ -152,6 +155,18 @@
   overflow: hidden;
 }
 .one-comment-status .one-comment-quote { -webkit-line-clamp: 2; }
+.one-comment-draft {
+  display: block;
+}
+.one-comment-preview > * + .one-comment-draft {
+  margin-block-start: var(--one-space-sm, var(--space-sm, 8px));
+}
+.one-comment-draft .one-comment-status { font-weight: 600; }
+.one-comment-draft .one-comment-body {
+  margin-block-start: 0;
+  -webkit-line-clamp: 2;
+}
+.one-comment-discard { align-self: flex-end; }
 .one-comment-more {
   display: block;
   margin-block-start: var(--one-menu-pad, 4px);
@@ -252,13 +267,14 @@
 
 .one-comment-highlight {
   cursor: pointer;
-  --one-comment-accent: var(--one-warning, var(--warning-text, var(--sem-text-icon-warning, var(--foreground, CanvasText))));
+  /* A text role is too dark for a marker and turns muddy when mixed. */
+  --one-comment-accent: var(--one-comment-mark, #f2b824);
   color: var(--one-ink, var(--foreground, CanvasText));
-  background-color: color-mix(in srgb, var(--one-comment-accent) var(--one-comment-tint, 14%), var(--background, Canvas));
+  background-color: color-mix(in srgb, var(--one-comment-accent) var(--one-comment-tint, 24%), var(--background, Canvas));
   box-shadow: inset 0 -1px var(--one-comment-accent);
 }
 .one-comment-highlight.is-active {
-  --one-comment-tint: 30%;
+  --one-comment-tint: 44%;
 }
 .one-comment-layer {
   position: relative;
@@ -276,6 +292,10 @@
   max-width: calc(var(--one-comment-width, 100vw) - 16px);
 }
 .one-comment-layer:not([data-layout="margin"]) > :not([data-open]) { display: none; }
+.one-comment-head .one-comment-close,
+[data-thread] .one-comment-card > .one-comment-close { display: none; }
+.one-comment-layer[data-layout="popover"] .one-comment-close { display: inline-flex; }
+.one-comment-card > .one-comment-close { align-self: flex-end; }
 .one-comment-layer[data-layout="popover"] .one-comment-card {
   max-block-size: calc(var(--one-comment-height, 100dvh) - 16px);
   overflow: auto;

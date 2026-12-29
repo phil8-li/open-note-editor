@@ -126,7 +126,7 @@ node --input-type=module -e 'import * as core from "@phil8-li/open-note-editor/c
 
 Expected output: `function function`.
 
-- **In a cloned repository (Option C):** run the build and all JavaScript tests (`41` files, `585` test cases):
+- **In a cloned repository (Option C):** run the build and all JavaScript tests (`41` files, `592` test cases):
 
 ```sh
 npm test
@@ -162,7 +162,7 @@ cd server && uv run pytest test_server.py -q
 | --- | --- | --- |
 | `@phil8-li/open-note-editor` | 127 | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
 | `@phil8-li/open-note-editor/react` | 178 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
-| `@phil8-li/open-note-editor/comments` | 6 | Optional selection comments, mentions and reusable thread cards |
+| `@phil8-li/open-note-editor/comments` | 8 | Optional selection comments, mentions and reusable thread cards |
 | `@phil8-li/open-note-editor/toolbar` | 1 | Optional selection toolbar for a hosted BlockNote surface |
 | `@phil8-li/open-note-editor/core` | 145 | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
 | `@phil8-li/open-note-editor/engine` | 35 | Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export |

@@ -95,6 +95,7 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | Name | Kind | Entries | About |
 | --- | --- | --- | --- |
 | `NoteCommentCard` | function | `./comments` | `(props: NoteCommentCardProps): import("react").JSX.Element` |
+| `NoteCommentComposer` | function | `./comments` | Controlled new comment field for a host page or sheet. |
 | `noteCommentLabels` | value | `./comments` | `{ comment: string; reply: string; deletedAccount: string; send: string; close: string; more: …` |
 | `NoteCommentCardProps` | type | `./comments` |  |
 | `NoteCommentLabels` | type | `./comments` |  |
@@ -111,12 +112,14 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | Name | Kind | Entries | About |
 | --- | --- | --- | --- |
 | `commentParts` | function | `./comments` | Split plain text into literal and mentioned runs. |
+| `commentRange` | function | `./comments` | Capture a complete storage range at creation or when saving mapped positions. |
 | `layoutCommentCards` | function | `./comments` | Place cards around the active line, shifting overflowing predecessors below it. |
 | `NoteCommentDraft` | type | `./comments` |  |
+| `NoteCommentDraftStore` | type | `./comments` |  |
 | `NoteCommentEntry` | type | `./comments` |  |
 | `NoteCommentOptions` | type | `./comments` |  |
 | `NoteCommentPerson` | type | `./comments` |  |
-| `NoteCommentRange` | type | `./comments` |  |
+| `NoteCommentRange` | type | `./comments` | Versioned storage beside the note. |
 | `NoteCommentThread` | type | `./comments` |  |
 
 ## src/comments

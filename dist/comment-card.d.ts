@@ -1,4 +1,4 @@
-import { type NoteCommentOptions, type NoteCommentThread } from "./comment-model.ts";
+import { type NoteCommentDraft, type NoteCommentOptions, type NoteCommentPerson, type NoteCommentRange, type NoteCommentThread } from "./comment-model.ts";
 export declare const noteCommentLabels: {
     comment: string;
     reply: string;
@@ -28,6 +28,8 @@ export declare const noteCommentLabels: {
     error: string;
     changed: string;
     detached: string;
+    draft: string;
+    discard: string;
     relativeTime(date: Date): string;
 };
 export type NoteCommentLabels = typeof noteCommentLabels;
@@ -40,6 +42,18 @@ export type NoteCommentCardProps = NoteCommentOptions & {
     onActivate?: () => void;
     onCreated?: (threadId: string) => void;
     onClose?: () => void;
+    onDiscard?: () => void;
+    /** Read the mapped selection again just before creating the thread. */
+    getRange?: () => NoteCommentRange | null;
     labels?: Partial<NoteCommentLabels>;
 };
+/** Controlled new comment field for a host page or sheet. */
+export declare function NoteCommentComposer({ labels, ...props }: {
+    mentions: readonly NoteCommentPerson[];
+    draft: NoteCommentDraft;
+    change: (next: NoteCommentDraft) => void;
+    send: () => void;
+    pending: boolean;
+    labels?: Partial<NoteCommentLabels>;
+}): import("react").JSX.Element;
 export declare function NoteCommentCard(props: NoteCommentCardProps): import("react").JSX.Element;

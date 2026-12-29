@@ -60,8 +60,9 @@ On coarse pointers and at window widths up to 560 px the compact controls stay i
 
 ### Comments
 
-- A missing range or block leaves the thread detached. When offsets drift on load, the nearest exact quote in the same text block wins. During live edits, a deleted quote stays changed until the text returns at its endpoints. Another occurrence elsewhere cannot take over. Changed threads show the saved quote with “The original text changed” and disable Replace. Keep mapped ranges with the note, especially after splits and joins.
-- The host bounds the thread and entry lists. Tests cover 100 card positions and 4,000-character bodies. The picker shows the first 20 matches. Enter submits a nonblank draft, Shift+Enter inserts a line, and composition does neither. A rejected action offers an inline retry. Unsaved drafts live in the mounted card. Starting again focuses a nonempty draft. Closing it or changing notes discards it. Missing anchors share one block lookup pass per transaction.
+- [Version 1 ranges](COMMENTS.md#versioned-storage-format) retain the whole quote and at most 64 UTF-16 units of context on each side. Unknown versions, duplicate ids and uncertain matches disable Replace. A missing block or null range is detached. Live restoration requires the mapped quote or the original endpoint content and quote. The restoration history lives only in the mounted editor.
+- The host bounds thread, entry and saved draft lists. Tests cover 500 highlights in 10,000 blocks, 100 card positions and 4,000-character bodies. The picker shows the first 20 matches. Enter submits a nonblank draft, Shift+Enter inserts a line, and composition does neither. A rejected action or a false replacement result offers a retry.
+- Drafts last for the lifetime of the controller by default. Use a host store per note for note switches and reserve the id `"new"` for the single unfinished selection comment. Closing preserves text. Discard or a successful send clears it.
 - Use a host list for detached threads on narrow screens. The host supplies a sheet if desired. The package has no comment storage, notification delivery or assistant service.
 
 ## Bounds

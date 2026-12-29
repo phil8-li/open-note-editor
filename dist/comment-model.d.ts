@@ -1,12 +1,18 @@
 import type { ReactNode } from "react";
 import type { Node } from "@tiptap/pm/model";
 import type { Transaction } from "@tiptap/pm/state";
-import { type NoteAnchor } from "./engine/anchors.ts";
+import type { NoteAnchor } from "./engine/anchors.ts";
 type Point = Pick<NoteAnchor, "blockId" | "offset">;
+/** Versioned storage beside the note. Offsets are in UTF-16 units, end exclusive. */
 export type NoteCommentRange = {
+    version: 1;
     start: Point;
     end: Point;
     quote: string;
+    before: string;
+    after: string;
+    unique: boolean;
+    revision?: string;
 };
 export type NoteCommentPerson = {
     id: string;
@@ -40,7 +46,15 @@ export type NoteCommentThread = {
     comments: NoteCommentEntry[];
 };
 type Result = void | Promise<void>;
+export type StoredDraft = NoteCommentDraft & {
+    range?: NoteCommentRange;
+};
+export type NoteCommentDraftStore = {
+    get(id: string): StoredDraft | undefined;
+    set(id: string, value: StoredDraft | undefined): void;
+};
 export type NoteCommentOptions = {
+    drafts?: NoteCommentDraftStore;
     mentions: readonly NoteCommentPerson[];
     capabilities: {
         comment?: boolean;
@@ -55,7 +69,7 @@ export type NoteCommentOptions = {
     delete?(entry: NoteCommentEntry): Result;
     retry?(entry: NoteCommentEntry): Result;
     stop?(entry: NoteCommentEntry): Result;
-    applySuggestion?(threadId: string, entry: NoteCommentEntry): Result;
+    applySuggestion?(threadId: string, entry: NoteCommentEntry): void | boolean | Promise<void | boolean>;
 };
 /** Split plain text into literal and mentioned runs. Offsets are UTF-16, end exclusive. */
 export declare function commentParts({ body, mentions }: NoteCommentDraft): {
@@ -71,16 +85,42 @@ export declare function insertCommentMention(draft: NoteCommentDraft, start: num
         id: string;
     }[];
 };
-export declare function commentRange(doc: Node, from: number, to: number): NoteCommentRange | null;
+type Block = {
+    node: Node;
+    pos: number;
+};
+/** Capture a complete storage range at creation or when saving mapped positions. */
+export declare function commentRange(doc: Node, from: number, to: number, revision?: string): NoteCommentRange | null;
+type Endpoint = Point & {
+    content: Node["content"];
+};
 export type LocatedComment = {
     status: "attached" | "changed" | "detached";
     from: number;
     to: number;
     range: NoteCommentRange | null;
+    remembered?: [Endpoint, Endpoint];
+    /** Live block ids when a split or join has changed an endpoint. */
+    moved?: [string, string];
 };
-export declare function commentLookup(doc: Node): ({ blockId, offset }: Point) => number | undefined;
-export declare function locateComment(doc: Node, range: NoteCommentRange | null, lookup?: ({ blockId, offset }: Point) => number | undefined): LocatedComment;
-export declare function mapComment(old: LocatedComment, tr: Transaction, lookup?: ({ blockId, offset }: Point) => number | undefined): LocatedComment;
+export declare function commentLookup(doc: Node): (id: string) => Block | null | undefined;
+export declare function locateComment(doc: Node, range: NoteCommentRange | null, revision?: string, lookup?: (id: string) => Block | null | undefined): LocatedComment;
+export declare function commentChanges(tr: Transaction): {
+    from: number;
+    to: number;
+    identities: Set<string>;
+    edited: Map<string, Node>;
+    delta: number;
+    lookup: (id: string) => Block | null | undefined;
+};
+export declare function mapComment(old: LocatedComment, tr: Transaction, change?: {
+    from: number;
+    to: number;
+    identities: Set<string>;
+    edited: Map<string, Node>;
+    delta: number;
+    lookup: (id: string) => Block | null | undefined;
+}): LocatedComment;
 export declare function innermostComment(spans: Map<string, {
     from: number;
     to: number;

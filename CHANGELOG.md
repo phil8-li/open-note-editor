@@ -4,7 +4,7 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 
 ## Unreleased
 
-- Optional [selection comments](docs/COMMENTS.md) for both React editors. The new `./comments` and `./comments.css` entries provide mapped highlights, margin cards, a scrollable popover and a reusable thread view. Mod+Alt+M starts a comment or opens a highlighted thread at the caret.
+- Optional [selection comments](docs/COMMENTS.md) for both React editors. The new `./comments` and `./comments.css` entries provide mapped highlights, margin cards, a scrollable popover and a reusable thread view. Mod+Alt+M starts a comment or opens a highlighted thread at the caret. Versioned ranges keep the full quote and reject ambiguous matches. Live highlights follow edits and undo. Drafts survive closing and can use a per-note store. The page-level composer supports mentions. Stop remains available during a send, and a failed replacement shows an error.
 
 - The selection toolbar fits the visible editor pane and leaves composing keys to the input method. List and block conversion are unavailable across tables or images. The CSS classes `one-turn-into-check` and `one-selection-bar-hint` have been removed.
 
