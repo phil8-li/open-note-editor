@@ -90,8 +90,12 @@ function belowToolbar(rect, root) {
   const toolbar = root?.querySelector(".one-toolbar")?.getBoundingClientRect();
   return toolbar && toolbar.height > 0 && toolbar.bottom > 0 ? makeRect(rect.left, Math.max(rect.top, toolbar.bottom + 4), rect.right, rect.bottom) : rect;
 }
-function getSelectionBoundary(dom, padding = 8) {
+function getSelectionBoundary(dom, padding = 8, boundary) {
   const root = dom?.closest(".one-editor");
+  if (boundary) {
+    const rect = boundary.getBoundingClientRect();
+    return intersectRects(rect, belowToolbar(getScrollportRect(boundary, padding, rect), root));
+  }
   const pane = (root ?? dom)?.getBoundingClientRect();
   const port = belowToolbar(getScrollportRect(dom, padding, root ? void 0 : pane), root);
   if (!pane) return port;
@@ -144,7 +148,7 @@ function flipPlacementVertical(placement) {
 function noteToolbarMiddleware(editor, distance = 8, padding = 8, options) {
   const maxBlockVar = options?.maxBlockVar;
   const minHeight = options?.minHeight ?? 64;
-  const getBoundary = () => options?.selection ? getSelectionBoundary(editor.domElement, padding) : getEditorSafeBoundaryRect(editor, padding);
+  const getBoundary = () => options?.selection ? getSelectionBoundary(editor.domElement, padding, options.boundary) : getEditorSafeBoundaryRect(editor, padding);
   const middlewares = [
     {
       name: "oneOffset",
@@ -165,6 +169,7 @@ function noteToolbarMiddleware(editor, distance = 8, padding = 8, options) {
         if (prev?.done) return {};
         const floating = state.elements?.floating;
         const refEl = state.elements?.reference;
+        if (options?.selection) floating?.style.setProperty("--one-selection-width", `${safe.width}px`);
         if (maxBlockVar && floating && !prev?.triedOpposite) {
           floating.style.removeProperty(maxBlockVar);
         }
@@ -225,6 +230,8 @@ function noteToolbarMiddleware(editor, distance = 8, padding = 8, options) {
   }
   middlewares.push({
     name: "oneShift",
+    // Floating UI compares functions by source. Replace captured bounds when the host swaps panes.
+    options: options?.boundary ? /* @__PURE__ */ Symbol("selection boundary") : void 0,
     async fn(state) {
       const boundary = getBoundary();
       let x = state.x;

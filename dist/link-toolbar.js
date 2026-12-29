@@ -267,6 +267,7 @@ function LinkFormFields({
   error,
   onClearError,
   onSubmit,
+  onUnlink,
   onCancel
 }) {
   const editor = useBlockNoteEditor();
@@ -338,6 +339,7 @@ function LinkFormFields({
         }
       )
     ] }),
+    onUnlink && /* @__PURE__ */ jsx("button", { type: "button", className: "one-tb-btn", "aria-label": "Remove link", title: "Remove link", onClick: onUnlink, children: /* @__PURE__ */ jsx(UnlinkIcon, {}) }),
     error && /* @__PURE__ */ jsx("div", { className: "one-link-error", role: "alert", children: error })
   ] });
 }
@@ -439,7 +441,7 @@ function NoteLinkToolbar(props) {
             className: "one-tb-btn",
             "aria-label": "Remove link",
             onClick: () => {
-              if (!editor.isEditable || !linkSchemaEnabled(editor)) return;
+              if (!editor.isEditable || editor.prosemirrorView.composing || !linkSchemaEnabled(editor)) return;
               const state = editor.prosemirrorState;
               if (!state.doc.eq(snappedDoc)) return;
               if (snappedRange.from < 0 || snappedRange.to > state.doc.content.size || snappedRange.from > snappedRange.to) return;

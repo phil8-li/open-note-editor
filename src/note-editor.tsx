@@ -204,7 +204,7 @@ export type NoteEditorProps = ({ initialBlocks?: PartialBlock[]; initialMarkdown
    * Without it the editor takes no files, and says so. Give it at mount; a later function replaces it.
    */
   uploadFile?: (file: File, blockId?: string) => Promise<string | Record<string, any>> // eslint-disable-line @typescript-eslint/no-explicit-any
-} & SelectionToolbarProps
+} & Omit<SelectionToolbarProps, "boundary">
 
 type FormatPhase = { kind: "idle" }
   | { kind: "requesting" }

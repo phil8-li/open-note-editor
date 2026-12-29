@@ -13,13 +13,16 @@ export type SelectionToolbarProps = {
   onComment?: () => void
   /** Host controls, moved into More on narrow desktop panes. */
   toolbarItems?: ReactNode
+  /** Use the visible part of this pane for the selection bar's layout and position. */
+  boundary?: HTMLElement | null
 }
 
 const SelectionBar = /* @__PURE__ */ lazyComponent<SelectionToolbarProps>(() =>
   import("./selection-toolbar.tsx").then(m => m.NoteFormattingToolbarController))
 
 /** Mount inside NoteEditorSurface with formattingToolbar={false} to use the selection bar. */
-export function NoteFormattingToolbarController({ onComment, toolbarItems }: SelectionToolbarProps) {
+export function NoteFormattingToolbarController(props: SelectionToolbarProps) {
+  const { onComment } = props
   const editor = useBlockNoteEditor()
   const dom = useEditorDOMElement()
   const show = useExtensionState(FormattingToolbarExtension)
@@ -53,5 +56,5 @@ export function NoteFormattingToolbarController({ onComment, toolbarItems }: Sel
     return () => dom.removeEventListener("keydown", keyDown, true)
   }, [dom, editor, onComment])
 
-  return activated || show ? <SelectionBar onComment={onComment} toolbarItems={toolbarItems} /> : null
+  return activated || show ? <SelectionBar {...props} /> : null
 }

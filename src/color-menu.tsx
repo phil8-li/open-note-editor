@@ -42,12 +42,15 @@ function describeCell(index: number): string {
 }
 
 /** Computes the next flat cell index (0..19) for roving arrow-key navigation (default 2×10, or 4×5 on coarse screens). */
-export function moveSwatchFocus(index: number, key: string, cols: number = COLS): number | null {
+export function moveSwatchFocus(index: number, key: string, cols: number = COLS, rtl = false): number | null {
   const safeCols = Math.max(1, Math.min(COLS, cols))
   const safe = ((index % TOTAL_CELLS) + TOTAL_CELLS) % TOTAL_CELLS
   const visualRows = Math.ceil(TOTAL_CELLS / safeCols)
   const vRow = Math.floor(safe / safeCols)
   const vCol = safe % safeCols
+  if (rtl && (key === "ArrowLeft" || key === "ArrowRight")) {
+    key = key === "ArrowLeft" ? "ArrowRight" : "ArrowLeft"
+  }
   switch (key) {
     case "ArrowRight": {
       const nextCol = (vCol + 1) % safeCols
@@ -168,7 +171,8 @@ export function ColorSwatchGrid({
     const coarse = typeof window !== "undefined"
       && typeof window.matchMedia === "function"
       && window.matchMedia("(pointer: coarse)").matches
-    const next = moveSwatchFocus(index, event.key, coarse ? 5 : COLS)
+    const rtl = getComputedStyle(event.currentTarget).direction === "rtl"
+    const next = moveSwatchFocus(index, event.key, coarse ? 5 : COLS, rtl)
     if (next === null) return
     event.preventDefault()
     event.stopPropagation()

@@ -213,7 +213,7 @@
   inline-size: var(--one-icon, 16px);
   block-size: var(--one-icon, 16px);
 }
-:is(.one-selection-bar, .one-link-toolbar, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root) {
+:is(.one-selection-bar, .one-link-toolbar, .one-link-popover, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root) {
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
@@ -235,7 +235,7 @@
   user-select: none;
   transition: background-color var(--one-dur-hover, 120ms) var(--_tb-ease), color var(--one-dur-hover, 120ms) var(--_tb-ease), scale var(--one-dur-press, 90ms) var(--_tb-ease);
 }
-:is(.one-selection-bar, .one-link-toolbar, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root) svg {
+:is(.one-selection-bar, .one-link-toolbar, .one-link-popover, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root) svg {
   flex: none;
 }
 .one-selection-bar .one-tb-btn.one-tb-turn-into {
@@ -271,19 +271,19 @@
   padding-inline: 8px;
   gap: 5px;
 }
-:is(.one-selection-bar, .one-link-toolbar, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root):hover:not(:disabled, [data-disabled], [aria-disabled="true"], [aria-pressed="true"], [data-selected]) {
+:is(.one-selection-bar, .one-link-toolbar, .one-link-popover, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root):hover:not(:disabled, [data-disabled], [aria-disabled="true"], [aria-pressed="true"], [data-selected]) {
   background: var(--one-tint-hover, color-mix(in srgb, var(--_tb-ink) 6%, transparent));
   color: var(--_tb-ink);
 }
-:is(.one-selection-bar, .one-link-toolbar, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root):active:not(:disabled, [data-disabled], [aria-disabled="true"]) {
+:is(.one-selection-bar, .one-link-toolbar, .one-link-popover, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root):active:not(:disabled, [data-disabled], [aria-disabled="true"]) {
   background: var(--one-tint-press, color-mix(in srgb, var(--_tb-ink) 10%, transparent));
   scale: var(--one-press-scale, .96);
 }
-:is(.one-selection-bar, .one-link-toolbar, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root):where([aria-pressed="true"], [data-selected]) {
+:is(.one-selection-bar, .one-link-toolbar, .one-link-popover, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root):where([aria-pressed="true"], [data-selected]) {
   background: var(--_tb-selected);
   color: var(--_tb-ink);
 }
-:is(.one-selection-bar, .one-link-toolbar, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root):where(:disabled, [data-disabled], [aria-disabled="true"]) {
+:is(.one-selection-bar, .one-link-toolbar, .one-link-popover, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root):where(:disabled, [data-disabled], [aria-disabled="true"]) {
   background: transparent;
   color: var(--_tb-text);
   opacity: var(--one-disabled-opacity, .4);
@@ -311,11 +311,19 @@
 .one-link-popover.bn-form-popover {
   --_tb-field-radius: min(var(--_tb-inner), var(--one-menu-row, 32px) / 2);
   min-inline-size: 0;
+  inline-size: var(--one-link-field-w, 320px);
+  max-inline-size: min(var(--one-selection-width, 100vw), 100vw - 16px);
 }
 .one-link-popover .one-link-form {
   display: grid;
   gap: 4px;
-  inline-size: min(var(--one-link-field-w, 320px), calc(100vw - 24px));
+  grid-template-columns: minmax(0, 1fr);
+}
+.one-link-popover .one-link-form > button {
+  grid-area: 1 / 2;
+  align-self: center;
+  inline-size: var(--one-menu-row, 32px);
+  block-size: var(--one-menu-row, 32px);
 }
 .one-link-popover .one-link-field {
   position: relative;
@@ -332,6 +340,7 @@
   pointer-events: none;
 }
 .one-link-popover .one-link-input {
+  min-inline-size: 0;
   box-sizing: border-box;
   inline-size: 100%;
   block-size: var(--one-menu-row, 32px);
@@ -349,6 +358,7 @@
   color: var(--_tb-muted);
 }
 .one-link-popover .one-link-error {
+  grid-column: 1 / -1;
   padding-inline: 4px;
   font-size: var(--one-text-ui-sm, .75rem);
   line-height: 1rem;
@@ -562,7 +572,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   :is(.one-menu-surface, .one-selection-bar, .one-link-toolbar, .one-tooltip, .one-link-popover),
-  :is(.one-menu-surface, .one-selection-bar, .one-link-toolbar) :is(button, .mantine-Tooltip-tooltip) {
+  :is(.one-menu-surface, .one-selection-bar, .one-link-toolbar, .one-link-popover) :is(button, .mantine-Tooltip-tooltip) {
     --one-press-scale: 1;
     transition: none !important;
     animation: none !important;

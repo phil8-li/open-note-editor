@@ -152,6 +152,29 @@ test("selection clipping scales client dimensions, borders and scrollbar gutters
   } } })
 })
 
+test("a custom selection boundary uses only the visible pane for width and shift", async () => {
+  const ownerDocument = { defaultView: { getComputedStyle: node => node.style } }
+  const clip = { left: 120, right: 1000, top: 20, bottom: 750 }
+  const boundary = {
+    ownerDocument, style: {}, getBoundingClientRect: () => ({ left: 80, right: 1180, top: 90, bottom: 600 }),
+    parentElement: { style: { overflowX: "hidden" }, getBoundingClientRect: () => clip },
+  }
+  const domElement = {
+    ownerDocument, style: { overflowX: "auto" }, parentElement: boundary, closest: () => null,
+    getBoundingClientRect: () => ({ left: 240, right: 880, top: 150, bottom: 260 }),
+  }
+  const [, flip, shift] = noteToolbarMiddleware({ domElement }, 8, 8, { selection: true, boundary })
+  const style = new Map()
+  await flip.fn({ placement: "top", elements: { floating: { style: { setProperty: (k, v) => style.set(k, v) } } } })
+  assert.equal(style.get("--one-selection-width"), "864px")
+  const state = { x: 70, y: 50, platform: { detectOverflow: ({ x, y }, { boundary: rect }) => ({
+    left: rect.left - x, right: x + 400 - rect.right, top: rect.top - y, bottom: y + 46 - rect.bottom,
+  }) } }
+  assert.deepEqual(await shift.fn(state), { x: 128, y: 90 })
+  clip.right = 800
+  assert.deepEqual(await shift.fn({ ...state, x: 650, y: 580 }), { x: 392, y: 554 })
+})
+
 test("the selection boundary follows a resized editor and its narrower clipping ancestor", async () => {
   const pane = { left: 160, right: 480, top: 0, bottom: 800 }
   const port = { left: 100, right: 1000, top: 0, bottom: 800 }
@@ -161,13 +184,17 @@ test("the selection boundary follows a resized editor and its narrower clipping 
     closest: () => null, getBoundingClientRect: () => pane,
     parentElement: { style: { overflowX: "auto", overflowY: "auto" }, getBoundingClientRect: () => port },
   }
-  const shift = noteToolbarMiddleware({ domElement }, 8, 8, { selection: true }).find(m => m.name === "oneShift")
+  const [, flip, shift] = noteToolbarMiddleware({ domElement }, 8, 8, { selection: true })
+  const style = new Map()
+  const floating = { style: { setProperty: (name, value) => style.set(name, value) } }
   const bounds = async () => {
+    await flip.fn({ placement: "bottom", elements: { floating } })
     let rect
     await shift.fn({ x: 200, y: 100, platform: { detectOverflow: (_, { boundary }) => {
       rect = boundary
       return {}
     } } })
+    assert.equal(style.get("--one-selection-width"), rect.width + "px")
     return [rect.left, rect.right, rect.width]
   }
   assert.deepEqual(await bounds(), [160, 480, 320])

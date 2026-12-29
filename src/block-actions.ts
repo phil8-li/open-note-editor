@@ -28,6 +28,7 @@ import { formatShortcut, isApplePlatform, NOTE_BLOCK_TYPES, type NoteBlockType }
 import { createNoteBlockSchema } from "./engine/placeholders.ts"
 import type { TextJustifyMode } from "./fast-justify.ts"
 import type { FormatOpportunity } from "./format-detector.ts"
+import { finalizeCollabHistoryBoundary } from "./transactions.ts"
 
 export type BlockLike = {
   id: string
@@ -227,11 +228,11 @@ export function executeTurnIntoBlocks(
   targetBlockIds: readonly string[],
   update: { type: string; props?: Record<string, unknown> },
 ): boolean {
-  if (!editor.isEditable) return false
+  if (!editor.isEditable || editor.prosemirrorView.composing) return false
   const uniqueIds = Array.from(new Set(targetBlockIds.filter(Boolean)))
   if (!uniqueIds.length) return false
 
-  return editor.transact(tr => {
+  const converted = editor.transact(tr => {
     const targets = locateBlocks(tr.doc, uniqueIds)
     if (targets.length !== uniqueIds.length || targets.some(({ node }) =>
       !node.firstChild || !TURN_INTO_COMPATIBLE_TYPES.has(node.firstChild.type.name))) return false
@@ -241,6 +242,12 @@ export function executeTurnIntoBlocks(
     for (const { pos } of targets.reverse()) updateBlockTr(tr, pos, update as PartialBlock)
     return true
   })
+  if (converted) {
+    // Keep immediate typing out of the conversion's undo group.
+    const view = editor.prosemirrorView
+    if (!view.composing && !view.isDestroyed) finalizeCollabHistoryBoundary(view)
+  }
+  return converted
 }
 
 export function findBlockOpportunity(

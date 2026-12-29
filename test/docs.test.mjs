@@ -116,6 +116,10 @@ test("versions, entries and counts in the documentation and on the site are thos
     names[entry] = Object.values(metafile.outputs)[0].exports.length
   }
   const api = read("docs/API.md")
+  if (!manifest.exports["./comments"]) {
+    assert.doesNotMatch(api, /the comments entry/i)
+    assert.doesNotMatch(read("CHANGELOG.md").split("\n## ", 2)[1], /the comments entry/i)
+  }
   for (const [entry, count] of Object.entries(names)) {
     const row = api.split("\n").find(line => line.startsWith("| `") && line.split("|")[1].includes(`\`${entry}\``))
     assert.ok(row, `docs/API.md: ${entry}`)

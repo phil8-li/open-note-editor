@@ -19,6 +19,7 @@ import {
 } from "@tiptap/pm/tables";
 import { formatShortcut, isApplePlatform, NOTE_BLOCK_TYPES } from "./editor-ui.js";
 import { createNoteBlockSchema } from "./engine/placeholders.js";
+import { finalizeCollabHistoryBoundary } from "./transactions.js";
 var TURN_INTO_COMPATIBLE_TYPES = /* @__PURE__ */ new Set([
   "paragraph",
   "heading",
@@ -143,16 +144,21 @@ function createBlockAlignmentTransaction(state, targetBlockIds, choice, noteText
   return tr;
 }
 function executeTurnIntoBlocks(editor, targetBlockIds, update) {
-  if (!editor.isEditable) return false;
+  if (!editor.isEditable || editor.prosemirrorView.composing) return false;
   const uniqueIds = Array.from(new Set(targetBlockIds.filter(Boolean)));
   if (!uniqueIds.length) return false;
-  return editor.transact((tr) => {
+  const converted = editor.transact((tr) => {
     const targets = locateBlocks(tr.doc, uniqueIds);
     if (targets.length !== uniqueIds.length || targets.some(({ node }) => !node.firstChild || !TURN_INTO_COMPATIBLE_TYPES.has(node.firstChild.type.name))) return false;
     closeHistory(tr);
     for (const { pos } of targets.reverse()) updateBlockTr(tr, pos, update);
     return true;
   });
+  if (converted) {
+    const view = editor.prosemirrorView;
+    if (!view.composing && !view.isDestroyed) finalizeCollabHistoryBoundary(view);
+  }
+  return converted;
 }
 function findBlockOpportunity(opportunities, targetBlockIds) {
   if (!opportunities.length || !targetBlockIds.length) return null;

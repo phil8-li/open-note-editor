@@ -276,6 +276,7 @@ export function LinkFormFields({
   error,
   onClearError,
   onSubmit,
+  onUnlink,
   onCancel,
 }: {
   initialUrl: string
@@ -285,6 +286,7 @@ export function LinkFormFields({
   error?: string | null
   onClearError?: () => void
   onSubmit: (url: string, text: string) => void
+  onUnlink?: () => void
   onCancel: () => void
 }) {
   const editor = useBlockNoteEditor()
@@ -361,6 +363,11 @@ export function LinkFormFields({
           onKeyDown={handleKeyDown}
         />
       </label>
+      {onUnlink && (
+        <button type="button" className="one-tb-btn" aria-label="Remove link" title="Remove link" onClick={onUnlink}>
+          <UnlinkIcon />
+        </button>
+      )}
       {error && (
         <div className="one-link-error" role="alert">
           {error}
@@ -480,7 +487,7 @@ export function NoteLinkToolbar(props: LinkToolbarProps) {
               className="one-tb-btn"
               aria-label="Remove link"
               onClick={() => {
-                if (!editor.isEditable || !linkSchemaEnabled(editor)) return
+                if (!editor.isEditable || editor.prosemirrorView.composing || !linkSchemaEnabled(editor)) return
                 const state = editor.prosemirrorState
                 if (!state.doc.eq(snappedDoc)) return
                 if (snappedRange.from < 0 || snappedRange.to > state.doc.content.size || snappedRange.from > snappedRange.to) return

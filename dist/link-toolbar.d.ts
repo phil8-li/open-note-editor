@@ -19,7 +19,7 @@ export declare function MenuTooltip({ mainTooltip, secondaryTooltip, placement, 
     disabled?: boolean;
     children: ReactNode;
 }): import("react").JSX.Element;
-export declare function LinkFormFields({ initialUrl, initialText, showTextField, isExisting, error, onClearError, onSubmit, onCancel, }: {
+export declare function LinkFormFields({ initialUrl, initialText, showTextField, isExisting, error, onClearError, onSubmit, onUnlink, onCancel, }: {
     initialUrl: string;
     initialText: string;
     showTextField: boolean;
@@ -27,6 +27,7 @@ export declare function LinkFormFields({ initialUrl, initialText, showTextField,
     error?: string | null;
     onClearError?: () => void;
     onSubmit: (url: string, text: string) => void;
+    onUnlink?: () => void;
     onCancel: () => void;
 }): import("react").JSX.Element;
 export declare function NoteLinkToolbar(props: LinkToolbarProps): import("react").JSX.Element | null;

@@ -10,7 +10,7 @@ import {
   useExtension, type FloatingUIOptions,
 } from "@blocknote/react"
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
-import { TextSelection, type EditorState } from "@tiptap/pm/state"
+import { TextSelection, type EditorState, type SelectionBookmark } from "@tiptap/pm/state"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.ts"
 import { isApplePlatform, isComposingKey } from "./editor-ui.ts"
@@ -142,7 +142,7 @@ export function requestSelectionLinkPopover(
 type LinkDraft = {
   snapshotDoc: ProseMirrorNode
   range: { from: number; to: number }
-  restoreSelection: { from: number; to: number }
+  restoreSelection: SelectionBookmark
   capturedText: string
   text: string
   url: string
@@ -158,16 +158,36 @@ export function canLinkSelection(editor: BlockNoteEditor<any, any, any>) {
   return editor.isEditable && linkSchemaEnabled(editor) && !isTableCellSelection(editor.prosemirrorState.selection)
 }
 
-export function selectedLinkUrl({ selection }: EditorState): string {
-  // At a non-inclusive link boundary, marks() can omit the first selected character's link.
-  return selection.$from.nodeAfter?.marks.find(mark => mark.type.name === "link")?.attrs.href ?? ""
+export function selectedLinkUrl({ doc, selection }: EditorState): string {
+  if (selection.empty || isTableCellSelection(selection)) return ""
+  let url: string | undefined
+  doc.nodesBetween(selection.from, selection.to, node => {
+    if (url === "") return false
+    if (!node.isText) return
+    const href = node.marks.find(mark => mark.type.name === "link")?.attrs.href
+    url = href && (url === undefined || url === href) ? href : ""
+  })
+  return url ?? ""
+}
+
+// ProseMirror skips text that cannot accept a mark. Reject a partial link instead.
+export function canApplyLink(doc: ProseMirrorNode, from: number, to: number): boolean {
+  const link = doc.type.schema.marks.link
+  if (!link) return false
+  let allowed = true
+  doc.nodesBetween(from, to, (node, _pos, parent) => {
+    if (!allowed) return false
+    if (node.isText && (!parent?.type.allowsMarkType(link)
+      || node.marks.some(mark => mark.type !== link && mark.type.excludes(link)))) allowed = false
+  })
+  return allowed
 }
 
 function captureLinkDraft(editor: BlockNoteEditor<any, any, any>): LinkDraft | null { // eslint-disable-line @typescript-eslint/no-explicit-any
   if (!canLinkSelection(editor)) return null
   const state = editor.prosemirrorState
   const { selection } = state
-  if (selection.$from.parent.type.spec.code) return null
+  if (selection.$from.sameParent(selection.$to) && selection.$from.parent.type.spec.code) return null
 
   const blocks = editor.getSelection()?.blocks || [editor.getTextCursorPosition().block]
   if (!blocks.some(b => b.content !== undefined)) return null
@@ -178,7 +198,7 @@ function captureLinkDraft(editor: BlockNoteEditor<any, any, any>): LinkDraft | n
       return {
         snapshotDoc: state.doc,
         range: { from: existing.from, to: existing.to },
-        restoreSelection: { from: selection.from, to: selection.to },
+        restoreSelection: selection.getBookmark(),
         capturedText: existing.text,
         text: existing.text,
         url: existing.href,
@@ -190,7 +210,7 @@ function captureLinkDraft(editor: BlockNoteEditor<any, any, any>): LinkDraft | n
     return {
       snapshotDoc: state.doc,
       range: { from: word.from, to: word.to },
-      restoreSelection: { from: selection.from, to: selection.to },
+      restoreSelection: selection.getBookmark(),
       capturedText: word.text,
       text: word.text,
       url: "",
@@ -204,12 +224,12 @@ function captureLinkDraft(editor: BlockNoteEditor<any, any, any>): LinkDraft | n
   return {
     snapshotDoc: state.doc,
     range: { from: selection.from, to: selection.to },
-    restoreSelection: { from: selection.from, to: selection.to },
+    restoreSelection: selection.getBookmark(),
     capturedText: selectedText,
     text: selectedText,
     url: existingUrl,
     twoFields: false,
-    isExisting: Boolean(existingUrl),
+    isExisting: state.doc.rangeHasMark(selection.from, selection.to, state.schema.marks.link),
   }
 }
 
@@ -228,6 +248,7 @@ export function NoteLinkToolbarController({ selectionOnly = false }: { selection
   const ownerTokenRef = useRef<number | undefined>(undefined)
 
   const openDraft = useCallback((explicitDetail?: OpenLinkEventDetail) => {
+    if (editor.prosemirrorView.composing) return
     setDraftError(null)
     if (explicitDetail) {
       if (!editor.isEditable || !linkSchemaEnabled(editor)) return
@@ -242,7 +263,7 @@ export function NoteLinkToolbarController({ selectionOnly = false }: { selection
         range: { from, to },
         snapshotDoc: state.doc,
         capturedText: state.doc.textBetween(from, to),
-        restoreSelection: { from: state.selection.from, to: state.selection.to },
+        restoreSelection: state.selection.getBookmark(),
       }
       formattingToolbar?.store.setState(false)
       ownerTokenRef.current = surfaceStore.acquireSurface("linkDraftOpen")
@@ -332,23 +353,26 @@ export function NoteLinkToolbarController({ selectionOnly = false }: { selection
     setDraftError(null)
     try {
       const state = editor.prosemirrorState
-      if (!state.doc.eq(target.snapshotDoc)) return
-      editor.transact(tr => {
-        const max = tr.doc.content.size
-        const from = Math.max(0, Math.min(target.restoreSelection.from, max))
-        const to = Math.max(from, Math.min(target.restoreSelection.to, max))
-        tr.setSelection(TextSelection.create(tr.doc, from, to))
-      })
+      if (editor.prosemirrorView.composing || !state.doc.eq(target.snapshotDoc)) return
+      editor.transact(tr => tr.setSelection(target.restoreSelection.resolve(tr.doc)))
       requestAnimationFrame(() => editor.focus())
     } catch {
       // Ignore if editor unmounted.
     }
   }, [editor])
 
-  const applyDraft = useCallback((target: LinkDraft, rawUrl: string, rawText: string) => {
-    const validation = validateLinkUrl(rawUrl)
+  const applyDraft = useCallback((target: LinkDraft, rawUrl: string, rawText: string, unlink = false) => {
+    if (editor.prosemirrorView.composing) return
+    // A blank mixed selection is not an instruction to remove links.
+    const validation = !target.twoFields && !unlink && rawUrl.trim() === target.url
+      ? { kind: "unchanged" } as const
+      : validateLinkUrl(rawUrl)
     if (validation.kind === "invalid") {
       setDraftError(validation.reason)
+      return
+    }
+    if (validation.kind === "valid" && !target.twoFields && !canApplyLink(target.snapshotDoc, target.range.from, target.range.to)) {
+      setDraftError("Some selected text cannot contain links. Select a smaller range.")
       return
     }
     setDraftError(null)
@@ -359,13 +383,12 @@ export function NoteLinkToolbarController({ selectionOnly = false }: { selection
     if (!state.doc.eq(target.snapshotDoc)) return
     const max = state.doc.content.size
     if (target.range.from < 0 || target.range.to > max || target.range.from > target.range.to) return
-    const $from = state.doc.resolve(target.range.from)
-    if ($from.parent.type.spec.code) return
+    if (target.twoFields && state.doc.resolve(target.range.from).parent.type.spec.code) return
     const liveSliceText = state.doc.textBetween(target.range.from, target.range.to)
     if (liveSliceText !== target.capturedText) return
 
-    if (validation.kind === "empty") {
-      if (target.isExisting) {
+    if (validation.kind !== "valid") {
+      if (validation.kind === "empty" && target.isExisting) {
         editor.transact(tr => {
           const linkMarkType = editor.pmSchema.marks.link
           if (linkMarkType) tr.removeMark(target.range.from, target.range.to, linkMarkType).setMeta("preventAutolink", true)
@@ -388,7 +411,7 @@ export function NoteLinkToolbarController({ selectionOnly = false }: { selection
         tr.setSelection(TextSelection.create(tr.doc, linkEnd))
       } else {
         tr.addMark(target.range.from, target.range.to, linkMark)
-        tr.setSelection(TextSelection.create(tr.doc, target.range.from, target.range.to))
+        tr.setSelection(target.restoreSelection.resolve(tr.doc))
       }
     })
     requestAnimationFrame(() => editor.focus())
@@ -415,7 +438,7 @@ export function NoteLinkToolbarController({ selectionOnly = false }: { selection
         }
       },
       placement: "bottom-start",
-      middleware: noteToolbarMiddleware(editor),
+      middleware: noteToolbarMiddleware(editor, 8, 8, { selection: true }),
     },
     useTransitionStylesProps: toolbarTransition,
     focusManagerProps: { disabled: true },
@@ -438,6 +461,7 @@ export function NoteLinkToolbarController({ selectionOnly = false }: { selection
               error={draftError}
               onClearError={() => setDraftError(null)}
               onSubmit={(u, t) => applyDraft(draft, u, t)}
+              onUnlink={draft.isExisting && !draft.url ? () => applyDraft(draft, "", draft.text, true) : undefined}
               onCancel={() => restoreCaret(draft)}
             />
           </div>

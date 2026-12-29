@@ -10,7 +10,8 @@ import { lazyComponent } from "./lazy-component.js";
 import { canComment, COMPACT_TOOLBAR_QUERY, isCommentShortcut } from "./selection-commands.js";
 import { jsx } from "react/jsx-runtime";
 var SelectionBar = /* @__PURE__ */ lazyComponent(() => import("./selection-toolbar.js").then((m) => m.NoteFormattingToolbarController));
-function NoteFormattingToolbarController({ onComment, toolbarItems }) {
+function NoteFormattingToolbarController(props) {
+  const { onComment } = props;
   const editor = useBlockNoteEditor();
   const dom = useEditorDOMElement();
   const show = useExtensionState(FormattingToolbarExtension);
@@ -40,7 +41,7 @@ function NoteFormattingToolbarController({ onComment, toolbarItems }) {
     dom.addEventListener("keydown", keyDown, true);
     return () => dom.removeEventListener("keydown", keyDown, true);
   }, [dom, editor, onComment]);
-  return activated || show ? /* @__PURE__ */ jsx(SelectionBar, { onComment, toolbarItems }) : null;
+  return activated || show ? /* @__PURE__ */ jsx(SelectionBar, { ...props }) : null;
 }
 export {
   NoteFormattingToolbarController
