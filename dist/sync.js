@@ -40,14 +40,15 @@ function touched(step) {
   if (typeof from === "number" && typeof to === "number") return [from, to];
   return typeof pos === "number" ? [pos, pos + 1] : null;
 }
+var isInsert = (step) => step instanceof ReplaceStep && step.from === step.to;
 function entryOf(step, inverted, addToHistory, seq = null) {
-  const inserts = step instanceof ReplaceStep && step.from === step.to && step.slice.size > 0;
+  const inserts = isInsert(step) && step.slice.size > 0;
   const json = JSON.stringify(step.toJSON());
   return { step, run: inserts ? { from: step.from, size: step.slice.size } : null, parts: { step, inverted, previous: null }, count: 1, bytes: json.length, addToHistory, seq, json };
 }
 var jsonSize = (doc, from, to) => JSON.stringify(doc.slice(Math.max(0, from - 1), Math.min(doc.content.size, to + 1)).toJSON()).length;
 function plainText(step, before) {
-  if (!(step instanceof ReplaceStep) || step.from !== step.to) return null;
+  if (!isInsert(step)) return null;
   const { firstChild, childCount } = step.slice.content;
   return childCount === 1 && firstChild.isText && !firstChild.marks.length && !before.resolve(step.from).marks().length ? firstChild.text : null;
 }
@@ -213,9 +214,7 @@ ${slice.content.textBetween(0, slice.content.size, "\n", "\uFFFC")}`;
 }
 function newIds(tr) {
   const ids = new Set(tr.steps.flatMap(stepIds));
-  if (ids.size) tr.mapping.maps.forEach((map, i) => map.forEach((from, to) => {
-    if (to > from) for (const { node } of wholeBlocks(tr.docs[i], from, to).values()) for (const id of blocksIn(node).keys()) ids.delete(id);
-  }));
+  if (ids.size) tr.mapping.maps.forEach((map, i) => removedIds(tr.docs[i], map, (id) => ids.delete(id)));
   return ids;
 }
 function completeUndo(tr, state, made) {
@@ -310,11 +309,11 @@ function keepOthersText(tr, { meant, missing }) {
   }
   return others;
 }
+var addCount = (counts, key, by = 1) => counts.set(key, (counts.get(key) ?? 0) + by);
 function losesWords(tr, count, meant) {
   const now = blocksIn(tr.doc), gone = /* @__PURE__ */ new Map(), allowed = /* @__PURE__ */ new Map();
-  tr.docs[0].descendants((block) => {
-    for (const [word, less] of movedWords(block, now)) gone.set(word, (gone.get(word) ?? 0) + less);
-    return !block.isTextblock;
+  eachBlock(tr.docs[0], (block) => {
+    for (const [word, less] of movedWords(block, now)) addCount(gone, word, less);
   });
   for (let step = 0; step < count && gone.size; step++) {
     const doc = tr.docs[step], ranges = [...meant[step] ?? []], { pos: changed } = tr.steps[step];
@@ -329,7 +328,7 @@ function losesWords(tr, count, meant) {
         while (end < line.length && LETTER.test(line[end])) end++;
         text = line.slice(start, end);
       } else if (node.isLeaf && from <= pos && to > pos) text = String(node.attrs.url ?? "");
-      for (const word of wordsIn(text)) allowed.set(word, (allowed.get(word) ?? 0) + 1);
+      for (const word of wordsIn(text)) addCount(allowed, word);
       return !node.isTextblock;
     });
   }
@@ -391,22 +390,29 @@ function findBlock(doc, id) {
   });
   return found;
 }
+function eachBlock(doc, visit) {
+  doc.descendants((node, pos) => {
+    if (isBlock(node)) visit(node, pos);
+    return !node.isTextblock;
+  });
+}
 function blockPlaces(doc, ids) {
   const places = [];
-  doc.descendants((node, pos) => {
-    if (isBlock(node) && ids.has(idOf(node))) places.push({ id: idOf(node), pos });
-    return !node.isTextblock;
+  eachBlock(doc, (node, pos) => {
+    const id = idOf(node);
+    if (!ids || ids.has(id)) places.push({ id, pos });
   });
   return places;
 }
 function makesCopies(before, after, steps) {
   const ids = new Set(steps.flatMap(stepIds)), count = (doc) => {
     const counts = /* @__PURE__ */ new Map();
-    for (const { id } of blockPlaces(doc, ids)) counts.set(id, (counts.get(id) ?? 0) + 1);
+    for (const { id } of blockPlaces(doc, ids)) addCount(counts, id);
     return counts;
   };
-  const old = ids.size ? count(before) : null;
-  return old !== null && [...count(after)].some(([id, found]) => found > Math.max(1, old.get(id) ?? 0));
+  if (!ids.size) return false;
+  const old = count(before);
+  return [...count(after)].some(([id, found]) => found > Math.max(1, old.get(id) ?? 0));
 }
 function renameCopies(tr, transactions, before) {
   const ids = new Set(transactions.flatMap((one) => (one.getMeta(syncKey)?.state.pending.map(({ step }) => step) ?? one.steps).flatMap(stepIds)));
@@ -440,6 +446,11 @@ function wholeBlocks(doc, from, to) {
   });
   return blocks;
 }
+function removedIds(doc, map, visit) {
+  map.forEach((from, to) => {
+    if (to > from) for (const { node } of wholeBlocks(doc, from, to).values()) for (const id of blocksIn(node).keys()) visit(id);
+  });
+}
 function blockAt(doc, pos) {
   const $pos = doc.resolve(Math.min(pos, doc.content.size));
   for (let depth = $pos.depth; depth > 0; depth--) if (isBlock($pos.node(depth))) return idOf($pos.node(depth));
@@ -447,10 +458,7 @@ function blockAt(doc, pos) {
 }
 function blocksIn(root) {
   const blocks = new Map(isBlock(root) ? [[idOf(root), root]] : []);
-  root.descendants((node) => {
-    if (isBlock(node)) blocks.set(idOf(node), node);
-    return !node.isTextblock;
-  });
+  eachBlock(root, (node) => blocks.set(idOf(node), node));
   return blocks;
 }
 function blocksBetween(doc, from, to, isPresent) {
@@ -497,22 +505,44 @@ function conflictList(prefix) {
         return;
       }
       let outline = outlines.get(doc);
-      if (!outline) {
-        const all2 = [];
-        doc.descendants((node, at) => {
-          if (isBlock(node)) all2.push({ id: idOf(node), pos: at });
-          return !node.isTextblock;
-        });
-        outlines.set(doc, outline = all2);
-      }
+      if (!outline) outlines.set(doc, outline = blockPlaces(doc));
       const before = outline.filter((block) => block.pos < pos).slice(-64).map((block) => block.id).reverse();
       const near = blockId === null ? before : [blockId, ...before.filter((id) => id !== blockId)];
       found.set(`${reason}/${blockId ?? `:${found.size}`}`, { id: `${prefix}:${found.size}`, reason, text, content, blockId, near });
     }
   };
 }
+var PAGE = 256;
+var Pages = class _Pages extends Fragment {
+  constructor(pages, size) {
+    super([], size);
+    this.pages = pages;
+    let flat;
+    Object.defineProperty(this, "content", { get: () => flat ??= pages.flatMap((page) => page.content) });
+  }
+  pages;
+  child(i) {
+    return (this.pages[Math.floor(i / PAGE)] ?? Fragment.empty).child(i % PAGE);
+  }
+  replaceChild(i, node) {
+    const page = Math.floor(i / PAGE), copy = this.pages.slice();
+    copy[page] = copy[page].replaceChild(i % PAGE, node);
+    return new _Pages(copy, this.size + copy[page].size - this.pages[page].size);
+  }
+  findIndex(pos) {
+    let page = 0, start = 0;
+    while (this.pages[page + 1] && start + this.pages[page].size < pos) start += this.pages[page++].size;
+    const { index, offset } = this.pages[page].findIndex(pos - start);
+    return { index: page * PAGE + index, offset: start + offset };
+  }
+};
 function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set()) {
-  const { pending } = own, { tr } = state, local = state.doc;
+  const { pending } = own, { tr } = state, local = state.doc, group = local.firstChild;
+  if (local.childCount === 1 && group.childCount > 2e3 && !group.inlineContent && pending.length + received.length > 8) {
+    const pages = [];
+    for (let i = 0; i < group.childCount; i += PAGE) pages.push(Fragment.from(group.children.slice(i, i + PAGE)));
+    tr.doc = local.copy(Fragment.from(group.copy(new Pages(pages, group.content.size))));
+  }
   const places = new Mapping(), originals = [];
   let undone = 0;
   const undoIndex = [];
@@ -527,19 +557,20 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     places.appendMap(entry.step.getMap().invert());
     originals[i] = tr.doc;
   }
+  const fails = (step, apply = true) => {
+    try {
+      return (apply ? tr.maybeStep(step) : step.apply(tr.doc)).failed;
+    } catch {
+      return true;
+    }
+  };
   let foreign = [];
   const receivedAt = tr.steps.length, moves = [], shared = [], tookAway = /* @__PURE__ */ new Set(), leftPlace = /* @__PURE__ */ new Set();
   for (const step of received) {
     const last = tr.steps.length > receivedAt ? tr.steps.at(-1) : void 0, parts = moveAndEdit(last, tr.docs.at(-1), tr.doc, step);
     if (parts) moves.push([tr.steps.length - 1, tr.steps.length]);
     for (const part of parts ?? [step]) {
-      let failed;
-      try {
-        failed = tr.maybeStep(part).failed;
-      } catch {
-        failed = true;
-      }
-      if (failed) throw new NoteSyncError("invalid-batch", "A received edit does not fit this document. Load the note again from the server.");
+      if (fails(part)) throw new NoteSyncError("invalid-batch", "A received edit does not fit this document. Load the note again from the server.");
       if (!pending.length) continue;
       const map = part.getMap();
       places.appendMap(map);
@@ -549,11 +580,16 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
       });
     }
   }
-  const base = tr.doc, servedAt = tr.steps.length;
+  tr.docs[0] = local;
+  const flat = (doc, group2 = doc.firstChild) => group2?.content instanceof Pages ? doc.copy(doc.content.replaceChild(0, group2.copy(Fragment.from(group2.children)))) : doc;
+  const base = flat(tr.doc), servedAt = tr.steps.length;
   if (!pending.length) {
+    tr.doc = base;
     keepSelection(tr, state, tr.mapping);
     return { tr, base, pending: [], repairs: [], conflicts: [], moves, shared };
   }
+  const steps = pending.map((entry) => entry.step);
+  const others = tr.steps.slice(receivedAt).some((step, i) => isStructural(step, tr.docs[receivedAt + i])), mine = steps.some((step, i) => isStructural(step, originals[i]));
   const foreignIds = new Set(received.flatMap(stepIds));
   let foreignAt = tr.steps.length;
   let notNew;
@@ -572,20 +608,21 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
       const { slice } = step;
       return slice ? slice.content.textBetween(0, slice.content.size, "\n") : "";
     }).join("\n");
-    return [node, originals.length ? findBlock(originals[0], id)?.node : void 0].some((block) => block?.textContent && foreignText.includes(block.textContent));
+    return [node, findBlock(originals[0], id)?.node].some((block) => block?.textContent && foreignText.includes(block.textContent));
   };
-  const later = new Mapping(pending.map((entry) => entry.step.getMap()));
+  const later = new Mapping(steps.map((step) => step.getMap()));
   const kept = [], dropped = [];
   const swallowed = [], moved = /* @__PURE__ */ new Map(), notRemoved = /* @__PURE__ */ new Set();
   const holdsOther = /* @__PURE__ */ new Set();
-  const created = pending.map((entry) => stepIds(entry.step)), lastCreated = new Map(created.flatMap((ids, i) => ids.map((id) => [id, i])));
+  const created = steps.map(stepIds), lastCreated = new Map(created.flatMap((ids, i) => ids.map((id) => [id, i])));
   const rewritten = /* @__PURE__ */ new Set(), strayed = [];
-  const seenIds = new Set(created.some((ids) => ids.length) ? blocksIn(own.base).keys() : []), knownIds = new Set(seenIds.size ? [...seenIds, ...foreignIds] : []);
+  const seen = lastCreated.size ? blocksIn(own.base) : null;
+  const knownIds = new Set(seen?.size ? [...seen.keys(), ...foreignIds] : []);
   for (let i = 0; i < pending.length; i++) {
-    const entry = pending[i], original = originals[i], now = tr.doc, map = places.slice(pending.length - i);
+    const entry = pending[i], original = originals[i], now = tr.doc, map = places.slice(pending.length - i), originalMap = later.maps[i];
     const drop = (reason) => {
       dropped.push({ index: i, reason });
-      entry.step.getMap().forEach((from, to) => {
+      originalMap.forEach((from, to) => {
         if (to <= from) return;
         for (const [id, block] of wholeBlocks(original, from, to)) if (reason === "step-failed" || textIsElsewhere(id, block, map, now)) notRemoved.add(id);
         const [start, end] = [from, to].map((pos) => blockAt(original, pos));
@@ -598,7 +635,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
       continue;
     }
     if (entry.run && step instanceof ReplaceStep && step.to > step.from) step = new ReplaceStep(step.from, step.from, step.slice);
-    if (entry.repair && step instanceof ReplaceStep && step.from === step.to) {
+    if (entry.repair && isInsert(step)) {
       const { from, slice } = step;
       if ([from, from - slice.size].some((at) => slice.size && at >= 0 && at + slice.size <= now.content.size && now.slice(at, at + slice.size).eq(slice))) continue;
     }
@@ -611,7 +648,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     const taken = [], changed = [], elsewhere = [], rewrites = [];
     if (!entry.run) {
       const before = [], after = [];
-      entry.step.getMap().forEach((from, to) => {
+      originalMap.forEach((from, to) => {
         if (to > from) before.push([from, to]);
       });
       step.getMap().forEach((from, to) => {
@@ -677,13 +714,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     const first = undoIndex[i], shift = entry.run ? StepMap.offset(step.from - entry.run.from) : null;
     let next;
     const single = entry.count === 1 || joined.has(entry);
-    let refused;
-    try {
-      refused = (single ? tr.maybeStep(step) : step.apply(now)).failed;
-    } catch {
-      refused = true;
-    }
-    if (refused) {
+    if (fails(step, single)) {
       drop("step-failed");
       continue;
     }
@@ -700,13 +731,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
       let previous = null;
       for (let j = parts.length - 1, index = first; j >= 0; j--, index--) {
         const part = parts[j].step.map(shift), at = tr.doc;
-        let failed = !part;
-        try {
-          failed ||= tr.maybeStep(part).failed;
-        } catch {
-          failed = true;
-        }
-        if (failed) return rebase(state, own, version, received, new Set(pending.filter(({ run: run2, count }) => run2 && count > 1)));
+        if (!part || fails(part)) return rebase(state, own, version, received, new Set(pending.filter(({ run: run2, count }) => run2 && count > 1)));
         mirror(tr, index);
         previous = { step: part, inverted: part.invert(at), previous };
       }
@@ -714,18 +739,14 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     }
     places.appendMap(step.getMap(), pending.length - 1 - i);
     kept.push(next);
-    entry.step.getMap().forEach((from, to) => {
-      if (to > from) for (const { node } of wholeBlocks(original, from, to).values()) for (const id of blocksIn(node).keys()) leftPlace.add(id);
-    });
-    step.getMap().forEach((from, to) => {
-      if (to > from) for (const { node } of wholeBlocks(now, from, to).values()) for (const id of blocksIn(node).keys()) tookAway.add(id);
-    });
-    if (entry.shared || step instanceof ReplaceStep && step.from === step.to && created[i].some((id) => (seenIds.has(id) || leftPlace.has(id)) && !tookAway.has(id))) {
+    removedIds(original, originalMap, (id) => leftPlace.add(id));
+    removedIds(now, step.getMap(), (id) => tookAway.add(id));
+    if (entry.shared || isInsert(step) && created[i].some((id) => (seen?.has(id) || leftPlace.has(id)) && !tookAway.has(id))) {
       next.shared = true;
       shared.push(tr.steps.length - (single ? 1 : entry.count));
     }
     const run = entry.run ?? (entry.step instanceof ReplaceStep && entry.step.slice.content.firstChild?.isInline ? { from: entry.step.from, size: entry.step.slice.size } : null);
-    if (run && step instanceof ReplaceStep) {
+    if (others && mine && run && step instanceof ReplaceStep) {
       const { from } = step, isMoved = blockAt(original, run.from) !== blockAt(now, from) || later.slice(i + 1).mapResult(run.from, 1).deleted, after = originals[i + 1] ?? local;
       after.nodesBetween(run.from, run.from + run.size, (node, pos) => {
         if (!node.isTextblock) return true;
@@ -736,7 +757,7 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     }
   }
   const trial = new Transform(tr.doc), repairs = [], served = moved.size ? blocksIn(base) : void 0;
-  const removed = served ? [...blocksIn(own.base)].filter(([id]) => !served.has(id)) : [];
+  const removed = served ? [...seen ?? blocksIn(own.base)].filter(([id]) => !served.has(id)) : [];
   const applied = /* @__PURE__ */ new Map();
   const plan = ({ id, was, now }) => {
     const inside = blocksIn(now), old = blocksIn(was);
@@ -746,10 +767,10 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     for (const [child, block] of inside) if (child !== id && old.has(child) && !own2.has(child) && !old.get(child).firstChild.eq(block.firstChild)) plan({ id: child, was: old.get(child), now: block });
     target = findBlock(trial.doc, id);
     const { pos, node: mine2 } = target, held = blocksIn(mine2), movedOut = [];
-    const skip = new Set(removed.filter(([child, seen]) => {
+    const skip = new Set(removed.filter(([child, seen2]) => {
       const block = held.get(child);
       if (inside.has(child)) return false;
-      return !block || block.eq(seen) || block.textContent && now.textContent.includes(block.textContent);
+      return !block || block.eq(seen2) || block.textContent && now.textContent.includes(block.textContent);
     }).map(([child]) => child));
     trial.doc.descendants((node, at) => {
       if (at !== pos && isBlock(node)) {
@@ -763,9 +784,8 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     if (!repair.now.eq(mine2) && repairMovedBlock(trial, repair)) repairs.push(repair);
   };
   for (const repair of [...moved.values()].sort((a, b) => b.was.nodeSize - a.was.nodeSize)) plan(repair);
-  const others = tr.steps.slice(receivedAt, servedAt).some((step, i) => isStructural(step, tr.docs[receivedAt + i])), mine = pending.some(({ step }, i) => isStructural(step, originals[i]));
   if (others && mine) {
-    const steps = pending.map((entry) => entry.step), found = { old: originals[0], served: base, local, tr, trial, receivedAt, servedAt, steps, originals, places, repairs, strayed };
+    const found = { old: originals[0], served: base, local, tr, trial, receivedAt, servedAt, steps, originals, places, repairs, strayed };
     for (const cut of repeats(found)) {
       const repair = cut();
       if (repairMovedBlock(trial, repair)) repairs.push(repair);
@@ -826,7 +846,8 @@ function rebase(state, own, version, received, joined = /* @__PURE__ */ new Set(
     const blocks = blocksBetween(doc, from, to, isPresent).filter(hasContent);
     if (blocks.length) conflicts.add("unseen-removed", doc, from, blocks);
   }
-  if (repairs.length || dropped.length || others || mine) keepWords(own.base, base, local, trial.doc, conflicts);
+  if (repairs.length || dropped.length || others || mine) keepWords(own.base, base, local, trial.doc, conflicts, present);
+  tr.doc = flat(tr.doc);
   keepSelection(tr, state, places);
   return { tr: tr.setMeta("rebased", undone), base, pending: kept, repairs, conflicts: conflicts.list(), moves, shared };
 }
@@ -845,34 +866,32 @@ function counter(doc) {
     if (exact || searches++ < 64) return Math.max(countIn(text, word), countIn(joined ??= text.replaceAll("\n", ""), word));
     if (!table) {
       table = /* @__PURE__ */ new Map();
-      for (const one of wordsIn(text)) table.set(one, (table.get(one) ?? 0) + 1);
+      for (const one of wordsIn(text)) addCount(table, one);
     }
     return table.get(word) ?? 0;
   };
 }
 function movedWords(block, now) {
-  if (!isBlock(block)) return [];
   const body = block.firstChild, other = now.get(idOf(block))?.firstChild;
   if (other?.eq(body)) return [];
   const count = (node) => {
     const counts = /* @__PURE__ */ new Map();
-    if (node) for (const word of wordsIn(allText(block.copy(Fragment.from(node))))) counts.set(word, (counts.get(word) ?? 0) + 1);
+    if (node) for (const word of wordsIn(allText(block.copy(Fragment.from(node))))) addCount(counts, word);
     return counts;
   };
   const there = count(other);
   return [...count(body)].map(([word, found]) => [word, found - (there.get(word) ?? 0)]).filter(([, more]) => more > 0);
 }
-function keepWords(old, served, local, result, conflicts) {
-  const now = blocksIn(result);
+function keepWords(old, served, local, result, conflicts, now = blocksIn(result)) {
   let versions;
   const hasBoth = (id) => {
     const [mine, was, theirs, body] = [...versions ??= [local, old, served].map(blocksIn), now].map((blocks) => blocks.get(id)?.firstChild);
     return Boolean(mine && was && theirs && body && !body.eq(mine) && !body.eq(theirs) && body.eq(mergeBody(mine, was, theirs, diff)));
   };
   let all, oldWords;
-  for (const doc of [local, served]) doc.descendants((block, pos) => {
+  for (const doc of [local, served]) eachBlock(doc, (block, pos) => {
     const maybe = movedWords(block, now);
-    if (!maybe.length) return !block.isTextblock;
+    if (!maybe.length) return;
     const found = all ??= { old: counter(old), served: counter(served), local: counter(local), result: counter(result) }, reported = conflicts.text();
     const [here, there] = doc === local ? [found.local, found.served] : [found.served, found.local];
     const isMissing = (word, exact) => {
@@ -882,11 +901,10 @@ function keepWords(old, served, local, result, conflicts) {
     const isThere = (word) => found.result(word) + countIn(reported, word) > 0, isNew = (part) => !found.old(part);
     const isLost = (word) => isMissing(word, false) && isMissing(word, true) && (found.old(word) ? !Array.from(word).some((_letter, i) => i > 0 && [word.slice(0, i), word.slice(i)].every((part) => isNew(part) && isThere(part))) : !(oldWords ??= allText(old).match(/[\p{L}\p{N}]+/gu) ?? []).some((whole) => [[whole.startsWith(word), whole.slice(word.length)], [whole.endsWith(word), whole.slice(0, -word.length)]].some(([fits, rest]) => fits && isNew(rest) && here(rest)) && (isThere(whole) || !there(whole))));
     if (maybe.some(([word]) => isLost(word)) && !hasBoth(idOf(block))) conflicts.add(doc === local ? "target-removed" : "unseen-removed", doc, pos + 1, [withChildren(block, [])]);
-    return true;
   });
 }
 function moveAndEdit(last, before, doc, step) {
-  if (!(last instanceof ReplaceStep && step instanceof ReplaceStep) || last.slice.size || step.from !== step.to || !step.slice.size) return null;
+  if (!(last instanceof ReplaceStep) || last.slice.size || !isInsert(step) || !step.slice.size) return null;
   const slice = before.slice(last.from, last.to), [was, now] = [slice, step.slice].map(({ content, openStart, openEnd }) => content.childCount === 1 && !openStart && !openEnd ? content.firstChild : null);
   if (slice.eq(step.slice)) return [step];
   if (!was || !now || !isBlock(was) || !isBlock(now) || idOf(was) !== idOf(now)) return null;
@@ -977,14 +995,12 @@ function repeats({ old, served, local, tr, trial, receivedAt, servedAt, steps, o
       }
     }
   };
-  old.descendants((node, pos) => {
-    if (!isBlock(node)) return !node.isTextblock;
+  eachBlock(old, (node, pos) => {
     const id = idOf(node), body = node.firstChild;
-    if (!body.isTextblock || !body.content.size || !lost(mine, id, body) && !lost(theirs, id, body)) return true;
+    if (!body.isTextblock || !body.content.size || !lost(mine, id, body) && !lost(theirs, id, body)) return;
     const start = [{ at: 0, text: plain(body), pos: pos + 2, id, offset: 0 }];
     const there = joined(placed(through(start, receivedAt, servedAt, false), served), start[0], served);
     if (there.length) compare(id, joined(locally(start, 0), start[0], local), there, servedAt);
-    return true;
   });
   for (const { index, text, from, to, next } of strayed) {
     const start = { at: 0, text, pos: from, id: null, offset: 0 };
@@ -1086,12 +1102,12 @@ function diff(was, now) {
   return { start, end: end.a + overlap, newEnd: end.b + overlap };
 }
 function change(was, now) {
-  const { start, end, newEnd } = diff(was, now), isInsert = end === start;
-  if (isInsert || newEnd === start) {
-    const [short, long] = isInsert ? [was, now] : [now, was], size = (isInsert ? newEnd : end) - start, text = plain(long), rest = plain(short);
+  const { start, end, newEnd } = diff(was, now), isInsert2 = end === start;
+  if (isInsert2 || newEnd === start) {
+    const [short, long] = isInsert2 ? [was, now] : [now, was], size = (isInsert2 ? newEnd : end) - start, text = plain(long), rest = plain(short);
     for (let at = start; at >= 0; at--) {
       if (isEdge(short, rest, at) && isEdge(long, text, at) && isEdge(long, text, at + size)) {
-        if (short.content.cut(0, at).append(long.content.cut(at, at + size)).append(short.content.cut(at)).eq(long.content)) return { start: at, end: isInsert ? at : at + size, newEnd: isInsert ? at + size : at };
+        if (short.content.cut(0, at).append(long.content.cut(at, at + size)).append(short.content.cut(at)).eq(long.content)) return { start: at, end: isInsert2 ? at : at + size, newEnd: isInsert2 ? at + size : at };
         break;
       }
       if (text.charAt(at - 1) !== text.charAt(at + size - 1)) break;
@@ -1343,10 +1359,7 @@ async function loadNoteSync(storage, key, schema) {
 }
 function insertLost(tr, conflict) {
   const ends = /* @__PURE__ */ new Map(), used = /* @__PURE__ */ new Set();
-  tr.doc.descendants((node, pos) => {
-    if (isBlock(node)) ends.set(idOf(node), pos + node.nodeSize);
-    return !node.isTextblock;
-  });
+  eachBlock(tr.doc, (node, pos) => ends.set(idOf(node), pos + node.nodeSize));
   const fresh = (node) => {
     const content = [];
     node.forEach((child) => content.push(child.isText ? child : fresh(child)));
@@ -1370,16 +1383,12 @@ function createNoteSync(options) {
   const { transport, storage, key = "open-note-editor" } = options, limits = { ...DEFAULT_LIMITS };
   const { noteSyncListeners: listeners, noteSyncMounted: mounted } = syncKey.get(options.view.state)?.spec ?? {};
   const live = () => options.view.isDestroyed && mounted.view || options.view;
-  const view = { get state() {
-    return live().state;
-  }, get composing() {
-    return live().composing;
-  }, dispatch: (transaction) => live().dispatch(transaction) };
+  const current = () => syncState(live().state);
   for (const name of Object.keys(limits)) {
     const value = options.limits?.[name];
     if (Number.isFinite(value) && value >= 1) limits[name] = value;
   }
-  const { session } = syncState(view.state);
+  const { session } = current();
   let online = true, closed = false, ended = null;
   let conflicts = [];
   let stop = null, failure = null, storageError = null;
@@ -1406,12 +1415,12 @@ function createNoteSync(options) {
     }
   };
   const checkNote = () => {
-    if (syncState(view.state).session !== session) throw stop = new NoteSyncError("version-gap", "The editor holds another note now. Close this sync, and mount one editor for each note.");
+    if (current().session !== session) throw stop = new NoteSyncError("version-gap", "The editor holds another note now. Close this sync, and mount one editor for each note.");
   };
   const full = ({ pending, bytes }) => pending.length >= limits.pendingSteps || bytes >= limits.pendingBytes;
   const crowded = () => conflicts.length >= limits.conflicts;
   const status = () => {
-    const own = syncState(view.state), { version, pending } = own;
+    const own = current(), { version, pending } = own;
     const durable = (!pending.length || Boolean(saved?.complete && saved.pending === pending)) && (!conflicts.length || saved?.conflicts === conflicts);
     const limit = full(own) ? new NoteSyncError("outbox-full", `${pending.length} edits wait for the server. Go online, or copy the note. New edits are not saved on this device.`) : crowded() ? new NoteSyncError("outbox-full", `${conflicts.length} conflicts wait for a decision. Restore or discard some of them.`) : null;
     return {
@@ -1449,7 +1458,7 @@ function createNoteSync(options) {
     try {
       checkNote();
       if (!opened) await open();
-      const own = syncState(view.state), seq = own.pending[0]?.seq ?? null, lost = conflicts, ledger = ledgerOf(view.state);
+      const own = current(), seq = own.pending[0]?.seq ?? null, lost = conflicts, ledger = ledgerOf(live().state);
       if (saved?.pending === own.pending && saved.conflicts === lost && saved.ledger === ledger && stored.version === own.version && stored.seq === seq) {
         storageError = null;
         return;
@@ -1520,22 +1529,22 @@ function createNoteSync(options) {
     }
   }
   const composed = async () => {
-    while (view.composing && online && !closed) await woken;
+    while (live().composing && online && !closed) await woken;
     return online && !closed;
   };
   function receive(batches) {
     checkNote();
-    const { version } = syncState(view.state), { transaction, conflicts: found } = receiveBatches(view.state, batches);
+    const { version } = current(), { transaction, conflicts: found } = receiveBatches(live().state, batches);
     let next = version;
     const added = batches.filter((batch) => batch.version === next && ++next);
     if (!added.length) return;
     let thrown;
     try {
-      view.dispatch(transaction);
+      live().dispatch(transaction);
     } catch (cause) {
       thrown = { cause };
     }
-    if (syncState(view.state).version !== next) throw new NoteSyncError("invalid-batch", "The editor did not accept the received edits. Check the plugins that filter transactions.", thrown);
+    if (current().version !== next) throw new NoteSyncError("invalid-batch", "The editor did not accept the received edits. Check the plugins that filter transactions.", thrown);
     if (thrown) tell(() => {
       throw thrown.cause;
     }, null);
@@ -1549,7 +1558,7 @@ function createNoteSync(options) {
   async function pull() {
     if (storage && !adopted) await save();
     if (storage && !adopted) throw stop ?? storageError;
-    const seen = news, { version } = syncState(view.state);
+    const seen = news, { version } = current();
     const answer = await call((signal) => transport.pull(version, signal));
     if (!isCount(answer?.version) || !Array.isArray(answer.batches) || !answer.batches.every((batch) => isCount(batch?.version) && Array.isArray(batch.steps))) {
       throw new NoteSyncError("transport-failed", "The server sent an answer that is not a list of batches. Check the transport.");
@@ -1565,10 +1574,10 @@ function createNoteSync(options) {
       receive(batches.slice(start, i));
       if (i < batches.length) await new Promise((resolve) => setTimeout(resolve));
     }
-    if (syncState(view.state).version >= answer.version) pulled = seen;
+    if (current().version >= answer.version) pulled = seen;
   }
   async function push() {
-    const batch = nextNoteBatch(view.state, Math.min(limits.batchSteps, limits.pendingSteps), limits.pendingBytes);
+    const batch = nextNoteBatch(live().state, Math.min(limits.batchSteps, limits.pendingSteps), limits.pendingBytes);
     if (storage) await save();
     if (!mayPush(batch)) throw stop ?? storageError;
     const answer = await call((signal) => transport.push(batch, signal));
@@ -1577,7 +1586,7 @@ function createNoteSync(options) {
     if (answer.status === "accepted") {
       if (await composed()) receive([batch]);
     } else if (answer.version <= batch.version) throw new NoteSyncError("transport-failed", `The server is at version ${answer.version} and refused an edit for version ${batch.version}. It will be asked again.`);
-    if (serverVersion > syncState(view.state).version) news++;
+    if (serverVersion > current().version) news++;
   }
   const settle = () => {
     for (const resolve of waiting.splice(0)) resolve();
@@ -1586,7 +1595,7 @@ function createNoteSync(options) {
     await null;
     if (storage) await save();
     while (!closed) {
-      if (!online || stop || crowded() || pulled === news && !syncState(view.state).pending.length) {
+      if (!online || stop || crowded() || pulled === news && !current().pending.length) {
         report();
         settle();
         await woken;
@@ -1632,7 +1641,7 @@ function createNoteSync(options) {
       ;
       return;
     }
-    if (syncState(view.state).pending !== saved?.pending) saveSoon();
+    if (current().pending !== saved?.pending) saveSoon();
     report();
     poke();
   };
@@ -1651,16 +1660,16 @@ function createNoteSync(options) {
       const conflict = conflicts.find((entry) => entry.id === id);
       if (!conflict || closed) return false;
       if (action === "restore") {
-        const before = view.state, transaction = closeHistory(before.tr);
-        if (view.composing || !insertLost(transaction, conflict)) return false;
+        const before = live().state, transaction = closeHistory(before.tr);
+        if (live().composing || !insertLost(transaction, conflict)) return false;
         const index = conflicts.indexOf(conflict);
         conflicts = conflicts.filter((entry) => entry !== conflict);
         try {
-          view.dispatch(transaction);
+          live().dispatch(transaction);
         } finally {
-          if (view.state.doc === before.doc) conflicts = [...conflicts.slice(0, index), conflict, ...conflicts.slice(index)];
+          if (live().state.doc === before.doc) conflicts = [...conflicts.slice(0, index), conflict, ...conflicts.slice(index)];
         }
-        if (view.state.doc === before.doc) return false;
+        if (live().state.doc === before.doc) return false;
       }
       conflicts = conflicts.filter((entry) => entry !== conflict);
       saveSoon();

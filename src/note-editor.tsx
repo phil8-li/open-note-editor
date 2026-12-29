@@ -7,6 +7,7 @@ import { NoteBlockMenuHost, NoteSlashMenuController, NoteLinkToolbarController, 
 import type { SelectionToolbarProps } from "./selection-controller.tsx"
 import { getNoteBlockSchema } from "./block-actions.ts"
 import { BLOCK_WINDOW_KEY, compositionSettled, createBlockWindowPlugin } from "./block-window.ts"
+import { createTableWindowPlugin, TABLE_WINDOW_KEY } from "./table-window.ts"
 import { windowedNoteSchema } from "./window-schema.ts"
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.ts"
 import { measureFirstLine } from "./first-line.ts"
@@ -28,6 +29,7 @@ import {
 import {
   noteFormatSources, noteSelectionFormatSources, readNoteFormatPlan, readNoteFormatSources, type NoteFormatPlan, type NoteFormatSource,
 } from "./auto-format.ts"
+import { createApprovedNoteFormat, leftBlocksMessage, type ApprovedNoteFormat } from "./approved-format.ts"
 import { prefersReducedMotion } from "./reduced-motion.ts"
 import { AI_LABELS, ariaKeyshortcuts, formatShortcut, isApplePlatform, MOTION, NOTE_SHORTCUTS } from "./editor-ui.ts"
 import { isFormatUndoEligible, reconcileFormatUndoDoc } from "./format-undo.ts"
@@ -47,8 +49,7 @@ import {
 import type { LocalVoiceProviderOptions } from "./local-voice-provider.ts"
 import { DEFAULT_LOCAL_VOICE_SERVER_URL } from "./voice-health.ts"
 import {
-  captureVoiceInsertionAnchor as captureVoiceAnchor, createNoteFormatTransaction, createNoteTranscriptTransaction,
-  createScopedNoteFormatTransaction, createSelectionNoteFormatTransaction, createVoiceInsertAtAnchorTransaction,
+  captureVoiceInsertionAnchor as captureVoiceAnchor, createNoteTranscriptTransaction, createVoiceInsertAtAnchorTransaction,
   createVoiceReplaceBlocksTransaction, dispatchWithCollabIsolation, finalizeCollabHistoryBoundary, findAppliedBlockIds,
   mapVoiceInsertionAnchor, type ScopedNoteFormatResult, type VoiceInsertionAnchor,
 } from "./transactions.ts"
@@ -188,8 +189,8 @@ export type NoteEditorProps = ({ initialBlocks?: PartialBlock[]; initialMarkdown
     undo?: (state: EditorState, dispatch: (tr: Transaction) => void) => boolean
   }
   /**
-   * "auto" (default): a note above 2,000 top-level blocks keeps only the blocks near the viewport and the
-   * selection in the page. "off": every block stays in the page. The document is complete in both modes.
+   * "auto" (default): above 2,000 top-level blocks or 2,000 rows in one table, keep only the blocks or rows
+   * near the viewport and selection in the page. "off": render everything. The document is complete in both modes.
    * Read when the editor mounts.
    */
   windowing?: "auto" | "off"
@@ -466,7 +467,7 @@ function precedingHeadingContext(doc: ProseMirrorNode, blockId: string | undefin
 
 /** True while only a part of the note is in the page. Whole-note clones would then miss most of it. */
 function isWindowed(state: EditorState): boolean {
-  return Boolean(BLOCK_WINDOW_KEY.getState(state)?.on)
+  return Boolean(BLOCK_WINDOW_KEY.getState(state)?.on || TABLE_WINDOW_KEY.getState(state)?.tables.length)
 }
 
 /** A whole-note replay needs every block in the page. A scoped one needs only its own blocks. */
@@ -474,35 +475,7 @@ function canReplay(snapshot: FormatTransitionSnapshot | null, state: EditorState
   return isSnapshotReplayable(snapshot, state.doc) && Boolean(snapshot?.scope || !isWindowed(state))
 }
 
-type NoteFormatCandidate = { transaction: Transaction; changedBlocks: number }
-
-/**
- * The whole-note format as a transaction on the current note. When the note changed since `original`, only the
- * planned blocks that are still equal are formatted. `changedBlocks` counts the others that are still in the note.
- * Throws when nothing can be formatted.
- */
-function noteFormatCandidate(state: EditorState, original: ProseMirrorNode, plan: NoteFormatPlan): NoteFormatCandidate | null {
-  if (state.doc.eq(original)) {
-    const transaction = createNoteFormatTransaction(state, original, plan)
-    return transaction && { transaction, changedBlocks: 0 }
-  }
-  const now = new Map<unknown, ProseMirrorNode>()
-  state.doc.firstChild?.forEach(block => { now.set(block.attrs.id, block) })
-  const same = new Set<unknown>()
-  original.firstChild?.forEach(block => { if (now.get(block.attrs.id)?.eq(block)) same.add(block.attrs.id) })
-  const blocks = plan.blocks.filter(block => same.has(block.id))
-  if (!blocks.length) throw new Error("The note changed. Request a new format.")
-  const result = createScopedNoteFormatTransaction(state, original, blocks.map(block => block.id), { blocks })
-  return result && {
-    transaction: result.transaction,
-    changedBlocks: plan.blocks.filter(block => !same.has(block.id) && now.has(block.id)).length,
-  }
-}
-
 const FINISH_WORD = "Finish the current word, then format."
-const keptBlocksMessage = (count: number) => new Intl.PluralRules("en").select(count) === "one"
-  ? `Note formatted. ${count} block changed while formatting and was left as it is.`
-  : `Note formatted. ${count} blocks changed while formatting and were left as they are.`
 
 /** Re-solves fast-justify for every block now (also the one holding the caret), with zero history. */
 function refreshJustify(view: EditorView | null) {
@@ -702,7 +675,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     [], // eslint-disable-line react-hooks/exhaustive-deps -- mode updates live via setFastJustifyMode
   )
   const windowExtension = useMemo(
-    () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin()] }),
+    () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin(), createTableWindowPlugin()] }),
     [],
   )
   // A new view first renders its document without plugins, so a long note would mount in full. Its editor
@@ -1072,10 +1045,12 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
 
   useEffect(() => {
     const tiptap = editor._tiptapEditor
-    const onTransaction = ({ transaction }: { transaction: Transaction }) => {
-      if (!transaction.docChanged) return
-      if (voiceAnchorRef.current) voiceAnchorRef.current = mapVoiceInsertionAnchor(voiceAnchorRef.current, transaction)
-      if (lastEditorAnchorRef.current) lastEditorAnchorRef.current = mapVoiceInsertionAnchor(lastEditorAnchorRef.current, transaction)
+    // Plugins append transactions, for example to give a new block its id.
+    const onTransaction = ({ transaction, appendedTransactions = [] }: { transaction: Transaction; appendedTransactions?: Transaction[] }) => {
+      for (const tr of [transaction, ...appendedTransactions]) {
+        voiceAnchorRef.current = mapVoiceInsertionAnchor(voiceAnchorRef.current, tr)
+        lastEditorAnchorRef.current = mapVoiceInsertionAnchor(lastEditorAnchorRef.current, tr)
+      }
     }
     tiptap.on("transaction", onTransaction)
     return () => { tiptap.off("transaction", onTransaction) }
@@ -1747,7 +1722,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       await compositionSettled(editor.prosemirrorView, controller.signal)
       if (controller.signal.aborted || pending.current !== controller) return false
       const plan = readNoteFormatPlan(result, sources)
-      const candidate = noteFormatCandidate(editor.prosemirrorState, original, plan)
+      const candidate = createApprovedNoteFormat(editor.prosemirrorState, original, plan)
       if (!candidate) {
         announce("The note is already formatted.")
         setPhase({ kind: "idle" })
@@ -1763,7 +1738,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       const committed = commitFormatWithTransition(candidate.transaction, rawTranscript, effectiveStyle, origin, pressure, handoff)
       setPhase({ kind: "idle" })
       if (!committed) return false
-      if (candidate.changedBlocks) announce(keptBlocksMessage(candidate.changedBlocks))
+      if (candidate.left.length) announce(leftBlocksMessage(candidate.left))
       else setNotice(null)
       return true
     } catch {
@@ -1840,19 +1815,19 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       const [result] = await Promise.all([requestFormat(checked, controller.signal, context), loadTransition(style)])
       await compositionSettled(view, controller.signal)
       if (controller.signal.aborted || pending.current !== controller) return false
-      // The builder decides whether a change since the request touches the target.
+      // Blocks that changed since the request are left as they are.
       const current = getEditorView(editor)
       if (!current) return false
-      const scoped = target.kind === "block"
-        ? createScopedNoteFormatTransaction(current.state, snapshotDoc, target.opportunity.blockIds, result)
-        : createSelectionNoteFormatTransaction(current.state, snapshotDoc, range!.from, range!.to, result)
+      const scoped = createApprovedNoteFormat(current.state, snapshotDoc, result,
+        target.kind === "block" ? { blockIds: target.opportunity.blockIds } : { range: range! })
       if (!scoped) {
         announce(target.kind === "selection" ? "Selection is already formatted." : "This block is already formatted.")
         return false
       }
       const committed = commitScopedFormat(current, target.kind, scoped, checked, style, origin, handoff)
       if (!committed) return false
-      setNotice(null)
+      if (scoped.left.length) announce(leftBlocksMessage(scoped.left))
+      else setNotice(null)
       focusNote()
       return true
     } catch {
@@ -1966,11 +1941,11 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     const view = editor.prosemirrorView
     const ctx = dialogContextRef.current
     dialogContextRef.current = null
-    let changedBlocks = 0
+    let left: ApprovedNoteFormat["left"] = []
     try {
-      const candidate = noteFormatCandidate(view.state, phase.original, phase.plan)
+      const candidate = createApprovedNoteFormat(view.state, phase.original, phase.plan)
       if (candidate) {
-        changedBlocks = candidate.changedBlocks
+        left = candidate.left
         commitFormatWithTransition(
           candidate.transaction,
           ctx?.rawTranscript ?? noteFormatSources(phase.original).map(s => s.text).join("\n"),
@@ -1986,7 +1961,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       return
     }
     setPhase({ kind: "idle" })
-    if (changedBlocks) announce(keptBlocksMessage(changedBlocks))
+    if (left.length) announce(leftBlocksMessage(left))
     else setNotice(null)
     focusNote()
   }

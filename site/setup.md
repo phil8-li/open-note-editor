@@ -8,7 +8,7 @@ For AI coding agents and developers. Execute the steps in order and show each co
 - Interactive demo: https://phil8-li.github.io/open-note-editor/demo/
 - Repository (MIT): https://github.com/phil8-li/open-note-editor
 - Version: 0.3.0
-- Pinned `open-note-editor` commit: `1ddd7ec0943a513c3bf76493ff6f96b44f381ea5`
+- Pinned `open-note-editor` commit: `7ae96f1022b3369a7ba185bc09a980bdc260d791`
 - Last updated: 2026-12-29
 
 ## 1. Check prerequisites
@@ -34,7 +34,7 @@ Install the editor together with its two pinned optional UI peers (`open-design-
 
 ```sh
 npm install \
-  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/1ddd7ec0943a513c3bf76493ff6f96b44f381ea5 \
+  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/7ae96f1022b3369a7ba185bc09a980bdc260d791 \
   https://codeload.github.com/phil8-li/open-design-system/tar.gz/36762a7c54f5110339369ff8755e227009a12ee2 \
   https://codeload.github.com/phil8-li/open-icon-library/tar.gz/07d136d712383e7906f7e9004ca4657173cbf777
 ```
@@ -76,7 +76,7 @@ For dark mode, add the `dark` class on `document.documentElement` and pass `them
 Neither `./core`, `./engine`, `./sync` nor `./react` imports the optional UI peers. Install only the editor package:
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/1ddd7ec0943a513c3bf76493ff6f96b44f381ea5
+npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/7ae96f1022b3369a7ba185bc09a980bdc260d791
 ```
 
 Minimal headless validation pattern (for TypeScript, use `Bundler` resolution, or `NodeNext` with `skipLibCheck`):
@@ -126,7 +126,7 @@ node --input-type=module -e 'import * as core from "@phil8-li/open-note-editor/c
 
 Expected output: `function function`.
 
-- **In a cloned repository (Option C):** run the build and all JavaScript tests (`40` files, `567` test cases):
+- **In a cloned repository (Option C):** run the build and all JavaScript tests (`44` files, `610` test cases):
 
 ```sh
 npm test
@@ -164,7 +164,7 @@ cd server && uv run pytest test_server.py -q
 | `@phil8-li/open-note-editor/react` | 178 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
 | `@phil8-li/open-note-editor/toolbar` | 1 | Optional selection toolbar for a hosted BlockNote surface |
 | `@phil8-li/open-note-editor/core` | 145 | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
-| `@phil8-li/open-note-editor/engine` | 35 | Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export |
+| `@phil8-li/open-note-editor/engine` | 36 | Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export |
 | `@phil8-li/open-note-editor/sync` | 8 | Optional offline edits and several devices, with a server that you provide |
 | `@phil8-li/open-note-editor/browser-speech` | 1 | browserDictation adapter for the Web Speech API |
 | `@phil8-li/open-note-editor/local-voice` | 9 | Local MLX voice server client, health check, metering, and audio-blob transcription |
@@ -175,9 +175,10 @@ cd server && uv run pytest test_server.py -q
 | `@phil8-li/open-note-editor/blueprint` | 16 | Dotted SVG wireframe and heading glyph outline transition |
 | `@phil8-li/open-note-editor/content-transform` | 45 | Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade |
 | `@phil8-li/open-note-editor/fast-justify` | 19 | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
+| `@phil8-li/open-note-editor/library` | 10 | Paper folders, note cards and moves by drag, keyboard or menu |
 | `@phil8-li/open-note-editor/mobile-posture` | 18 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Nine CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (29 package.json exports total).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Ten CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (31 package.json exports total).
 
 ## 6. If a step fails
 

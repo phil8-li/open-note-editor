@@ -1132,6 +1132,11 @@
   padding: 0;
   overflow-x: auto;
 }
+/* An unsized column must not grow and shrink as rows enter and leave the viewport. Explicit
+   widths from the table view's colgroup, including live resizing, win over this fallback. */
+.one-note .bn-editor [data-one-table-window] col {
+  width: var(--default-cell-min-width);
+}
 /* Separate borders allow clipping at the radius; paint each shared edge exactly once. */
 .one-note .bn-editor [data-content-type="table"] table {
   border-collapse: separate;

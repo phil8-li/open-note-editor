@@ -48,6 +48,23 @@ struct NotesTab: View {
 - A `NotesChromeAdapter` draws navigation, bottom bar and context menus with your own components. Keep one adapter type for the life of a `NotesFlow`. The default is `NativeNotesChrome`.
 - With your own editor page, create one `NoteDocumentSession` for a note and call `close()` when it leaves the screen.
 
+## Folders and cards
+
+`NotesFlow` already shows native folder and note previews. For a custom list, use the same views without a model:
+
+```swift
+VStack(alignment: .leading) {
+    NoteFolderRow {
+        NoteFolderView(name: "Reading", count: 3)
+        NoteFolderView(name: "Weather", count: 1, state: .open)
+    }
+    NoteCardView(title: "Travel", excerpt: "A rainy day", date: .now,
+                 thumbnail: Image(systemName: "cloud.rain"))
+}
+```
+
+Wrap a view in a `Button` to open it. `NoteFolderRow` chooses compact art below 768 points. `NoteFolderView` also accepts an explicit `.desktop`, `.phone` or `.compact` size and `reservesMenuSpace: true` for a permanent control. The three states are `.closed`, `.open` and `.receiving`. Use `NoteCardView(item:)` for a `NoteItem`. `PaperSquircle(radius:)` exposes the same fourth-power corners for your own overlays. `NoteFolderGeometry` in the core projects the moving lip and samples the incoming card without importing SwiftUI.
+
 ## What your app provides
 
 `NotesHost` is the only way out. Nothing here opens a network connection.

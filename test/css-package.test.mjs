@@ -103,3 +103,12 @@ test("the packed stylesheet survives Tailwind before the host resolves BlockNote
     await rm(temporary, { recursive: true, force: true })
   }
 })
+
+test("the library ships its own stylesheet, consumes tokens and does not import a palette", async () => {
+  const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"))
+  assert.equal(manifest.exports["./library.css"], "./src/library.css")
+  const css = await readFile(join(root, "src/library.css"), "utf8")
+  assert.doesNotMatch(css, /@import\b|#[a-f\d]{3,8}\b/i)
+  for (const rule of ["var(--corner-smoothing-shape)", "var(--elev-2)", "var(--ring)", "@supports (corner-shape: squircle)", ".5432", "forced-colors: active", "prefers-reduced-motion: reduce"]) assert.ok(css.includes(rule), rule)
+  assert.doesNotThrow(() => postcss.parse(css))
+})

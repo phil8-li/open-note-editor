@@ -92,7 +92,7 @@ We ship on friday.
 | Builder | Use |
 | --- | --- |
 | `createVoiceBlocksTransaction` | Adds formatted blocks at the end |
-| `createVoiceInsertAtAnchorTransaction` | Adds them after the block where the recording started. Throws `VoiceAnchorStaleError` when that block is gone |
+| `createVoiceInsertAtAnchorTransaction` | Adds them after the block with the words where the recording started. A split can make that a new block, and a moved block takes the place along. Throws `VoiceAnchorStaleError` when the block was deleted, also when a new block has its id |
 | `createNoteTranscriptTransaction` | Adds plain paragraphs. Returns null for a repeat |
 | `createVoiceReplaceBlocksTransaction` | Swaps inserted blocks. With `expected`, it keeps blocks that the person edited and lists them in `keptBlockIds`. `replaced` always has the text of each removed block |
 

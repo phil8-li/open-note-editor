@@ -14,7 +14,7 @@ export type SelectionRange = {
 };
 export declare const VOICE_HISTORY_META_KEY = "openNoteEditorVoice";
 export type VoiceInsertionAnchor = {
-    /** Stable BlockNote `blockContainer` ID captured when Voice Mode started. */
+    /** ID of the BlockNote `blockContainer` around the place. A split can change it. Empty until a new block gets its ID. */
     blockId: string;
     /** Offset inside the block's body content at capture time. */
     relativeOffset: number;
@@ -45,9 +45,9 @@ export declare class VoiceAnchorStaleError extends Error {
 export declare function captureVoiceInsertionAnchor(state: EditorState): VoiceInsertionAnchor | null;
 /**
  * Map a captured `VoiceInsertionAnchor` through any local or remote ProseMirror transaction.
- * Preserves the exact block identity across peer insertions/deletions before the anchor, and
- * latches `valid: false` if the anchored block itself was deleted so a peer reusing the same ID
- * can never silently revive a stale anchor without explicit re-anchoring.
+ * The place stays between the same words: a split can take it into the new block, and a moved block takes it along.
+ * When the block was deleted, `valid` is false for ever. A new block with the same ID does not bring it back, also not
+ * in the same transaction: only an equal body proves a move.
  */
 export declare function mapVoiceInsertionAnchor(anchor: VoiceInsertionAnchor | null, tr: Transaction): VoiceInsertionAnchor | null;
 /** Resolve a stable `VoiceInsertionAnchor` against `doc`, distinguishing valid vs deleted/stale. */

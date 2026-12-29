@@ -40,7 +40,9 @@ Each layer imports only what is below it. The document layer imports no React an
 
 **Long note.** The document is complete. A node view gives each block outside the window one empty, hidden element, and the first one of a hidden run has the height of the run. The range follows the scroll position, both ends of the selection and the focused block. It does not move while an input method composes a word.
 
-**Sync.** The plugin knows the current view, and records each local step with its inverse. Received steps are applied by a rebase: undo the unsent steps, apply the received ones, apply the unsent ones again at mapped positions. A run of typing is one step. Moved blocks get a three-way merge, because ProseMirror sees a move as a delete and an insert. A pass follows each text that both sides moved, and removes the second copy, but only when the text is somewhere else in the note. After all rules, `keepWords` checks the result without trust in them. It counts each word: what both sides have, plus what each one added, minus what each one removed, must be in the note or in a conflict. An image counts by its address. So a wrong rule can repeat a text or report it, but not lose it in silence. Before an undo runs, the plugin compares what it would remove with what its edit had inserted, and adds steps that keep the rest. An undo that would still lose a word of another person is taken back. A batch ends where a change ends, and a move goes with the edits of others that it takes along. Otherwise the others would see the note without that text for a moment, and take it for deleted. The storage has one commit point, the `head` value.
+**Large tables.** Row views use the same principle, inside the ordinary table view. The column widths come from its `colgroup`. Overlapping rowspans stay together. The editor opens large tables in groups of independent rows so BlockNote need not build the entire grid for each cell.
+
+**Sync.** The plugin knows the current view, and records each local step with its inverse. Received steps are applied by a rebase: undo the unsent steps, apply the received ones, apply the unsent ones again at mapped positions. During a large rebase, intermediate ProseMirror documents share immutable pages of 256 blocks. Each page's size indexes positions. The initial and final documents use ordinary fragments, and history still sees every step, snapshot and mirror. A run of typing is one step. Moved blocks get a three-way merge, because ProseMirror sees a move as a delete and an insert. A pass follows each text that both sides moved, and removes the second copy, but only when the text is somewhere else in the note. After all rules, `keepWords` checks the result without trust in them. It counts each word: what both sides have, plus what each one added, minus what each one removed, must be in the note or in a conflict. An image counts by its address. So a wrong rule can repeat a text or report it, but not lose it in silence. Before an undo runs, the plugin compares what it would remove with what its edit had inserted, and adds steps that keep the rest. An undo that would still lose a word of another person is taken back. A batch ends where a change ends, and a move goes with the edits of others that it takes along. Otherwise the others would see the note without that text for a moment, and take it for deleted. The storage has one commit point, the `head` value.
 
 ## Invariants
 
@@ -74,10 +76,12 @@ Each layer imports only what is below it. The document layer imports no React an
 | `src/sync.ts` | Plugin, rebase, server for tests, storage, loop |
 | `src/block-actions.ts` | The schema, and delete, duplicate, align, move |
 | `src/transactions.ts`, `src/auto-format.ts`, `src/operation-id.ts` | Format and voice builders, plan check, the rule for operation ids |
-| `src/block-window.ts`, `src/window-schema.ts` | Which blocks are in the page, and list numbers for them |
+| `src/approved-format.ts` | A format plan on a note that changed: the engine decides for each block, and the native nodes keep comment marks |
+| `src/block-window.ts`, `src/table-window.ts`, `src/window-schema.ts` | Which blocks and table rows are in the page, and list numbers |
 | `src/note-editor.tsx` | The complete editor. `note-state.ts` opens a note in it, `note-snapshot.ts` reads it |
 | `src/use-voice-note.ts`, `src/voice-*.ts*`, `src/local-voice-provider.ts`, `src/external-voice-provider.ts` | Voice |
 | `src/fast-justify.ts` | Line breaking, as decorations |
 | `src/*-transition.ts`, `src/content-transform.ts` | Animations of a format |
+| `src/library.tsx` | Opt-in React previews; `folder-geometry.ts` projects the lip, `folder-flight.ts` draws one copy, `note-move.tsx` scopes gestures to a mounted library |
 | `src/table-layout.ts`, `src/mobile-posture.ts` | Pure helpers for tables and phones |
 | `server/` | Speech server in Python. [Guide](../server/README.md) |

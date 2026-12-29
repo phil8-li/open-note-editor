@@ -140,16 +140,16 @@ test("a 640px column uses the wide toolbar and shifts within its 1100px boundary
     const pane = document.querySelector("#root")
     const original = pane.style.cssText
     try {
-      Object.assign(pane.style, { boxSizing: "border-box", maxWidth: "1100px", height: "500px", padding: "100px 40px 0 420px", marginLeft: "60px" })
-      // Text at the right edge puts the bar beyond the column with any font.
-      await host.mount({ surface: true, boundary: pane, initialBlocks: [
-        { id: "a", type: "paragraph", props: { textAlignment: "right" }, content: "Keep this" }] })
+      Object.assign(pane.style, { boxSizing: "border-box", maxWidth: "1100px", height: "500px", padding: "100px 40px 0 420px", marginLeft: "60px", textIndent: "380px" })
+      // Text this far right pushes the bar past the column edge with any font.
+      await host.mount({ surface: true, boundary: pane, type: "paragraph", text: "Keep this" })
       const column = document.querySelector(".one-editor")
       const widths = [column.offsetWidth, pane.offsetWidth]
+      // The position is rounded to whole pixels, the width of text is not.
       const fits = () => {
         const bar = document.querySelector(".one-selection-bar")?.getBoundingClientRect()
-        const bounds = pane.getBoundingClientRect()
-        return bar && bar.right > column.getBoundingClientRect().right && bar.right <= bounds.right &&
+        const bounds = pane.getBoundingClientRect(), text = column.getBoundingClientRect()
+        return bar && bar.right > text.right && bar.right <= bounds.right + 1 &&
           bar.left >= bounds.left && bar.top >= bounds.top && bar.bottom <= bounds.bottom
       }
       await host.wait(fits)

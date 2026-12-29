@@ -13,7 +13,7 @@ on:
         default: "de41f815ba97788e7c71c3cfc369a89df44ed64c"
         type: string
       runner:
-        description: "macOS runner label (default: macos-15-intel for Xcode 16 + iOS 18)"
+        description: "macOS runner label (default: macos-15-intel for reliable runner acquisition with Xcode 16 + iOS 18)"
         required: false
         default: "macos-15-intel"
         type: choice
@@ -33,13 +33,24 @@ concurrency:
 env:
   # Pinned full commit SHA of phil8-li/open-design-system used by NotesLab on push/PR.
   DEFAULT_ODS_SHA: de41f815ba97788e7c71c3cfc369a89df44ed64c
+  XCODEGEN_VERSION: "2.49.1"
+  XCODEGEN_SHA256: "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
 
+# Two parallel lanes keep at most 2 macOS jobs queued at any time (avoiding
+# GitHub's 15-minute runner acquisition timeout) while keeping every individual
+# job under 20 minutes with zero tests dropped.
+#
+#   Lane A (Standalone, zero open-design-system):
+#     notesui-blank-and-e11 -> notesui-swiftpm-tests -> notesstandalone-build
+#       -> notesstandalone-ui-iphone-1 -> notesstandalone-ui-iphone-2
+#   Lane B (NotesLab integration with pinned open-design-system):
+#     noteslab-build -> noteslab-ui-iphone-1 -> noteslab-ui-iphone-2
+#       -> noteslab-ui-ipad-1 -> noteslab-ui-ipad-2
 jobs:
-  # Standalone verification: NEVER checks out open-design-system.
-  notesui-standalone:
+  # Lane A.1 — Standalone verification: NEVER checks out open-design-system.
+  notesui-blank-and-e11:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
-    # On Intel, package checks can take 35 minutes before the iPhone UI suite starts.
-    timeout-minutes: 100
+    timeout-minutes: 30
     steps:
       - name: Checkout open-note-editor
         uses: actions/checkout@v4
@@ -81,47 +92,24 @@ jobs:
           swift --version
           xcrun simctl list devices available
 
-      - name: Ensure XcodeGen is installed
-        run: |
-          set -euo pipefail
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            XG_DIR="$RUNNER_TEMP/xcodegen-pkg"
-            rm -rf "$XG_DIR"
-            mkdir -p "$XG_DIR"
-            XCODEGEN_VERSION="2.49.1"
-            XCODEGEN_SHA256="85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
-            if curl -fsSL --retry 3 --retry-delay 2 -o "$XG_DIR/xcodegen.zip" \
-              "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" \
-              && printf '%s  %s\n' "$XCODEGEN_SHA256" "$XG_DIR/xcodegen.zip" | shasum -a 256 -c - \
-              && unzip -q "$XG_DIR/xcodegen.zip" -d "$XG_DIR"; then
-              xattr -dr com.apple.quarantine "$XG_DIR" 2>/dev/null || true
-              XG_EXE="$(find "$XG_DIR" -maxdepth 3 -type f -name xcodegen -print -quit || true)"
-              if [[ -n "$XG_EXE" ]]; then
-                chmod +x "$XG_EXE"
-                XG_BIN="$(dirname "$XG_EXE")"
-                export PATH="$XG_BIN:$PATH"
-                if xcodegen --version >/dev/null 2>&1; then
-                  echo "$XG_BIN" >> "$GITHUB_PATH"
-                fi
-              fi
-            fi
-            if ! command -v xcodegen >/dev/null 2>&1 || ! xcodegen --version >/dev/null 2>&1; then
-              echo "Prebuilt XcodeGen unavailable; falling back to Homebrew."
-              brew install xcodegen
-            fi
-          fi
-          xcodegen --version
-
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ios/Scripts/verify-e11-roundtrip.mjs
 
-      - name: Install Node dependencies for E11 round-trip verification
+      - name: Install Node runtime dependencies for E11 round-trip verification
         id: npm_ci
-        run: npm ci
+        run: |
+          set -euo pipefail
+          test ! -d open-design-system
+          npm ci --omit=dev
+          test ! -d node_modules/@phil8-li/open-design-system
 
-      - name: Select iOS 18+ simulators
+      - name: Select and boot iOS 18+ iPhone simulator
         id: sims
         run: |
           set -euo pipefail
@@ -184,7 +172,11 @@ jobs:
 
           print(f"Selected iPhone: {iphone['name']} ({iphone['udid']}) on {iphone_rt}")
           PY
-          mkdir -p "$RUNNER_TEMP/xcresults" "$RUNNER_TEMP/screenshots"
+          IPHONE_UDID="$(awk -F= '$1=="IPHONE_UDID"{val=$2} END{print val}' "$GITHUB_ENV")"
+          test -n "$IPHONE_UDID"
+          xcrun simctl shutdown all || true
+          xcrun simctl boot "$IPHONE_UDID" || true
+          xcrun simctl bootstatus "$IPHONE_UDID" -b
 
       - name: Verify Package.swift has zero MobileUI or external dependencies
         if: ${{ !cancelled() }}
@@ -218,103 +210,26 @@ jobs:
         run: |
           set -euo pipefail
           test ! -d open-design-system
-          xcrun simctl shutdown all || true
-          xcrun simctl boot "$IPHONE_UDID" || true
-          xcrun simctl bootstatus "$IPHONE_UDID" -b
+          if ! xcrun simctl list devices booted | grep -Fq "$IPHONE_UDID"; then
+            xcrun simctl boot "$IPHONE_UDID" || true
+            xcrun simctl bootstatus "$IPHONE_UDID" -b
+          fi
           bash ios/Scripts/verify-blank-consumer.sh
-
-      - name: Run NotesUI SwiftPM tests on iOS 18+ Simulator
-        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          xcrun simctl shutdown all || true
-          xcrun simctl boot "$IPHONE_UDID" || true
-          xcrun simctl bootstatus "$IPHONE_UDID" -b
-          xcodebuild -list
-          SCHEME="$(xcodebuild -list -json 2>/dev/null | python3 -c '
-          import json, sys
-          raw = sys.stdin.read()
-          start = raw.find("{")
-          if start == -1:
-              print("NotesUI")
-              raise SystemExit(0)
-          data = json.loads(raw[start:])
-          schemes = data.get("workspace", data.get("project", {})).get("schemes", [])
-          print("NotesUI-Package" if "NotesUI-Package" in schemes else "NotesUI")
-          ')"
-          echo "Using scheme: $SCHEME"
-          rm -rf "$RUNNER_TEMP/xcresults/NotesUI-Tests.xcresult"
-          xcodebuild test \
-            -scheme "$SCHEME" \
-            -destination "platform=iOS Simulator,id=${IPHONE_UDID}" \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData/NotesUI" \
-            -parallel-testing-enabled NO \
-            -only-testing:NotesCoreTests \
-            -only-testing:NotesUITests \
-            -resultBundlePath "$RUNNER_TEMP/xcresults/NotesUI-Tests.xcresult" \
-            CODE_SIGNING_REQUIRED=NO \
-            DEVELOPMENT_TEAM=""
 
       - name: Run E11 Web <-> Swift <-> Web round-trip verifier
         if: ${{ !cancelled() && steps.npm_ci.outcome == 'success' }}
-        run: node ios/Scripts/verify-e11-roundtrip.mjs
-
-      - name: Generate NotesStandalone Xcode project (without MobileUI)
-        id: gen_standalone
-        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
         run: |
           set -euo pipefail
           test ! -d open-design-system
-          bash ios/Examples/NotesStandalone/generate.sh
-          xcodebuild -project ios/Examples/NotesStandalone/NotesStandalone.xcodeproj -list
+          test ! -d node_modules/@phil8-li/open-design-system
+          node ios/Scripts/verify-e11-roundtrip.mjs
 
-      - name: Run NotesStandaloneUITests on iPhone Simulator
-        if: ${{ !cancelled() && steps.gen_standalone.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          xcrun simctl shutdown all || true
-          xcrun simctl boot "$IPHONE_UDID" || true
-          xcrun simctl bootstatus "$IPHONE_UDID" -b
-          rm -rf "$RUNNER_TEMP/xcresults/NotesStandalone-iPhone.xcresult"
-          xcodebuild test \
-            -project ios/Examples/NotesStandalone/NotesStandalone.xcodeproj \
-            -scheme NotesStandalone \
-            -destination "platform=iOS Simulator,id=${IPHONE_UDID}" \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData/NotesStandalone" \
-            -parallel-testing-enabled NO \
-            -only-testing:NotesStandaloneUITests \
-            -resultBundlePath "$RUNNER_TEMP/xcresults/NotesStandalone-iPhone.xcresult" \
-            CODE_SIGNING_REQUIRED=NO \
-            DEVELOPMENT_TEAM=""
-
-      - name: Export screenshot attachments from xcresult bundles
-        if: always()
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          for bundle in "$RUNNER_TEMP/xcresults"/*.xcresult; do
-            name="$(basename "$bundle" .xcresult)"
-            out_dir="$RUNNER_TEMP/screenshots/$name"
-            mkdir -p "$out_dir"
-            xcrun xcresulttool export attachments --path "$bundle" --output-path "$out_dir" || true
-          done
-          find "$RUNNER_TEMP/screenshots" -maxdepth 3 -type f | sort || true
-
-      - name: Upload standalone xcresult bundles and screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: notesui-standalone-ios-xcresults
-          path: |
-            ${{ runner.temp }}/xcresults
-            ${{ runner.temp }}/screenshots
-          if-no-files-found: warn
-          retention-days: 14
-
-  # Combined integration verification on a fresh runner with both MobileUI and NotesUI.
-  noteslab-integration:
+  # Lane A.2 — Standalone SwiftPM tests: NEVER checks out open-design-system.
+  notesui-swiftpm-tests:
+    needs: notesui-blank-and-e11
+    if: ${{ !cancelled() }}
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - name: Checkout open-note-editor
         uses: actions/checkout@v4
@@ -354,40 +269,8 @@ jobs:
           sudo xcode-select -s "$SELECTED_APP/Contents/Developer"
           xcodebuild -version
           swift --version
-          xcrun simctl list devices available
 
-      - name: Ensure XcodeGen is installed
-        run: |
-          set -euo pipefail
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            XG_DIR="$RUNNER_TEMP/xcodegen-pkg"
-            rm -rf "$XG_DIR"
-            mkdir -p "$XG_DIR"
-            XCODEGEN_VERSION="2.49.1"
-            XCODEGEN_SHA256="85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
-            if curl -fsSL --retry 3 --retry-delay 2 -o "$XG_DIR/xcodegen.zip" \
-              "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" \
-              && printf '%s  %s\n' "$XCODEGEN_SHA256" "$XG_DIR/xcodegen.zip" | shasum -a 256 -c - \
-              && unzip -q "$XG_DIR/xcodegen.zip" -d "$XG_DIR"; then
-              xattr -dr com.apple.quarantine "$XG_DIR" 2>/dev/null || true
-              XG_EXE="$(find "$XG_DIR" -maxdepth 3 -type f -name xcodegen -print -quit || true)"
-              if [[ -n "$XG_EXE" ]]; then
-                chmod +x "$XG_EXE"
-                XG_BIN="$(dirname "$XG_EXE")"
-                export PATH="$XG_BIN:$PATH"
-                if xcodegen --version >/dev/null 2>&1; then
-                  echo "$XG_BIN" >> "$GITHUB_PATH"
-                fi
-              fi
-            fi
-            if ! command -v xcodegen >/dev/null 2>&1 || ! xcodegen --version >/dev/null 2>&1; then
-              echo "Prebuilt XcodeGen unavailable; falling back to Homebrew."
-              brew install xcodegen
-            fi
-          fi
-          xcodegen --version
-
-      - name: Select iOS 18+ simulators
+      - name: Select and boot iOS 18+ iPhone simulator
         id: sims
         run: |
           set -euo pipefail
@@ -443,32 +326,730 @@ jobs:
           if not iphone:
               sys.exit(f"ERROR: no available iOS 18+ iPhone simulator found <= SDK {os.environ['SDK_VERSION']}")
 
-          ipad, ipad_rt = pick("iPad", ["iPad Air 11-inch (M2)", "iPad Air 11-inch (M3)", "iPad Pro 11-inch (M4)", "iPad (10th generation)"])
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"IPHONE_UDID={iphone['udid']}\n")
+              env.write(f"IPHONE_NAME={iphone['name']}\n")
+              env.write(f"IPHONE_RUNTIME={iphone_rt}\n")
+
+          print(f"Selected iPhone: {iphone['name']} ({iphone['udid']}) on {iphone_rt}")
+          PY
+          IPHONE_UDID="$(awk -F= '$1=="IPHONE_UDID"{val=$2} END{print val}' "$GITHUB_ENV")"
+          test -n "$IPHONE_UDID"
+          mkdir -p "$RUNNER_TEMP/xcresults" "$RUNNER_TEMP/screenshots"
+          xcrun simctl shutdown all || true
+          xcrun simctl boot "$IPHONE_UDID" || true
+          xcrun simctl bootstatus "$IPHONE_UDID" -b
+
+      - name: Run NotesUI SwiftPM tests on iOS 18+ Simulator
+        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          test ! -d open-design-system
+          xcodebuild -list
+          SCHEME="$(xcodebuild -list -json 2>/dev/null | python3 -c '
+          import json, sys
+          raw = sys.stdin.read()
+          start = raw.find("{")
+          if start == -1:
+              print("NotesUI")
+              raise SystemExit(0)
+          data = json.loads(raw[start:])
+          schemes = data.get("workspace", data.get("project", {})).get("schemes", [])
+          print("NotesUI-Package" if "NotesUI-Package" in schemes else "NotesUI")
+          ')"
+          echo "Using scheme: $SCHEME"
+          rm -rf "$RUNNER_TEMP/xcresults/NotesUI-Tests.xcresult"
+          xcodebuild test \
+            -scheme "$SCHEME" \
+            -destination "platform=iOS Simulator,id=${IPHONE_UDID}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData/NotesUI" \
+            -parallel-testing-enabled NO \
+            -only-testing:NotesCoreTests \
+            -only-testing:NotesUITests \
+            -resultBundlePath "$RUNNER_TEMP/xcresults/NotesUI-Tests.xcresult" \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" \
+            ONLY_ACTIVE_ARCH=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO
+
+      - name: Export screenshot attachments from xcresult bundles
+        if: always()
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for bundle in "$RUNNER_TEMP/xcresults"/*.xcresult; do
+            name="$(basename "$bundle" .xcresult)"
+            out_dir="$RUNNER_TEMP/screenshots/$name"
+            mkdir -p "$out_dir"
+            xcrun xcresulttool export attachments --path "$bundle" --output-path "$out_dir" || true
+          done
+          find "$RUNNER_TEMP/screenshots" -maxdepth 3 -type f | sort || true
+
+      - name: Upload SwiftPM xcresult bundles and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notesui-swiftpm-ios-xcresults
+          path: |
+            ${{ runner.temp }}/xcresults
+            ${{ runner.temp }}/screenshots
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Lane A.3 — Standalone NotesStandalone build: NEVER checks out open-design-system.
+  notesstandalone-build:
+    needs: notesui-swiftpm-tests
+    if: ${{ !cancelled() }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout open-note-editor
+        uses: actions/checkout@v4
+
+      - name: Select Xcode (prefer 16)
+        run: |
+          set -euo pipefail
+          SELECTED_APP="$(python3 - <<'PY'
+          import glob, os, re, subprocess, sys
+
+          xcode16 = []
+          newer = []
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              xb = os.path.join(app, "Contents", "Developer", "usr", "bin", "xcodebuild")
+              if not os.path.isfile(xb):
+                  continue
+              out = subprocess.check_output([xb, "-version"], text=True)
+              m = re.search(r"Xcode\s+(\d+)\.(\d+)(?:\.(\d+))?", out)
+              if not m:
+                  continue
+              ver = tuple(int(x or 0) for x in m.groups())
+              if ver[0] == 16:
+                  xcode16.append((ver, app))
+              elif ver[0] > 16:
+                  newer.append((ver, app))
+
+          candidates = xcode16 or newer
+          if not candidates:
+              available = sorted(glob.glob("/Applications/Xcode*.app"))
+              sys.exit(f"ERROR: no Xcode 16+ installation found. Available: {available}")
+
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          print(candidates[0][1])
+          PY
+          )"
+          echo "Selected Xcode: $SELECTED_APP"
+          sudo xcode-select -s "$SELECTED_APP/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
+      - name: Check preinstalled XcodeGen
+        id: preinstalled_xcodegen
+        run: |
+          set -euo pipefail
+          if command -v xcodegen >/dev/null 2>&1 && xcodegen --version >/dev/null 2>&1; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache verified XcodeGen binary
+        if: ${{ steps.preinstalled_xcodegen.outputs.installed != 'true' }}
+        id: xcodegen_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xcodegen-cache
+          key: xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODEGEN_VERSION }}-${{ env.XCODEGEN_SHA256 }}
+
+      - name: Ensure XcodeGen is installed
+        run: |
+          set -euo pipefail
+          xcodegen_works() {
+            command -v xcodegen >/dev/null 2>&1 && xcodegen --version >/dev/null 2>&1
+          }
+          XG_CACHE_DIR="$RUNNER_TEMP/xcodegen-cache"
+          if ! xcodegen_works && [[ -d "$XG_CACHE_DIR" ]]; then
+            XG_EXE="$(find "$XG_CACHE_DIR" -maxdepth 3 -type f -name xcodegen -print -quit || true)"
+            if [[ -n "$XG_EXE" ]]; then
+              chmod +x "$XG_EXE"
+              XG_BIN="$(dirname "$XG_EXE")"
+              export PATH="$XG_BIN:$PATH"
+              hash -r
+              if xcodegen_works; then
+                echo "$XG_BIN" >> "$GITHUB_PATH"
+              fi
+            fi
+          fi
+          if ! xcodegen_works; then
+            XG_DIR="$RUNNER_TEMP/xcodegen-pkg"
+            rm -rf "$XG_DIR"
+            mkdir -p "$XG_DIR"
+            if curl -fsSL --retry 3 --retry-delay 2 -o "$XG_DIR/xcodegen.zip" \
+              "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" \
+              && printf '%s  %s\n' "$XCODEGEN_SHA256" "$XG_DIR/xcodegen.zip" | shasum -a 256 -c - \
+              && unzip -q "$XG_DIR/xcodegen.zip" -d "$XG_DIR"; then
+              xattr -dr com.apple.quarantine "$XG_DIR" 2>/dev/null || true
+              XG_EXE="$(find "$XG_DIR" -maxdepth 3 -type f -name xcodegen -print -quit || true)"
+              if [[ -n "$XG_EXE" ]]; then
+                chmod +x "$XG_EXE"
+                XG_BIN="$(dirname "$XG_EXE")"
+                export PATH="$XG_BIN:$PATH"
+                hash -r
+                if xcodegen_works; then
+                  rm -rf "$XG_CACHE_DIR"
+                  mkdir -p "$XG_CACHE_DIR"
+                  rm -f "$XG_DIR/xcodegen.zip"
+                  cp -R "$XG_DIR"/. "$XG_CACHE_DIR"/
+                  CACHED_EXE="$(find "$XG_CACHE_DIR" -maxdepth 3 -type f -name xcodegen -print -quit)"
+                  CACHED_BIN="$(dirname "$CACHED_EXE")"
+                  export PATH="$CACHED_BIN:$PATH"
+                  hash -r
+                  echo "$CACHED_BIN" >> "$GITHUB_PATH"
+                fi
+              fi
+            fi
+            if ! xcodegen_works; then
+              echo "Prebuilt XcodeGen unavailable; falling back to Homebrew (uncached)."
+              brew install xcodegen
+              hash -r
+            fi
+          fi
+          xcodegen --version
+
+      - name: Generate and build-for-testing NotesStandalone (without MobileUI)
+        run: |
+          set -euo pipefail
+          test ! -d open-design-system
+          bash ios/Examples/NotesStandalone/generate.sh
+          xcodebuild -project ios/Examples/NotesStandalone/NotesStandalone.xcodeproj -list
+          xcodebuild build-for-testing \
+            -project ios/Examples/NotesStandalone/NotesStandalone.xcodeproj \
+            -scheme NotesStandalone \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData/NotesStandalone" \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" \
+            ONLY_ACTIVE_ARCH=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO
+          mkdir -p "$RUNNER_TEMP/products-bundle"
+          tar -czf "$RUNNER_TEMP/products-bundle/notesstandalone-products.tar.gz" \
+            -C "$RUNNER_TEMP/DerivedData/NotesStandalone/Build/Products" .
+
+      - name: Upload NotesStandalone test products
+        uses: actions/upload-artifact@v4
+        with:
+          name: notesstandalone-test-products
+          path: ${{ runner.temp }}/products-bundle/notesstandalone-products.tar.gz
+          retention-days: 1
+
+  # Lane A.4 — Standalone NotesStandalone UI tests shard 1/2 (NO open-design-system).
+  notesstandalone-ui-iphone-1:
+    needs: notesstandalone-build
+    if: ${{ !cancelled() && needs.notesstandalone-build.result == 'success' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout open-note-editor
+        uses: actions/checkout@v4
+
+      - name: Select Xcode (prefer 16)
+        run: |
+          set -euo pipefail
+          SELECTED_APP="$(python3 - <<'PY'
+          import glob, os, re, subprocess, sys
+
+          xcode16 = []
+          newer = []
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              xb = os.path.join(app, "Contents", "Developer", "usr", "bin", "xcodebuild")
+              if not os.path.isfile(xb):
+                  continue
+              out = subprocess.check_output([xb, "-version"], text=True)
+              m = re.search(r"Xcode\s+(\d+)\.(\d+)(?:\.(\d+))?", out)
+              if not m:
+                  continue
+              ver = tuple(int(x or 0) for x in m.groups())
+              if ver[0] == 16:
+                  xcode16.append((ver, app))
+              elif ver[0] > 16:
+                  newer.append((ver, app))
+
+          candidates = xcode16 or newer
+          if not candidates:
+              available = sorted(glob.glob("/Applications/Xcode*.app"))
+              sys.exit(f"ERROR: no Xcode 16+ installation found. Available: {available}")
+
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          print(candidates[0][1])
+          PY
+          )"
+          echo "Selected Xcode: $SELECTED_APP"
+          sudo xcode-select -s "$SELECTED_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Download NotesStandalone test products
+        uses: actions/download-artifact@v4
+        with:
+          name: notesstandalone-test-products
+          path: ${{ runner.temp }}/products-bundle
+
+      - name: Select and boot iOS 18+ iPhone simulator
+        id: sims
+        run: |
+          set -euo pipefail
+          SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "iphonesimulator SDK version: $SDK_VERSION"
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
+          SDK_VERSION="$SDK_VERSION" python3 - <<'PY'
+          import json, os, re, sys
+
+          sdk_parts = [int(p) for p in os.environ["SDK_VERSION"].strip().split(".")]
+          while len(sdk_parts) < 3:
+              sdk_parts.append(0)
+          sdk_ver = tuple(sdk_parts[:3])
+
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "simulators.json"), "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          devices_by_runtime = data.get("devices", {})
+          ios18_runtimes = []
+          ios_newer_runtimes = []
+          for rt in devices_by_runtime:
+              m = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$", rt)
+              if not m:
+                  continue
+              ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+              if ver[0] < 18 or ver > sdk_ver:
+                  continue
+              if ver[0] == 18:
+                  ios18_runtimes.append((ver, rt))
+              else:
+                  ios_newer_runtimes.append((ver, rt))
+
+          ios18_runtimes.sort(key=lambda item: item[0], reverse=True)
+          ios_newer_runtimes.sort(key=lambda item: item[0], reverse=True)
+          candidate_runtimes = ios18_runtimes or ios_newer_runtimes
+
+          def pick(family, preferred):
+              for _, rt in candidate_runtimes:
+                  avail = [
+                      d for d in devices_by_runtime.get(rt, [])
+                      if d.get("isAvailable") and family in d.get("name", "")
+                  ]
+                  if not avail:
+                      continue
+                  for pref in preferred:
+                      for d in avail:
+                          if d.get("name") == pref:
+                              return d, rt
+                  return avail[0], rt
+              return None, None
+
+          iphone, iphone_rt = pick("iPhone", ["iPhone 16", "iPhone 16 Pro", "iPhone 16 Plus", "iPhone 15"])
+          if not iphone:
+              sys.exit(f"ERROR: no available iOS 18+ iPhone simulator found <= SDK {os.environ['SDK_VERSION']}")
 
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
               env.write(f"IPHONE_UDID={iphone['udid']}\n")
               env.write(f"IPHONE_NAME={iphone['name']}\n")
               env.write(f"IPHONE_RUNTIME={iphone_rt}\n")
-              if ipad:
-                  env.write(f"IPAD_UDID={ipad['udid']}\n")
-                  env.write(f"IPAD_NAME={ipad['name']}\n")
-                  env.write(f"IPAD_RUNTIME={ipad_rt}\n")
-              else:
-                  env.write("IPAD_UDID=\n")
-                  env.write("IPAD_NAME=\n")
-                  env.write("IPAD_RUNTIME=\n")
 
           print(f"Selected iPhone: {iphone['name']} ({iphone['udid']}) on {iphone_rt}")
-          if ipad:
-              print(f"Selected iPad: {ipad['name']} ({ipad['udid']}) on {ipad_rt}")
-          else:
-              print("No available iOS 18+ iPad simulator found; iPad check will be skipped.")
           PY
+          IPHONE_UDID="$(awk -F= '$1=="IPHONE_UDID"{val=$2} END{print val}' "$GITHUB_ENV")"
+          test -n "$IPHONE_UDID"
           mkdir -p "$RUNNER_TEMP/xcresults" "$RUNNER_TEMP/screenshots"
+          xcrun simctl shutdown all || true
+          xcrun simctl boot "$IPHONE_UDID" || true
+          xcrun simctl bootstatus "$IPHONE_UDID" -b
+
+      - name: Run NotesStandaloneUITests shard 1/2 on iPhone Simulator
+        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
+        env:
+          SHARD_INDEX: "1"
+          SHARD_COUNT: "2"
+        run: |
+          set -euo pipefail
+          test ! -d open-design-system
+          PRODUCTS_DIR="$RUNNER_TEMP/DerivedData/NotesStandalone/Build/Products"
+          rm -rf "$PRODUCTS_DIR"
+          mkdir -p "$PRODUCTS_DIR"
+          tar -xzf "$RUNNER_TEMP/products-bundle/notesstandalone-products.tar.gz" -C "$PRODUCTS_DIR"
+          XCTESTRUN="$(find "$PRODUCTS_DIR" -maxdepth 1 -name '*.xctestrun' -print -quit)"
+          test -n "$XCTESTRUN"
+          echo "Using xctestrun: $XCTESTRUN"
+
+          ONLY_ARGS=()
+          while IFS= read -r test_id; do
+            [[ -n "$test_id" ]] && ONLY_ARGS+=("-only-testing:${test_id}")
+          done < <(python3 - <<'PY'
+          import os, re, sys
+
+          path = "ios/Examples/NotesStandalone/NotesStandaloneUITests/NotesStandaloneUITests.swift"
+          with open(path, "r", encoding="utf-8") as fh:
+              src = fh.read()
+          methods = re.findall(r"\bfunc\s+(test[A-Za-z0-9_]+)\s*\(\s*\)(?:\s+async)?(?:\s+throws)?", src)
+          if len(methods) < 18:
+              sys.exit(f"ERROR: expected >= 18 NotesStandaloneUITests methods, found {len(methods)}")
+          shard_idx = int(os.environ["SHARD_INDEX"]) - 1
+          shard_cnt = int(os.environ["SHARD_COUNT"])
+          selected = [m for i, m in enumerate(methods) if i % shard_cnt == shard_idx]
+          if not selected:
+              sys.exit("ERROR: shard selected 0 tests")
+          print(f"Shard {shard_idx + 1}/{shard_cnt}: {len(selected)}/{len(methods)} tests", file=sys.stderr)
+          for m in selected:
+              print(f"NotesStandaloneUITests/NotesStandaloneUITests/{m}")
+          PY
+          )
+
+          rm -rf "$RUNNER_TEMP/xcresults/NotesStandalone-iPhone-shard-1.xcresult"
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "platform=iOS Simulator,id=${IPHONE_UDID}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData/NotesStandalone" \
+            -parallel-testing-enabled NO \
+            "${ONLY_ARGS[@]}" \
+            -resultBundlePath "$RUNNER_TEMP/xcresults/NotesStandalone-iPhone-shard-1.xcresult" \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM=""
+
+      - name: Export screenshot attachments from xcresult bundles
+        if: always()
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for bundle in "$RUNNER_TEMP/xcresults"/*.xcresult; do
+            name="$(basename "$bundle" .xcresult)"
+            out_dir="$RUNNER_TEMP/screenshots/$name"
+            mkdir -p "$out_dir"
+            xcrun xcresulttool export attachments --path "$bundle" --output-path "$out_dir" || true
+          done
+          find "$RUNNER_TEMP/screenshots" -maxdepth 3 -type f | sort || true
+
+      - name: Upload NotesStandalone shard 1 xcresult bundles and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notesstandalone-ui-iphone-shard-1-ios-xcresults
+          path: |
+            ${{ runner.temp }}/xcresults
+            ${{ runner.temp }}/screenshots
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Lane A.5 — Standalone NotesStandalone UI tests shard 2/2 (NO open-design-system).
+  notesstandalone-ui-iphone-2:
+    needs: [notesstandalone-build, notesstandalone-ui-iphone-1]
+    if: ${{ !cancelled() && needs.notesstandalone-build.result == 'success' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout open-note-editor
+        uses: actions/checkout@v4
+
+      - name: Select Xcode (prefer 16)
+        run: |
+          set -euo pipefail
+          SELECTED_APP="$(python3 - <<'PY'
+          import glob, os, re, subprocess, sys
+
+          xcode16 = []
+          newer = []
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              xb = os.path.join(app, "Contents", "Developer", "usr", "bin", "xcodebuild")
+              if not os.path.isfile(xb):
+                  continue
+              out = subprocess.check_output([xb, "-version"], text=True)
+              m = re.search(r"Xcode\s+(\d+)\.(\d+)(?:\.(\d+))?", out)
+              if not m:
+                  continue
+              ver = tuple(int(x or 0) for x in m.groups())
+              if ver[0] == 16:
+                  xcode16.append((ver, app))
+              elif ver[0] > 16:
+                  newer.append((ver, app))
+
+          candidates = xcode16 or newer
+          if not candidates:
+              available = sorted(glob.glob("/Applications/Xcode*.app"))
+              sys.exit(f"ERROR: no Xcode 16+ installation found. Available: {available}")
+
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          print(candidates[0][1])
+          PY
+          )"
+          echo "Selected Xcode: $SELECTED_APP"
+          sudo xcode-select -s "$SELECTED_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Download NotesStandalone test products
+        uses: actions/download-artifact@v4
+        with:
+          name: notesstandalone-test-products
+          path: ${{ runner.temp }}/products-bundle
+
+      - name: Select and boot iOS 18+ iPhone simulator
+        id: sims
+        run: |
+          set -euo pipefail
+          SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "iphonesimulator SDK version: $SDK_VERSION"
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
+          SDK_VERSION="$SDK_VERSION" python3 - <<'PY'
+          import json, os, re, sys
+
+          sdk_parts = [int(p) for p in os.environ["SDK_VERSION"].strip().split(".")]
+          while len(sdk_parts) < 3:
+              sdk_parts.append(0)
+          sdk_ver = tuple(sdk_parts[:3])
+
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "simulators.json"), "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          devices_by_runtime = data.get("devices", {})
+          ios18_runtimes = []
+          ios_newer_runtimes = []
+          for rt in devices_by_runtime:
+              m = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$", rt)
+              if not m:
+                  continue
+              ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+              if ver[0] < 18 or ver > sdk_ver:
+                  continue
+              if ver[0] == 18:
+                  ios18_runtimes.append((ver, rt))
+              else:
+                  ios_newer_runtimes.append((ver, rt))
+
+          ios18_runtimes.sort(key=lambda item: item[0], reverse=True)
+          ios_newer_runtimes.sort(key=lambda item: item[0], reverse=True)
+          candidate_runtimes = ios18_runtimes or ios_newer_runtimes
+
+          def pick(family, preferred):
+              for _, rt in candidate_runtimes:
+                  avail = [
+                      d for d in devices_by_runtime.get(rt, [])
+                      if d.get("isAvailable") and family in d.get("name", "")
+                  ]
+                  if not avail:
+                      continue
+                  for pref in preferred:
+                      for d in avail:
+                          if d.get("name") == pref:
+                              return d, rt
+                  return avail[0], rt
+              return None, None
+
+          iphone, iphone_rt = pick("iPhone", ["iPhone 16", "iPhone 16 Pro", "iPhone 16 Plus", "iPhone 15"])
+          if not iphone:
+              sys.exit(f"ERROR: no available iOS 18+ iPhone simulator found <= SDK {os.environ['SDK_VERSION']}")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"IPHONE_UDID={iphone['udid']}\n")
+              env.write(f"IPHONE_NAME={iphone['name']}\n")
+              env.write(f"IPHONE_RUNTIME={iphone_rt}\n")
+
+          print(f"Selected iPhone: {iphone['name']} ({iphone['udid']}) on {iphone_rt}")
+          PY
+          IPHONE_UDID="$(awk -F= '$1=="IPHONE_UDID"{val=$2} END{print val}' "$GITHUB_ENV")"
+          test -n "$IPHONE_UDID"
+          mkdir -p "$RUNNER_TEMP/xcresults" "$RUNNER_TEMP/screenshots"
+          xcrun simctl shutdown all || true
+          xcrun simctl boot "$IPHONE_UDID" || true
+          xcrun simctl bootstatus "$IPHONE_UDID" -b
+
+      - name: Run NotesStandaloneUITests shard 2/2 on iPhone Simulator
+        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
+        env:
+          SHARD_INDEX: "2"
+          SHARD_COUNT: "2"
+        run: |
+          set -euo pipefail
+          test ! -d open-design-system
+          PRODUCTS_DIR="$RUNNER_TEMP/DerivedData/NotesStandalone/Build/Products"
+          rm -rf "$PRODUCTS_DIR"
+          mkdir -p "$PRODUCTS_DIR"
+          tar -xzf "$RUNNER_TEMP/products-bundle/notesstandalone-products.tar.gz" -C "$PRODUCTS_DIR"
+          XCTESTRUN="$(find "$PRODUCTS_DIR" -maxdepth 1 -name '*.xctestrun' -print -quit)"
+          test -n "$XCTESTRUN"
+          echo "Using xctestrun: $XCTESTRUN"
+
+          ONLY_ARGS=()
+          while IFS= read -r test_id; do
+            [[ -n "$test_id" ]] && ONLY_ARGS+=("-only-testing:${test_id}")
+          done < <(python3 - <<'PY'
+          import os, re, sys
+
+          path = "ios/Examples/NotesStandalone/NotesStandaloneUITests/NotesStandaloneUITests.swift"
+          with open(path, "r", encoding="utf-8") as fh:
+              src = fh.read()
+          methods = re.findall(r"\bfunc\s+(test[A-Za-z0-9_]+)\s*\(\s*\)(?:\s+async)?(?:\s+throws)?", src)
+          if len(methods) < 18:
+              sys.exit(f"ERROR: expected >= 18 NotesStandaloneUITests methods, found {len(methods)}")
+          shard_idx = int(os.environ["SHARD_INDEX"]) - 1
+          shard_cnt = int(os.environ["SHARD_COUNT"])
+          selected = [m for i, m in enumerate(methods) if i % shard_cnt == shard_idx]
+          if not selected:
+              sys.exit("ERROR: shard selected 0 tests")
+          print(f"Shard {shard_idx + 1}/{shard_cnt}: {len(selected)}/{len(methods)} tests", file=sys.stderr)
+          for m in selected:
+              print(f"NotesStandaloneUITests/NotesStandaloneUITests/{m}")
+          PY
+          )
+
+          rm -rf "$RUNNER_TEMP/xcresults/NotesStandalone-iPhone-shard-2.xcresult"
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "platform=iOS Simulator,id=${IPHONE_UDID}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData/NotesStandalone" \
+            -parallel-testing-enabled NO \
+            "${ONLY_ARGS[@]}" \
+            -resultBundlePath "$RUNNER_TEMP/xcresults/NotesStandalone-iPhone-shard-2.xcresult" \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM=""
+
+      - name: Export screenshot attachments from xcresult bundles
+        if: always()
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for bundle in "$RUNNER_TEMP/xcresults"/*.xcresult; do
+            name="$(basename "$bundle" .xcresult)"
+            out_dir="$RUNNER_TEMP/screenshots/$name"
+            mkdir -p "$out_dir"
+            xcrun xcresulttool export attachments --path "$bundle" --output-path "$out_dir" || true
+          done
+          find "$RUNNER_TEMP/screenshots" -maxdepth 3 -type f | sort || true
+
+      - name: Upload NotesStandalone shard 2 xcresult bundles and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: notesstandalone-ui-iphone-shard-2-ios-xcresults
+          path: |
+            ${{ runner.temp }}/xcresults
+            ${{ runner.temp }}/screenshots
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Lane B.1 — Combined NotesLab build once, then test on iPhone and iPad.
+  noteslab-build:
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout open-note-editor
+        uses: actions/checkout@v4
+
+      - name: Select Xcode (prefer 16)
+        run: |
+          set -euo pipefail
+          SELECTED_APP="$(python3 - <<'PY'
+          import glob, os, re, subprocess, sys
+
+          xcode16 = []
+          newer = []
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              xb = os.path.join(app, "Contents", "Developer", "usr", "bin", "xcodebuild")
+              if not os.path.isfile(xb):
+                  continue
+              out = subprocess.check_output([xb, "-version"], text=True)
+              m = re.search(r"Xcode\s+(\d+)\.(\d+)(?:\.(\d+))?", out)
+              if not m:
+                  continue
+              ver = tuple(int(x or 0) for x in m.groups())
+              if ver[0] == 16:
+                  xcode16.append((ver, app))
+              elif ver[0] > 16:
+                  newer.append((ver, app))
+
+          candidates = xcode16 or newer
+          if not candidates:
+              available = sorted(glob.glob("/Applications/Xcode*.app"))
+              sys.exit(f"ERROR: no Xcode 16+ installation found. Available: {available}")
+
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          print(candidates[0][1])
+          PY
+          )"
+          echo "Selected Xcode: $SELECTED_APP"
+          sudo xcode-select -s "$SELECTED_APP/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
+      - name: Check preinstalled XcodeGen
+        id: preinstalled_xcodegen
+        run: |
+          set -euo pipefail
+          if command -v xcodegen >/dev/null 2>&1 && xcodegen --version >/dev/null 2>&1; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache verified XcodeGen binary
+        if: ${{ steps.preinstalled_xcodegen.outputs.installed != 'true' }}
+        id: xcodegen_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xcodegen-cache
+          key: xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODEGEN_VERSION }}-${{ env.XCODEGEN_SHA256 }}
+
+      - name: Ensure XcodeGen is installed
+        run: |
+          set -euo pipefail
+          xcodegen_works() {
+            command -v xcodegen >/dev/null 2>&1 && xcodegen --version >/dev/null 2>&1
+          }
+          XG_CACHE_DIR="$RUNNER_TEMP/xcodegen-cache"
+          if ! xcodegen_works && [[ -d "$XG_CACHE_DIR" ]]; then
+            XG_EXE="$(find "$XG_CACHE_DIR" -maxdepth 3 -type f -name xcodegen -print -quit || true)"
+            if [[ -n "$XG_EXE" ]]; then
+              chmod +x "$XG_EXE"
+              XG_BIN="$(dirname "$XG_EXE")"
+              export PATH="$XG_BIN:$PATH"
+              hash -r
+              if xcodegen_works; then
+                echo "$XG_BIN" >> "$GITHUB_PATH"
+              fi
+            fi
+          fi
+          if ! xcodegen_works; then
+            XG_DIR="$RUNNER_TEMP/xcodegen-pkg"
+            rm -rf "$XG_DIR"
+            mkdir -p "$XG_DIR"
+            if curl -fsSL --retry 3 --retry-delay 2 -o "$XG_DIR/xcodegen.zip" \
+              "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip" \
+              && printf '%s  %s\n' "$XCODEGEN_SHA256" "$XG_DIR/xcodegen.zip" | shasum -a 256 -c - \
+              && unzip -q "$XG_DIR/xcodegen.zip" -d "$XG_DIR"; then
+              xattr -dr com.apple.quarantine "$XG_DIR" 2>/dev/null || true
+              XG_EXE="$(find "$XG_DIR" -maxdepth 3 -type f -name xcodegen -print -quit || true)"
+              if [[ -n "$XG_EXE" ]]; then
+                chmod +x "$XG_EXE"
+                XG_BIN="$(dirname "$XG_EXE")"
+                export PATH="$XG_BIN:$PATH"
+                hash -r
+                if xcodegen_works; then
+                  rm -rf "$XG_CACHE_DIR"
+                  mkdir -p "$XG_CACHE_DIR"
+                  rm -f "$XG_DIR/xcodegen.zip"
+                  cp -R "$XG_DIR"/. "$XG_CACHE_DIR"/
+                  CACHED_EXE="$(find "$XG_CACHE_DIR" -maxdepth 3 -type f -name xcodegen -print -quit)"
+                  CACHED_BIN="$(dirname "$CACHED_EXE")"
+                  export PATH="$CACHED_BIN:$PATH"
+                  hash -r
+                  echo "$CACHED_BIN" >> "$GITHUB_PATH"
+                fi
+              fi
+            fi
+            if ! xcodegen_works; then
+              echo "Prebuilt XcodeGen unavailable; falling back to Homebrew (uncached)."
+              brew install xcodegen
+              hash -r
+            fi
+          fi
+          xcodegen --version
 
       - name: Resolve open-design-system ref for NotesLab
         id: resolve_ods
-        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_ODS_REF: ${{ inputs.ods_ref }}
@@ -508,49 +1089,200 @@ jobs:
           path: open-design-system
           persist-credentials: false
 
-      - name: Generate NotesLab Xcode project (MobileUI + NotesUI)
-        id: gen_lab
+      - name: Generate and build-for-testing NotesLab (MobileUI + NotesUI)
         if: ${{ !cancelled() && steps.checkout_ods.outcome == 'success' }}
         run: |
           set -euo pipefail
           bash ios/Examples/NotesLab/generate.sh
           xcodebuild -project ios/Examples/NotesLab/NotesLab.xcodeproj -list
-
-      - name: Run NotesLabUITests on iPhone Simulator
-        if: ${{ !cancelled() && steps.gen_lab.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          xcrun simctl shutdown all || true
-          xcrun simctl boot "$IPHONE_UDID" || true
-          xcrun simctl bootstatus "$IPHONE_UDID" -b
-          rm -rf "$RUNNER_TEMP/xcresults/NotesLab-iPhone.xcresult"
-          xcodebuild test \
+          xcodebuild build-for-testing \
             -project ios/Examples/NotesLab/NotesLab.xcodeproj \
             -scheme NotesLab \
-            -destination "platform=iOS Simulator,id=${IPHONE_UDID}" \
+            -destination "generic/platform=iOS Simulator" \
             -derivedDataPath "$RUNNER_TEMP/DerivedData/NotesLab" \
-            -parallel-testing-enabled NO \
-            -only-testing:NotesLabUITests \
-            -resultBundlePath "$RUNNER_TEMP/xcresults/NotesLab-iPhone.xcresult" \
             CODE_SIGNING_REQUIRED=NO \
-            DEVELOPMENT_TEAM=""
+            DEVELOPMENT_TEAM="" \
+            ONLY_ACTIVE_ARCH=YES \
+            COMPILER_INDEX_STORE_ENABLE=NO
+          mkdir -p "$RUNNER_TEMP/products-bundle"
+          python3 - <<'PY' > "$RUNNER_TEMP/DerivedData/NotesLab/Build/Products/noteslab-tests.txt"
+          import re, sys
+          path = "ios/Examples/NotesLab/NotesLabUITests/NotesLabUITests.swift"
+          with open(path, "r", encoding="utf-8") as fh:
+              src = fh.read()
+          methods = re.findall(r"\bfunc\s+(test[A-Za-z0-9_]+)\s*\(\s*\)(?:\s+async)?(?:\s+throws)?", src)
+          if len(methods) < 6:
+              sys.exit(f"ERROR: expected >= 6 NotesLabUITests methods, found {len(methods)}")
+          for m in methods:
+              print(f"NotesLabUITests/NotesLabUITests/{m}")
+          PY
+          tar -czf "$RUNNER_TEMP/products-bundle/noteslab-products.tar.gz" \
+            -C "$RUNNER_TEMP/DerivedData/NotesLab/Build/Products" .
 
-      - name: Run NotesLabUITests on iPad Simulator
-        if: ${{ !cancelled() && steps.gen_lab.outcome == 'success' && env.IPAD_UDID != '' }}
+      - name: Upload NotesLab test products
+        uses: actions/upload-artifact@v4
+        with:
+          name: noteslab-test-products
+          path: ${{ runner.temp }}/products-bundle/noteslab-products.tar.gz
+          retention-days: 1
+
+  # Lane B.2 — NotesLab UI verification on iPhone shard 1/2 using prebuilt products.
+  noteslab-ui-iphone-1:
+    needs: noteslab-build
+    if: ${{ !cancelled() && needs.noteslab-build.result == 'success' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 30
+    steps:
+      - name: Select Xcode (prefer 16)
         run: |
           set -euo pipefail
+          SELECTED_APP="$(python3 - <<'PY'
+          import glob, os, re, subprocess, sys
+
+          xcode16 = []
+          newer = []
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              xb = os.path.join(app, "Contents", "Developer", "usr", "bin", "xcodebuild")
+              if not os.path.isfile(xb):
+                  continue
+              out = subprocess.check_output([xb, "-version"], text=True)
+              m = re.search(r"Xcode\s+(\d+)\.(\d+)(?:\.(\d+))?", out)
+              if not m:
+                  continue
+              ver = tuple(int(x or 0) for x in m.groups())
+              if ver[0] == 16:
+                  xcode16.append((ver, app))
+              elif ver[0] > 16:
+                  newer.append((ver, app))
+
+          candidates = xcode16 or newer
+          if not candidates:
+              available = sorted(glob.glob("/Applications/Xcode*.app"))
+              sys.exit(f"ERROR: no Xcode 16+ installation found. Available: {available}")
+
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          print(candidates[0][1])
+          PY
+          )"
+          echo "Selected Xcode: $SELECTED_APP"
+          sudo xcode-select -s "$SELECTED_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Download NotesLab test products
+        uses: actions/download-artifact@v4
+        with:
+          name: noteslab-test-products
+          path: ${{ runner.temp }}/products-bundle
+
+      - name: Select and boot iOS 18+ iPhone simulator
+        id: sims
+        run: |
+          set -euo pipefail
+          SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "iphonesimulator SDK version: $SDK_VERSION"
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
+          SDK_VERSION="$SDK_VERSION" python3 - <<'PY'
+          import json, os, re, sys
+
+          sdk_parts = [int(p) for p in os.environ["SDK_VERSION"].strip().split(".")]
+          while len(sdk_parts) < 3:
+              sdk_parts.append(0)
+          sdk_ver = tuple(sdk_parts[:3])
+
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "simulators.json"), "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          devices_by_runtime = data.get("devices", {})
+          ios18_runtimes = []
+          ios_newer_runtimes = []
+          for rt in devices_by_runtime:
+              m = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$", rt)
+              if not m:
+                  continue
+              ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+              if ver[0] < 18 or ver > sdk_ver:
+                  continue
+              if ver[0] == 18:
+                  ios18_runtimes.append((ver, rt))
+              else:
+                  ios_newer_runtimes.append((ver, rt))
+
+          ios18_runtimes.sort(key=lambda item: item[0], reverse=True)
+          ios_newer_runtimes.sort(key=lambda item: item[0], reverse=True)
+          candidate_runtimes = ios18_runtimes or ios_newer_runtimes
+
+          def pick(family, preferred):
+              for _, rt in candidate_runtimes:
+                  avail = [
+                      d for d in devices_by_runtime.get(rt, [])
+                      if d.get("isAvailable") and family in d.get("name", "")
+                  ]
+                  if not avail:
+                      continue
+                  for pref in preferred:
+                      for d in avail:
+                          if d.get("name") == pref:
+                              return d, rt
+                  return avail[0], rt
+              return None, None
+
+          sim, sim_rt = pick("iPhone", ["iPhone 16", "iPhone 16 Pro", "iPhone 16 Plus", "iPhone 15"])
+          if not sim:
+              sys.exit(f"ERROR: no available iOS 18+ iPhone simulator found <= SDK {os.environ['SDK_VERSION']}")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"SIM_UDID={sim['udid']}\n")
+              env.write(f"SIM_NAME={sim['name']}\n")
+              env.write(f"SIM_RUNTIME={sim_rt}\n")
+
+          print(f"Selected iPhone: {sim['name']} ({sim['udid']}) on {sim_rt}")
+          PY
+          SIM_UDID="$(awk -F= '$1=="SIM_UDID"{val=$2} END{print val}' "$GITHUB_ENV")"
+          test -n "$SIM_UDID"
+          mkdir -p "$RUNNER_TEMP/xcresults" "$RUNNER_TEMP/screenshots"
           xcrun simctl shutdown all || true
-          xcrun simctl boot "$IPAD_UDID" || true
-          xcrun simctl bootstatus "$IPAD_UDID" -b
-          rm -rf "$RUNNER_TEMP/xcresults/NotesLab-iPad.xcresult"
-          xcodebuild test \
-            -project ios/Examples/NotesLab/NotesLab.xcodeproj \
-            -scheme NotesLab \
-            -destination "platform=iOS Simulator,id=${IPAD_UDID}" \
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+
+      - name: Run NotesLabUITests shard 1/2 on iPhone Simulator
+        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
+        env:
+          SHARD_INDEX: "1"
+          SHARD_COUNT: "2"
+        run: |
+          set -euo pipefail
+          PRODUCTS_DIR="$RUNNER_TEMP/DerivedData/NotesLab/Build/Products"
+          rm -rf "$PRODUCTS_DIR"
+          mkdir -p "$PRODUCTS_DIR"
+          tar -xzf "$RUNNER_TEMP/products-bundle/noteslab-products.tar.gz" -C "$PRODUCTS_DIR"
+          XCTESTRUN="$(find "$PRODUCTS_DIR" -maxdepth 1 -name '*.xctestrun' -print -quit)"
+          test -n "$XCTESTRUN"
+          echo "Using xctestrun: $XCTESTRUN"
+          ONLY_ARGS=()
+          while IFS= read -r test_id; do
+            [[ -n "$test_id" ]] && ONLY_ARGS+=("-only-testing:${test_id}")
+          done < <(PRODUCTS_DIR="$PRODUCTS_DIR" python3 - <<'PY'
+          import os, sys
+          with open(os.path.join(os.environ["PRODUCTS_DIR"], "noteslab-tests.txt"), "r", encoding="utf-8") as fh:
+              tests = [line.strip() for line in fh if line.strip()]
+          shard_idx = int(os.environ["SHARD_INDEX"]) - 1
+          shard_cnt = int(os.environ["SHARD_COUNT"])
+          selected = [t for i, t in enumerate(tests) if i % shard_cnt == shard_idx]
+          if not selected:
+              sys.exit("ERROR: shard selected 0 tests")
+          print(f"Shard {shard_idx + 1}/{shard_cnt}: {len(selected)}/{len(tests)} tests", file=sys.stderr)
+          for t in selected:
+              print(t)
+          PY
+          )
+          rm -rf "$RUNNER_TEMP/xcresults/NotesLab-iPhone-shard-1.xcresult"
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
             -derivedDataPath "$RUNNER_TEMP/DerivedData/NotesLab" \
             -parallel-testing-enabled NO \
-            -only-testing:NotesLabUITests \
-            -resultBundlePath "$RUNNER_TEMP/xcresults/NotesLab-iPad.xcresult" \
+            "${ONLY_ARGS[@]}" \
+            -resultBundlePath "$RUNNER_TEMP/xcresults/NotesLab-iPhone-shard-1.xcresult" \
             CODE_SIGNING_REQUIRED=NO \
             DEVELOPMENT_TEAM=""
 
@@ -567,11 +1299,563 @@ jobs:
           done
           find "$RUNNER_TEMP/screenshots" -maxdepth 3 -type f | sort || true
 
-      - name: Upload NotesLab xcresult bundles and screenshots
+      - name: Upload NotesLab iPhone shard 1 xcresult bundles and screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: noteslab-integration-ios-xcresults
+          name: noteslab-ui-iphone-shard-1-ios-xcresults
+          path: |
+            ${{ runner.temp }}/xcresults
+            ${{ runner.temp }}/screenshots
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Lane B.3 — NotesLab UI verification on iPhone shard 2/2 using prebuilt products.
+  noteslab-ui-iphone-2:
+    needs: [noteslab-build, noteslab-ui-iphone-1]
+    if: ${{ !cancelled() && needs.noteslab-build.result == 'success' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 30
+    steps:
+      - name: Select Xcode (prefer 16)
+        run: |
+          set -euo pipefail
+          SELECTED_APP="$(python3 - <<'PY'
+          import glob, os, re, subprocess, sys
+
+          xcode16 = []
+          newer = []
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              xb = os.path.join(app, "Contents", "Developer", "usr", "bin", "xcodebuild")
+              if not os.path.isfile(xb):
+                  continue
+              out = subprocess.check_output([xb, "-version"], text=True)
+              m = re.search(r"Xcode\s+(\d+)\.(\d+)(?:\.(\d+))?", out)
+              if not m:
+                  continue
+              ver = tuple(int(x or 0) for x in m.groups())
+              if ver[0] == 16:
+                  xcode16.append((ver, app))
+              elif ver[0] > 16:
+                  newer.append((ver, app))
+
+          candidates = xcode16 or newer
+          if not candidates:
+              available = sorted(glob.glob("/Applications/Xcode*.app"))
+              sys.exit(f"ERROR: no Xcode 16+ installation found. Available: {available}")
+
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          print(candidates[0][1])
+          PY
+          )"
+          echo "Selected Xcode: $SELECTED_APP"
+          sudo xcode-select -s "$SELECTED_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Download NotesLab test products
+        uses: actions/download-artifact@v4
+        with:
+          name: noteslab-test-products
+          path: ${{ runner.temp }}/products-bundle
+
+      - name: Select and boot iOS 18+ iPhone simulator
+        id: sims
+        run: |
+          set -euo pipefail
+          SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "iphonesimulator SDK version: $SDK_VERSION"
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
+          SDK_VERSION="$SDK_VERSION" python3 - <<'PY'
+          import json, os, re, sys
+
+          sdk_parts = [int(p) for p in os.environ["SDK_VERSION"].strip().split(".")]
+          while len(sdk_parts) < 3:
+              sdk_parts.append(0)
+          sdk_ver = tuple(sdk_parts[:3])
+
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "simulators.json"), "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          devices_by_runtime = data.get("devices", {})
+          ios18_runtimes = []
+          ios_newer_runtimes = []
+          for rt in devices_by_runtime:
+              m = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$", rt)
+              if not m:
+                  continue
+              ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+              if ver[0] < 18 or ver > sdk_ver:
+                  continue
+              if ver[0] == 18:
+                  ios18_runtimes.append((ver, rt))
+              else:
+                  ios_newer_runtimes.append((ver, rt))
+
+          ios18_runtimes.sort(key=lambda item: item[0], reverse=True)
+          ios_newer_runtimes.sort(key=lambda item: item[0], reverse=True)
+          candidate_runtimes = ios18_runtimes or ios_newer_runtimes
+
+          def pick(family, preferred):
+              for _, rt in candidate_runtimes:
+                  avail = [
+                      d for d in devices_by_runtime.get(rt, [])
+                      if d.get("isAvailable") and family in d.get("name", "")
+                  ]
+                  if not avail:
+                      continue
+                  for pref in preferred:
+                      for d in avail:
+                          if d.get("name") == pref:
+                              return d, rt
+                  return avail[0], rt
+              return None, None
+
+          sim, sim_rt = pick("iPhone", ["iPhone 16", "iPhone 16 Pro", "iPhone 16 Plus", "iPhone 15"])
+          if not sim:
+              sys.exit(f"ERROR: no available iOS 18+ iPhone simulator found <= SDK {os.environ['SDK_VERSION']}")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"SIM_UDID={sim['udid']}\n")
+              env.write(f"SIM_NAME={sim['name']}\n")
+              env.write(f"SIM_RUNTIME={sim_rt}\n")
+
+          print(f"Selected iPhone: {sim['name']} ({sim['udid']}) on {sim_rt}")
+          PY
+          SIM_UDID="$(awk -F= '$1=="SIM_UDID"{val=$2} END{print val}' "$GITHUB_ENV")"
+          test -n "$SIM_UDID"
+          mkdir -p "$RUNNER_TEMP/xcresults" "$RUNNER_TEMP/screenshots"
+          xcrun simctl shutdown all || true
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+
+      - name: Run NotesLabUITests shard 2/2 on iPhone Simulator
+        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
+        env:
+          SHARD_INDEX: "2"
+          SHARD_COUNT: "2"
+        run: |
+          set -euo pipefail
+          PRODUCTS_DIR="$RUNNER_TEMP/DerivedData/NotesLab/Build/Products"
+          rm -rf "$PRODUCTS_DIR"
+          mkdir -p "$PRODUCTS_DIR"
+          tar -xzf "$RUNNER_TEMP/products-bundle/noteslab-products.tar.gz" -C "$PRODUCTS_DIR"
+          XCTESTRUN="$(find "$PRODUCTS_DIR" -maxdepth 1 -name '*.xctestrun' -print -quit)"
+          test -n "$XCTESTRUN"
+          echo "Using xctestrun: $XCTESTRUN"
+          ONLY_ARGS=()
+          while IFS= read -r test_id; do
+            [[ -n "$test_id" ]] && ONLY_ARGS+=("-only-testing:${test_id}")
+          done < <(PRODUCTS_DIR="$PRODUCTS_DIR" python3 - <<'PY'
+          import os, sys
+          with open(os.path.join(os.environ["PRODUCTS_DIR"], "noteslab-tests.txt"), "r", encoding="utf-8") as fh:
+              tests = [line.strip() for line in fh if line.strip()]
+          shard_idx = int(os.environ["SHARD_INDEX"]) - 1
+          shard_cnt = int(os.environ["SHARD_COUNT"])
+          selected = [t for i, t in enumerate(tests) if i % shard_cnt == shard_idx]
+          if not selected:
+              sys.exit("ERROR: shard selected 0 tests")
+          print(f"Shard {shard_idx + 1}/{shard_cnt}: {len(selected)}/{len(tests)} tests", file=sys.stderr)
+          for t in selected:
+              print(t)
+          PY
+          )
+          rm -rf "$RUNNER_TEMP/xcresults/NotesLab-iPhone-shard-2.xcresult"
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData/NotesLab" \
+            -parallel-testing-enabled NO \
+            "${ONLY_ARGS[@]}" \
+            -resultBundlePath "$RUNNER_TEMP/xcresults/NotesLab-iPhone-shard-2.xcresult" \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM=""
+
+      - name: Export screenshot attachments from xcresult bundles
+        if: always()
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for bundle in "$RUNNER_TEMP/xcresults"/*.xcresult; do
+            name="$(basename "$bundle" .xcresult)"
+            out_dir="$RUNNER_TEMP/screenshots/$name"
+            mkdir -p "$out_dir"
+            xcrun xcresulttool export attachments --path "$bundle" --output-path "$out_dir" || true
+          done
+          find "$RUNNER_TEMP/screenshots" -maxdepth 3 -type f | sort || true
+
+      - name: Upload NotesLab iPhone shard 2 xcresult bundles and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: noteslab-ui-iphone-shard-2-ios-xcresults
+          path: |
+            ${{ runner.temp }}/xcresults
+            ${{ runner.temp }}/screenshots
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Lane B.4 — NotesLab UI verification on iPad shard 1/2 using prebuilt products.
+  noteslab-ui-ipad-1:
+    needs: [noteslab-build, noteslab-ui-iphone-2]
+    if: ${{ !cancelled() && needs.noteslab-build.result == 'success' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 30
+    steps:
+      - name: Select Xcode (prefer 16)
+        run: |
+          set -euo pipefail
+          SELECTED_APP="$(python3 - <<'PY'
+          import glob, os, re, subprocess, sys
+
+          xcode16 = []
+          newer = []
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              xb = os.path.join(app, "Contents", "Developer", "usr", "bin", "xcodebuild")
+              if not os.path.isfile(xb):
+                  continue
+              out = subprocess.check_output([xb, "-version"], text=True)
+              m = re.search(r"Xcode\s+(\d+)\.(\d+)(?:\.(\d+))?", out)
+              if not m:
+                  continue
+              ver = tuple(int(x or 0) for x in m.groups())
+              if ver[0] == 16:
+                  xcode16.append((ver, app))
+              elif ver[0] > 16:
+                  newer.append((ver, app))
+
+          candidates = xcode16 or newer
+          if not candidates:
+              available = sorted(glob.glob("/Applications/Xcode*.app"))
+              sys.exit(f"ERROR: no Xcode 16+ installation found. Available: {available}")
+
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          print(candidates[0][1])
+          PY
+          )"
+          echo "Selected Xcode: $SELECTED_APP"
+          sudo xcode-select -s "$SELECTED_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Download NotesLab test products
+        uses: actions/download-artifact@v4
+        with:
+          name: noteslab-test-products
+          path: ${{ runner.temp }}/products-bundle
+
+      - name: Select and boot iOS 18+ iPad simulator
+        id: sims
+        run: |
+          set -euo pipefail
+          SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "iphonesimulator SDK version: $SDK_VERSION"
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
+          SDK_VERSION="$SDK_VERSION" python3 - <<'PY'
+          import json, os, re, sys
+
+          sdk_parts = [int(p) for p in os.environ["SDK_VERSION"].strip().split(".")]
+          while len(sdk_parts) < 3:
+              sdk_parts.append(0)
+          sdk_ver = tuple(sdk_parts[:3])
+
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "simulators.json"), "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          devices_by_runtime = data.get("devices", {})
+          ios18_runtimes = []
+          ios_newer_runtimes = []
+          for rt in devices_by_runtime:
+              m = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$", rt)
+              if not m:
+                  continue
+              ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+              if ver[0] < 18 or ver > sdk_ver:
+                  continue
+              if ver[0] == 18:
+                  ios18_runtimes.append((ver, rt))
+              else:
+                  ios_newer_runtimes.append((ver, rt))
+
+          ios18_runtimes.sort(key=lambda item: item[0], reverse=True)
+          ios_newer_runtimes.sort(key=lambda item: item[0], reverse=True)
+          candidate_runtimes = ios18_runtimes or ios_newer_runtimes
+
+          def pick(family, preferred):
+              for _, rt in candidate_runtimes:
+                  avail = [
+                      d for d in devices_by_runtime.get(rt, [])
+                      if d.get("isAvailable") and family in d.get("name", "")
+                  ]
+                  if not avail:
+                      continue
+                  for pref in preferred:
+                      for d in avail:
+                          if d.get("name") == pref:
+                              return d, rt
+                  return avail[0], rt
+              return None, None
+
+          sim, sim_rt = pick("iPad", ["iPad Air 11-inch (M2)", "iPad Air 11-inch (M3)", "iPad Pro 11-inch (M4)", "iPad (10th generation)"])
+          if not sim:
+              sys.exit(f"ERROR: no available iOS 18+ iPad simulator found <= SDK {os.environ['SDK_VERSION']}")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"SIM_UDID={sim['udid']}\n")
+              env.write(f"SIM_NAME={sim['name']}\n")
+              env.write(f"SIM_RUNTIME={sim_rt}\n")
+
+          print(f"Selected iPad: {sim['name']} ({sim['udid']}) on {sim_rt}")
+          PY
+          SIM_UDID="$(awk -F= '$1=="SIM_UDID"{val=$2} END{print val}' "$GITHUB_ENV")"
+          test -n "$SIM_UDID"
+          mkdir -p "$RUNNER_TEMP/xcresults" "$RUNNER_TEMP/screenshots"
+          xcrun simctl shutdown all || true
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+
+      - name: Run NotesLabUITests shard 1/2 on iPad Simulator
+        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
+        env:
+          SHARD_INDEX: "1"
+          SHARD_COUNT: "2"
+        run: |
+          set -euo pipefail
+          PRODUCTS_DIR="$RUNNER_TEMP/DerivedData/NotesLab/Build/Products"
+          rm -rf "$PRODUCTS_DIR"
+          mkdir -p "$PRODUCTS_DIR"
+          tar -xzf "$RUNNER_TEMP/products-bundle/noteslab-products.tar.gz" -C "$PRODUCTS_DIR"
+          XCTESTRUN="$(find "$PRODUCTS_DIR" -maxdepth 1 -name '*.xctestrun' -print -quit)"
+          test -n "$XCTESTRUN"
+          echo "Using xctestrun: $XCTESTRUN"
+          ONLY_ARGS=()
+          while IFS= read -r test_id; do
+            [[ -n "$test_id" ]] && ONLY_ARGS+=("-only-testing:${test_id}")
+          done < <(PRODUCTS_DIR="$PRODUCTS_DIR" python3 - <<'PY'
+          import os, sys
+          with open(os.path.join(os.environ["PRODUCTS_DIR"], "noteslab-tests.txt"), "r", encoding="utf-8") as fh:
+              tests = [line.strip() for line in fh if line.strip()]
+          shard_idx = int(os.environ["SHARD_INDEX"]) - 1
+          shard_cnt = int(os.environ["SHARD_COUNT"])
+          selected = [t for i, t in enumerate(tests) if i % shard_cnt == shard_idx]
+          if not selected:
+              sys.exit("ERROR: shard selected 0 tests")
+          print(f"Shard {shard_idx + 1}/{shard_cnt}: {len(selected)}/{len(tests)} tests", file=sys.stderr)
+          for t in selected:
+              print(t)
+          PY
+          )
+          rm -rf "$RUNNER_TEMP/xcresults/NotesLab-iPad-shard-1.xcresult"
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData/NotesLab" \
+            -parallel-testing-enabled NO \
+            "${ONLY_ARGS[@]}" \
+            -resultBundlePath "$RUNNER_TEMP/xcresults/NotesLab-iPad-shard-1.xcresult" \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM=""
+
+      - name: Export screenshot attachments from xcresult bundles
+        if: always()
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for bundle in "$RUNNER_TEMP/xcresults"/*.xcresult; do
+            name="$(basename "$bundle" .xcresult)"
+            out_dir="$RUNNER_TEMP/screenshots/$name"
+            mkdir -p "$out_dir"
+            xcrun xcresulttool export attachments --path "$bundle" --output-path "$out_dir" || true
+          done
+          find "$RUNNER_TEMP/screenshots" -maxdepth 3 -type f | sort || true
+
+      - name: Upload NotesLab iPad shard 1 xcresult bundles and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: noteslab-ui-ipad-shard-1-ios-xcresults
+          path: |
+            ${{ runner.temp }}/xcresults
+            ${{ runner.temp }}/screenshots
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Lane B.5 — NotesLab UI verification on iPad shard 2/2 using prebuilt products.
+  noteslab-ui-ipad-2:
+    needs: [noteslab-build, noteslab-ui-ipad-1]
+    if: ${{ !cancelled() && needs.noteslab-build.result == 'success' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 30
+    steps:
+      - name: Select Xcode (prefer 16)
+        run: |
+          set -euo pipefail
+          SELECTED_APP="$(python3 - <<'PY'
+          import glob, os, re, subprocess, sys
+
+          xcode16 = []
+          newer = []
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              xb = os.path.join(app, "Contents", "Developer", "usr", "bin", "xcodebuild")
+              if not os.path.isfile(xb):
+                  continue
+              out = subprocess.check_output([xb, "-version"], text=True)
+              m = re.search(r"Xcode\s+(\d+)\.(\d+)(?:\.(\d+))?", out)
+              if not m:
+                  continue
+              ver = tuple(int(x or 0) for x in m.groups())
+              if ver[0] == 16:
+                  xcode16.append((ver, app))
+              elif ver[0] > 16:
+                  newer.append((ver, app))
+
+          candidates = xcode16 or newer
+          if not candidates:
+              available = sorted(glob.glob("/Applications/Xcode*.app"))
+              sys.exit(f"ERROR: no Xcode 16+ installation found. Available: {available}")
+
+          candidates.sort(key=lambda item: item[0], reverse=True)
+          print(candidates[0][1])
+          PY
+          )"
+          echo "Selected Xcode: $SELECTED_APP"
+          sudo xcode-select -s "$SELECTED_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Download NotesLab test products
+        uses: actions/download-artifact@v4
+        with:
+          name: noteslab-test-products
+          path: ${{ runner.temp }}/products-bundle
+
+      - name: Select and boot iOS 18+ iPad simulator
+        id: sims
+        run: |
+          set -euo pipefail
+          SDK_VERSION="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "iphonesimulator SDK version: $SDK_VERSION"
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/simulators.json"
+          SDK_VERSION="$SDK_VERSION" python3 - <<'PY'
+          import json, os, re, sys
+
+          sdk_parts = [int(p) for p in os.environ["SDK_VERSION"].strip().split(".")]
+          while len(sdk_parts) < 3:
+              sdk_parts.append(0)
+          sdk_ver = tuple(sdk_parts[:3])
+
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "simulators.json"), "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          devices_by_runtime = data.get("devices", {})
+          ios18_runtimes = []
+          ios_newer_runtimes = []
+          for rt in devices_by_runtime:
+              m = re.search(r"SimRuntime\.iOS-(\d+)-(\d+)(?:-(\d+))?$", rt)
+              if not m:
+                  continue
+              ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+              if ver[0] < 18 or ver > sdk_ver:
+                  continue
+              if ver[0] == 18:
+                  ios18_runtimes.append((ver, rt))
+              else:
+                  ios_newer_runtimes.append((ver, rt))
+
+          ios18_runtimes.sort(key=lambda item: item[0], reverse=True)
+          ios_newer_runtimes.sort(key=lambda item: item[0], reverse=True)
+          candidate_runtimes = ios18_runtimes or ios_newer_runtimes
+
+          def pick(family, preferred):
+              for _, rt in candidate_runtimes:
+                  avail = [
+                      d for d in devices_by_runtime.get(rt, [])
+                      if d.get("isAvailable") and family in d.get("name", "")
+                  ]
+                  if not avail:
+                      continue
+                  for pref in preferred:
+                      for d in avail:
+                          if d.get("name") == pref:
+                              return d, rt
+                  return avail[0], rt
+              return None, None
+
+          sim, sim_rt = pick("iPad", ["iPad Air 11-inch (M2)", "iPad Air 11-inch (M3)", "iPad Pro 11-inch (M4)", "iPad (10th generation)"])
+          if not sim:
+              sys.exit(f"ERROR: no available iOS 18+ iPad simulator found <= SDK {os.environ['SDK_VERSION']}")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"SIM_UDID={sim['udid']}\n")
+              env.write(f"SIM_NAME={sim['name']}\n")
+              env.write(f"SIM_RUNTIME={sim_rt}\n")
+
+          print(f"Selected iPad: {sim['name']} ({sim['udid']}) on {sim_rt}")
+          PY
+          SIM_UDID="$(awk -F= '$1=="SIM_UDID"{val=$2} END{print val}' "$GITHUB_ENV")"
+          test -n "$SIM_UDID"
+          mkdir -p "$RUNNER_TEMP/xcresults" "$RUNNER_TEMP/screenshots"
+          xcrun simctl shutdown all || true
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+
+      - name: Run NotesLabUITests shard 2/2 on iPad Simulator
+        if: ${{ !cancelled() && steps.sims.outcome == 'success' }}
+        env:
+          SHARD_INDEX: "2"
+          SHARD_COUNT: "2"
+        run: |
+          set -euo pipefail
+          PRODUCTS_DIR="$RUNNER_TEMP/DerivedData/NotesLab/Build/Products"
+          rm -rf "$PRODUCTS_DIR"
+          mkdir -p "$PRODUCTS_DIR"
+          tar -xzf "$RUNNER_TEMP/products-bundle/noteslab-products.tar.gz" -C "$PRODUCTS_DIR"
+          XCTESTRUN="$(find "$PRODUCTS_DIR" -maxdepth 1 -name '*.xctestrun' -print -quit)"
+          test -n "$XCTESTRUN"
+          echo "Using xctestrun: $XCTESTRUN"
+          ONLY_ARGS=()
+          while IFS= read -r test_id; do
+            [[ -n "$test_id" ]] && ONLY_ARGS+=("-only-testing:${test_id}")
+          done < <(PRODUCTS_DIR="$PRODUCTS_DIR" python3 - <<'PY'
+          import os, sys
+          with open(os.path.join(os.environ["PRODUCTS_DIR"], "noteslab-tests.txt"), "r", encoding="utf-8") as fh:
+              tests = [line.strip() for line in fh if line.strip()]
+          shard_idx = int(os.environ["SHARD_INDEX"]) - 1
+          shard_cnt = int(os.environ["SHARD_COUNT"])
+          selected = [t for i, t in enumerate(tests) if i % shard_cnt == shard_idx]
+          if not selected:
+              sys.exit("ERROR: shard selected 0 tests")
+          print(f"Shard {shard_idx + 1}/{shard_cnt}: {len(selected)}/{len(tests)} tests", file=sys.stderr)
+          for t in selected:
+              print(t)
+          PY
+          )
+          rm -rf "$RUNNER_TEMP/xcresults/NotesLab-iPad-shard-2.xcresult"
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "platform=iOS Simulator,id=${SIM_UDID}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData/NotesLab" \
+            -parallel-testing-enabled NO \
+            "${ONLY_ARGS[@]}" \
+            -resultBundlePath "$RUNNER_TEMP/xcresults/NotesLab-iPad-shard-2.xcresult" \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM=""
+
+      - name: Export screenshot attachments from xcresult bundles
+        if: always()
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for bundle in "$RUNNER_TEMP/xcresults"/*.xcresult; do
+            name="$(basename "$bundle" .xcresult)"
+            out_dir="$RUNNER_TEMP/screenshots/$name"
+            mkdir -p "$out_dir"
+            xcrun xcresulttool export attachments --path "$bundle" --output-path "$out_dir" || true
+          done
+          find "$RUNNER_TEMP/screenshots" -maxdepth 3 -type f | sort || true
+
+      - name: Upload NotesLab iPad shard 2 xcresult bundles and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: noteslab-ui-ipad-shard-2-ios-xcresults
           path: |
             ${{ runner.temp }}/xcresults
             ${{ runner.temp }}/screenshots

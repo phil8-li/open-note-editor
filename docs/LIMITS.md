@@ -16,6 +16,10 @@ On coarse pointers and at window widths up to 560 px the compact controls stay i
 - A forbidden operation throws `NoteOperationError` with code `protected-block`. The whole batch fails before the ledger, revision or undo history changes. A protected subtree cannot be moved, including by moving an ancestor. Siblings may be inserted or removed beside it, so its numeric index can change.
 - A replacement of an ancestor must keep its id and complete child list intact. A split or join that would rewrite that list is refused. Changing the policy or adding a protected root clears both history stacks.
 
+**Folders and cards**
+
+[Library moves](API.md#folders-and-note-cards) work only within one mounted `NoteLibrary`. The next move replaces the current animation, not a save already started. External drags are ignored. A folder shows at most three sheets. Keep the note in the source list until the save succeeds: stopping a flight cannot undo an update made by the host.
+
 **Phone editor selection**
 
 [Panel bookmarks](NATIVE-IOS.md) expire when the editor changes binding, session or revision. Restoration also requires editable, settled input and unambiguous block positions at character boundaries. After an approved edit, supply its new target and revision explicitly. A failed restore returns `false`.
@@ -23,7 +27,9 @@ On coarse pointers and at window widths up to 560 px the compact controls stay i
 **Long notes**
 
 - Above 2,000 top-level blocks, the browser's own search and a screen reader's browse mode see only the blocks in the page: about one and a half screens on each side of the view, and the blocks near the caret. `findNoteText` reads the whole note. `windowing="off"` puts every block into the page, and is slow in long notes.
-- Only top-level blocks are left out of the page. One very large table, or thousands of blocks under one parent, is always complete.
+- Above 2,000 rows in one table, the editor keeps cells near the viewport, both ends of the selection and the focused row. Each omitted row leaves an empty `tr`. Browser search and screen readers see only mounted content; `windowing="off"` mounts every cell. A copied rectangular cell selection includes the intervening rows, even when hidden. Use a cell selection for sharing across applications: BlockNote can provide only its own HTML format for a text selection across cells, even without windowing.
+- Overlapping rowspans form a group. If they connect the entire table, mounting any row mounts all of it. Even a single rowspan near the top makes ProseMirror's table map check prior rows for each later row, which can take quadratic time. Other nested blocks still mount with their parent. The document and the table grid are always complete in memory. [Measurements for unmerged cells](PERFORMANCE.md#large-tables)
+- For printing, tables with at most 10,000 rows inside mounted blocks expand in full once input has settled. To print larger tables, open with `windowing="off"`.
 - To paste 5,000 paragraphs takes about 3 seconds on the development machine.
 
 **Sync**
@@ -34,7 +40,7 @@ On coarse pointers and at window widths up to 560 px the compact controls stay i
 - When two people move the same text to different places, for example with a join and a move, one copy stays, except in 2 of 40,000 random rounds with lost answers and 1 of 40,000 with a restart too, and in 2 of 70,000 with lost answers and only typing, moves, splits and joins. A text of five letters or less can stay twice. So can a text that a program copied out of other blocks into the block that it replaced: in 9 of 110,000 random rounds.
 - **An undo or a redo can still take a text with it that it should keep, without a conflict.** After an undo of a block that a program replaced, with a copy of the text of other blocks in it: in 5 of 100,000 random rounds with many undos. In four of them one redo brings the text back, in the fifth the undo of the move before it. After a redo of a move, in a note with tables and images: in 1 of 100,000 rounds. One undo brings it back. The other mixes of edits, with at least 30,000 rounds each, lost none.
 - When two people move blocks into each other, one of the moves is dropped and reported.
-- 10,000 unsent edits in 10,000 different blocks need several seconds and more than 1 GB of memory in one rebase. For phones, set `limits.pendingSteps` lower. Typing in one place is cheap at any length.
+- Large text rebases share intermediate snapshots, but structural edits can still copy the full list of blocks and require whole-note checks. Before indexing, 10,000 unsent edits in 10,000 different blocks took several seconds and more than 1 GB of memory. For phones, set `limits.pendingSteps` lower.
 - One change of more than 500 steps, for example a program that moves hundreds of blocks in one transaction, needs several batches. When another person edits a moved block between two of them, that text can be lost for a moment or for good.
 - One pasted text is one step. A server with a smaller limit for a request refuses it each time.
 - A full queue does not stop the person from writing. It warns, and new edits are then not saved on the device.
@@ -155,7 +161,7 @@ The format functions throw a normal `Error` whose message is a sentence for the 
 
 | Message | Meaning |
 | --- | --- |
-| "The note changed. Request a new format." | The blocks to format changed after the request. Ask again. |
+| "The note changed. Request a new format." | Every block to format changed or is gone since the request. Ask again. |
 | "The format could not be checked. Try again. Your note has not changed." | The model changed words, left something out, or returned no valid JSON |
 | "This note is too long to format at once. Format a shorter note." | More than 300 blocks or 60,000 characters. Format a selection. |
 | "The format response is too large. Try again." | More than 200,000 characters |

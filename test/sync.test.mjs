@@ -756,6 +756,45 @@ test("each part of a pasted text is reported when its place is gone, also a part
   await sync.close()
 })
 
+test("a large rebase indexes untouched blocks once and keeps every intermediate document", () => {
+  // Count visits to a block outside every edit instead of timing a shared test machine.
+  let reads = 0
+  const start = block("first", "First"), blocks = Array.from({ length: 4099 }, (_, i) => block(`b${i}`, `Line ${i}`))
+  blocks[0] = Object.create(start, { nodeSize: { get() { reads++; return start.nodeSize } } })
+  const doc = noteOf(blocks), remote = syncedState(doc, "remote")
+  let local = syncedState(doc, "local")
+  const indexes = [4098, 4096, 4095, 2048, 2047, 1024, 768, 513, 512, 511, 257, 256, 255]
+  for (const i of indexes) local = local.apply(closeHistory(local.tr).insertText("!", endOf(local.doc, `b${i}`)))
+  const batch = nextNoteBatch(remote.apply(remote.tr.insertText("More ", placeOf(doc, "b400").pos + 2)))
+  reads = 0
+  const { transaction: tr, conflicts } = receiveNoteBatches(local, [batch])
+  assert.ok(reads < indexes.length, `${reads} visits to the first block`)
+  assert.deepEqual(conflicts, [])
+  assert.equal(tr.before, local.doc)
+  assert.equal(tr.doc.firstChild.content.constructor, doc.firstChild.content.constructor)
+  assert.equal(tr.steps.length, 2 * indexes.length + 1)
+  // Resolve offsets before and after each boundary, replay every step and verify each inverse.
+  let check = local.doc
+  tr.steps.forEach((step, i) => {
+    const snapshot = tr.docs[i], after = step.apply(check).doc
+    assert.ok(snapshot.eq(check))
+    for (const at of [0, 1, step.from, step.to, check.content.size - 1, check.content.size]) {
+      assert.equal(snapshot.resolve(at).toString(), check.resolve(at).toString())
+      const expected = check.nodeAt(at)
+      assert.ok(expected ? expected.eq(snapshot.nodeAt(at)) : !snapshot.nodeAt(at))
+    }
+    assert.ok(step.invert(snapshot).apply(after).doc.eq(check))
+    check = after
+  })
+  assert.ok(check.eq(tr.doc))
+  local = local.apply(tr)
+  assert.ok(undo(local, tr => { local = local.apply(tr) }))
+  assert.equal(local.doc.firstChild.child(255).textContent, "Line 255")
+  assert.equal(local.doc.firstChild.child(400).textContent, "More Line 400")
+  assert.ok(redo(local, tr => { local = local.apply(tr) }))
+  assert.ok(local.doc.eq(check))
+})
+
 test("a rebase that joins a very long run keeps every position inside the run", () => {
   const blocks = 10_000, state = syncedState(noteOf(Array.from({ length: blocks }, (_, i) => block(`b${i}`, `Line ${i}`))), "one"), at = endOf(state.doc, "b5000")
   let local = state, remote = syncedState(state.doc, "two")
