@@ -120,6 +120,8 @@ public enum NoteFormatEngine {
                 if block.hasChildren, block.access == .text, !kinds.contains(block.type) { collect(block.children, allowed, &result, protection) }
                 continue
             }
+            // Splitting a parent would move its protected descendants to a new block.
+            if block.hasChildren, protection.firstProtected(in: block.children) != nil { continue }
             guard block.props["isToggleable"]?.boolValue != true, let id = block.id, let text = block.plainText,
                   allowed?.contains(ByteKey(id)) ?? true,
                   text.contains(where: { !$0.isWhitespace && String($0) != NoteInlineText.object }) else { continue }
@@ -302,7 +304,8 @@ public enum NoteFormatEngine {
     private func start(_ generation: UInt64) {
         guard session.isEditable, let version = session.version else { fail(.stale); return }
         let selection = session.selection.flatMap { $0.isCollapsed ? nil : $0 }
-        let sources = NoteFormatEngine.sources(in: session.file, selection: selection, protection: session.blockProtection)
+        let protection = session.blockProtection
+        let sources = NoteFormatEngine.sources(in: session.file, selection: selection, protection: protection)
         guard !sources.isEmpty else { fail(.nothingToFormat); return }
         guard !NoteFormatEngine.isTooLong(sources) else { fail(.invalidPlan); return }
         let request = NoteFormatRequest(key: session.key, baseVersion: version, revision: session.revision, generation: generation,
@@ -320,7 +323,15 @@ public enum NoteFormatEngine {
                 let plan = try await host.formatPlan(for: request)
                 guard self.generation == request.generation else { return }
                 guard self.isCurrent(request) else { self.fail(.stale); return }
-                self.phase = .reviewing(try NoteFormatEngine.proposal(for: request, plan: plan, file: self.session.file))
+                var proposal = try NoteFormatEngine.proposal(for: request, plan: plan, file: self.session.file)
+                // A policy change does not advance the document revision.
+                if protection != self.session.blockProtection {
+                    let current = NoteFormatEngine.sources(in: self.session.file, selection: selection, protection: self.session.blockProtection)
+                    let allowed = Set(current.map { ByteKey($0.id) })
+                    proposal.hunks.removeAll { !allowed.contains(ByteKey($0.id)) }
+                    guard !proposal.hunks.isEmpty else { self.fail(.protectedBlock); return }
+                }
+                self.phase = .reviewing(proposal)
             } catch {
                 guard let self, self.generation == request.generation else { return }
                 if let error = error as? NoteFormatError { self.fail(error); return }

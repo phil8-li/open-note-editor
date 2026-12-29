@@ -15,10 +15,23 @@ import Observation
     @ObservationIgnored private var tasks: [NoteOperationID: Task<Void, Never>] = [:]
     @ObservationIgnored public var onFailure: @MainActor (NoteFailure) -> Void = { _ in }
 
+    @ObservationIgnored fileprivate var protectedMessage: @MainActor () -> String = { NotesStrings().protectedBlock }
+
     public init(session: NoteDocumentSession, host: any NotesHost) {
         self.session = session
         self.host = host
         session.observers[ObjectIdentifier(self)] = .init(owner: self) { [weak self] _, _, _ in self?.noteChanged() }
+    }
+
+    private func protectedRoot(of target: String?) -> NoteBlock? {
+        guard let target, let path = NoteTree.path(of: target, in: session.file.blocks) else { return nil }
+        var siblings = session.file.blocks
+        for index in path {
+            let block = siblings[index]
+            if session.blockProtection.protects(block) { return block }
+            siblings = block.children
+        }
+        return nil
     }
 
     /// `after` runs when the file is not needed any more, also after a failure.
@@ -26,6 +39,11 @@ import Observation
         guard session.isEditable, let version = session.version else { onFailure(.permissionDenied); after(); return }
         let id = NoteOperationID.make()
         let target = session.selection?.head.blockID
+        guard protectedRoot(of: target) == nil else {
+            onFailure(.service(message: protectedMessage()))
+            after()
+            return
+        }
         let upload = NoteAttachmentUpload(
             context: NoteOperationContext(scope: session.key.scope, documentID: session.key.documentID, baseVersion: version, operationID: id),
             targetBlockID: target, fileURL: fileURL, contentType: contentType)
@@ -40,6 +58,9 @@ import Observation
                 }
                 try await check()
                 guard self?.isActive(id) == true else { return }
+                if let self, self.protectedRoot(of: target) != nil {
+                    throw NoteFailure.service(message: self.protectedMessage())
+                }
                 let attachment = try await host.uploadAttachment(upload)
                 guard self?.isActive(id) == true else { return }
                 // The rights can end while a large file is sent.
@@ -61,8 +82,17 @@ import Observation
             guard let self, self.isActive(id), let upload = self.uploads.first(where: { $0.id == id }) else { return }
             self.finish(id)
             let caret = upload.targetBlockID.map { NoteSelection(caret: NoteTextPosition(blockID: $0, utf16Offset: 0)) }
-            do { try self.session.apply(NoteEditing.insertion(of: [NoteEditing.attachment(attachment)], in: self.session.file, selection: caret)) }
-            catch { self.onFailure(.from(error)) }
+            let block = NoteEditing.attachment(attachment)
+            do {
+                // Protection may have changed during the upload or while composition settled.
+                if let root = self.protectedRoot(of: upload.targetBlockID), let id = root.id {
+                    try self.session.apply([.insert(place: .after(id), blocks: [block])])
+                } else {
+                    try self.session.apply(NoteEditing.insertion(of: [block], in: self.session.file, selection: caret))
+                }
+            } catch let error as NoteOperationError where error.code == .protectedBlock {
+                self.onFailure(.service(message: self.protectedMessage()))
+            } catch { self.onFailure(.from(error)) }
         }
     }
 
@@ -121,6 +151,7 @@ import Observation
         self.strings = strings
         self.onFeedback = onFeedback
         delay = autosaveDelay
+        attachments.protectedMessage = { [weak self] in self?.strings.protectedBlock ?? strings.protectedBlock }
         attachments.onFailure = { [weak self] failure in
             guard let self else { return }
             self.send(.error, failure == .cancelled ? self.strings.uploadCancelled : self.strings.text(for: failure))

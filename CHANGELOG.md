@@ -4,6 +4,8 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 
 ## Unreleased
 
+- Hosts with an exhaustive switch over `NoteFormatError` or `NoteOperationError.Code` must handle the new `.protectedBlock` case.
+
 - [Phone editors](docs/NATIVE-IOS.md#protected-blocks) now protect read-only blocks, host-selected ids and their descendants. Edits across them are refused as a whole. Selection and copy remain available.
 
 - Standalone [phone editors](docs/NATIVE-IOS.md) can bind commands, attach keyboard tools, swap input views and restore focus and selection after a panel.

@@ -21,6 +21,8 @@ For a standalone editor, pass `blockProtection: .init(ids: ["chart", "summary"])
 
 Backspace stops at a protected boundary. Deletion, cut, paste and replacement across a protected line are refused in full. The selection stays available for Copy. Protected text still renders as text. The editor announces `NotesStrings.protectedBlock` when it refuses an edit. A host handling dictation or its own commands can use the same message for `NoteOperationError.Code.protectedBlock`.
 
+The editor refuses attachments at a protected caret before upload. If protection starts during upload, the editor inserts the file after the outermost protected block. Format skips blocks with protected descendants so a split cannot move them.
+
 Ordinary edits beside a protected block still support undo and redo. Changing the protection set or introducing a new protected root starts a fresh history so an older snapshot cannot overwrite it. [Limits and errors](LIMITS.md#known-limits)
 
 ## What the default editor does
@@ -33,7 +35,7 @@ Ordinary edits beside a protected block still support undo and redo. Changing th
 
 ## What your app adds
 
-The default editor has no block type key, block drag handle, block menu, question panel, haptic feedback or hardware keyboard Done key. The hooks below let your app add its own tools and panels without a fork.
+The hooks below let your app add its own tools and panels without a fork.
 
 ## Standalone editor
 

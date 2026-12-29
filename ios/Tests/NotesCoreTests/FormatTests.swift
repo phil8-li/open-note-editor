@@ -96,6 +96,44 @@ import XCTest
         return nil
     }
 
+    func testProtectedDescendantsLeaveOtherFormatHunksApplicable() async throws {
+        let parent = Fixture.paragraph("parent", "one two", children: [Fixture.paragraph("child", "locked")])
+        let list = Fixture.paragraph("list", "item", type: "bulletListItem", children: [
+            NoteBlock(id: "future", type: "future")
+        ])
+        let (model, session, _) = await model(.new(blocks: [parent, list, Fixture.paragraph("free", "three")]))
+        session.blockProtection = .init(ids: ["child"])
+        let proposal = await review(model)
+        XCTAssertEqual(proposal?.request.blockIDs, ["free"])
+        model.decideAll(.accepted)
+        try await model.confirm()
+        XCTAssertEqual(session.file.blocks[0], parent)
+        XCTAssertEqual(session.file.blocks[1], list)
+        XCTAssertEqual(session.file.blocks[2].type, "bulletListItem")
+    }
+
+    func testProtectionDuringFormatDropsOnlyBlockedSplit() async throws {
+        let parent = Fixture.paragraph("parent", "one two", children: [Fixture.paragraph("child", "locked")])
+        let (model, session, host) = await model(.new(blocks: [parent, Fixture.paragraph("free", "three")]))
+        let gate = Gate()
+        let plan = NoteFormatPlan(blocks: [
+            .init(id: "parent", segments: [seg("one "), seg("two")]),
+            .init(id: "free", segments: [seg("three", "heading", 2)])
+        ])
+        await host.configure { $0.formatGate = gate; $0.plan = plan }
+        model.request()
+        await gate.arrived()
+        session.blockProtection = .init(ids: ["child"])
+        await gate.open()
+        await eventually { !model.isBusy }
+        guard case .reviewing(let proposal) = model.phase else { return XCTFail("Expected review") }
+        XCTAssertEqual(proposal.hunks.map(\.id), ["free"])
+        model.decideAll(.accepted)
+        try await model.confirm()
+        XCTAssertEqual(session.file.blocks.first, parent)
+        XCTAssertEqual(session.file.blocks.last?.type, "heading")
+    }
+
     func testReviewAndOneUndoStep() async throws {
         let (model, session, _) = await model()
         let proposal = await review(model)
