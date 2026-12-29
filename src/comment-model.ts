@@ -52,8 +52,12 @@ export function commentParts({ body, mentions }: NoteCommentDraft) {
 }
 
 // A textarea edit replaces one interval. An edited name becomes ordinary text.
-export function editCommentDraft(draft: NoteCommentDraft, body: string, selection?: [number, number]): NoteCommentDraft {
+export function editCommentDraft(draft: NoteCommentDraft, body: string, selection?: [number, number], inputType?: string): NoteCommentDraft {
   const old = draft.body, delta = body.length - old.length
+  if (selection && selection[0] === selection[1] && delta < 0 && inputType?.startsWith("delete")) {
+    const caret = selection[0]
+    selection = inputType.endsWith("Backward") ? [caret + delta, caret] : [caret, caret - delta]
+  }
   let start = 0, end = old.length
   while (start < (selection?.[0] ?? old.length) && old[start] === body[start]) start++
   while (end > (selection?.[1] ?? start) && end + delta > start && old[end - 1] === body[end + delta - 1]) end--
@@ -110,15 +114,19 @@ export function commentLookup(doc: Node) {
   }
 }
 
-export function locateComment(doc: Node, range: NoteCommentRange | null, lookup = commentLookup(doc)): LocatedComment {
+function atEndpoints(doc: Node, range: NoteCommentRange | null, lookup: ReturnType<typeof commentLookup>): LocatedComment {
   const from = range && lookup(range.start), to = range && lookup(range.end)
   if (!range || from == null || to == null) return { status: "detached", range, from: -1, to: -1 }
+  const attached = range.quote && to > from && quoteAt(doc, from, to) === range.quote
+  return { status: attached ? "attached" : "changed", range, from, to }
+}
+
+export function locateComment(doc: Node, range: NoteCommentRange | null, lookup = commentLookup(doc)): LocatedComment {
+  const location = atEndpoints(doc, range, lookup)
+  if (!range || location.status !== "changed") return location
   const { quote, start, end } = range
-  if (quote && to > from && quoteAt(doc, from, to) === quote) {
-    return { status: "attached", range, from, to }
-  }
-  // Never search the rest of the document, even for a unique match.
-  const $from = doc.resolve(from)
+  // Only loading a saved range may search for another occurrence.
+  const $from = doc.resolve(location.from)
   if (quote && start.blockId === end.blockId && $from.parent.inlineContent) {
     const body = $from.parent.textBetween(0, $from.parent.content.size, "", leaf)
     let nearest = -1
@@ -130,30 +138,34 @@ export function locateComment(doc: Node, range: NoteCommentRange | null, lookup 
       return { status: "attached", range: commentRange(doc, pos, pos + quote.length), from: pos, to: pos + quote.length }
     }
   }
-  return { status: "changed", range, from, to }
+  return location
 }
 
 export function mapComment(old: LocatedComment, tr: Transaction, lookup = commentLookup(tr.doc)): LocatedComment {
   if (!old.range || !tr.docChanged) return old
-  const relocate = () => locateComment(tr.doc, old.range, lookup)
-  if (old.status === "detached") return relocate()
+  const saved = () => atEndpoints(tr.doc, old.range, lookup)
+  if (old.status === "detached") return saved()
   const side = old.status === "attached" ? 1 : -1
-  const a = tr.mapping.mapResult(old.from, side), b = tr.mapping.mapResult(old.to, -side)
-  if (a.deletedAcross || b.deletedAcross) return relocate()
-  const from = Math.min(a.pos, b.pos), to = Math.max(a.pos, b.pos)
-  // Keep the original endpoints for undo, even if the live decoration collapsed.
-  if (from === to) return { status: "changed", range: old.range, from, to }
+  const a = tr.mapping.map(old.from, side), b = tr.mapping.map(old.to, -side)
+  const from = Math.min(a, b), to = Math.max(a, b)
   const start = point(tr.doc, from), end = point(tr.doc, to)
-  if (!start || !end) return relocate()
+  if (!start || !end) return saved()
   const quote = old.range.quote
-  const attached = quote && quoteAt(tr.doc, from, to) === quote
-  // Undo may restore more than the quote, or the saved end may have been
-  // clamped on load. Check the original endpoints before replacing them.
-  if (!attached && old.status === "changed" && to - from > old.to - old.from) {
-    const restored = relocate()
-    if (restored.status === "attached") return restored
+  const attached = quote && from < to && quoteAt(tr.doc, from, to) === quote
+  // Undo can restore the saved endpoints without growing the mapped span.
+  // A copy already present there before this edit is not a restoration.
+  if (!attached && old.status === "changed") {
+    const restored = saved()
+    if (restored.status === "detached") return restored
+    if (restored.status === "attached") {
+      const back = tr.mapping.invert()
+      const left = back.map(restored.from, 1), right = back.map(restored.to, -1)
+      if (left >= right || quoteAt(tr.before, left, right) !== quote) return restored
+    }
+    return { status: "changed", range: old.range, from, to }
   }
-  return { status: attached ? "attached" : "changed", range: { start, end, quote }, from, to }
+  const range = from === to ? old.range : { start, end, quote }
+  return { status: attached ? "attached" : "changed", range, from, to }
 }
 
 export function innermostComment(spans: Map<string, { from: number; to: number }>, pos: number) {

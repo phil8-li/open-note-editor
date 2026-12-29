@@ -62,7 +62,7 @@ export declare function commentParts({ body, mentions }: NoteCommentDraft): {
     text: string;
     id?: string;
 }[];
-export declare function editCommentDraft(draft: NoteCommentDraft, body: string, selection?: [number, number]): NoteCommentDraft;
+export declare function editCommentDraft(draft: NoteCommentDraft, body: string, selection?: [number, number], inputType?: string): NoteCommentDraft;
 export declare function insertCommentMention(draft: NoteCommentDraft, start: number, end: number, person: NoteCommentPerson): {
     body: string;
     mentions: {

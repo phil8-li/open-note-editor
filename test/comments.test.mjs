@@ -49,6 +49,62 @@ test("deleting one of two identical names uses the pre-input selection", () => {
   assert.deepEqual(editCommentDraft(draft, "@A @A @A", [0, 0]).mentions, [{ start: 3, end: 5, id: "linked" }])
 })
 
+test("Backspace and Delete at a mention boundary remove different identical letters", () => {
+  const draft = { body: "@AA", mentions: [{ start: 0, end: 2, id: "assistant" }] }
+  assert.deepEqual(editCommentDraft(draft, "@A", [2, 2], "deleteContentBackward"), { body: "@A" })
+  assert.deepEqual(editCommentDraft(draft, "@A", [2, 2], "deleteContentForward").mentions, draft.mentions)
+  assert.deepEqual(editCommentDraft(draft, "@A", [2, 3], "deleteContentBackward").mentions, draft.mentions)
+})
+
+test("undo restores the original endpoints even if the mapped span does not grow", () => {
+  let state = note("abcdefghi")
+  const original = locateComment(state.doc, commentRange(state.doc, 5, 8))
+  let anchor = original
+  const apply = tr => { anchor = mapComment(anchor, tr); state = state.apply(tr) }
+  apply(state.tr.delete(3, 8))
+  assert.equal(anchor.status, "changed")
+  anchor = locateComment(state.doc, anchor.range)
+  assert.ok(undo(state, apply))
+  assert.deepEqual(anchor, original)
+  apply(state.tr.delete(3, 8))
+  apply(state.tr.insertText("X", 3))
+  apply(state.tr.delete(3, 4))
+  apply(state.tr.insertText("abcde", 3))
+  assert.deepEqual(anchor, original)
+
+  // A later copy can land at the exact old offsets as a result of deletion.
+  state = note("abcdefgcde")
+  anchor = original
+  apply(state.tr.delete(3, 8))
+  assert.equal(anchor.status, "changed")
+  apply(state.tr.insertText("!", 8).setMeta("addToHistory", false))
+  assert.equal(anchor.status, "changed")
+  assert.ok(undo(state, apply))
+  assert.deepEqual(anchor, original)
+})
+
+test("live deletion cannot move a draft or suggestion to an identical sibling quote", async () => {
+  const { comments, view, doc, mounted } = await mount(note("cat / cat").doc)
+  const range = commentRange(doc, 9, 12)
+  comments.connect([{ id: "a", range, resolved: false, comments: [] }], true)
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, 9, 12)))
+  comments.start()
+  const check = status => {
+    const { draft, anchors, decorations } = comments.getSnapshot()
+    for (const anchor of [draft, anchors.get("a")]) {
+      assert.equal(anchor.status, status)
+      assert.deepEqual(anchor.range, range)
+    }
+    assert.deepEqual(decorations.find().map(d => d.from), status === "changed" ? [] : [9, 9])
+  }
+  view.dispatch(view.state.tr.delete(6, 12))
+  check("changed")
+  assert.equal(locateComment(view.state.doc, range).from, 3, "only load can relocate")
+  assert.ok(undo(view.state, tr => view.dispatch(tr)))
+  check("attached")
+  mounted.destroy()
+})
+
 test("a fully deleted quote retains both endpoints through reload and undo", () => {
   for (const [from, to, left, right] of [[9, 13, 9, 13], [5, 8, 5, 8], [5, 8, 3, 13]]) {
     let state = note("alpha beta")
@@ -167,7 +223,9 @@ test("starting again distinguishes creations and a caret opens only a visible th
   view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, 9, 13)))
   assert.ok(comments.start())
   assert.equal(comments.getSnapshot().draft, first)
+  assert.deepEqual([view.state.selection.anchor, view.state.selection.head], [8, 3])
   busy = false
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, 9, 13)))
   assert.ok(comments.start())
   assert.notEqual(comments.getSnapshot().draft.id, first.id)
   assert.equal(comments.getSnapshot().draft.range.quote, "beta")
@@ -179,6 +237,39 @@ test("starting again distinguishes creations and a caret opens only a visible th
   comments.close()
   comments.connect([{ ...thread, resolved: true }], false)
   assert.equal(comments.start(), false)
+  mounted.destroy()
+})
+
+test("public activation preserves an unfinished draft and restores its mapped backward selection", async () => {
+  const { comments, view, mounted, doc } = await mount()
+  const thread = { id: "other", range: commentRange(doc, 9, 13), resolved: false, comments: [] }
+  comments.connect([thread], true, () => true)
+  comments.start()
+  view.dispatch(view.state.tr.insertText("!", 3))
+  view.dispatch(view.state.tr.insertText("?", 9))
+  const draft = comments.getSnapshot().draft
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 10, 14)))
+  comments.activate("other")
+  assert.equal(comments.getSnapshot().draft, draft)
+  assert.equal(comments.getSnapshot().active, null)
+  assert.deepEqual([view.state.selection.anchor, view.state.selection.head], [9, 4])
+  mounted.destroy()
+})
+
+test("fallback comment keys reject repeats, AltGraph, other platforms and IME events", async () => {
+  const { comments, view, mounted, plugin } = await mount()
+  comments.connect([], true)
+  const apple = /mac|iphone|ipad|ipod/i.test(navigator.platform)
+  const shortcut = { code: "KeyM", key: "m", altKey: true, metaKey: apple, ctrlKey: !apple, preventDefault() {} }
+  const press = overrides => plugin.props.handleDOMEvents.keydown(view, { ...shortcut, ...overrides })
+  for (const overrides of [{ repeat: true }, { getModifierState: key => key === "AltGraph" },
+    { metaKey: !apple, ctrlKey: apple }, { ctrlKey: true, metaKey: true }, { defaultPrevented: true },
+    { isComposing: true }, { keyCode: 229 }]) assert.equal(press(overrides), false)
+  assert.equal(press({}), true)
+  for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+    assert.equal(plugin.props.handleKeyDown(view, { key: "Escape", ...ime }), false)
+  }
+  assert.ok(comments.getSnapshot().draft)
   mounted.destroy()
 })
 
@@ -280,10 +371,13 @@ test("null authors, reply placeholders, assistant states and failure reasons are
   assert.equal(html.match(/>Redemander</g)?.length, 2)
 })
 
-test("the card has one focus-visible selector", async () => {
+test("the card has one focus-visible selector and highlights pair foreground with background", async () => {
   const { readFile } = await import("node:fs/promises")
   const css = await readFile(new URL("../src/comments.css", import.meta.url), "utf8")
   assert.equal(css.match(/\.one-comment-card:focus-visible/g)?.length, 1)
+  const highlights = css.match(/\.one-comment-highlight[^{}]*\{[^{}]*background-color:[^{}]*\}/g)
+  assert.ok(highlights.length)
+  for (const rule of highlights) assert.match(rule, /\scolor:\s*var\(--one-ink,/)
 })
 
 test("neither editor entry bundles comments", async () => {

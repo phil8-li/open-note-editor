@@ -15,7 +15,7 @@ import { NoteEditorSurface, useCreateNoteEditor } from "@phil8-li/open-note-edit
 import { createNoteComments, NoteComments } from "@phil8-li/open-note-editor/comments"
 
 const controller = createNoteComments()
-const host = window.host = { controller, errors: [], ready: false, reject: true }
+const host = window.host = { controller, errors: [], ready: false, reject: true, calls: 0 }
 window.addEventListener("error", e => host.errors.push(e.message))
 const extensions = [controller.extension]
 const initialBlocks = [{ id: "p", type: "paragraph", content: "Plan tomorrow" }]
@@ -29,13 +29,15 @@ function App() {
   const [margin, setMargin] = useState(null)
   const [hosted, change] = useState(false)
   host.change = change
+  host.replaceThreads = set
   host.threads = threads
   const entry = draft => ({ ...draft, id: String(host.next++), author, createdAt: new Date().toISOString(), canDelete: !!threads.length })
   return <div style={{ paddingTop: 90 }}>
-    <button id="comment" onMouseDown={e => e.preventDefault()} onClick={controller.start}>Comment</button>
+    <button id="outside">Outside</button>
     <aside ref={setMargin} style={{ float: "right", width: hosted ? 0 : 340 }}/>
     <div style={{ width: 400 }}>{hosted ? <Hosted /> :
-      <NoteEditor noteId="sample" extensions={extensions} initialBlocks={initialBlocks} />}</div>
+      <NoteEditor noteId="sample" extensions={extensions} initialBlocks={initialBlocks}
+        onComment={() => { host.calls++; controller.start() }} />}</div>
     <NoteComments controller={controller} threads={threads} margin={margin}
       mentions={[author, { id: "helper", name: "Assistant", kind: "assistant" }]}
       capabilities={{ comment: true, resolve: true, delete: !hosted }} delete={entry => { host.deleted = entry.id }}
@@ -50,6 +52,23 @@ function App() {
   </div>
 }
 host.next = 1
+host.wait = async query => {
+  for (let i = 0; i < 150; i++) {
+    const value = query()
+    if (value) return value
+    await new Promise(done => setTimeout(done, 20))
+  }
+  throw Error("Timed out waiting for " + query)
+}
+host.imeKeys = () => {
+  const target = document.activeElement
+  for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+    for (const key of ["ArrowDown", "ArrowUp", "Enter", "Escape"]) {
+      if (!target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }))) return false
+    }
+  }
+  return document.activeElement === target
+}
 host.select = (edit = false, from = 3, to = 7) => {
   const view = controller.view
   if (!view.editable) { view.dom.tabIndex = 0; view.dom.focus() }
@@ -81,27 +100,38 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
     await tick()
   }
   await tick()
-  await page.run(() => { host.select(true); document.getElementById("comment").click() })
+  const modAlt = await page.run(() => /Mac/.test(navigator.platform) ? 5 : 3)
+  await page.run(async () => {
+    host.select(true)
+    const button = await host.wait(() => document.querySelector('.one-selection-bar [aria-label="Comment"]'))
+    button.click()
+  })
   await tick()
-  assert.deepEqual(await page.run(() => [document.activeElement.placeholder,
-    document.querySelector(".one-comment-highlight.is-active")?.textContent]), ["Comment", "Plan"])
-  await page.run(() => { host.select(false, 8, 16); host.controller.start() })
-  await tick()
-  assert.equal(await page.run(() => host.controller.getSnapshot().draft.range.quote), "tomorrow")
+  assert.deepEqual(await page.run(() => {
+    const mark = document.querySelector(".one-comment-highlight.is-active")
+    const style = getComputedStyle(mark)
+    return [document.activeElement.placeholder, mark.textContent, host.calls, host.controller.getSnapshot().draft.id,
+      style.color === getComputedStyle(host.controller.view.dom).color, style.backgroundColor !== "rgba(0, 0, 0, 0)"]
+  }), ["Comment", "Plan", 1, 1, true, true])
+  await page.run(() => host.select(false, 8, 16))
+  await key("m", modAlt)
+  assert.deepEqual(await page.run(() => [host.calls, host.controller.getSnapshot().draft.id,
+    host.controller.getSnapshot().draft.range.quote]), [2, 2, "tomorrow"])
   await page.type("unfinished")
-  await page.run(() => { host.select(); host.controller.start() })
-  await tick()
-  assert.deepEqual(await page.run(() => [document.activeElement.value, host.controller.getSnapshot().draft.range.quote]),
-    ["unfinished", "tomorrow"])
+  await page.run(() => host.select())
+  await key("m", modAlt)
+  assert.deepEqual(await page.run(() => {
+    const { selection, doc } = host.controller.view.state
+    return [document.activeElement.value, host.calls, doc.textBetween(selection.from, selection.to),
+      document.querySelector(".one-comment-highlight.is-active").textContent]
+  }), ["unfinished", 3, "tomorrow", "tomorrow"])
   await key("Escape")
+  assert.deepEqual(await page.run(() => [host.controller.view.hasFocus(), host.controller.getSnapshot().draft,
+    document.querySelectorAll(".one-comment-highlight").length]), [true, null, 0])
   await page.run(() => { host.select(); host.controller.start() })
   await tick()
   await page.type("明天")
-  await page.run(() => {
-    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
-      document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...init }))
-    }
-  })
+  assert.ok(await page.run(() => host.imeKeys()))
   assert.equal(await page.run(() => host.reject), true)
   await key("Enter")
   assert.equal(await page.run(() => document.querySelector(".one-comment-card textarea").value), "明天")
@@ -110,10 +140,12 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
   assert.equal(await page.run(() => document.activeElement.placeholder), "Reply to 林雨")
   await page.run(() => document.querySelector('[aria-label="More actions"]').click())
   await tick()
+  assert.ok(await page.run(() => host.imeKeys()))
   assert.equal(await page.run(() => document.querySelector(".one-comment-delete") === null), true)
   await key("Escape")
   await page.run(() => document.querySelector(".one-comment-field textarea").focus())
   await page.type("@ass")
+  assert.ok(await page.run(() => host.imeKeys()))
   await key("Tab")
   assert.match(await page.run(() => document.querySelector(".one-comment-composer").innerText), /answer here/)
   await page.type("Review")
@@ -122,6 +154,20 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
     document.querySelector(".one-comment-mention").textContent]), ["Plan", 2, "@Assistant"])
   assert.ok(await page.run(() => Math.abs(document.querySelector(".one-comment-card").getBoundingClientRect().top -
     host.controller.view.coordsAtPos(3).top) < 1))
+  for (const [width, layout] of [[339, "popover"], [340, "margin"]]) {
+    await page.run(async (width, layout) => {
+      document.querySelector("aside").style.width = width + "px"
+      await host.wait(() => document.querySelector(".one-comment-layer").dataset.layout === layout)
+    }, width, layout)
+  }
+  await page.run(() => {
+    Object.defineProperty(visualViewport, "width", { configurable: true, value: 260 })
+    visualViewport.dispatchEvent(new Event("resize"))
+  })
+  await tick()
+  assert.deepEqual(await page.run(() => [document.querySelector(".one-comment-layer").dataset.layout,
+    document.querySelector(".one-comment-card").offsetWidth]), ["margin", 320])
+  await page.run(() => { delete visualViewport.width; visualViewport.dispatchEvent(new Event("resize")) })
   // From Reply, reverse tab through the two entry menus to Resolve.
   for (let i = 0; i < 3; i++) await key("Tab", 8)
   assert.equal(await page.run(() => document.activeElement.getAttribute("aria-label")), "Resolve")
@@ -133,7 +179,7 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
   await page.run(() => host.change(true))
   await tick()
   await page.run(() => host.select())
-  await key("m", 3)
+  await key("m", modAlt)
   assert.equal(await page.run(() => document.activeElement.placeholder), "Comment")
   await page.type("@林")
   await key("ArrowDown")
@@ -147,7 +193,7 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
     return [doc.textBetween(selection.from, selection.to), host.threads.length, host.errors]
   }), ["Plan", 2, []])
   await page.run(() => host.select(false, 5, 5))
-  await key("m", 3)
+  await key("m", modAlt)
   assert.equal(await page.run(() => document.activeElement.placeholder), "Reply to 林雨")
   await page.run(() => document.querySelector('[data-open] [aria-label="More actions"]').click())
   await tick()
@@ -177,6 +223,25 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
     return box.left >= 50 && box.right <= 294 && box.top >= 76 && box.bottom <= 210 &&
       getComputedStyle(card).overflowY === "auto"
   }))
+  const threads = await page.run(() => host.threads)
+  const bookmark = await page.run(() => {
+    const view = host.controller.view
+    const saved = host.controller.getSnapshot().bookmark.resolve(view.state.doc).toJSON()
+    host.replaceThreads([])
+    return saved
+  })
+  await tick()
+  assert.deepEqual(await page.run(() => {
+    const view = host.controller.view
+    return [view.dom.contains(document.activeElement), view.state.selection.toJSON()]
+  }), [true, bookmark])
+  await page.run(threads => host.replaceThreads(threads), threads)
+  await tick()
+  await page.run(() => host.controller.activate(host.threads[1].id))
+  await tick()
+  await page.run(() => { document.querySelector("#outside").focus(); host.replaceThreads([]) })
+  await tick()
+  assert.equal(await page.run(() => document.activeElement.id), "outside")
 })
 
 test("demo retains mapped ranges across notes, refuses stale Replace and undoes one suggestion", async t => {
@@ -254,4 +319,79 @@ createRoot(document.getElementById("root")).render(<App />)
   })
   await tick()
   assert.equal(await page.run(() => document.querySelector("[data-open] .one-comment-tools button").disabled), true)
+})
+
+test("standalone comment styles pair highlight colors and IME keys leave the card alone", async t => {
+  const page = await openHost('import "sample:card.tsx"', { "sample:card.tsx": `
+import "@phil8-li/open-design-system/compiled-tailwind.css"
+import "@phil8-li/open-note-editor/comments.css"
+import { NoteCommentCard } from "@phil8-li/open-note-editor/comments"
+import { createRoot } from "react-dom/client"
+const author = { id: "a", name: "A", kind: "assistant" }
+const thread = { id: "t", comments: [{ author, body: "Review", id: "e", createdAt: "" }] }
+window.host = { get ready() { return !!document.querySelector("textarea") }, closed: false }
+createRoot(document.querySelector("#root")).render(<>
+  <span style={{ color: "var(--foreground)" }}>Ink</span>
+  <div style={{ color: "HighlightText" }}>
+    <span className="one-comment-highlight is-active">Quote</span>
+  </div>
+  <NoteCommentCard thread={thread} status="attached" capabilities={{ comment: true }}
+    mentions={[author]} onClose={() => host.closed = true} reply={(_, draft) => { host.reply = draft }} />
+</>)
+` })
+  t.after(page.close)
+  for (const dark of [false, true]) {
+    assert.ok(await page.run(dark => {
+      document.documentElement.classList.toggle("dark", dark)
+      const mark = getComputedStyle(document.querySelector(".one-comment-highlight"))
+      const card = document.querySelector(".one-comment-card")
+      card.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape", isComposing: true }))
+      return !host.closed && getComputedStyle(card).display === "flex" &&
+        mark.color === getComputedStyle(document.querySelector("#root > span")).color &&
+        mark.backgroundColor !== "rgba(0, 0, 0, 0)"
+    }, dark))
+  }
+  await page.type("@")
+  await page.run(() => document.querySelector('[role="option"]').click())
+  await page.run(() => document.querySelector("textarea").setSelectionRange(2, 3))
+  await page.type("A")
+  await page.run(() => document.querySelector("textarea").setSelectionRange(2, 2))
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 })
+  await page.run(() => document.querySelector(".one-comment-send").click())
+  assert.deepEqual(await page.run(() => host.reply), { body: "@A" })
+})
+
+test("the demo keeps edits to a thread when crossing the phone breakpoint", async t => {
+  const page = await openHost('import "sample:setup"; await import("./examples/demo.tsx")', { "sample:setup": `
+document.querySelector("#root").id = "app"
+window.fetch = async () => new Response(null, { status: 503 })
+// The demo normally loads its phone chrome from a separate build entry.
+const map = document.createElement("script")
+map.type = "importmap"
+map.textContent = JSON.stringify({ imports: { "/mobile-shell.js": "data:text/javascript,export function MobileChrome(){return null}" } })
+document.head.append(map)
+window.host = { get ready() { return !!document.querySelector('[data-thread="rhythm"] button') } }
+` })
+  t.after(page.close)
+  assert.equal(await page.run(() => document.querySelector(".demo-comment-margin").offsetWidth), 0)
+  await page.run(() => { document.querySelector("#app").style.maxWidth = "none" })
+  assert.equal(await page.run(() => document.querySelector(".demo-comment-margin").offsetWidth), 340)
+  await page.run(() => document.querySelector('[data-thread="rhythm"] button').click())
+  await page.type("Keep my reply")
+  await page.run(() => document.querySelector(".one-comment-send").click())
+  for (const width of [700, 1280]) {
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height: 850, deviceScaleFactor: 1, mobile: false })
+    assert.ok(await page.run(async mobile => {
+      for (let i = 0; i < 100; i++) {
+        if (!!document.querySelector(".demo-header") !== mobile) return true
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      return false
+    }, width < 768))
+  }
+  assert.ok(await page.run(() => {
+    document.querySelector('[data-thread="rhythm"] .one-comment-preview')?.click()
+    return new Promise(resolve => requestAnimationFrame(() =>
+      resolve(document.querySelector('[data-thread="rhythm"]').textContent.includes("Keep my reply"))))
+  }))
 })

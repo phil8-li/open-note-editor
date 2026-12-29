@@ -1,7 +1,7 @@
 "use client";
 
 // src/comments.tsx
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { getViewportRect } from "./floating-position.js";
 import { NoteCommentCard } from "./comment-card.js";
@@ -15,24 +15,29 @@ function NoteComments({ controller, threads, margin, ...options }) {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, server);
   const view = controller.view;
   const root = useRef(null);
-  const created = useRef(null);
+  const [created, setCreated] = useState(null);
   useLayoutEffect(() => () => controller.disconnect(), [controller]);
   const allow = !!options.capabilities.comment;
   function focusDraft() {
     const field = root.current?.querySelector(":scope > :not([data-thread]) textarea");
     if (!field?.value) return false;
-    field.focus();
+    queueMicrotask(() => field.focus());
     return true;
   }
+  const trackActive = useCallback((el) => {
+    if (!el) return;
+    return () => {
+      if (el.contains(el.ownerDocument.activeElement) && controller.getSnapshot()?.active === el.dataset.thread) {
+        controller.close();
+      }
+    };
+  }, [controller]);
   useLayoutEffect(() => controller.connect(threads, allow, focusDraft), [controller, threads, allow, view]);
   useLayoutEffect(() => {
-    if (created.current?.draft !== state?.draft?.id) created.current = null;
-    if (created.current && state?.anchors.has(created.current.thread)) {
-      const id = created.current.thread;
-      created.current = null;
-      controller.activate(id);
-    }
-  }, [state, controller]);
+    if (!created) return;
+    if (created.draft !== state?.draft?.id) setCreated(null);
+    else if (state.anchors.has(created.thread) && controller.activate(created.thread)) setCreated(null);
+  }, [created, state, controller]);
   const draft = state?.draft;
   useLayoutEffect(() => {
     const layer2 = root.current;
@@ -46,9 +51,8 @@ function NoteComments({ controller, threads, margin, ...options }) {
       frame = 0;
       const current = controller.getSnapshot();
       if (!layer2 || !view || view.isDestroyed || !current) return;
-      const bounds = margin?.getBoundingClientRect();
       const viewport = getViewportRect();
-      const wide = !!bounds && bounds.width >= 340 && bounds.left >= viewport.left && bounds.left + 320 <= viewport.right && !win.matchMedia("(pointer: coarse)").matches;
+      const wide = !!margin && margin.getBoundingClientRect().width >= 340;
       layer2.dataset.layout = wide ? "margin" : "popover";
       layer2.style.setProperty("--one-comment-width", viewport.width + "px");
       layer2.style.setProperty("--one-comment-height", viewport.height + "px");
@@ -100,25 +104,34 @@ function NoteComments({ controller, threads, margin, ...options }) {
     const location = composing ? draft : state?.anchors.get(id);
     const active = composing || state?.active === id;
     const key = composing ? "draft-" + draft.id : "thread-" + id;
-    return /* @__PURE__ */ jsx("div", { "data-key": key, "data-thread": composing ? void 0 : id, "data-open": active || void 0, children: /* @__PURE__ */ jsx(
-      NoteCommentCard,
+    return /* @__PURE__ */ jsx(
+      "div",
       {
-        ...options,
-        thread,
-        composing,
-        active,
-        status: location?.status ?? "detached",
-        onActivate: () => focusDraft() || controller.activate(id),
-        onCreated: (id2) => {
-          if (draft && controller.getSnapshot()?.draft?.id === draft.id && !controller.activate(id2))
-            created.current = { draft: draft.id, thread: id2 };
-        },
-        onClose: () => {
-          const current = controller.getSnapshot();
-          if (composing ? current?.draft?.id === draft?.id : current?.active === id) controller.close();
-        }
-      }
-    ) }, key);
+        ref: active && !composing ? trackActive : void 0,
+        "data-key": key,
+        "data-thread": composing ? void 0 : id,
+        "data-open": active || void 0,
+        children: /* @__PURE__ */ jsx(
+          NoteCommentCard,
+          {
+            ...options,
+            thread,
+            composing,
+            active,
+            status: location?.status ?? "detached",
+            onActivate: () => controller.activate(id),
+            onCreated: (id2) => {
+              if (draft) setCreated({ draft: draft.id, thread: id2 });
+            },
+            onClose: () => {
+              const current = controller.getSnapshot();
+              if (composing ? current?.draft?.id === draft?.id : current?.active === id) controller.close();
+            }
+          }
+        )
+      },
+      key
+    );
   }
   const layer = /* @__PURE__ */ jsxs("div", { ref: root, className: "one-comment-layer", children: [
     threads.map((thread) => card(thread)),

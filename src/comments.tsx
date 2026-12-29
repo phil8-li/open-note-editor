@@ -1,6 +1,6 @@
 "use client"
 
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react"
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import { createPortal } from "react-dom"
 import { getViewportRect } from "./floating-position.ts"
 import { NoteCommentCard, type NoteCommentLabels } from "./comment-card.tsx"
@@ -26,24 +26,33 @@ export function NoteComments({ controller, threads, margin, ...options }: NoteCo
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot, server)
   const view = controller.view
   const root = useRef<HTMLDivElement>(null)
-  const created = useRef<{ draft: number; thread: string } | null>(null)
+  const [created, setCreated] = useState<{ draft: number; thread: string } | null>(null)
   useLayoutEffect(() => () => controller.disconnect(), [controller])
   const allow = !!options.capabilities.comment
   function focusDraft() {
     const field = root.current?.querySelector<HTMLTextAreaElement>(":scope > :not([data-thread]) textarea")
     if (!field?.value) return false
-    field.focus()
+    // Let the controller restore the editor selection before moving focus.
+    queueMicrotask(() => field.focus())
     return true
   }
-  useLayoutEffect(() => controller.connect(threads, allow, focusDraft), [controller, threads, allow, view])
-  useLayoutEffect(() => {
-    if (created.current?.draft !== state?.draft?.id) created.current = null
-    if (created.current && state?.anchors.has(created.current.thread)) {
-      const id = created.current.thread
-      created.current = null
-      controller.activate(id)
+  // React detaches the ref before removing a focused card. After removal the
+  // browser has already moved focus to the body and ownership is lost.
+  const trackActive = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return
+    return () => {
+      if (el.contains(el.ownerDocument.activeElement) && controller.getSnapshot()?.active === el.dataset.thread) {
+        controller.close()
+      }
     }
-  }, [state, controller])
+  }, [controller])
+  useLayoutEffect(() => controller.connect(threads, allow, focusDraft), [controller, threads, allow, view])
+  // Wait for both the cleared composer and the host's new thread.
+  useLayoutEffect(() => {
+    if (!created) return
+    if (created.draft !== state?.draft?.id) setCreated(null)
+    else if (state.anchors.has(created.thread) && controller.activate(created.thread)) setCreated(null)
+  }, [created, state, controller])
 
   const draft = state?.draft
   useLayoutEffect(() => {
@@ -56,10 +65,8 @@ export function NoteComments({ controller, threads, margin, ...options }: NoteCo
       frame = 0
       const current = controller.getSnapshot()
       if (!layer || !view || view.isDestroyed || !current) return
-      const bounds = margin?.getBoundingClientRect()
       const viewport = getViewportRect()
-      const wide = !!bounds && bounds.width >= 340 && bounds.left >= viewport.left &&
-        bounds.left + 320 <= viewport.right && !win.matchMedia("(pointer: coarse)").matches
+      const wide = !!margin && margin.getBoundingClientRect().width >= 340
       layer.dataset.layout = wide ? "margin" : "popover"
       layer.style.setProperty("--one-comment-width", viewport.width + "px")
       layer.style.setProperty("--one-comment-height", viewport.height + "px")
@@ -112,13 +119,11 @@ export function NoteComments({ controller, threads, margin, ...options }: NoteCo
     const location = composing ? draft : state?.anchors.get(id)
     const active = composing || state?.active === id
     const key = composing ? "draft-" + draft!.id : "thread-" + id
-    return <div key={key} data-key={key} data-thread={composing ? undefined : id} data-open={active || undefined}>
+    return <div key={key} ref={active && !composing ? trackActive : undefined}
+      data-key={key} data-thread={composing ? undefined : id} data-open={active || undefined}>
       <NoteCommentCard {...options} thread={thread} composing={composing} active={active}
-        status={location?.status ?? "detached"} onActivate={() => focusDraft() || controller.activate(id)}
-        onCreated={id => {
-          if (draft && controller.getSnapshot()?.draft?.id === draft.id && !controller.activate(id))
-            created.current = { draft: draft.id, thread: id }
-        }}
+        status={location?.status ?? "detached"} onActivate={() => controller.activate(id)}
+        onCreated={id => { if (draft) setCreated({ draft: draft.id, thread: id }) }}
         onClose={() => {
           const current = controller.getSnapshot()
           if (composing ? current?.draft?.id === draft?.id : current?.active === id) controller.close()

@@ -11,6 +11,7 @@ import { NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.ts"
 
 const icon = { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE }
 const relative = new Intl.RelativeTimeFormat("en", { style: "narrow" })
+const composingKey = ({ nativeEvent }: KeyboardEvent) => nativeEvent.isComposing || nativeEvent.keyCode === 229
 
 export const noteCommentLabels = {
   comment: "Comment", reply: "Reply to {name}", deletedAccount: "Deleted account", send: "Send", close: "Close", more: "More actions",
@@ -113,7 +114,7 @@ function Menu({ labels, remove, copy }: { labels: NoteCommentLabels; remove?: ()
   return <div className="one-comment-actions" onBlur={event => {
     if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
   }} onKeyDown={event => {
-    if (!open) return
+    if (!open || composingKey(event)) return
     if (event.key === "Escape") {
       event.stopPropagation()
       event.preventDefault()
@@ -207,7 +208,7 @@ function Composer({ labels, draft, change, send, mentions, pending, composing, o
     field.current?.focus({ preventScroll: true })
   }
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (ime.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+    if (ime.current || composingKey(event)) {
       event.stopPropagation()
       return
     }
@@ -236,7 +237,7 @@ function Composer({ labels, draft, change, send, mentions, pending, composing, o
         aria-activedescendant={options.length ? id + selected : undefined}
         aria-describedby={hint ? id + "hint" : undefined}
         value={draft.body} onChange={event => {
-          change(editCommentDraft(draft, event.currentTarget.value, selection.current))
+          change(editCommentDraft(draft, event.currentTarget.value, selection.current, (event.nativeEvent as InputEvent).inputType))
           selection.current = undefined
           setEnd(event.currentTarget.selectionStart)
           setIndex(0)
@@ -337,7 +338,7 @@ function Card(props: NoteCommentCardProps) {
 
   return <div className="one-comment-card" data-active={active} ref={card} tabIndex={active ? -1 : undefined}
     role="group" aria-label={labels.comment} onKeyDown={event => {
-    if (event.key === "Escape" && active && onClose && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+    if (event.key === "Escape" && active && onClose && !composingKey(event)) {
       event.preventDefault()
       event.stopPropagation()
       onClose()

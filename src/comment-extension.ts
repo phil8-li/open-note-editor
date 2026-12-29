@@ -1,6 +1,7 @@
 import { createExtension } from "@blocknote/core"
-import { Plugin, PluginKey, type SelectionBookmark } from "@tiptap/pm/state"
+import { Plugin, PluginKey, TextSelection, type SelectionBookmark } from "@tiptap/pm/state"
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view"
+import { isCommentShortcut } from "./selection-commands.ts"
 import {
   commentLookup, commentRange, innermostComment, locateComment, mapComment,
   type LocatedComment, type NoteCommentRange, type NoteCommentThread,
@@ -62,17 +63,27 @@ export function createNoteComments() {
     const visible = new Map([...state.anchors].filter(([id, a]) =>
       a.status === "attached" && (!a.resolved || state.active === id)))
     const id = innermostComment(visible, pos)
-    return id !== null && activate(id)
+    return id !== null && send({ open: id })
+  }
+  function resume() {
+    const state = read()
+    if (!view || view.composing || reset || !state?.draft || !resumeDraft?.()) return false
+    const selection = state.bookmark?.resolve(view.state.doc)
+    if (selection && !selection.eq(view.state.selection)) {
+      view.dispatch(view.state.tr.setSelection(selection).setMeta("addToHistory", false))
+    }
+    return true
   }
   function start() {
     if (!view || view.composing || reset) return false
-    if (read()?.draft && resumeDraft?.()) return true
+    if (resume()) return true
     const { selection: { from, to }, doc } = view.state
     if (from === to) return openAt(from)
     const range = canComment && commentRange(doc, from, to)
     return !!range && send({ open: { id: ++nextId, status: "attached", range, from, to } })
   }
-  const activate = (id: string) => !!read()?.anchors.has(id) && send({ open: id })
+  const activate = (id: string) => !!view && !view.composing && !reset && !!read()?.anchors.has(id) &&
+    (resume() || send({ open: id }))
   const close = () => send({ open: null }, true)
 
   const plugin = new Plugin<Snapshot>({
@@ -89,6 +100,13 @@ export function createNoteComments() {
           anchors = new Map(Array.from(anchors, ([id, old]) => [id, { ...old, ...mapComment(old, tr, lookup) }]))
           if (draft) draft = { id: draft.id, ...mapComment(draft, tr, lookup) }
           bookmark = bookmark?.map(tr.mapping)
+          // The default text bookmark includes typing at the right edge. The
+          // comment excludes it, so keep the same direction on the live range.
+          if (draft?.status === "attached" && bookmark) {
+            const { anchor, head } = bookmark.resolve(tr.doc)
+            bookmark = (anchor > head ? TextSelection.create(tr.doc, draft.to, draft.from)
+              : TextSelection.create(tr.doc, draft.from, draft.to)).getBookmark()
+          }
         }
         if (action && "threads" in action) {
           anchors = new Map(action.threads.map(({ id, range, resolved }) => {
@@ -122,20 +140,19 @@ export function createNoteComments() {
         if (!span || !state || event.shiftKey) return false
         // A click in the last half of a glyph can land on its exclusive end.
         const inside = Math.min(pos, editor.posAtDOM(span, span.childNodes.length) - 1)
-        return !!(state.draft && resumeDraft?.()) || openAt(inside)
+        return resume() || openAt(inside)
       },
       // Read-only views also receive DOM events, but skip editing key handlers.
       handleDOMEvents: {
         keydown(_, event) {
-          if (event.code !== "KeyM" || !event.altKey || !(event.metaKey || event.ctrlKey) ||
-            event.shiftKey || event.isComposing || event.keyCode === 229 || !start()) return false
+          if (event.keyCode === 229 || !isCommentShortcut(event) || !start()) return false
           event.preventDefault()
           return true
         },
       },
       handleKeyDown(_, event) {
         const state = read()
-        return event.key === "Escape" && !!state?.bookmark && close()
+        return event.key === "Escape" && !event.isComposing && event.keyCode !== 229 && !!state?.bookmark && close()
       },
     },
     view(editor) {

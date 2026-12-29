@@ -252,11 +252,13 @@
 
 .one-comment-highlight {
   cursor: pointer;
-  background-color: color-mix(in srgb, var(--one-warning, var(--warning-text, var(--sem-text-icon-warning, var(--foreground)))) 14%, transparent);
-  box-shadow: inset 0 -1px var(--one-warning, var(--warning-text, var(--sem-text-icon-warning, var(--foreground))));
+  --one-comment-accent: var(--one-warning, var(--warning-text, var(--sem-text-icon-warning, var(--foreground, CanvasText))));
+  color: var(--one-ink, var(--foreground, CanvasText));
+  background-color: color-mix(in srgb, var(--one-comment-accent) var(--one-comment-tint, 14%), var(--background, Canvas));
+  box-shadow: inset 0 -1px var(--one-comment-accent);
 }
 .one-comment-highlight.is-active {
-  background-color: color-mix(in srgb, var(--one-warning, var(--warning-text, var(--sem-text-icon-warning, var(--foreground)))) 30%, transparent);
+  --one-comment-tint: 30%;
 }
 .one-comment-layer {
   position: relative;
@@ -265,11 +267,14 @@
 }
 .one-comment-layer > div {
   position: absolute;
-  width: min(320px, var(--one-comment-width, 100vw) - 16px);
+  width: 320px;
   pointer-events: auto;
 }
 .one-comment-layer > [data-open] { z-index: var(--one-z-popover, 45); }
-.one-comment-layer:not([data-layout="margin"]) > div { position: fixed; }
+.one-comment-layer:not([data-layout="margin"]) > div {
+  position: fixed;
+  max-width: calc(var(--one-comment-width, 100vw) - 16px);
+}
 .one-comment-layer:not([data-layout="margin"]) > :not([data-open]) { display: none; }
 .one-comment-layer[data-layout="popover"] .one-comment-card {
   max-block-size: calc(var(--one-comment-height, 100dvh) - 16px);

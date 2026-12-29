@@ -981,7 +981,7 @@ function Demo() {
           editorRef={editorRef}
           onComment={mobile ? undefined : comments.start}
           onChange={save} />
-        {!mobile && <DemoComments controller={comments} noteId={note.id} />}
+        <DemoComments controller={comments} noteId={note.id} />
       </div>
       {!isVoiceTab && !mobile && voiceBar}
     </article>

@@ -18,9 +18,8 @@ export function Review({ threads, ...options }: NoteCommentOptions & { threads: 
   const [controller] = useState(createNoteComments)
   const [margin, setMargin] = useState<HTMLElement | null>(null)
   return <>
-    <button onMouseDown={e => e.preventDefault()} onClick={controller.start}>Comment</button>
     <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) clamp(0px, 100% - 640px, 340px)" }}>
-      <NoteEditor noteId="draft" extensions={[controller.extension]}
+      <NoteEditor noteId="draft" extensions={[controller.extension]} onComment={controller.start}
         initialBlocks={[{ id: "a", type: "paragraph", content: "Read this line." }]} />
       <aside ref={setMargin} aria-label="Comments" />
     </div>
@@ -29,7 +28,7 @@ export function Review({ threads, ...options }: NoteCommentOptions & { threads: 
 }
 ```
 
-For `./react`, pass the extension when you create the editor. Keep the same sibling `NoteComments` and button.
+For `./react`, pass the extension when you create the editor. Keep the same sibling `NoteComments`. A read-only surface can use the shortcut or a host button that calls `controller.start()`.
 
 ```tsx
 import { NoteEditorSurface, useCreateNoteEditor } from "@phil8-li/open-note-editor/react"
@@ -41,11 +40,11 @@ export function Body({ controller }: { controller: NoteCommentsController }) {
 }
 ```
 
-Press **Mod+Alt+M** (Command+Option+M on Mac, Ctrl+Alt+M elsewhere) or call `controller.start()`. With a text selection this starts a comment. A nonempty draft keeps its original selection and regains focus. An empty one is replaced. With a caret in a highlight this opens the shortest visible thread, even without permission to comment. You can also click a highlight or call `controller.activate(id)`. Escape and `controller.close()` restore the mapped selection.
+Choose **Comment** in the selection toolbar, press **Mod+Alt+M** (Command+Option+M on Mac, Ctrl+Alt+M elsewhere) or call `controller.start()`. With a text selection this starts a comment. With a caret in a highlight this opens the shortest visible thread, even without permission to comment. You can also click a highlight or call `controller.activate(id)`. All of these actions return to an unfinished comment and restore its mapped selection. An empty draft can be replaced. Escape and `controller.close()` restore the mapped selection. If the host removes the active thread, focus returns to the editor only when the card had focus.
 
 A viewer with `capabilities.comment` can comment in a read-only note. `start()` returns false if it cannot act, including during composition. Disconnecting hides the old state and defers the reset until composition ends.
 
-On a fine pointer, a right margin of at least 340 CSS pixels holds 320-pixel cards. Keep the margin in the same scrolling container as the text. With less room or no margin, the active card floats by the selection and scrolls within the visual viewport. Supply the threads you want visible. Resolved threads have no resting highlight. A host list can open detached and resolved items by id.
+A right margin of at least 340 CSS pixels holds 320-pixel cards. Keep the margin in the same scrolling container as the text. With less room or no margin, the active card floats by the selection and scrolls within the visual viewport. Supply the threads you want visible. Resolved threads have no resting highlight. A host list can open detached and resolved items by id.
 
 ## Records and actions
 

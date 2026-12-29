@@ -12,6 +12,7 @@ import { NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.js";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 var icon = { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE };
 var relative = new Intl.RelativeTimeFormat("en", { style: "narrow" });
+var composingKey = ({ nativeEvent }) => nativeEvent.isComposing || nativeEvent.keyCode === 229;
 var noteCommentLabels = {
   comment: "Comment",
   reply: "Reply to {name}",
@@ -111,7 +112,7 @@ function Menu({ labels, remove, copy }) {
   return /* @__PURE__ */ jsxs("div", { className: "one-comment-actions", onBlur: (event) => {
     if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
   }, onKeyDown: (event) => {
-    if (!open) return;
+    if (!open || composingKey(event)) return;
     if (event.key === "Escape") {
       event.stopPropagation();
       event.preventDefault();
@@ -228,7 +229,7 @@ function Composer({ labels, draft, change, send, mentions, pending, composing, o
     field.current?.focus({ preventScroll: true });
   }
   function keyDown(event) {
-    if (ime.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+    if (ime.current || composingKey(event)) {
       event.stopPropagation();
       return;
     }
@@ -275,7 +276,7 @@ function Composer({ labels, draft, change, send, mentions, pending, composing, o
           "aria-describedby": hint ? id + "hint" : void 0,
           value: draft.body,
           onChange: (event) => {
-            change(editCommentDraft(draft, event.currentTarget.value, selection.current));
+            change(editCommentDraft(draft, event.currentTarget.value, selection.current, event.nativeEvent.inputType));
             selection.current = void 0;
             setEnd(event.currentTarget.selectionStart);
             setIndex(0);
@@ -406,7 +407,7 @@ function Card(props) {
       role: "group",
       "aria-label": labels.comment,
       onKeyDown: (event) => {
-        if (event.key === "Escape" && active && onClose && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+        if (event.key === "Escape" && active && onClose && !composingKey(event)) {
           event.preventDefault();
           event.stopPropagation();
           onClose();
