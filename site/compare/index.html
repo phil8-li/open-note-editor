@@ -85,12 +85,12 @@
         "priceCurrency": "USD"
       },
       "url": "https://phil8-li.github.io/open-note-editor/",
-      "downloadUrl": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/1ddd7ec0943a513c3bf76493ff6f96b44f381ea5",
+      "downloadUrl": "https://codeload.github.com/phil8-li/open-note-editor/tar.gz/7ae96f1022b3369a7ba185bc09a980bdc260d791",
       "codeRepository": "https://github.com/phil8-li/open-note-editor",
       "featureList": [
         "Exact-text-preserving AI formatting contract validated with segments.map(s => s.text).join(\"\") === source.text and Intl.Segmenter grapheme boundaries",
         "One undo step for each format. A block that the user changed while the model ran keeps the user's version. Opt-in dialog review (inline mode default with snapshot-guarded Undo chip)",
-        "Headless @phil8-li/open-note-editor/engine entry (35 runtime exports): checked operations that apply once, streamed proposals with partial acceptance and per-hunk provenance, schema versions, search, and content of other versions kept as saved",
+        "Headless @phil8-li/open-note-editor/engine entry (36 runtime exports): checked operations that apply once, streamed proposals with partial acceptance and per-hunk provenance, schema versions, search, and content of other versions kept as saved",
         "Optional @phil8-li/open-note-editor/sync entry (8 runtime exports): offline edits, rebase, a saved queue and reported conflicts, with a server that you provide",
         "Four bilingual proactive format opportunity detectors (ordinal-steps, parallel-list, dense-paragraph, section-heading) covering note, block, and selection scopes",
         "Three zero-dependency, content-only format transitions (siri-wave default, gemini, blueprint) plus 160 ms reduced-motion crossfade",
@@ -218,7 +218,7 @@
           "name": "Which entry point should I import: root, ./react, ./toolbar, ./engine, or ./core?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./toolbar and ./toolbar.css with Open Icon Library to add the selection toolbar. Import ./engine (35 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer."
+            "text": "Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./toolbar and ./toolbar.css with Open Icon Library to add the selection toolbar. Import ./engine (36 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer."
           }
         },
         {
@@ -274,7 +274,7 @@
           "name": "How can I verify changes or contribute to the repository?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 41 JavaScript test files / 595 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
+            "text": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 45 JavaScript test files / 638 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
           }
         }
       ]
@@ -313,7 +313,7 @@
         </div>
         <div class="meta-line">
           <span>Updated <time datetime="2026-12-29">December 29, 2026</time></span>
-          <span>v0.3.0 · MIT repo (BlockNote deps MPL-2.0) · 595 JS tests</span>
+          <span>v0.3.0 · MIT repo (BlockNote deps MPL-2.0) · 638 JS tests</span>
           <a href="./index.md">Read as Markdown</a>
           <a href="../llms.txt">llms.txt</a>
         </div>
@@ -572,7 +572,7 @@
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/engine</code></th>
               <td>JS/TS (Node/SSR)</td>
-              <td class="num">35</td>
+              <td class="num">36</td>
               <td>None</td>
               <td>Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export</td>
             </tr>
@@ -647,6 +647,13 @@
               <td>Bilingual Knuth-Plass justification engine and ProseMirror plugin</td>
             </tr>
             <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/library</code></th>
+              <td>JS/TS (client)</td>
+              <td class="num">10</td>
+              <td>React 19</td>
+              <td>Paper folders, note cards and moves by drag, keyboard or menu</td>
+            </tr>
+            <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/mobile-posture</code></th>
               <td>JS/TS (client)</td>
               <td class="num">18</td>
@@ -656,7 +663,7 @@
             </tbody>
           </table>
         </div>
-        <p class="table-note">Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Ten CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./comments.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (31 package.json exports total).</p>
+        <p class="table-note">Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Eleven CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./comments.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (33 package.json exports total).</p>
 
         <h3 class="sub-heading">Supported runtimes and environments</h3>
         <div class="table" tabindex="0" role="region" aria-label="Supported runtimes table">
@@ -730,7 +737,7 @@
         </article>
         <article class="qa-item">
           <h3>Which entry point should I import: root, ./react, ./toolbar, ./engine, or ./core?</h3>
-          <p class="qa-a">Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./toolbar and ./toolbar.css with Open Icon Library to add the selection toolbar. Import ./engine (35 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer.</p>
+          <p class="qa-a">Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./toolbar and ./toolbar.css with Open Icon Library to add the selection toolbar. Import ./engine (36 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer.</p>
         </article>
         <article class="qa-item">
           <h3>What license does Open Note Editor use?</h3>
@@ -758,7 +765,7 @@
         </article>
         <article class="qa-item">
           <h3>How can I verify changes or contribute to the repository?</h3>
-          <p class="qa-a">Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 41 JavaScript test files / 595 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server &amp;&amp; uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.</p>
+          <p class="qa-a">Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 45 JavaScript test files / 638 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server &amp;&amp; uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.</p>
         </article>
         </div>
     </section>

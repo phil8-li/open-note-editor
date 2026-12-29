@@ -7,6 +7,7 @@ import { NOTE_DROP_CURSOR, NoteSideMenuController, NoteTableHandlesController } 
 import { NoteBlockMenuHost, NoteSlashMenuController, NoteLinkToolbarController, NoteFormattingToolbarController } from "./menu-controllers.js";
 import { getNoteBlockSchema } from "./block-actions.js";
 import { BLOCK_WINDOW_KEY, compositionSettled, createBlockWindowPlugin } from "./block-window.js";
+import { createTableWindowPlugin, TABLE_WINDOW_KEY } from "./table-window.js";
 import { windowedNoteSchema } from "./window-schema.js";
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.js";
 import { measureFirstLine } from "./first-line.js";
@@ -37,6 +38,7 @@ import {
   readNoteFormatPlan,
   readNoteFormatSources
 } from "./auto-format.js";
+import { createApprovedNoteFormat, leftBlocksMessage } from "./approved-format.js";
 import { prefersReducedMotion } from "./reduced-motion.js";
 import { AI_LABELS, ariaKeyshortcuts, formatShortcut, isApplePlatform, MOTION, NOTE_SHORTCUTS } from "./editor-ui.js";
 import { isFormatUndoEligible, reconcileFormatUndoDoc } from "./format-undo.js";
@@ -59,10 +61,7 @@ import { buildInertEditorShell, loadTransition, runLoadedTransition, siriWave, t
 import { DEFAULT_LOCAL_VOICE_SERVER_URL } from "./voice-health.js";
 import {
   captureVoiceInsertionAnchor as captureVoiceAnchor,
-  createNoteFormatTransaction,
   createNoteTranscriptTransaction,
-  createScopedNoteFormatTransaction,
-  createSelectionNoteFormatTransaction,
   createVoiceInsertAtAnchorTransaction,
   createVoiceReplaceBlocksTransaction,
   dispatchWithCollabIsolation,
@@ -258,34 +257,12 @@ function precedingHeadingContext(doc, blockId) {
   return {};
 }
 function isWindowed(state) {
-  return Boolean(BLOCK_WINDOW_KEY.getState(state)?.on);
+  return Boolean(BLOCK_WINDOW_KEY.getState(state)?.on || TABLE_WINDOW_KEY.getState(state)?.tables.length);
 }
 function canReplay(snapshot, state) {
   return isSnapshotReplayable(snapshot, state.doc) && Boolean(snapshot?.scope || !isWindowed(state));
 }
-function noteFormatCandidate(state, original, plan) {
-  if (state.doc.eq(original)) {
-    const transaction = createNoteFormatTransaction(state, original, plan);
-    return transaction && { transaction, changedBlocks: 0 };
-  }
-  const now = /* @__PURE__ */ new Map();
-  state.doc.firstChild?.forEach((block) => {
-    now.set(block.attrs.id, block);
-  });
-  const same = /* @__PURE__ */ new Set();
-  original.firstChild?.forEach((block) => {
-    if (now.get(block.attrs.id)?.eq(block)) same.add(block.attrs.id);
-  });
-  const blocks = plan.blocks.filter((block) => same.has(block.id));
-  if (!blocks.length) throw new Error("The note changed. Request a new format.");
-  const result = createScopedNoteFormatTransaction(state, original, blocks.map((block) => block.id), { blocks });
-  return result && {
-    transaction: result.transaction,
-    changedBlocks: plan.blocks.filter((block) => !same.has(block.id) && now.has(block.id)).length
-  };
-}
 var FINISH_WORD = "Finish the current word, then format.";
-var keptBlocksMessage = (count) => new Intl.PluralRules("en").select(count) === "one" ? `Note formatted. ${count} block changed while formatting and was left as it is.` : `Note formatted. ${count} blocks changed while formatting and were left as they are.`;
 function refreshJustify(view) {
   if (!view) return;
   try {
@@ -503,7 +480,7 @@ function EditorSession(props) {
     // eslint-disable-line react-hooks/exhaustive-deps -- mode updates live via setFastJustifyMode
   );
   const windowExtension = useMemo(
-    () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin()] }),
+    () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin(), createTableWindowPlugin()] }),
     []
   );
   const [direct] = useState(() => directBlocks(initialBlocks));
@@ -854,10 +831,11 @@ function EditorSession(props) {
   }, [editor]);
   useEffect(() => {
     const tiptap = editor._tiptapEditor;
-    const onTransaction = ({ transaction }) => {
-      if (!transaction.docChanged) return;
-      if (voiceAnchorRef.current) voiceAnchorRef.current = mapVoiceInsertionAnchor(voiceAnchorRef.current, transaction);
-      if (lastEditorAnchorRef.current) lastEditorAnchorRef.current = mapVoiceInsertionAnchor(lastEditorAnchorRef.current, transaction);
+    const onTransaction = ({ transaction, appendedTransactions = [] }) => {
+      for (const tr of [transaction, ...appendedTransactions]) {
+        voiceAnchorRef.current = mapVoiceInsertionAnchor(voiceAnchorRef.current, tr);
+        lastEditorAnchorRef.current = mapVoiceInsertionAnchor(lastEditorAnchorRef.current, tr);
+      }
     };
     tiptap.on("transaction", onTransaction);
     return () => {
@@ -1466,7 +1444,7 @@ function EditorSession(props) {
       await compositionSettled(editor.prosemirrorView, controller.signal);
       if (controller.signal.aborted || pending.current !== controller) return false;
       const plan = readNoteFormatPlan(result, sources);
-      const candidate = noteFormatCandidate(editor.prosemirrorState, original, plan);
+      const candidate = createApprovedNoteFormat(editor.prosemirrorState, original, plan);
       if (!candidate) {
         announce("The note is already formatted.");
         setPhase({ kind: "idle" });
@@ -1481,7 +1459,7 @@ function EditorSession(props) {
       const committed = commitFormatWithTransition(candidate.transaction, rawTranscript, effectiveStyle, origin, pressure, handoff);
       setPhase({ kind: "idle" });
       if (!committed) return false;
-      if (candidate.changedBlocks) announce(keptBlocksMessage(candidate.changedBlocks));
+      if (candidate.left.length) announce(leftBlocksMessage(candidate.left));
       else setNotice(null);
       return true;
     } catch {
@@ -1549,14 +1527,20 @@ function EditorSession(props) {
       if (controller.signal.aborted || pending.current !== controller) return false;
       const current = getEditorView(editor);
       if (!current) return false;
-      const scoped = target.kind === "block" ? createScopedNoteFormatTransaction(current.state, snapshotDoc, target.opportunity.blockIds, result) : createSelectionNoteFormatTransaction(current.state, snapshotDoc, range.from, range.to, result);
+      const scoped = createApprovedNoteFormat(
+        current.state,
+        snapshotDoc,
+        result,
+        target.kind === "block" ? { blockIds: target.opportunity.blockIds } : { range }
+      );
       if (!scoped) {
         announce(target.kind === "selection" ? "Selection is already formatted." : "This block is already formatted.");
         return false;
       }
       const committed = commitScopedFormat(current, target.kind, scoped, checked, style, origin, handoff);
       if (!committed) return false;
-      setNotice(null);
+      if (scoped.left.length) announce(leftBlocksMessage(scoped.left));
+      else setNotice(null);
       focusNote();
       return true;
     } catch {
@@ -1677,11 +1661,11 @@ function EditorSession(props) {
     const view = editor.prosemirrorView;
     const ctx = dialogContextRef.current;
     dialogContextRef.current = null;
-    let changedBlocks = 0;
+    let left = [];
     try {
-      const candidate = noteFormatCandidate(view.state, phase.original, phase.plan);
+      const candidate = createApprovedNoteFormat(view.state, phase.original, phase.plan);
       if (candidate) {
-        changedBlocks = candidate.changedBlocks;
+        left = candidate.left;
         commitFormatWithTransition(
           candidate.transaction,
           ctx?.rawTranscript ?? noteFormatSources(phase.original).map((s) => s.text).join("\n"),
@@ -1697,7 +1681,7 @@ function EditorSession(props) {
       return;
     }
     setPhase({ kind: "idle" });
-    if (changedBlocks) announce(keptBlocksMessage(changedBlocks));
+    if (left.length) announce(leftBlocksMessage(left));
     else setNotice(null);
     focusNote();
   };
@@ -3131,7 +3115,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, 
     if (body && resizeObserver) {
       resizeObserver.observe(body);
       const clip = horizontalClip(body);
-      if (clip) resizeObserver.observe(clip);
+      if (clip) resizeObserver.observe(clip, { box: "border-box" });
     }
     tiptap.on("transaction", onTransaction);
     dom?.addEventListener("keydown", onKeyDown, true);

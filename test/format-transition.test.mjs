@@ -1009,7 +1009,7 @@ test("floating pills and the selection Auto-format button are wired as the v2 co
   assert.match(src, /data-compact=\{slot\.compact \? "" : undefined\}/)
   assert.match(src, /busy \? <LoaderCircle size=\{14\} className="one-spin" \/>/)
   assert.match(src, /onMouseDown=\{event => event\.preventDefault\(\)\}/)
-  assert.match(src, /createScopedNoteFormatTransaction\(current\.state, snapshotDoc, target\.opportunity\.blockIds, result\)/)
+  assert.match(src, /createApprovedNoteFormat\(current\.state, snapshotDoc, result,\s+target\.kind === "block" \? \{ blockIds: target\.opportunity\.blockIds \}/)
   assert.match(src, /"Block formatted\. Use Undo to restore the previous text\."/)
   // Format toolbar button + Mod+Shift+Enter + Undo safety helper.
   assert.match(src, /AI_LABELS\.note/)
@@ -1033,7 +1033,7 @@ test("floating pills and the selection Auto-format button are wired as the v2 co
   assert.match(toolbar, /api\.formatSelection\(/)
   assert.doesNotMatch(toolbar, /TextAlignButton|NestBlockButton|UnnestBlockButton/)
   assert.match(src, /key === "f" \|\| event\.code === "KeyF"/)
-  assert.match(src, /createSelectionNoteFormatTransaction\(current\.state, snapshotDoc, range!\.from, range!\.to, result\)/)
+  assert.match(src, /createApprovedNoteFormat\(current\.state, snapshotDoc, result,[^;]+: \{ range: range! \}\)/)
   assert.match(src, /"Selection is already formatted\."/)
   assert.match(src, /"Selection formatted\. Use Undo to restore the previous text\."/)
 })

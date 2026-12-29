@@ -180,7 +180,7 @@ function createBlockWindowPlugin(options = {}) {
       // Scroll anchoring of the browser would correct a second time what `hold` corrects below.
       attributes: (state) => windowState(state)?.on ? { "data-one-windowed": "true", style: "overflow-anchor:none" } : {},
       nodeViews: { blockContainer: (node, view, _getPos, _outer, inner) => blockView(node, view, inner, shared) },
-      handleKeyDown: (view, event) => jumpToNoteEdge(view, event)
+      handleKeyDown: (view, event) => Boolean(windowState(view.state)?.on) && jumpToNoteEdge(view, event)
     },
     view: (view) => trackViewport(view, shared, { overscan, printLimit })
   });
@@ -220,7 +220,7 @@ function blockView(node, view, inner, { elements }) {
   };
 }
 function jumpToNoteEdge(view, event) {
-  if (!windowState(view.state)?.on || view.composing || event.altKey || event.metaKey === event.ctrlKey) return false;
+  if (view.composing || event.altKey || event.metaKey === event.ctrlKey) return false;
   const arrow = event.metaKey && !event.shiftKey;
   const start = event.key === "Home" || arrow && event.key === "ArrowUp";
   if (!start && event.key !== "End" && !(arrow && event.key === "ArrowDown")) return false;
@@ -576,7 +576,10 @@ function trackViewport(view, shared, { overscan, printLimit }) {
 }
 export {
   BLOCK_WINDOW_KEY,
+  COMPOSITION_READ_MS,
   compositionSettled,
   createBlockWindowPlugin,
-  mountedRanges
+  jumpToNoteEdge,
+  mountedRanges,
+  scrollerOf
 };

@@ -18,7 +18,7 @@ It is built on BlockNote and ProseMirror. MIT, version 0.3.0. By [Phil Li](https
 - **Format and keep every word.** A model proposes headings, lists and splits. Your text must stay the same, character by character, or the plan is refused. Only a short section heading can be new. [Formatting](INTEGRATION.md#ai-formatting)
 - **Sync, if you want it.** `./sync` keeps offline edits, rebases them, and reports each text that lost its place. You bring the server. [Sync](docs/SYNC.md)
 - **Dictate.** Voice notes in English and Chinese, with the exact transcript kept beside the note. Speech runs in the browser's own recognizer or on a local server for Apple Silicon. [Voice](docs/VOICE.md)
-- **Stay fast in long notes.** Above 2,000 top-level blocks only the blocks near the view are in the page. [Performance](docs/PERFORMANCE.md)
+- **Stay fast in long notes.** Above 2,000 top-level blocks or 2,000 rows in a table, only content near the view, selection and focus is mounted. [Performance](docs/PERFORMANCE.md)
 
 ## What it does not do
 
@@ -32,7 +32,7 @@ For the full editor, install both UI packages. For the [selection toolbar](docs/
 
 ```sh
 npm install \
-  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/1ddd7ec0943a513c3bf76493ff6f96b44f381ea5 \
+  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/7ae96f1022b3369a7ba185bc09a980bdc260d791 \
   https://codeload.github.com/phil8-li/open-design-system/tar.gz/36762a7c54f5110339369ff8755e227009a12ee2 \
   https://codeload.github.com/phil8-li/open-icon-library/tar.gz/07d136d712383e7906f7e9004ca4657173cbf777
 ```
@@ -40,7 +40,7 @@ npm install \
 For `./engine`, `./sync`, `./core` or your own BlockNote interface with `./react`, install only the editor:
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/1ddd7ec0943a513c3bf76493ff6f96b44f381ea5
+npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/7ae96f1022b3369a7ba185bc09a980bdc260d791
 ```
 
 ## Quick start: the editor
@@ -54,15 +54,32 @@ import "@phil8-li/open-design-system/compiled-tailwind.css"
 import "@phil8-li/open-note-editor/style.css"
 import { NoteEditor } from "@phil8-li/open-note-editor"
 
+function readSaved() {
+  if (typeof window === "undefined") return undefined
+  try {
+    const raw = localStorage.getItem("workshop")
+    const parsed: unknown = raw ? JSON.parse(raw) : null
+    return Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function Notes() {
-  const saved = typeof window === "undefined" ? null : localStorage.getItem("workshop")
+  const saved = readSaved()
   return (
     <main style={{ maxWidth: 720, margin: "0 auto", padding: "48px 56px" }}>
       <NoteEditor
         noteId="workshop"
         label="Workshop notes"
-        {...(saved ? { initialBlocks: JSON.parse(saved) } : { initialMarkdown: "## Questions\nWhat should we test next?" })}
-        onChange={({ blocks }) => localStorage.setItem("workshop", JSON.stringify(blocks))}
+        {...(saved ? { initialBlocks: saved } : { initialMarkdown: "## Questions\nWhat should we test next?" })}
+        onChange={({ blocks }) => {
+          try {
+            localStorage.setItem("workshop", JSON.stringify(blocks))
+          } catch {
+            // Keep editing if storage is full or unavailable.
+          }
+        }}
       />
     </main>
   )
@@ -153,7 +170,7 @@ struct NotesTab: View {
 
 ## Limits to know first
 
-- In a note above 2,000 top-level blocks, the browser's own search and a screen reader's browse mode see only the blocks in the page. Use `findNoteText`, or `windowing="off"`.
+- Above 2,000 top-level blocks or 2,000 rows in a table, the browser's own search and a screen reader's browse mode see only the mounted content. Use `findNoteText`, or `windowing="off"`.
 - A format takes up to 300 blocks and 60,000 characters. One call of the engine takes up to 1,000 operations.
 - Sync needs a server that orders the edits. When two people change the same words, one version stays and the other comes back as a conflict. An undo takes back only the own edits.
 - Tested in Chromium, and in the WebKit view of macOS. Not tested: the Safari app, Firefox, real phones, a system input method, a screen reader. [Compatibility](docs/COMPATIBILITY.md)
@@ -185,8 +202,10 @@ npm ci
 npm run demo
 ```
 
-Open `http://127.0.0.1:8094`. The format button uses fixed rules, not a model. The page `mobile-studio.html` shows phone and foldable layouts.
+Open `http://127.0.0.1:8094`. The format button uses fixed rules, not a model. The page `mobile-studio.html` shows phone and foldable layouts. Try `library.html` for [folders, note cards and moves](docs/API.md#folders-and-note-cards) without an editor.
 
 ## License
 
 The code is [MIT](LICENSE), copyright 2026 Haoyang Li. The runtime dependencies `@blocknote/core`, `@blocknote/mantine` and `@blocknote/react` 0.54.0 are MPL-2.0. The optional UI packages are [Open Design System](https://phil8-li.github.io/open-design-system/) and [Open Icon Library](https://phil8-li.github.io/open-icon-library/). Icon paths follow Lucide (ISC). Fast-justify contains a part of the TeX hyphenation patterns for US English. Speech models are downloaded by you from Hugging Face and are not part of this repository. The names `siri-wave` and `gemini` only name two animations and imply no endorsement by Apple Inc. or Google LLC.
+
+The folder pocket and fan of sheets adapt [Rare UI](https://github.com/swamimalode07/rare-ui/blob/3737a455939eeafa60dc3b5950803a55eaa69474/components/ui/folder-component.tsx) by Swami Malode ([MIT notice](src/LICENSE-rare-ui.txt)).

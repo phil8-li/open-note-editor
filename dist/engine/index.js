@@ -28,6 +28,7 @@ import {
 import {
   acceptNoteProposal,
   appendNoteProposalText,
+  applyApprovedNoteProposal,
   checkNoteProposal,
   createNoteFormatProposal,
   createNoteProposal,
@@ -59,6 +60,7 @@ export {
   acceptNoteProposal,
   appendNoteProposalText,
   appliedNoteOperations,
+  applyApprovedNoteProposal,
   applyNoteOperations,
   bindNoteProvenance,
   checkNoteProposal,

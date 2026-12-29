@@ -203,18 +203,10 @@ PY
 
 UNAME_S="$(uname -s)"
 if [[ "$UNAME_S" == "Darwin" ]]; then
-  echo "==> Building BlankConsumer for iOS Simulator via xcodebuild"
   (
     cd "$CONSUMER_DIR"
-    xcodebuild build \
-      -scheme BlankConsumer \
-      -destination "generic/platform=iOS Simulator" \
-      -derivedDataPath "$WORK_DIR/DerivedData" \
-      CODE_SIGNING_REQUIRED=NO \
-      DEVELOPMENT_TEAM="" \
-      -quiet
     if [[ -n "${IOS_SIMULATOR_DESTINATION:-}" ]]; then
-      echo "==> Running BlankConsumerTests on $IOS_SIMULATOR_DESTINATION"
+      echo "==> Building and testing BlankConsumer on $IOS_SIMULATOR_DESTINATION"
       xcodebuild test \
         -scheme BlankConsumer \
         -destination "$IOS_SIMULATOR_DESTINATION" \
@@ -222,6 +214,17 @@ if [[ "$UNAME_S" == "Darwin" ]]; then
         -parallel-testing-enabled NO \
         CODE_SIGNING_REQUIRED=NO \
         DEVELOPMENT_TEAM="" \
+        COMPILER_INDEX_STORE_ENABLE=NO \
+        -quiet
+    else
+      echo "==> Building BlankConsumer for iOS Simulator via xcodebuild"
+      xcodebuild build \
+        -scheme BlankConsumer \
+        -destination "generic/platform=iOS Simulator" \
+        -derivedDataPath "$WORK_DIR/DerivedData" \
+        CODE_SIGNING_REQUIRED=NO \
+        DEVELOPMENT_TEAM="" \
+        COMPILER_INDEX_STORE_ENABLE=NO \
         -quiet
     fi
   )

@@ -136,6 +136,53 @@ test("an edit in one block during a whole-note format keeps that block and forma
   assert.deepEqual(result, { ok: true, blocks: [{ id: "a", type: "bulletListItem", text: "One." }, { id: "b", type: "paragraph", text: "Two.!" }] })
 })
 
+test("a reviewed format still applies after edits: the changed level 2 heading stays, the level 3 heading below it is applied, and the note says what it left out", async () => {
+  const result = await page.run(async () => {
+    const heading = { a: 2, b: 3 }
+    await host.mount({
+      initialBlocks: ["a", "b", "c", "d", "e"].map(id => ({ id, type: "paragraph", content: "Text " + id })), formatReviewMode: "dialog",
+      requestFormat: async sources => ({ blocks: sources.map(({ id, text }) => ({ id, segments: [{ text, ...(heading[id] ? { kind: "heading", level: heading[id] } : { kind: "bulletListItem" }) }] })) }),
+    })
+    await host.format.format(); await host.pause(300)
+    const cut = id => { const view = host.view(), at = host.at(id), node = view.state.doc.nodeAt(at); view.dispatch(view.state.tr.delete(at, at + node.nodeSize)); return node }
+    const moved = cut("e")
+    host.view().dispatch(host.view().state.tr.insert(1, moved))
+    cut("d")
+    host.view().dispatch(host.view().state.tr.insertText("!", host.at("a") + 8))
+    const look = () => host.blocks().filter(block => block.text).map(block => block.id + " " + block.type)
+    const before = look()
+    host.press("Apply format", document.querySelector("dialog")); await host.pause(700)
+    const after = look(), status = document.querySelector(".one-status").textContent
+    host.undo()
+    return { before, after, status, undone: look() }
+  })
+  assert.deepEqual(result.before, ["e paragraph", "a paragraph", "b paragraph", "c paragraph"])
+  assert.deepEqual(result.after, ["e bulletListItem", "a paragraph", "b heading", "c bulletListItem"])
+  assert.equal(result.status, "Note formatted. 1 block changed while formatting and was left as it is. 1 block was deleted before the format.")
+  assert.deepEqual(result.undone, result.before)
+})
+
+test("a voice note lands after the words where it started, also when that paragraph was split meanwhile", async () => {
+  const blocks = await page.run(async () => {
+    let voice
+    await host.mount({
+      initialBlocks: [{ id: "a", type: "paragraph", content: "Alpha beta gamma." }, { id: "b", type: "paragraph", content: "Last." }],
+      voice: { id: "test", label: "Test", startCapture: () => ({ stop() {}, abort() {} }), checkHealth: async () => ({ kind: "local-mlx", label: "Test" }) },
+      voiceHandleRef: value => { voice = value },
+    })
+    host.caret("a")
+    voice.loadSample("Spoken words.", { mode: "instant" })
+    for (let i = 0; i < 100 && ![...document.querySelectorAll("button")].some(button => button.textContent.startsWith("Insert raw text")); i++) await host.pause(50)
+    // As the Enter key does it: the new block gets its id from a plugin, in an appended transaction.
+    const { state } = host.view(), { blockContainer, paragraph } = state.schema.nodes
+    host.view().dispatch(state.tr.split(host.at("a") + 8, 2, [{ type: blockContainer }, { type: paragraph }]))
+    host.press("Insert raw text"); await host.pause(300)
+    return host.blocks().filter(block => block.text)
+  })
+  assert.deepEqual(blocks.map(block => block.text), ["Alpha ", "beta gamma.", "Spoken words.", "Last."])
+  assert.ok(blocks[1].id && blocks[1].id !== "a")
+})
+
 const long = (count, type = "paragraph") => Array.from({ length: count }, (_, i) => ({ id: `p${i}`, type, ...(type === "paragraph" ? { content: `Line ${i} alpha beta gamma.` } : {}) }))
 
 test("a long note mounts only the blocks near the view and the caret, and the engine finds the hidden text", async () => {

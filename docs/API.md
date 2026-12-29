@@ -4,7 +4,7 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 
 ## Entries
 
-`package.json` has 31 entries: 20 with JavaScript, 10 stylesheets, and `./package.json`.
+`package.json` has 33 entries: 21 with JavaScript, 11 stylesheets, and `./package.json`.
 
 | Entry | Names | Use | Needs |
 | --- | ---: | --- | --- |
@@ -12,7 +12,7 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 | `./react` | 178 | Your BlockNote interface: `NoteEditorSurface`, `NoteEditorBody`, `useCreateNoteEditor`, `useVoiceNote`, `useDictationDraft`, and all animations | React 19 |
 | `./comments` | 8 | [Anchored comments](COMMENTS.md), mentions, margin layout and thread cards | React 19, icon library and design tokens |
 | `./toolbar` | 1 | `NoteFormattingToolbarController` for a custom surface | React 19, Open Icon Library |
-| `./engine` | 35 | Notes without a page: operations, proposals, provenance, versions, search | |
+| `./engine` | 36 | Notes without a page: operations, proposals that are approved once, provenance, versions, search | |
 | `./sync` | 8 | Offline edits and several devices | |
 | `./core` | 145 | Format checks, format and voice transactions, transcript formatter, suggestions, Fast-justify | |
 | `./local-voice` | 9 | Client of the local speech server | |
@@ -20,15 +20,42 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 | `./format-detector` | 6 | Suggestions: `ordinal-steps`, `parallel-list`, `dense-paragraph`, `section-heading` | |
 | `./fast-justify` | 19 | Line breaking for English, Chinese and mixed text | |
 | `./table-layout` | 8 | Column count and widths of a table, with merged cells | |
+| `./library` | 10 | [Folders, cards and moves](#folders-and-note-cards) | React 19 |
 | `./mobile-posture` | 18 | Phone and foldable layouts, on-screen keyboard | React 19 |
 | `./transitions` | 12 | Runs one of the format animations | A browser |
 | `./siri-wave`, `./gemini`, `./blueprint` | 27, 16, 16 | One animation alone | A browser |
 | `./siri`, `./waves` | 11, 21 | Old names. Both run `siri-wave` | A browser |
 | `./content-transform` | 45 | The shared parts of the animations | A browser |
 
-Stylesheets: `./style.css` for the editor and `./comments.css` for optional comment cards and highlights. Alone, if you use only that part: `./toolbar.css`, `./fast-justify.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./siri.css`, `./waves.css`, `./mobile-glass.css`.
+Stylesheets: `./style.css` for the editor and `./comments.css` for optional comment cards and highlights. Alone, if you use only that part: `./toolbar.css`, `./fast-justify.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./siri.css`, `./waves.css`, `./mobile-glass.css`, `./library.css`.
 
 `.`, `./react`, `./toolbar` and `./comments` start with `"use client"`. Import `./mobile-posture` from a client component of yours. Every entry can be imported on a server; those that need a browser use it only when you call them.
+
+## Folders and note cards
+
+Use `./library` without loading the editor. Import the design tokens before `./library.css`, or supply those CSS properties yourself. Set `dark` on `html` for the dark palette.
+
+```tsx
+import "@phil8-li/open-design-system/css/palette.css"
+import "@phil8-li/open-design-system/css/tokens.css"
+import "@phil8-li/open-note-editor/library.css"
+import { Folder, FolderRow, NoteCard, NoteLibrary, type MoveNote } from "@phil8-li/open-note-editor/library"
+
+function Reading({ save }: { save: MoveNote }) {
+  return <NoteLibrary onMoveNote={save}>
+    <FolderRow><Folder folderId="books" name="Reading" count={2} /></FolderRow>
+    <NoteCard noteId="coast" title="Travel" excerpt="Read on the train." date="Monday" />
+  </NoteLibrary>
+}
+```
+
+- **Display only:** omit `NoteLibrary` and the ids. `Folder` shows zero to three sheets from `count`. Its `state` is `closed` (default), `open` or `receiving`; `size` is 144, 120 or 88. `onOpen` adds a button; `action` is a separate slot for a named control. `FolderRow` wraps from 768 px of container width. Below that it scrolls one row of 88 px folders unless you give a size. Match `--folder-gutter-start` and `--folder-gutter-end` to the parent padding (28 px by default).
+- **Cards:** supply plain `title`, `excerpt` and `date` strings, an optional `thumbnail` node, and `onOpen` to make the card a button. `untitled` and `empty` replace the fallback labels. The card never reads a document or chooses a date format.
+- **Moving:** give each mounted card and folder a unique, stable id inside one `NoteLibrary`. Drag, press M on a focused card, or use its menu. Enter picks the focused folder and Escape cancels. Set `moveLabel` and `cancelLabel` on `NoteLibrary` to translate the menu. For your own menu, call `const move = useMoveNote()` while rendering a child and `move?.(noteId, folderId)` in the handler. It reports whether a move started, not whether the save finished.
+- **Persistence:** `onMoveNote(noteId, folderId)` runs on release. A folder's `onDropNote` overrides it. Return `void` or `true` on success, `false` on failure, or a promise of those results. Keep the original data until saved. A throw, rejection or `false` stops the animation; report errors and update the list yourself. No storage, permissions or network calls are included.
+- **Motion:** optionally override `motion` in milliseconds on `Folder`: `hinge: 240`, `lift: 240`, `close: 180`, `flight: 320`, `receipt: 150`, `reveal: 250`. Reduced motion dissolves the fixed poses without flying or compressing. `folderGeometry`, `folderLipY`, `flightProgress` and `folderFlightFrame` expose the calculations for custom overlays.
+
+Run `npm run demo` and open `/library.html` for the [working example](../examples/library.tsx). Keep your save callback and list rendering. Delete the drag payload, target registry, move dialog, keyboard shortcut, flight overlay and animation timers from the host.
 
 ## NoteEditor
 
@@ -43,7 +70,7 @@ Stylesheets: `./style.css` for the editor and `./comments.css` for optional comm
 | `editorRef` | ref | The live BlockNote editor. `editorRef.current.prosemirrorView` is the ProseMirror view. |
 | `extensions` | BlockNote extensions | Your ProseMirror plugins. Wrap them with `createExtension` from `@blocknote/core`. Read at mount. An extension that owns the content must be used without initial content. |
 | `uploadFile` | `(file, blockId?) => Promise<string or update>` | Stores a file that the person pastes, drops or picks, and returns its address. Check type and size in it. Without it the editor takes no files and says so. When it fails, the person reads that, and the empty block stays for another try. Give it at mount. |
-| `windowing` | `"auto"` or `"off"`, `"auto"` | Above 2,000 top-level blocks only the blocks near the view and the selection are in the page. Read at mount. |
+| `windowing` | `"auto"` or `"off"`, `"auto"` | Above 2,000 top-level blocks or 2,000 rows in a table, mount content near the viewport and selection. Keep connected rowspans together. Read at mount. |
 | `requestFormat` | `(sources, signal, context?) => Promise<unknown>` | Turns on formatting. [How it is checked](../INTEGRATION.md#ai-formatting). `context.scope` is `note`, `block` or `selection`. |
 | `formatReviewMode` | `"inline"` or `"dialog"`, `"inline"` | Apply at once with "Undo", or show a preview first |
 | `formatTransition` | `"siri-wave"`, `"gemini"`, `"blueprint"`; `"siri-wave"` | The animation of a format. With reduced motion, each is a cross-fade of 160 ms. |

@@ -23,6 +23,8 @@ export type BlockWindowState = {
     }[];
 };
 export declare const BLOCK_WINDOW_KEY: PluginKey<BlockWindowState>;
+/** ProseMirror reads the composed text back up to 20 ms after a composition ends. */
+export declare const COMPOSITION_READ_MS = 40;
 /**
  * Resolves once no input method composes a word in `view` and the word is in the document. A new word can
  * start at once, so it checks again. Rejects on abort, or after `limit` ms.
@@ -34,3 +36,10 @@ export declare function compositionSettled(view: Pick<EditorView, "composing">, 
 /** The ranges of top-level blocks that are in the DOM. The whole document when no window is active. */
 export declare function mountedRanges(state: EditorState): BlockWindowState["ranges"];
 export declare function createBlockWindowPlugin(options?: BlockWindowOptions): Plugin<BlockWindowState>;
+/**
+ * Mod+Home, Mod+End and, on Apple devices, Mod+ArrowUp and Mod+ArrowDown. The browser would stop at the
+ * edge of the mounted range, because it cannot see the blocks behind it.
+ */
+export declare function jumpToNoteEdge(view: EditorView, event: KeyboardEvent): boolean;
+/** The nearest element that scrolls the note vertically. */
+export declare function scrollerOf(el: HTMLElement): HTMLElement;

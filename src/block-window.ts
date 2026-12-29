@@ -59,7 +59,7 @@ const MIN_OVERSCAN_PX = 1250
 const MOUNTED = { mounted: true }
 
 /** ProseMirror reads the composed text back up to 20 ms after a composition ends. */
-const COMPOSITION_READ_MS = 40
+export const COMPOSITION_READ_MS = 40
 const COMPOSITION_LIMIT_MS = 30_000
 
 /**
@@ -268,7 +268,7 @@ export function createBlockWindowPlugin(options: BlockWindowOptions = {}): Plugi
       attributes: (state): Record<string, string> => windowState(state)?.on
         ? { "data-one-windowed": "true", style: "overflow-anchor:none" } : {},
       nodeViews: { blockContainer: (node, view, _getPos, _outer, inner) => blockView(node, view, inner, shared) },
-      handleKeyDown: (view, event) => jumpToNoteEdge(view, event),
+      handleKeyDown: (view, event) => Boolean(windowState(view.state)?.on) && jumpToNoteEdge(view, event),
     },
     view: view => trackViewport(view, shared, { overscan, printLimit }),
   })
@@ -317,8 +317,8 @@ function blockView(node: ProseMirrorNode, view: EditorView, inner: DecorationSou
  * Mod+Home, Mod+End and, on Apple devices, Mod+ArrowUp and Mod+ArrowDown. The browser would stop at the
  * edge of the mounted range, because it cannot see the blocks behind it.
  */
-function jumpToNoteEdge(view: EditorView, event: KeyboardEvent): boolean {
-  if (!windowState(view.state)?.on || view.composing || event.altKey || event.metaKey === event.ctrlKey) return false
+export function jumpToNoteEdge(view: EditorView, event: KeyboardEvent): boolean {
+  if (view.composing || event.altKey || event.metaKey === event.ctrlKey) return false
   const arrow = event.metaKey && !event.shiftKey
   const start = event.key === "Home" || (arrow && event.key === "ArrowUp")
   if (!start && event.key !== "End" && !(arrow && event.key === "ArrowDown")) return false
@@ -331,7 +331,7 @@ function jumpToNoteEdge(view: EditorView, event: KeyboardEvent): boolean {
 }
 
 /** The nearest element that scrolls the note vertically. */
-function scrollerOf(el: HTMLElement): HTMLElement {
+export function scrollerOf(el: HTMLElement): HTMLElement {
   const doc = el.ownerDocument
   const root = (doc.scrollingElement ?? doc.documentElement) as HTMLElement
   for (let node = el.parentElement; node && node !== doc.body && node !== doc.documentElement; node = node.parentElement) {

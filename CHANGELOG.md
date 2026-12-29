@@ -12,6 +12,14 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 
 - The [desktop selection toolbar](docs/API.md#selection-toolbar-in-a-custom-surface) shows the current style, list and alignment controls, and a More menu. Pass `onComment` for Comment and Mod+Alt+M, or `toolbarItems` for custom controls before Comment on wide screens. Import `NoteFormattingToolbarController` from `./toolbar` and load `./toolbar.css` for a custom surface. The full editor already includes these styles. The bar hides while focus is elsewhere. Hosts draw their own draft highlight. Nested list conversion resolves the selected blocks once. Undo separates typing from the preceding block conversion. Mixed links open with an empty URL and a Remove link button. The form fits a 320 px pane. Color arrows follow the writing direction and More treats host buttons as menu items. The link button and Mod+K both ignore multi-cell selections. `./react` still needs neither UI package.
 
+- [Folders and note cards](docs/API.md#folders-and-note-cards) in `./library` and `./library.css`, with a [runnable example](examples/library.tsx). Drag, keyboard and menu moves share one host callback. The iOS collection uses native paper previews. No new package dependency.
+- **[Approve once](docs/ENGINE.md#approve-once).** `applyApprovedNoteProposal` applies each approved hunk whose block is still the same, also when it moved, and reports `applied`, `moved`, `changed`, `duplicate` or `deleted` for each one. A copy is never changed. One undo takes back only this batch.
+- The editor uses the same rules for a format of the note, a block or a selection. Before, a format in the review stopped when a level 2 heading had changed above a level 3 heading, a deleted block was not reported, and one changed block refused a whole selection.
+- The place of a voice note follows its words through a split, a join and a move. A new block with the id of a deleted one does not get the voice note.
+- A line with a colon at its end is offered as a heading when the next paragraph is prose and at least twice as long. `Name:` above a short line is not offered any more.
+- **Large tables.** The editor opens independent rows in groups. Above 2,000 rows it mounts cells near the viewport, selection and focus, keeping overlapping rowspans together. `windowing="off"` mounts them all. [Measurements and limits](docs/PERFORMANCE.md#large-tables)
+- **Offline sync.** Large rebases share indexed pages of blocks between intermediate documents. The server protocol, saved records and undo grouping are unchanged. [Measurements](docs/PERFORMANCE.md#sync)
+
 - Hosts with an exhaustive switch over `NoteFormatError` or `NoteOperationError.Code` must handle the new `.protectedBlock` case.
 
 - [Phone editors](docs/NATIVE-IOS.md#protected-blocks) now protect read-only blocks, host-selected ids and their descendants. Edits across them are refused as a whole. Selection and copy remain available.

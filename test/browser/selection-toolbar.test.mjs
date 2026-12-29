@@ -140,15 +140,16 @@ test("a 640px column uses the wide toolbar and shifts within its 1100px boundary
     const pane = document.querySelector("#root")
     const original = pane.style.cssText
     try {
-      Object.assign(pane.style, { boxSizing: "border-box", maxWidth: "1100px", height: "500px", padding: "100px 40px 0 420px", marginLeft: "60px" })
-      await host.mount({ surface: true, boundary: pane, text: "M".repeat(30) + "Keep this" })
+      Object.assign(pane.style, { boxSizing: "border-box", maxWidth: "1100px", height: "500px", padding: "100px 40px 0 420px", marginLeft: "60px", textIndent: "380px" })
+      // Text this far right pushes the bar past the column edge with any font.
+      await host.mount({ surface: true, boundary: pane, type: "paragraph", text: "Keep this" })
       const column = document.querySelector(".one-editor")
       const widths = [column.offsetWidth, pane.offsetWidth]
-      host.select(42, 33)
+      // The position is rounded to whole pixels, the width of text is not.
       const fits = () => {
         const bar = document.querySelector(".one-selection-bar")?.getBoundingClientRect()
-        const bounds = pane.getBoundingClientRect()
-        return bar && bar.right > column.getBoundingClientRect().right && bar.right <= bounds.right &&
+        const bounds = pane.getBoundingClientRect(), text = column.getBoundingClientRect()
+        return bar && bar.right > text.right && bar.right <= bounds.right + 1 &&
           bar.left >= bounds.left && bar.top >= bounds.top && bar.bottom <= bounds.bottom
       }
       await host.wait(fits)
@@ -161,8 +162,17 @@ test("a 640px column uses the wide toolbar and shifts within its 1100px boundary
   }), [640, 1100, "wide", true, true])
 })
 
-test("a 320px split pane keeps desktop actions inside and moves host buttons into arrow navigation", async () => {
+test("a 320px split pane keeps desktop actions inside and moves host buttons into arrow navigation", async t => {
   await resize(1280)
+  // Scrollbars that take room, as on Linux and Windows, change the pane while the bar moves.
+  await page.send("Emulation.setScrollbarsHidden", { hidden: false })
+  await page.run(() => {
+    const style = document.createElement("style")
+    style.id = "classic-scrollbars"
+    style.textContent = "*{scrollbar-width:auto!important;scrollbar-color:auto!important}::-webkit-scrollbar{width:15px;height:15px}"
+    document.head.append(style)
+  })
+  t.after(() => page.run(() => document.querySelector("#classic-scrollbars").remove()))
   for (const surface of [false, true]) {
     assert.deepEqual(await page.run(async surface => {
       const pane = document.querySelector("#root")

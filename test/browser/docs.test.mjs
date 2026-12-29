@@ -85,6 +85,53 @@ test("the first sample of the README saves a note and opens it again", async () 
   assert.deepEqual(await page.run(() => host.text()), ["Questions", "What should we test next? Test the undo."])
 })
 
+test("the first sample of the README falls back when localStorage holds invalid or non-array data", async () => {
+  try {
+    for (const bad of ["{broken json", '{"not":"an array"}']) {
+      await page.run(value => {
+        localStorage.setItem("workshop", value)
+        return host.notes()
+      }, bad)
+      assert.deepEqual(await page.run(() => host.text()), ["Questions", "What should we test next?"])
+    }
+  } finally {
+    await page.run(() => localStorage.removeItem("workshop"))
+  }
+})
+
+test("the first sample of the README keeps editing when localStorage.setItem throws QuotaExceededError", async () => {
+  await page.run(() => {
+    localStorage.removeItem("workshop")
+    return host.notes()
+  })
+  try {
+    await page.run(() => {
+      window.__origSetItem = Storage.prototype.setItem
+      window.__quotaAttempts = 0
+      Storage.prototype.setItem = function (key, value) {
+        if (key === "workshop") {
+          window.__quotaAttempts++
+          throw new DOMException("The quota has been exceeded.", "QuotaExceededError")
+        }
+        return window.__origSetItem.call(this, key, value)
+      }
+      host.caretAtEnd("What should")
+    })
+    await page.type(" Still here.")
+    assert.ok(await page.run(() => host.until(() => window.__quotaAttempts > 0)), "expected onChange to attempt localStorage.setItem")
+    assert.deepEqual(await page.run(() => host.text()), ["Questions", "What should we test next? Still here."])
+    await page.type(" Again.")
+    assert.deepEqual(await page.run(() => host.text()), ["Questions", "What should we test next? Still here. Again."])
+  } finally {
+    await page.run(() => {
+      if (window.__origSetItem) Storage.prototype.setItem = window.__origSetItem
+      delete window.__origSetItem
+      delete window.__quotaAttempts
+      localStorage.removeItem("workshop")
+    })
+  }
+})
+
 test("the review sample accepts a proposal once", async () => {
   await page.run(() => host.review())
   const texts = await page.run(async () => {
