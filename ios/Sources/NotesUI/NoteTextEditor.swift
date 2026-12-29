@@ -1099,7 +1099,11 @@ struct NoteTitleField: UIViewRepresentable {
         func textViewDidChange(_ view: UITextView) {
             placeholder.isHidden = !view.text.isEmpty
             guard let session else { return }
-            if view.markedTextRange != nil { session.composition.setComposing(true); return }
+            if view.markedTextRange != nil {
+                session.composition.setComposing(true)
+                (view as? NoteTitleTextView)?.fitComposition()
+                return
+            }
             if let shown, !shown.utf16.elementsEqual(view.text.utf16) {
                 self.shown = view.text
                 try? session.setTitle(view.text)
@@ -1113,6 +1117,17 @@ struct NoteTitleField: UIViewRepresentable {
 
 final class NoteTitleTextView: UITextView {
     var onUnmark: (@MainActor () -> Void)?
+
+    /// A candidate is not in the note yet, so no document update measures the header again.
+    func fitComposition() {
+        let height = ceil(sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height)
+        guard bounds.width > 0, height != bounds.height else { return }
+        invalidateIntrinsicContentSize()
+        var parent = superview
+        while let view = parent, !(view is NoteTextView) { parent = view.superview }
+        parent?.setNeedsLayout()
+    }
+
     override func unmarkText() {
         super.unmarkText()
         onUnmark?()
