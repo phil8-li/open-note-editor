@@ -17,7 +17,7 @@ It is built on BlockNote and ProseMirror. MIT, version 0.3.0. By [Phil Li](https
 - **Format and keep every word.** A model proposes headings, lists and splits. Your text must stay the same, character by character, or the plan is refused. Only a short section heading can be new. [Formatting](INTEGRATION.md#ai-formatting)
 - **Sync, if you want it.** `./sync` keeps offline edits, rebases them, and reports each text that lost its place. You bring the server. [Sync](docs/SYNC.md)
 - **Dictate.** Voice notes in English and Chinese, with the exact transcript kept beside the note. Speech runs in the browser's own recognizer or on a local server for Apple Silicon. [Voice](docs/VOICE.md)
-- **Stay fast in long notes.** Above 2,000 top-level blocks only the blocks near the view are in the page. [Performance](docs/PERFORMANCE.md)
+- **Stay fast in long notes.** Above 2,000 top-level blocks or 2,000 rows in a table, only content near the view, selection and focus is mounted. [Performance](docs/PERFORMANCE.md)
 
 ## What it does not do
 
@@ -152,7 +152,7 @@ struct NotesTab: View {
 
 ## Limits to know first
 
-- In a note above 2,000 top-level blocks, the browser's own search and a screen reader's browse mode see only the blocks in the page. Use `findNoteText`, or `windowing="off"`.
+- Above 2,000 top-level blocks or 2,000 rows in a table, the browser's own search and a screen reader's browse mode see only the mounted content. Use `findNoteText`, or `windowing="off"`.
 - A format takes up to 300 blocks and 60,000 characters. One call of the engine takes up to 1,000 operations.
 - Sync needs a server that orders the edits. When two people change the same words, one version stays and the other comes back as a conflict. An undo takes back only the own edits.
 - Tested in Chromium, and in the WebKit view of macOS. Not tested: the Safari app, Firefox, real phones, a system input method, a screen reader. [Compatibility](docs/COMPATIBILITY.md)

@@ -6,6 +6,7 @@ import { NOTE_DROP_CURSOR, NoteSideMenuController, NoteTableHandlesController } 
 import { NoteBlockMenuHost, NoteSlashMenuController, NoteLinkToolbarController, NoteFormattingToolbarController } from "./menu-controllers.tsx"
 import { getNoteBlockSchema } from "./block-actions.ts"
 import { BLOCK_WINDOW_KEY, compositionSettled, createBlockWindowPlugin } from "./block-window.ts"
+import { createTableWindowPlugin, TABLE_WINDOW_KEY } from "./table-window.ts"
 import { windowedNoteSchema } from "./window-schema.ts"
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.ts"
 import { measureFirstLine } from "./first-line.ts"
@@ -187,8 +188,8 @@ export type NoteEditorProps = ({ initialBlocks?: PartialBlock[]; initialMarkdown
     undo?: (state: EditorState, dispatch: (tr: Transaction) => void) => boolean
   }
   /**
-   * "auto" (default): a note above 2,000 top-level blocks keeps only the blocks near the viewport and the
-   * selection in the page. "off": every block stays in the page. The document is complete in both modes.
+   * "auto" (default): above 2,000 top-level blocks or 2,000 rows in one table, keep only the blocks or rows
+   * near the viewport and selection in the page. "off": render everything. The document is complete in both modes.
    * Read when the editor mounts.
    */
   windowing?: "auto" | "off"
@@ -465,7 +466,7 @@ function precedingHeadingContext(doc: ProseMirrorNode, blockId: string | undefin
 
 /** True while only a part of the note is in the page. Whole-note clones would then miss most of it. */
 function isWindowed(state: EditorState): boolean {
-  return Boolean(BLOCK_WINDOW_KEY.getState(state)?.on)
+  return Boolean(BLOCK_WINDOW_KEY.getState(state)?.on || TABLE_WINDOW_KEY.getState(state)?.tables.length)
 }
 
 /** A whole-note replay needs every block in the page. A scoped one needs only its own blocks. */
@@ -673,7 +674,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     [], // eslint-disable-line react-hooks/exhaustive-deps -- mode updates live via setFastJustifyMode
   )
   const windowExtension = useMemo(
-    () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin()] }),
+    () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin(), createTableWindowPlugin()] }),
     [],
   )
   // A new view first renders its document without plugins, so a long note would mount in full. Its editor

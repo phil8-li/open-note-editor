@@ -68,7 +68,7 @@ Run `npm run demo` and open `/library.html` for the [working example](../example
 | `editorRef` | ref | The live BlockNote editor. `editorRef.current.prosemirrorView` is the ProseMirror view. |
 | `extensions` | BlockNote extensions | Your ProseMirror plugins. Wrap them with `createExtension` from `@blocknote/core`. Read at mount. An extension that owns the content must be used without initial content. |
 | `uploadFile` | `(file, blockId?) => Promise<string or update>` | Stores a file that the person pastes, drops or picks, and returns its address. Check type and size in it. Without it the editor takes no files and says so. When it fails, the person reads that, and the empty block stays for another try. Give it at mount. |
-| `windowing` | `"auto"` or `"off"`, `"auto"` | Above 2,000 top-level blocks only the blocks near the view and the selection are in the page. Read at mount. |
+| `windowing` | `"auto"` or `"off"`, `"auto"` | Above 2,000 top-level blocks or 2,000 rows in a table, mount content near the viewport and selection. Keep connected rowspans together. Read at mount. |
 | `requestFormat` | `(sources, signal, context?) => Promise<unknown>` | Turns on formatting. [How it is checked](../INTEGRATION.md#ai-formatting). `context.scope` is `note`, `block` or `selection`. |
 | `formatReviewMode` | `"inline"` or `"dialog"`, `"inline"` | Apply at once with "Undo", or show a preview first |
 | `formatTransition` | `"siri-wave"`, `"gemini"`, `"blueprint"`; `"siri-wave"` | The animation of a format. With reduced motion, each is a cross-fade of 160 ms. |
