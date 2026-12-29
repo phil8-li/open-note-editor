@@ -2,20 +2,19 @@ import type { BlockNoteEditor } from "@blocknote/core"
 import { closeHistory } from "@tiptap/pm/history"
 import { TextSelection, type EditorState } from "@tiptap/pm/state"
 import type { BlockLike } from "./block-actions.ts"
-import { isApplePlatform } from "./editor-ui.ts"
+import { isApplePlatform, isComposingKey } from "./editor-ui.ts"
 
 export const COMPACT_TOOLBAR_QUERY = "(pointer: coarse), (max-width: 560px)"
 
 // BlockNote returns blocks at the shared depth, omitting selected children.
-// Visit text bodies because a child-only range also crosses its ancestor containers.
+// Visit each selected body, including non-text blocks that veto conversion.
+// A child-only range crosses ancestor containers but skips their bodies.
 export function selectedTextBlocks({ doc, selection }: EditorState) {
   const blocks: BlockLike[] = []
   if (selection instanceof TextSelection && !selection.empty) {
     doc.nodesBetween(selection.from, selection.to, (node, _pos, parent) => {
-      if (!node.isTextblock) return
-      if (parent?.type.name === "blockContainer") {
-        blocks.push({ id: parent.attrs.id, type: node.type.name, props: { ...node.attrs } })
-      }
+      if (parent?.type.name !== "blockContainer" || !node.type.isInGroup("blockContent")) return
+      blocks.push({ id: parent.attrs.id, type: node.type.name, props: { ...node.attrs } })
       return false
     })
   }
@@ -45,7 +44,7 @@ export function canComment(state: EditorState) {
 }
 
 export function isCommentShortcut(event: KeyboardEvent, apple = isApplePlatform()) {
-  return !event.defaultPrevented && !event.repeat && !event.isComposing && !event.shiftKey && event.altKey
+  return !event.defaultPrevented && !event.repeat && !isComposingKey(event) && !event.shiftKey && event.altKey
     && !event.getModifierState?.("AltGraph")
     && (apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)
     && (event.code === "KeyM" || event.key.toLowerCase() === "m")

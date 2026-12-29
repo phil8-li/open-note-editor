@@ -11,6 +11,10 @@ import { prefersReducedMotion } from "./reduced-motion.ts"
 // Platform & shortcuts
 // ---------------------------------------------------------------------------------------------
 
+export function isComposingKey(event: KeyboardEvent, view?: { composing: boolean }): boolean {
+  return event.isComposing || event.keyCode === 229 || !!view?.composing
+}
+
 export function isApplePlatform(): boolean {
   if (typeof navigator === "undefined") return false
   const platform = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.platform ?? ""

@@ -32,12 +32,6 @@
   color-scheme: light;
 }
 
-/* Custom surfaces can load this stylesheet without BlockNote's editor CSS. */
-:where(.one-comment-selection [data-show-selection]) {
-  background-color: Highlight;
-  color: HighlightText;
-}
-
 /* Mantine normally supplies positioning. The standalone entry has no global reset. */
 :is(.one-turn-into-menu, .one-color-popover:where(:not(.one-block-submenu)), .one-selection-bar .mantine-Tooltip-tooltip) {
   position: absolute;
@@ -367,6 +361,14 @@
   }
 }
 
+/* Bound the row without clipping the menus mounted inside it. Wrap only
+   when the available space cannot hold even the compact controls. */
+.one-selection-bar-wrap .bn-toolbar.one-selection-bar {
+  max-inline-size: inherit;
+  block-size: auto;
+  flex-wrap: wrap;
+}
+
 /* The desktop bar uses the existing popover and control tokens. */
 .one-selection-bar-wrap:not([data-layout="touch"]) .one-selection-bar {
   --one-toolbar-btn: var(--one-control, 36px);
@@ -375,17 +377,25 @@
   gap: 1px;
   white-space: nowrap;
 }
-.one-selection-bar-wrap:not([data-layout="touch"]) .one-tb-btn.one-tb-turn-into {
+.one-selection-bar-wrap:is([data-layout="wide"], [data-layout="narrow"]) .one-tb-btn.one-tb-turn-into {
   inline-size: auto;
   gap: 6px;
   padding-inline: 9px 6px;
 }
-.one-selection-bar-wrap:not([data-layout="touch"]) .one-toolbar-sep {
+.one-selection-bar-wrap:is([data-layout="wide"], [data-layout="narrow"]) .one-toolbar-sep {
   margin: 8px 4px;
 }
 .one-selection-bar-wrap:not([data-layout="touch"]) .one-tb-underline {
   padding-inline-start: 8px;
 }
+/* Keep desktop actions in a narrow pane, with icon-only style and Format. */
+.one-selection-bar-wrap[data-layout="small"] .one-selection-bar {
+  --one-toolbar-btn: 28px;
+}
+.one-selection-bar-wrap[data-layout="small"] .one-tb-btn {
+  block-size: var(--one-control, 36px);
+}
+.one-selection-bar-wrap[data-layout="small"] .one-selection-format-btn span { display: none; }
 .one-selection-bar .one-tb-more {
   min-inline-size: 24px;
   inline-size: 24px;
@@ -535,6 +545,7 @@
     overscroll-behavior-x: contain;
     --_tb-pad: var(--one-menu-pad, 4px);
   }
+  .one-selection-bar-wrap .bn-toolbar.one-selection-bar { flex-wrap: nowrap; }
   .bn-toolbar:is(.one-selection-bar, .one-link-toolbar) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root) {
     min-inline-size: var(--one-touch-target, 44px);
     inline-size: auto;

@@ -3,6 +3,7 @@
 // src/color-menu.tsx
 import { useBlockNoteEditor, useEditorState } from "@blocknote/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { isComposingKey } from "./editor-ui.js";
 import { COLOR_KINDS, selectionColorKinds } from "./selection-commands.js";
 import { jsx, jsxs } from "react/jsx-runtime";
 var NOTE_COLORS = ["default", "gray", "brown", "red", "orange", "yellow", "green", "blue", "purple", "pink"];
@@ -131,6 +132,10 @@ function ColorSwatchGrid({
     setTimeout(() => editor.focus());
   }, [editor, onDone, scope]);
   const onCellKeyDown = useCallback((index, event) => {
+    if (isComposingKey(event.nativeEvent, editor.prosemirrorView)) {
+      event.stopPropagation();
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -146,7 +151,7 @@ function ColorSwatchGrid({
     setFocusedIndex(target);
     setPreviewIndex(target);
     cellRefs.current[target]?.focus();
-  }, [onDone]);
+  }, [editor, onDone]);
   const statusText = describeCell(previewIndex ?? focusedIndex);
   return /* @__PURE__ */ jsxs("div", { className: "one-swatches", role: "group", "aria-label": "Colour", children: [
     /* @__PURE__ */ jsx("div", { className: "one-swatch-status", "aria-live": "polite", children: statusText }),

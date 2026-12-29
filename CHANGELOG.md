@@ -5,7 +5,10 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 ## Unreleased
 
 - Optional [selection comments](docs/COMMENTS.md) for both React editors. The new `./comments` and `./comments.css` entries provide mapped highlights, margin cards, a scrollable popover and a reusable thread view. Mod+Alt+M starts a comment or opens a highlighted thread at the caret.
-- The [desktop selection toolbar](docs/API.md#selection-toolbar-in-a-custom-surface) shows the current style, list and alignment controls, and a More menu. Pass `onComment` for Comment and Mod+Alt+M, or `toolbarItems` for custom controls. Import `NoteFormattingToolbarController` from `./toolbar` and load `./toolbar.css` for a custom surface. The full editor already includes these styles. Editing a link preserves the text outside the selection. Comment keeps the selection highlighted while the field has focus. `./react` still needs neither UI package.
+
+- The selection toolbar fits the visible editor pane and leaves composing keys to the input method. List and block conversion are unavailable across tables or images. The CSS classes `one-turn-into-check` and `one-selection-bar-hint` have been removed.
+
+- The [desktop selection toolbar](docs/API.md#selection-toolbar-in-a-custom-surface) shows the current style, list and alignment controls, and a More menu. Pass `onComment` for Comment and Mod+Alt+M, or `toolbarItems` for custom controls before Comment on wide screens. Import `NoteFormattingToolbarController` from `./toolbar` and load `./toolbar.css` for a custom surface. The full editor already includes these styles. The bar hides while focus is elsewhere. Hosts draw their own draft highlight, as the comments entry does. Nested list conversion resolves the selected blocks once. Selecting a whole link shows its URL and lets you remove it. The link button and Mod+K both ignore multi-cell selections. `./react` still needs neither UI package.
 
 - Hosts with an exhaustive switch over `NoteFormatError` or `NoteOperationError.Code` must handle the new `.protectedBlock` case.
 

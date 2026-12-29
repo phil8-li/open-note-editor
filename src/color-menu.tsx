@@ -8,6 +8,7 @@
  */
 import { useBlockNoteEditor, useEditorState } from "@blocknote/react"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
+import { isComposingKey } from "./editor-ui.ts"
 import { COLOR_KINDS, selectionColorKinds } from "./selection-commands.ts"
 
 export const NOTE_COLORS = ["default", "gray", "brown", "red", "orange", "yellow", "green", "blue", "purple", "pink"] as const
@@ -154,6 +155,10 @@ export function ColorSwatchGrid({
   }, [editor, onDone, scope])
 
   const onCellKeyDown = useCallback((index: number, event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (isComposingKey(event.nativeEvent, editor.prosemirrorView)) {
+      event.stopPropagation()
+      return
+    }
     if (event.key === "Escape") {
       event.preventDefault()
       event.stopPropagation()
@@ -172,7 +177,7 @@ export function ColorSwatchGrid({
     setFocusedIndex(target)
     setPreviewIndex(target)
     cellRefs.current[target]?.focus()
-  }, [onDone])
+  }, [editor, onDone])
 
   const statusText = describeCell(previewIndex ?? focusedIndex)
 

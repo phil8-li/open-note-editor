@@ -1,16 +1,17 @@
 "use client"
 
-import { FormattingToolbarExtension, ShowSelectionExtension } from "@blocknote/core/extensions"
+import { FormattingToolbarExtension } from "@blocknote/core/extensions"
 import { useBlockNoteEditor, useEditorDOMElement, useExtensionState } from "@blocknote/react"
-import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { getEditorSurfaceStore } from "./editor-surface-state.ts"
+import { isComposingKey } from "./editor-ui.ts"
 import { lazyComponent } from "./lazy-component.tsx"
 import { canComment, COMPACT_TOOLBAR_QUERY, isCommentShortcut } from "./selection-commands.ts"
 
 export type SelectionToolbarProps = {
   /** Called synchronously with the editor's text selection still in place. */
   onComment?: () => void
-  /** Host controls, moved into More on narrow desktop windows. */
+  /** Host controls, moved into More on narrow desktop panes. */
   toolbarItems?: ReactNode
 }
 
@@ -23,45 +24,6 @@ export function NoteFormattingToolbarController({ onComment, toolbarItems }: Sel
   const dom = useEditorDOMElement()
   const show = useExtensionState(FormattingToolbarExtension)
   const [activated, setActivated] = useState(false)
-  const [commenting, setCommenting] = useState(false)
-  const comment = useCallback(() => {
-    setCommenting(true)
-    onComment?.()
-  }, [onComment])
-
-  // Hosts may focus their composer synchronously or after mounting it in a portal.
-  // Only take over once focus leaves the editor and its bar.
-  useEffect(() => {
-    if (!dom || !commenting) return
-    const doc = dom.ownerDocument
-    const selection = editor.getExtension(ShowSelectionExtension)
-    const toolbar = editor.getExtension(FormattingToolbarExtension)!.store
-    let stopHiding: (() => void) | undefined
-    const hide = () => { if (toolbar.state) toolbar.setState(false) }
-    const sync = () => {
-      const active = doc.activeElement
-      if (dom.contains(active) || active?.closest(".one-selection-bar-wrap")) {
-        if (stopHiding) setCommenting(false)
-      } else if (!stopHiding) {
-        hide()
-        stopHiding = toolbar.subscribe(hide)
-        dom.classList.add("one-comment-selection")
-        selection?.showSelection(true, "oneComment")
-      }
-    }
-    sync()
-    doc.addEventListener("focusin", sync)
-    const cancelPending = editor.onSelectionChange(() => { if (!stopHiding) setCommenting(false) })
-    return () => {
-      cancelPending()
-      doc.removeEventListener("focusin", sync)
-      if (stopHiding) {
-        stopHiding()
-        dom.classList.remove("one-comment-selection")
-        selection?.showSelection(false, "oneComment")
-      }
-    }
-  }, [commenting, dom, editor])
 
   useEffect(() => {
     if (show) setActivated(true)
@@ -73,7 +35,7 @@ export function NoteFormattingToolbarController({ onComment, toolbarItems }: Sel
   useEffect(() => {
     if (!dom) return
     const keyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || editor.prosemirrorView.composing || event.defaultPrevented) return
+      if (isComposingKey(event, editor.prosemirrorView) || event.defaultPrevented) return
       if (event.key === "F10" && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
         const store = getEditorSurfaceStore(editor)
         if (!store.getState().selectionOpen) return
@@ -84,12 +46,12 @@ export function NoteFormattingToolbarController({ onComment, toolbarItems }: Sel
         && canComment(editor.prosemirrorState)) {
         event.preventDefault()
         event.stopPropagation()
-        comment()
+        onComment()
       }
     }
     dom.addEventListener("keydown", keyDown, true)
     return () => dom.removeEventListener("keydown", keyDown, true)
-  }, [comment, dom, editor, onComment])
+  }, [dom, editor, onComment])
 
-  return activated || show ? <SelectionBar onComment={onComment && comment} toolbarItems={toolbarItems} /> : null
+  return activated || show ? <SelectionBar onComment={onComment} toolbarItems={toolbarItems} /> : null
 }

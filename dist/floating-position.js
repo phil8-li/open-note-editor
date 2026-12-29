@@ -90,6 +90,13 @@ function belowToolbar(rect, root) {
   const toolbar = root?.querySelector(".one-toolbar")?.getBoundingClientRect();
   return toolbar && toolbar.height > 0 && toolbar.bottom > 0 ? makeRect(rect.left, Math.max(rect.top, toolbar.bottom + 4), rect.right, rect.bottom) : rect;
 }
+function getSelectionBoundary(dom, padding = 8) {
+  const root = dom?.closest(".one-editor");
+  const pane = (root ?? dom)?.getBoundingClientRect();
+  const port = belowToolbar(getScrollportRect(dom, padding, root ? void 0 : pane), root);
+  if (!pane) return port;
+  return makeRect(Math.max(port.left, pane.left), port.top, Math.min(port.right, pane.right), port.bottom);
+}
 function getEditorSafeBoundaryRect(editor, padding = 8) {
   const dom = editor.domElement;
   const body = dom?.closest(".one-body");
@@ -137,7 +144,7 @@ function flipPlacementVertical(placement) {
 function noteToolbarMiddleware(editor, distance = 8, padding = 8, options) {
   const maxBlockVar = options?.maxBlockVar;
   const minHeight = options?.minHeight ?? 64;
-  const getBoundary = () => options?.selection ? belowToolbar(getScrollportRect(editor.domElement, padding), editor.domElement?.closest(".one-editor")) : getEditorSafeBoundaryRect(editor, padding);
+  const getBoundary = () => options?.selection ? getSelectionBoundary(editor.domElement, padding) : getEditorSafeBoundaryRect(editor, padding);
   const middlewares = [
     {
       name: "oneOffset",
@@ -279,6 +286,7 @@ function clampMenuViewportPosition(params) {
 export {
   clampMenuViewportPosition,
   getEditorSafeBoundaryRect,
+  getSelectionBoundary,
   getViewportRect,
   intersectRects,
   noteSlashMiddleware,

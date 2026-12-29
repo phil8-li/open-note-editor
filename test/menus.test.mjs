@@ -9,7 +9,7 @@ import { getDefaultSlashMenuItems } from "@blocknote/core/extensions"
 import { Schema } from "@tiptap/pm/model"
 import { EditorState, TextSelection } from "@tiptap/pm/state"
 import { history, undo } from "@tiptap/pm/history"
-import { createBlockAlignmentTransaction, executeTurnIntoBlocks } from "../dist/block-actions.js"
+import { canTurnIntoBlocks, createBlockAlignmentTransaction, executeTurnIntoBlocks } from "../dist/block-actions.js"
 import { canComment, clearSelectionFormatting, isCommentShortcut, selectedTextBlocks, selectionColorKinds } from "../dist/selection-commands.js"
 
 import { moveSwatchFocus, NOTE_COLORS } from "../dist/color-menu.js"
@@ -189,8 +189,30 @@ test("the comment shortcut accepts Option-modified M and ignores composition and
   assert.equal(isCommentShortcut({ ...pc, key: "µ", code: "KeyM", getModifierState: key => key === "AltGraph" }, false), false)
   assert.equal(isCommentShortcut(mac, false), false)
   assert.equal(isCommentShortcut(pc, true), false)
-  for (const override of [{ altKey: false }, { repeat: true }, { shiftKey: true }, { isComposing: true }, { defaultPrevented: true }]) {
+  for (const override of [{ altKey: false }, { repeat: true }, { shiftKey: true }, { isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }]) {
     assert.equal(isCommentShortcut({ ...mac, ...override }, true), false)
+  }
+})
+
+test("list conversion refuses the entire range when it crosses a table or image", () => {
+  for (const middle of [
+    { type: "table", content: { type: "tableContent", rows: [{ cells: ["A", "B"] }] } },
+    { type: "image" },
+  ]) {
+    const editor = BlockNoteEditor.create({ initialContent: [
+      { id: "a", type: "paragraph", content: "Before" },
+      { id: "middle", ...middle },
+      { id: "z", type: "paragraph", content: "After" },
+    ] })
+    const { doc } = editor.prosemirrorState
+    for (const ends of [[4, doc.content.size - 4], [doc.content.size - 4, 4]]) {
+      editor.transact(tr => tr.setSelection(TextSelection.create(doc, ...ends)))
+      const blocks = selectedTextBlocks(editor.prosemirrorState)
+      assert.deepEqual(blocks.map(b => b.type), ["paragraph", middle.type, "paragraph"])
+      assert.equal(canTurnIntoBlocks(blocks), false)
+      assert.equal(executeTurnIntoBlocks(editor, blocks.map(b => b.id), { type: "bulletListItem" }), false)
+      assert.ok(editor.prosemirrorState.doc.eq(doc))
+    }
   }
 })
 
@@ -216,6 +238,20 @@ test("alignment and list conversion include selected descendants only, in either
   assert.deepEqual(aligned, ["center", "center", "left"])
   assert.ok(executeTurnIntoBlocks(editor, ids, { type: "numberedListItem" }))
   assert.deepEqual(["p", "c", "s"].map(id => editor.getBlock(id).type), ["numberedListItem", "numberedListItem", "paragraph"])
+})
+
+test("nested list conversion resolves all targets in one walk and makes one change", t => {
+  const children = Array.from({ length: 80 }, (_, i) => ({ id: "child" + i, type: "paragraph", content: "Child" }))
+  const editor = BlockNoteEditor.create({ initialContent: [{ id: "p", type: "paragraph", content: "Parent", children }] })
+  const ids = ["p", ...children.map(child => child.id)]
+  let changes = 0
+  editor.onChange(() => changes++)
+  const walk = t.mock.method(Object.getPrototypeOf(editor.prosemirrorState.doc), "descendants")
+  assert.ok(executeTurnIntoBlocks(editor, ids, { type: "bulletListItem" }))
+  assert.equal(walk.mock.callCount(), 1)
+  assert.equal(changes, 1)
+  const [parent] = editor.document
+  assert.deepEqual([parent, ...parent.children].map(block => block.type), ids.map(() => "bulletListItem"))
 })
 
 test("selection colors require editable string marks, independently for each row", () => {

@@ -1,17 +1,17 @@
 "use client"
 
-import { editorHasBlockWithType, isTableCellSelection, type BlockNoteEditor } from "@blocknote/core"
+import { editorHasBlockWithType, type BlockNoteEditor } from "@blocknote/core"
 import { FormattingToolbarExtension } from "@blocknote/core/extensions"
 import {
   FileCaptionButton, FileDeleteButton, FileDownloadButton, FilePreviewButton, FileRenameButton, FileReplaceButton,
-  FormattingToolbarController, TableCellMergeButton, useBlockNoteEditor, useComponentsContext, useEditorState,
+  FormattingToolbarController, TableCellMergeButton, useBlockNoteEditor, useComponentsContext, useEditorDOMElement, useEditorState,
   type FloatingUIOptions, type FormattingToolbarProps,
 } from "@blocknote/react"
 import { ChevronDown, Code2, Link2, LoaderCircle, MessageCircle, SparklesIcon } from "@phil8-li/open-icon-library/react"
 import type { SelectionToolbarProps } from "./selection-controller.tsx"
 import { canComment, clearSelectionFormatting, COMPACT_TOOLBAR_QUERY, isCommentShortcut, selectedTextBlocks, selectionColorKinds } from "./selection-commands.ts"
 import {
-  createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type ReactNode, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
 } from "react"
 import {
@@ -25,12 +25,13 @@ import {
 } from "./editor-icons.tsx"
 import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.ts"
 import {
-  AI_LABELS, ariaKeyshortcuts, blockTypeOf, formatShortcut, getAiCommandState,
+  AI_LABELS, ariaKeyshortcuts, blockTypeOf, formatShortcut, getAiCommandState, isComposingKey,
   NOTE_ICON_COMPACT, NOTE_ICON_MICRO, NOTE_ICON_SIZE, NOTE_ICON_STROKE, NOTE_SHORTCUTS,
 } from "./editor-ui.ts"
-import { useFloatingTransition } from "./floating-position.ts"
+import { getSelectionBoundary, useFloatingTransition } from "./floating-position.ts"
 import { detectExecutableSelectionFormat, type ExecutableSelectionFormat } from "./format-detector.ts"
-import { MenuTooltip, noteToolbarMiddleware, NoteLinkToolbarController, requestSelectionLinkPopover } from "./link-toolbar.tsx"
+import { canLinkSelection, selectedLinkUrl } from "./link-controller.tsx"
+import { getToolbarButtons, handleToolbarRovingKeyDown, MenuTooltip, noteToolbarMiddleware, NoteLinkToolbarController, requestSelectionLinkPopover } from "./link-toolbar.tsx"
 import { useNoteActions } from "./note-actions.tsx"
 
 type TextStyleName = "bold" | "italic" | "underline" | "strike" | "code"
@@ -54,19 +55,36 @@ const ALIGNMENTS = [
 ] as const
 
 function useToolbarLayout() {
-  const [compact, wide] = useMemo(() => [matchMedia(COMPACT_TOOLBAR_QUERY), matchMedia("(min-width: 1024px)")], [])
-  const measure = useCallback(() => compact.matches ? "touch" : wide.matches ? "wide" : "narrow", [compact, wide])
-  const [layout, setLayout] = useState(measure)
-  useEffect(() => {
-    const update = () => setLayout(measure())
-    compact.addEventListener("change", update)
-    wide.addEventListener("change", update)
-    return () => {
-      compact.removeEventListener("change", update)
-      wide.removeEventListener("change", update)
+  const dom = useEditorDOMElement()
+  const compact = useMemo(() => matchMedia(COMPACT_TOOLBAR_QUERY), [])
+  const measure = useCallback(() => Math.floor(getSelectionBoundary(dom).width), [dom])
+  const [width, setWidth] = useState(measure)
+  const [touch, setTouch] = useState(compact.matches)
+  useLayoutEffect(() => {
+    // Never measure the bar itself. Moving actions into More changes its width.
+    const update = () => {
+      setWidth(measure())
+      setTouch(compact.matches)
     }
-  }, [compact, wide, measure])
-  return layout
+    const observer = new ResizeObserver(update)
+    for (let el: HTMLElement | null = dom ?? null; el; el = el.parentElement) observer.observe(el)
+    compact.addEventListener("change", update)
+    window.addEventListener("resize", update)
+    window.addEventListener("scroll", update, true)
+    window.visualViewport?.addEventListener("resize", update)
+    window.visualViewport?.addEventListener("scroll", update)
+    update()
+    return () => {
+      observer.disconnect()
+      compact.removeEventListener("change", update)
+      window.removeEventListener("resize", update)
+      window.removeEventListener("scroll", update, true)
+      window.visualViewport?.removeEventListener("resize", update)
+      window.visualViewport?.removeEventListener("scroll", update)
+    }
+  }, [compact, dom, measure])
+  const layout = touch ? "touch" : width < 560 ? "small" : width < 720 ? "narrow" : "wide"
+  return { layout, width } as const
 }
 
 type MenuProps = {
@@ -81,6 +99,7 @@ type MenuProps = {
 }
 
 function useToolbarPopup(onSubOpenChange: MenuProps["onSubOpenChange"]) {
+  const editor = useBlockNoteEditor()
   const [open, setOpen] = useState(false)
   const [menuKey, setMenuKey] = useState(0)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -95,6 +114,11 @@ function useToolbarPopup(onSubOpenChange: MenuProps["onSubOpenChange"]) {
     if (!open || !doc) return
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return
+      // Keep both Mantine and Floating UI from dismissing on the IME's Escape.
+      if (isComposingKey(event, editor.prosemirrorView)) {
+        event.stopImmediatePropagation()
+        return
+      }
       event.preventDefault()
       event.stopImmediatePropagation()
       handleOpenChange(false)
@@ -105,7 +129,7 @@ function useToolbarPopup(onSubOpenChange: MenuProps["onSubOpenChange"]) {
       doc.removeEventListener("keydown", onEscape, true)
       onSubOpenChange(false)
     }
-  }, [handleOpenChange, onSubOpenChange, open])
+  }, [editor, handleOpenChange, onSubOpenChange, open])
 
   useLayoutEffect(() => {
     if (menuKey) triggerRef.current?.focus({ preventScroll: true })
@@ -117,28 +141,30 @@ function useToolbarPopup(onSubOpenChange: MenuProps["onSubOpenChange"]) {
 function ToolbarMenu({ name, label, tooltip, pressed, disabled, trigger, children, onSubOpenChange }: MenuProps) {
   const Menu = useComponentsContext()!.Generic.Menu
   const { open, menuKey, triggerRef, handleOpenChange } = useToolbarPopup(onSubOpenChange)
+  const button = (
+    <button ref={triggerRef} type="button" data-test={name}
+      className={`one-tb-btn one-tb-${name === "turnInto" ? "turn-into" : name}`}
+      aria-label={label} aria-pressed={pressed} aria-disabled={disabled || undefined} data-disabled={disabled || undefined}
+      data-selected={pressed || open || undefined}
+      onMouseDown={event => event.preventDefault()}>
+      {trigger}
+      {name !== "more" && <ChevronDown size={NOTE_ICON_MICRO} strokeWidth={NOTE_ICON_STROKE} className="one-tb-chevron" aria-hidden="true" />}
+    </button>
+  )
+  if (disabled) return <MenuTooltip mainTooltip={tooltip ?? label}>{button}</MenuTooltip>
   return (
     <Menu.Root key={menuKey} position="bottom-start" onOpenChange={handleOpenChange}>
       <MenuTooltip mainTooltip={tooltip ?? label} disabled={open}>
-        <Menu.Trigger>
-          <button ref={triggerRef} type="button" data-test={name}
-            className={`one-tb-btn one-tb-${name === "turnInto" ? "turn-into" : name}`}
-            aria-label={label} aria-pressed={pressed} aria-disabled={disabled || undefined} disabled={disabled}
-            data-selected={pressed || open || undefined}
-            onMouseDown={event => event.preventDefault()}>
-            {trigger}
-            {name !== "more" && <ChevronDown size={NOTE_ICON_MICRO} strokeWidth={NOTE_ICON_STROKE} className="one-tb-chevron" aria-hidden="true" />}
-          </button>
-        </Menu.Trigger>
+        <Menu.Trigger>{button}</Menu.Trigger>
       </MenuTooltip>
-      {!disabled && <Menu.Dropdown className="one-menu-surface bn-menu-dropdown one-turn-into-menu">{children}</Menu.Dropdown>}
+      <Menu.Dropdown className="one-menu-surface bn-menu-dropdown one-turn-into-menu">{children}</Menu.Dropdown>
     </Menu.Root>
   )
 }
 
 function TurnIntoButton({ selectedBlocks, layout, list = false, onSubOpenChange }: {
   selectedBlocks: readonly BlockLike[]
-  layout: ReturnType<typeof useToolbarLayout>
+  layout: ReturnType<typeof useToolbarLayout>["layout"]
   list?: boolean
   onSubOpenChange: MenuProps["onSubOpenChange"]
 }) {
@@ -160,7 +186,7 @@ function TurnIntoButton({ selectedBlocks, layout, list = false, onSubOpenChange 
     <ToolbarMenu name={list ? "list" : "turnInto"} label={list ? label : `${label} · ${title}`}
       tooltip={disabled ? `${label} unavailable for selected blocks` : label}
       pressed={list ? isList : undefined} disabled={disabled} onSubOpenChange={onSubOpenChange}
-      trigger={list || layout === "touch" ? <Icon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" /> : title}>
+      trigger={list || layout === "touch" || layout === "small" ? <Icon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" /> : title}>
       <Menu.Label>{label}</Menu.Label>
       {availableEntries.map(entry => {
         const EntryIcon = BLOCK_TYPE_ICONS[entry.id]
@@ -373,17 +399,11 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
   const { onComment, toolbarItems } = useContext(ToolbarContext)
   const actions = useNoteActions()
   const justify = actions?.textJustify ?? "left"
-  const layout = useToolbarLayout()
+  const { layout, width } = useToolbarLayout()
   const barRef = useRef<HTMLDivElement | null>(null)
   const subOpenRef = useRef(false)
   const onSubOpenChange = useCallback((open: boolean) => { subOpenRef.current = open }, [])
   const lastFocusTick = useRef(surfaceState.toolbarFocusTick)
-
-  const getToolbarButtons = (root: HTMLElement | null): HTMLButtonElement[] => {
-    if (!root) return []
-    return Array.from(root.querySelectorAll<HTMLButtonElement>("button"))
-      .filter(btn => btn.offsetParent !== null && !btn.disabled && !btn.closest(".bn-menu-dropdown"))
-  }
 
   useLayoutEffect(() => {
     if (surfaceState.toolbarFocusTick === lastFocusTick.current) return
@@ -398,9 +418,6 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
       const textBlocks = selectedTextBlocks(ed.prosemirrorState)
       const otherBlocks = textBlocks.length ? null : ed.getSelection()?.blocks ?? [ed.getTextCursorPosition().block]
       const styles = ed.getActiveStyles()
-      const linkUrl = ed.getSelectedLinkUrl()
-      const tableCellSel = isTableCellSelection(ed.prosemirrorState.selection)
-      const inLinkSchema = "link" in ed.schema.inlineContentSchema && ed.schema.inlineContentSchema.link === "link"
       const formatEligibility = detectExecutableSelectionFormat(ed.prosemirrorState)
       return {
         selectedBlocks: otherBlocks ?? textBlocks,
@@ -416,8 +433,8 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
           textColor: (styles.textColor as string | undefined) || "default",
           backgroundColor: (styles.backgroundColor as string | undefined) || "default",
         },
-        linkActive: Boolean(linkUrl),
-        linkDisabled: !ed.isEditable || !inLinkSchema || tableCellSel,
+        linkActive: Boolean(selectedLinkUrl(ed.prosemirrorState)),
+        linkDisabled: !canLinkSelection(ed),
         formatEligibility,
       }
     },
@@ -436,17 +453,27 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
       comment()
       return
     }
-    const key = event.key
-    if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return
-    const buttons = getToolbarButtons(barRef.current)
-    if (!buttons.length) return
-    const idx = event.target instanceof HTMLButtonElement ? buttons.indexOf(event.target) : -1
-    if (idx < 0) return
+    handleToolbarRovingKeyDown(barRef.current, event)
+  }
+
+  const onBarKeyDownCapture = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isComposingKey(event.nativeEvent, editor.prosemirrorView)) {
+      event.stopPropagation()
+      return
+    }
+    // Mantine's vertical navigation only includes its own Menu.Item elements.
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
+    const target = event.target
+    if (!(target instanceof HTMLButtonElement)) return
+    const menu = target.closest(".one-turn-into-menu")
+    if (!menu?.querySelector(".one-tb-host")) return
+    const buttons = Array.from(menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"))
+      .filter(b => b.offsetParent && b.getAttribute("aria-disabled") !== "true")
+    const index = buttons.indexOf(target)
+    if (index < 0) return
     event.preventDefault()
-    if (key === "ArrowRight") buttons[(idx + 1) % buttons.length]?.focus()
-    else if (key === "ArrowLeft") buttons[(idx - 1 + buttons.length) % buttons.length]?.focus()
-    else if (key === "Home") buttons[0]?.focus()
-    else buttons[buttons.length - 1]?.focus()
+    event.stopPropagation()
+    buttons[(index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus()
   }
 
   const alignment = layout === "touch" ? null : resolveAlignmentState(snapshot.selectedBlocks, justify)
@@ -474,6 +501,7 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
       ref={barRef}
       className="one-selection-bar-wrap"
       data-layout={layout}
+      style={{ maxWidth: width }}
       aria-keyshortcuts="F10 Alt+F10"
       // Mantine's bar focuses this mark, or its first button, once focus enters. Keep focus where it went.
       onFocusCapture={({ target }) => {
@@ -482,6 +510,7 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
       onBlurCapture={({ target }) => {
         if (target.dataset.autofocus === "one-toolbar") delete target.dataset.autofocus
       }}
+      onKeyDownCapture={onBarKeyDownCapture}
       onKeyDown={onBarKeyDown}
     >
       <Components.FormattingToolbar.Root className="bn-toolbar bn-formatting-toolbar one-selection-bar">
@@ -515,7 +544,7 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
                   dispatchEditableTransaction(editor, clearSelectionFormatting(editor.prosemirrorState))
                   editor.focus()
                 }}>Clear formatting</Menu.Item>
-                {layout === "narrow" && <>{alignItems}{host}</>}
+                {layout !== "wide" && <>{alignItems}{host}</>}
               </ToolbarMenu>
             )}
             {snapshot.hasColors && <SelectionColorButton textColor={snapshot.styles.textColor} backgroundColor={snapshot.styles.backgroundColor}
@@ -530,6 +559,7 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
             </>}
             <SelectionAutoFormatButton eligibility={snapshot.formatEligibility} />
             {layout !== "touch" && <>
+              {layout === "wide" && host}
               {onComment && snapshot.commentable && <>
                 <span className="one-toolbar-sep" aria-hidden="true" />
                 <MenuTooltip mainTooltip="Comment" secondaryTooltip={formatShortcut(NOTE_SHORTCUTS.comment)}>
@@ -540,7 +570,6 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
                   </button>
                 </MenuTooltip>
               </>}
-              {layout === "wide" && host}
             </>}
           </>
         )}
@@ -565,12 +594,31 @@ export function NoteFormattingToolbarController(props: SelectionToolbarProps) {
   const toolbarTransition = useFloatingTransition("toolbar")
   const ownerTokenRef = useRef<number | undefined>(undefined)
 
+  const dom = useEditorDOMElement()
+  const barId = useId()
+  const [focused, setFocused] = useState(() => editor.isFocused())
+
+  // Keep BlockNote's selection eligibility intact while focus is in another field.
+  useEffect(() => {
+    if (!dom) return
+    const doc = dom.ownerDocument
+    const sync = () => setFocused(dom.contains(doc.activeElement) || !!doc.getElementById(barId)?.contains(doc.activeElement))
+    const blur = (event: FocusEvent) => { if (!event.relatedTarget) sync() }
+    sync()
+    doc.addEventListener("focusin", sync)
+    doc.addEventListener("focusout", blur)
+    return () => {
+      doc.removeEventListener("focusin", sync)
+      doc.removeEventListener("focusout", blur)
+    }
+  }, [barId, dom])
+
   const formattingExt = useMemo(() => {
     try { return editor.getExtension(FormattingToolbarExtension) } catch { return undefined }
   }, [editor])
 
   useEffect(() => {
-    if (!formattingExt?.store) return
+    if (!focused || !formattingExt?.store) return
     const sync = () => {
       const open = Boolean(formattingExt.store.state)
       if (open) {
@@ -587,7 +635,7 @@ export function NoteFormattingToolbarController(props: SelectionToolbarProps) {
       surfaceStore.releaseSurface("selectionOpen", ownerTokenRef.current)
       ownerTokenRef.current = undefined
     }
-  }, [formattingExt, surfaceStore])
+  }, [focused, formattingExt, surfaceStore])
 
   useEffect(() => {
     const liveOwner = surfaceStore.getState().activeOwner
@@ -604,11 +652,13 @@ export function NoteFormattingToolbarController(props: SelectionToolbarProps) {
     useFloatingOptions: {
       middleware: noteToolbarMiddleware(editor, 8, 8, { selection: true }),
     },
+    useDismissProps: { outsidePress: false },
+    elementProps: { id: barId },
     useTransitionStylesProps: toolbarTransition,
-  }), [editor, toolbarTransition])
+  }), [barId, editor, toolbarTransition])
 
   return <ToolbarContext.Provider value={props}>
     {!actions && <NoteLinkToolbarController selectionOnly />}
-    <FormattingToolbarController formattingToolbar={SelectionFormattingToolbar} floatingUIOptions={floatingUIOptions} />
+    {focused && <FormattingToolbarController formattingToolbar={SelectionFormattingToolbar} floatingUIOptions={floatingUIOptions} />}
   </ToolbarContext.Provider>
 }

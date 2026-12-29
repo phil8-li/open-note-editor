@@ -5,7 +5,9 @@
  */
 import {
   BlockNoteSchema,
+  updateBlockTr,
   type BlockNoteEditor,
+  type PartialBlock,
 } from "@blocknote/core"
 import { closeHistory } from "@tiptap/pm/history"
 import { Fragment, Mark, type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model"
@@ -229,32 +231,16 @@ export function executeTurnIntoBlocks(
   const uniqueIds = Array.from(new Set(targetBlockIds.filter(Boolean)))
   if (!uniqueIds.length) return false
 
-  const blocks = uniqueIds.map(id => {
-    try { return editor.getBlock(id) } catch { return undefined }
-  })
-  if (blocks.some(b => !b)) return false
-  const resolved = blocks as BlockLike[]
-  if (!canTurnIntoBlocks(resolved)) return false
+  return editor.transact(tr => {
+    const targets = locateBlocks(tr.doc, uniqueIds)
+    if (targets.length !== uniqueIds.length || targets.some(({ node }) =>
+      !node.firstChild || !TURN_INTO_COMPATIBLE_TYPES.has(node.firstChild.type.name))) return false
 
-  let mutated = false
-  editor.transact(tr => {
     closeHistory(tr)
-    for (const block of resolved) {
-      const current = editor.getBlock(block.id)
-      if (!current || !canTurnIntoBlock(current)) continue
-      editor.updateBlock(current, update as any) // eslint-disable-line @typescript-eslint/no-explicit-any
-      mutated = true
-    }
+    // Later edits cannot shift earlier positions, even when converting rich text to code.
+    for (const { pos } of targets.reverse()) updateBlockTr(tr, pos, update as PartialBlock)
+    return true
   })
-  if (mutated) {
-    try {
-      const view = editor.prosemirrorView
-      view.dispatch(closeHistory(view.state.tr))
-    } catch {
-      // Ignore if editor unmounted.
-    }
-  }
-  return mutated
 }
 
 export function findBlockOpportunity(

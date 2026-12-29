@@ -53,7 +53,7 @@ Stylesheets: `./style.css` for the editor and `./comments.css` for optional comm
 | `initialVoiceRecords`, `onVoiceRecordSave`, `voiceHandleRef` | records, callback, ref | Saved transcripts, and control from code |
 | `collabHistory` | hooks | Your own undo, for a host whose history is not ProseMirror's |
 | `onComment` | `() => void` | Adds Comment and Mod+Alt+M for selected text on desktop. Read the selection from `editorRef.current` in the callback. The host opens and saves comments. |
-| `toolbarItems` | React nodes | Host controls come last, after Format and Comment when present. Use labelled buttons for arrow-key navigation. Below 1024 px they move into More with the alignment choices. |
+| `toolbarItems` | React nodes | On desktop, host controls follow Format when present. Comment comes last. Below 720 px of visible editor width, alignment and host controls move into More. Use labelled buttons for Up and Down navigation there. |
 
 **Keyboard.** Mod is Command on a Mac, else Control. Mod+/ opens the block menu, Mod+Shift+Up and Down move a block, Mod+D duplicates it, Mod+Enter toggles a to-do, Tab and Shift+Tab nest, F10 or Alt+F10 focuses the toolbar. Left and Right move between buttons, Home and End jump to the first and last. Escape closes an open menu first. With `requestFormat`, Mod+Shift+F formats the selection and Mod+Shift+Enter the note.
 
@@ -83,7 +83,11 @@ export function WritingArea({ comment }: { comment: (from: number, to: number) =
 }
 ```
 
-The stylesheet follows the surface theme and has defaults for missing tokens. Set `--popover`, `--popover-foreground`, `--border`, `--ring` and `--radius-3xl` on a common ancestor of the editor and its portal, such as `:root`, to match your app. When the comment field takes focus, the bar closes and the selected text stays highlighted. Return focus to the editor on cancel or submit to clear that highlight. Editing a link on selected text changes only the selected range.
+The stylesheet follows the surface theme and has defaults for missing tokens. Set `--popover`, `--popover-foreground`, `--border`, `--ring` and `--radius-3xl` on a common ancestor of the editor and its portal, such as `:root`, to match your app.
+
+The bar hides when focus leaves the editor, toolbar and its menus. It returns when the editor regains focus if the selection still qualifies. The host draws and clears the draft highlight. The comments entry already does this.
+
+Select link text to edit its URL, or clear the URL and press Enter to remove the link from the selected text. The link button and Mod+K are disabled for a multi-cell selection.
 
 ## ./core
 
