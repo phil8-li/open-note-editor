@@ -1,6 +1,7 @@
 "use client";
 
 // src/link-controller.tsx
+import { isTableCellSelection } from "@blocknote/core";
 import {
   DEFAULT_LINK_PROTOCOL,
   FormattingToolbarExtension,
@@ -18,7 +19,7 @@ import {
 import { TextSelection } from "@tiptap/pm/state";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.js";
-import { isApplePlatform } from "./editor-ui.js";
+import { isApplePlatform, isComposingKey } from "./editor-ui.js";
 import { noteToolbarMiddleware, useFloatingTransition } from "./floating-position.js";
 import { lazyComponent } from "./lazy-component.js";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
@@ -109,8 +110,14 @@ function requestSelectionLinkPopover(editor, detail) {
 function linkSchemaEnabled(editor) {
   return "link" in editor.schema.inlineContentSchema && editor.schema.inlineContentSchema.link === "link";
 }
+function canLinkSelection(editor) {
+  return editor.isEditable && linkSchemaEnabled(editor) && !isTableCellSelection(editor.prosemirrorState.selection);
+}
+function selectedLinkUrl({ selection }) {
+  return selection.$from.nodeAfter?.marks.find((mark) => mark.type.name === "link")?.attrs.href ?? "";
+}
 function captureLinkDraft(editor) {
-  if (!editor.isEditable || !linkSchemaEnabled(editor)) return null;
+  if (!canLinkSelection(editor)) return null;
   const state = editor.prosemirrorState;
   const { selection } = state;
   if (selection.$from.parent.type.spec.code) return null;
@@ -142,7 +149,7 @@ function captureLinkDraft(editor) {
       isExisting: false
     };
   }
-  const existingUrl = editor.getSelectedLinkUrl() ?? "";
+  const existingUrl = selectedLinkUrl(state);
   const selectedText = editor.getSelectedText();
   return {
     snapshotDoc: state.doc,
@@ -234,11 +241,11 @@ function NoteLinkToolbarController({ selectionOnly = false } = {}) {
     if (!editorDOMElement) return;
     const apple = isApplePlatform();
     const onKeyDown = (event) => {
-      if (event.altKey || event.shiftKey || event.repeat || event.isComposing || editor.prosemirrorView.composing) return;
+      if (event.altKey || event.shiftKey || event.repeat || isComposingKey(event, editor.prosemirrorView)) return;
       if (selectionOnly && !formattingToolbar.store.state) return;
       const mod = apple ? event.metaKey && !event.ctrlKey : event.ctrlKey || event.metaKey;
       if (!mod || event.key.toLowerCase() !== "k") return;
-      if (!editor.isEditable || !linkSchemaEnabled(editor)) return;
+      if (!canLinkSelection(editor)) return;
       event.preventDefault();
       event.stopPropagation();
       openDraft();
@@ -366,9 +373,11 @@ function NoteLinkToolbarController({ selectionOnly = false } = {}) {
 }
 export {
   NoteLinkToolbarController,
+  canLinkSelection,
   findWordUnderCaret,
   linkSchemaEnabled,
   normalizeLinkUrl,
   requestSelectionLinkPopover,
+  selectedLinkUrl,
   validateLinkUrl
 };

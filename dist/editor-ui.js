@@ -1,5 +1,8 @@
 // src/editor-ui.ts
 import { prefersReducedMotion } from "./reduced-motion.js";
+function isComposingKey(event, view) {
+  return event.isComposing || event.keyCode === 229 || !!view?.composing;
+}
 function isApplePlatform() {
   if (typeof navigator === "undefined") return false;
   const platform = navigator.userAgentData?.platform ?? navigator.platform ?? "";
@@ -158,5 +161,6 @@ export {
   formatShortcut,
   getAiCommandState,
   isApplePlatform,
+  isComposingKey,
   matchesBlockType
 };

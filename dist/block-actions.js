@@ -1,4 +1,7 @@
 // src/block-actions.ts
+import {
+  updateBlockTr
+} from "@blocknote/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { Fragment, Mark } from "@tiptap/pm/model";
 import { EditorState, NodeSelection, Selection, TextSelection } from "@tiptap/pm/state";
@@ -143,34 +146,13 @@ function executeTurnIntoBlocks(editor, targetBlockIds, update) {
   if (!editor.isEditable) return false;
   const uniqueIds = Array.from(new Set(targetBlockIds.filter(Boolean)));
   if (!uniqueIds.length) return false;
-  const blocks = uniqueIds.map((id) => {
-    try {
-      return editor.getBlock(id);
-    } catch {
-      return void 0;
-    }
-  });
-  if (blocks.some((b) => !b)) return false;
-  const resolved = blocks;
-  if (!canTurnIntoBlocks(resolved)) return false;
-  let mutated = false;
-  editor.transact((tr) => {
+  return editor.transact((tr) => {
+    const targets = locateBlocks(tr.doc, uniqueIds);
+    if (targets.length !== uniqueIds.length || targets.some(({ node }) => !node.firstChild || !TURN_INTO_COMPATIBLE_TYPES.has(node.firstChild.type.name))) return false;
     closeHistory(tr);
-    for (const block of resolved) {
-      const current = editor.getBlock(block.id);
-      if (!current || !canTurnIntoBlock(current)) continue;
-      editor.updateBlock(current, update);
-      mutated = true;
-    }
+    for (const { pos } of targets.reverse()) updateBlockTr(tr, pos, update);
+    return true;
   });
-  if (mutated) {
-    try {
-      const view = editor.prosemirrorView;
-      view.dispatch(closeHistory(view.state.tr));
-    } catch {
-    }
-  }
-  return mutated;
 }
 function findBlockOpportunity(opportunities, targetBlockIds) {
   if (!opportunities.length || !targetBlockIds.length) return null;

@@ -17,6 +17,7 @@ export type RectBox = {
 };
 export declare function intersectRects(a: RectBox, b: RectBox): RectBox;
 export declare function getViewportRect(padding?: number): RectBox;
+export declare function getSelectionBoundary(dom: HTMLElement | undefined, padding?: number): RectBox;
 export declare function getEditorSafeBoundaryRect(editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
 padding?: number): RectBox | undefined;
 /**

@@ -114,6 +114,16 @@ function belowToolbar(rect: RectBox, root?: HTMLElement | null) {
     : rect
 }
 
+// The text column can be narrower than the editor. Use the same horizontal
+// bounds for choosing controls and for shifting the floating surface.
+export function getSelectionBoundary(dom: HTMLElement | undefined, padding = 8): RectBox {
+  const root = dom?.closest<HTMLElement>(".one-editor")
+  const pane = (root ?? dom)?.getBoundingClientRect()
+  const port = belowToolbar(getScrollportRect(dom, padding, root ? undefined : pane), root)
+  if (!pane) return port
+  return makeRect(Math.max(port.left, pane.left), port.top, Math.min(port.right, pane.right), port.bottom)
+}
+
 export function getEditorSafeBoundaryRect(
   editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
   padding = 8,
@@ -189,7 +199,7 @@ export function noteToolbarMiddleware(
   const maxBlockVar = options?.maxBlockVar
   const minHeight = options?.minHeight ?? 64
   const getBoundary = () => options?.selection
-    ? belowToolbar(getScrollportRect(editor.domElement, padding), editor.domElement?.closest(".one-editor"))
+    ? getSelectionBoundary(editor.domElement, padding)
     : getEditorSafeBoundaryRect(editor, padding)
 
   const middlewares: NonNullable<NonNullable<FloatingUIOptions["useFloatingOptions"]>["middleware"]> = [

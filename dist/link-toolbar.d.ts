@@ -6,9 +6,11 @@
  */
 import type { BlockNoteEditor } from "@blocknote/core";
 import { type LinkToolbarProps } from "@blocknote/react";
-import { type ReactNode } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 export { noteSlashMiddleware, noteToolbarMiddleware } from "./floating-position.ts";
 export { findWordUnderCaret, normalizeLinkUrl, validateLinkUrl, requestSelectionLinkPopover, NoteLinkToolbarController, } from "./link-controller.tsx";
+export declare function getToolbarButtons(container: HTMLElement | null): HTMLButtonElement[];
+export declare function handleToolbarRovingKeyDown(container: HTMLElement | null, event: ReactKeyboardEvent<HTMLElement>): void;
 export declare function MenuTooltip({ mainTooltip, secondaryTooltip, placement, fullWidth, disabled, children, }: {
     mainTooltip: string;
     secondaryTooltip?: string;

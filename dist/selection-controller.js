@@ -1,10 +1,11 @@
 "use client";
 
 // src/selection-controller.tsx
-import { FormattingToolbarExtension, ShowSelectionExtension } from "@blocknote/core/extensions";
+import { FormattingToolbarExtension } from "@blocknote/core/extensions";
 import { useBlockNoteEditor, useEditorDOMElement, useExtensionState } from "@blocknote/react";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { getEditorSurfaceStore } from "./editor-surface-state.js";
+import { isComposingKey } from "./editor-ui.js";
 import { lazyComponent } from "./lazy-component.js";
 import { canComment, COMPACT_TOOLBAR_QUERY, isCommentShortcut } from "./selection-commands.js";
 import { jsx } from "react/jsx-runtime";
@@ -14,46 +15,6 @@ function NoteFormattingToolbarController({ onComment, toolbarItems }) {
   const dom = useEditorDOMElement();
   const show = useExtensionState(FormattingToolbarExtension);
   const [activated, setActivated] = useState(false);
-  const [commenting, setCommenting] = useState(false);
-  const comment = useCallback(() => {
-    setCommenting(true);
-    onComment?.();
-  }, [onComment]);
-  useEffect(() => {
-    if (!dom || !commenting) return;
-    const doc = dom.ownerDocument;
-    const selection = editor.getExtension(ShowSelectionExtension);
-    const toolbar = editor.getExtension(FormattingToolbarExtension).store;
-    let stopHiding;
-    const hide = () => {
-      if (toolbar.state) toolbar.setState(false);
-    };
-    const sync = () => {
-      const active = doc.activeElement;
-      if (dom.contains(active) || active?.closest(".one-selection-bar-wrap")) {
-        if (stopHiding) setCommenting(false);
-      } else if (!stopHiding) {
-        hide();
-        stopHiding = toolbar.subscribe(hide);
-        dom.classList.add("one-comment-selection");
-        selection?.showSelection(true, "oneComment");
-      }
-    };
-    sync();
-    doc.addEventListener("focusin", sync);
-    const cancelPending = editor.onSelectionChange(() => {
-      if (!stopHiding) setCommenting(false);
-    });
-    return () => {
-      cancelPending();
-      doc.removeEventListener("focusin", sync);
-      if (stopHiding) {
-        stopHiding();
-        dom.classList.remove("one-comment-selection");
-        selection?.showSelection(false, "oneComment");
-      }
-    };
-  }, [commenting, dom, editor]);
   useEffect(() => {
     if (show) setActivated(true);
     if (!dom || show || activated) return;
@@ -63,7 +24,7 @@ function NoteFormattingToolbarController({ onComment, toolbarItems }) {
   useEffect(() => {
     if (!dom) return;
     const keyDown = (event) => {
-      if (event.isComposing || editor.prosemirrorView.composing || event.defaultPrevented) return;
+      if (isComposingKey(event, editor.prosemirrorView) || event.defaultPrevented) return;
       if (event.key === "F10" && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
         const store = getEditorSurfaceStore(editor);
         if (!store.getState().selectionOpen) return;
@@ -73,13 +34,13 @@ function NoteFormattingToolbarController({ onComment, toolbarItems }) {
       } else if (onComment && isCommentShortcut(event) && !matchMedia(COMPACT_TOOLBAR_QUERY).matches && canComment(editor.prosemirrorState)) {
         event.preventDefault();
         event.stopPropagation();
-        comment();
+        onComment();
       }
     };
     dom.addEventListener("keydown", keyDown, true);
     return () => dom.removeEventListener("keydown", keyDown, true);
-  }, [comment, dom, editor, onComment]);
-  return activated || show ? /* @__PURE__ */ jsx(SelectionBar, { onComment: onComment && comment, toolbarItems }) : null;
+  }, [dom, editor, onComment]);
+  return activated || show ? /* @__PURE__ */ jsx(SelectionBar, { onComment, toolbarItems }) : null;
 }
 export {
   NoteFormattingToolbarController

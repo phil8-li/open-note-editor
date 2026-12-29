@@ -7,6 +7,7 @@ import { useLayoutEffect } from "react"
 import { createRoot } from "react-dom/client"
 import { BlockNoteSchema, defaultStyleSpecs } from "@blocknote/core"
 import { TextSelection } from "@tiptap/pm/state"
+import { CellSelection } from "@tiptap/pm/tables"
 import { NoteEditorSurface, useCreateNoteEditor } from "@phil8-li/open-note-editor/react"
 import { NoteFormattingToolbarController } from "@phil8-li/open-note-editor/toolbar"
 
@@ -36,7 +37,7 @@ function Surface({ blocks, controls, theme, colors }) {
   </div>
 }
 let id = 0
-host.mount = async ({ theme = "light", type = "numberedListItem", surface = false, extra = true, styles = {}, colors, href, compose, text = "Keep this sentence." } = {}) => {
+host.mount = async ({ theme = "light", type = "numberedListItem", surface = false, extra = true, styles = {}, colors, href, compose, initialBlocks, text = "Keep this sentence." } = {}) => {
   document.documentElement.classList.toggle("dark", theme === "dark")
   host.editor = null
   host.comments = []
@@ -49,7 +50,7 @@ host.mount = async ({ theme = "light", type = "numberedListItem", surface = fals
     toolbarItems: <button type="button" aria-label="Pin" className="one-tb-btn"
       onClick={() => host.pins.push(host.editor.getSelectedText())}>Pin</button>
   } : {}
-  const blocks = [{ id: "a", type, content: [href ? { type: "link", href, content: text } : { type: "text", text, styles }] }]
+  const blocks = initialBlocks ?? [{ id: "a", type, content: [href ? { type: "link", href, content: text } : { type: "text", text, styles }] }]
   root.render(surface ? <Surface key={++id} colors={colors} blocks={blocks} controls={controls} theme={theme} />
     : <host.NoteEditor key={++id} noteId="sample" initialBlocks={blocks} theme={theme}
         editorRef={value => { host.editor = value }} {...controls} requestFormat={extra ? async () => ({ blocks: [] }) : undefined} />)
@@ -70,6 +71,11 @@ host.menu = async (name, item) => {
   host.button(name).click()
   const row = await host.wait(() => [...document.querySelectorAll(".bn-menu-item")].find(el => el.textContent.startsWith(item)))
   row.click()
+}
+host.selectCells = () => {
+  const editor = host.editor
+  editor.updateBlock("a", { type: "table", content: { type: "tableContent", rows: [{ cells: ["One", "Two"] }] } })
+  editor.transact(tr => tr.setSelection(CellSelection.create(tr.doc, 4, 11)))
 }
 host.commentKey = target => target.dispatchEvent(new KeyboardEvent("keydown", {
   key: "m", code: "KeyM", altKey: true, [/Mac/.test(navigator.platform) ? "metaKey" : "ctrlKey"]: true,
@@ -117,7 +123,7 @@ test("one row in both themes, with the current style, pressed list and a single 
         highlighted: true, chevrons: true, paired: true,
         count: 1, single: true, pressed: "true", style: "Numbered list", hint: false, scheme: theme,
         names: ["Turn into · Numbered list", "Bold", "Italic", "Underline", "More", "Colors", "List",
-          ...(width === 1024 ? ["Align"] : []), "Create link", "Format selection", "Comment", ...(width === 1024 ? ["Pin"] : [])],
+          ...(width === 1024 ? ["Align"] : []), "Create link", "Format selection", ...(width === 1024 ? ["Pin"] : []), "Comment"],
       })
       if (width === 700) await page.run(async () => {
         host.button("More").click()
@@ -126,6 +132,134 @@ test("one row in both themes, with the current style, pressed list and a single 
       assert.deepEqual(await page.run(() => { host.button("Pin").click(); return host.pins.splice(0) }), ["Keep this"])
     }
   }
+})
+
+test("a 320px split pane keeps desktop actions inside and moves host buttons into arrow navigation", async () => {
+  await resize(1280)
+  for (const surface of [false, true]) {
+    assert.deepEqual(await page.run(async surface => {
+      const pane = document.querySelector("#root")
+      const original = pane.style.cssText
+      try {
+        Object.assign(pane.style, { width: "320px", overflow: "auto", height: "500px", paddingTop: "100px" })
+        await host.mount({ surface })
+        const wrap = document.querySelector(".one-selection-bar-wrap")
+        const bar = wrap.querySelector(".one-selection-bar")
+        const inside = el => {
+          const r = el.getBoundingClientRect(), bounds = pane.getBoundingClientRect()
+          return r.width > 0 && r.left >= bounds.left && r.right <= bounds.right
+        }
+        const check = () => inside(bar) && [...bar.querySelectorAll("button")].every(button =>
+          inside(button) && Math.abs(button.getBoundingClientRect().top - host.button("Bold").getBoundingClientRect().top) < 1)
+        await host.wait(check)
+        const names = [...bar.querySelectorAll("button")].map(b => b.getAttribute("aria-label"))
+        const layouts = []
+        const observer = new MutationObserver(() => layouts.push(wrap.dataset.layout))
+        observer.observe(wrap, { attributes: true, attributeFilter: ["data-layout"] })
+        pane.style.width = "760px"
+        await host.wait(() => host.button("Align") && check())
+        pane.style.width = "320px"
+        await host.wait(() => !host.button("Align") && check())
+        host.button("More").click()
+        const pin = await host.wait(() => host.button("Pin"))
+        const menu = pin.closest('[role="menu"]')
+        for (const name of ["Strikethrough", "Code", "Clear formatting", "Center"]) {
+          if (!menu.innerText.includes(name)) throw Error("Missing " + name)
+        }
+        const last = [...menu.querySelectorAll(".bn-menu-item")].at(-1)
+        last.focus()
+        const press = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))
+        press("ArrowDown")
+        if (document.activeElement !== pin) throw Error("Host button skipped")
+        press("ArrowUp")
+        if (document.activeElement !== last) throw Error("Could not return to alignment")
+        pin.click()
+        observer.disconnect()
+        return [names, host.pins, layouts.length]
+      } finally { pane.style.cssText = original }
+    }, surface), [["Turn into · Numbered list", "Bold", "Italic", "Underline", "More", "Colors", "List",
+      "Create link", ...(surface ? [] : ["Format selection"]), "Comment"], ["Keep this"], 2])
+  }
+})
+
+test("mixed selections keep unavailable conversion controls focusable and nested selections remain editable", async () => {
+  await resize(1280)
+  await page.run(async () => {
+    const first = { id: "a", type: "paragraph", content: "Keep this sentence." }
+    const last = { id: "z", type: "paragraph", content: "After" }
+    const selectThrough = id => {
+      host.editor.prosemirrorState.doc.descendants((node, pos) => {
+        if (node.attrs.id === id) host.select(pos + 4)
+      })
+    }
+    for (const middle of [{ type: "image" }, { type: "table", content: { type: "tableContent", rows: [{ cells: ["A", "B"] }] } }]) {
+      await host.mount({ initialBlocks: [first, { id: "m", ...middle }, last] })
+      selectThrough("z")
+      for (const name of ["turnInto", "List"]) {
+        const button = await host.wait(() => host.button(name)?.hasAttribute("data-disabled") && host.button(name))
+        button.focus()
+        button.click()
+        if (document.activeElement !== button || button.getAttribute("aria-disabled") !== "true") throw Error("Missing disabled state")
+        if (document.querySelector(".one-turn-into-menu") || button.getAttribute("aria-expanded") === "true") throw Error("Unavailable menu opened")
+        button.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }))
+        const tip = await host.wait(() => document.getElementById(button.getAttribute("aria-describedby")))
+        const label = name === "turnInto" ? "Turn into" : "List"
+        if (tip.textContent !== label + " unavailable for selected blocks") throw Error("Missing unavailable tooltip")
+      }
+    }
+    await host.mount({ initialBlocks: [{ ...first, children: [last, { id: "s", type: "paragraph", content: "Other" }] }] })
+    selectThrough("z")
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    await host.menu("List", "Numbered list")
+    await host.wait(() => host.editor.getBlock("z").type === "numberedListItem")
+    selectThrough("z")
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    await host.menu("Align", "Center")
+    await host.wait(() => ["a", "z"].every(id => {
+      const block = host.editor.getBlock(id)
+      return block.type === "numberedListItem" && block.props.textAlignment === "center"
+    }))
+    const sibling = host.editor.getBlock("s")
+    if (sibling.type !== "paragraph" || sibling.props.textAlignment !== "left") throw Error("Unselected sibling changed")
+  })
+})
+
+test("IME keys leave the bar, open menus, color grid and link draft alone, and RTL arrows follow visual order", async () => {
+  await resize(1280)
+  await page.run(async () => {
+    await host.mount({ surface: true })
+    const view = host.editor.prosemirrorView
+    const press = (target, key, flags) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...flags }))
+    const check = async target => {
+      target.focus()
+      for (const flags of [{ isComposing: true }, { keyCode: 229 }, null]) {
+        if (!flags) Object.defineProperty(view, "composing", { configurable: true, value: true })
+        try {
+          for (const key of ["ArrowRight", "ArrowDown", "Enter", "Escape"]) {
+            if (!press(target, key, flags)) throw Error("Consumed IME " + key)
+          }
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          if (document.activeElement !== target || !target.isConnected) throw Error("Lost focus during composition")
+        } finally { if (!flags) delete view.composing }
+      }
+    }
+    const bold = host.button("Bold")
+    await check(bold)
+    bold.closest(".one-selection-bar").dir = "rtl"
+    press(bold, "ArrowLeft")
+    if (document.activeElement !== host.button("Italic")) throw Error("RTL left")
+    press(document.activeElement, "ArrowRight")
+    if (document.activeElement !== bold) throw Error("RTL right")
+    for (const [name, selector] of [["More", ".bn-menu-item"], ["Colors", ".one-swatch"], ["createLink", ".one-link-input"]]) {
+      host.button(name).click()
+      const target = await host.wait(() => document.querySelector(selector))
+      if (name === "More") await host.wait(() => target.closest('[role="menu"]').contains(document.activeElement))
+      else await host.wait(() => document.activeElement === target)
+      await check(target)
+      press(target, "Escape")
+      await host.wait(() => !document.querySelector(selector))
+    }
+  })
 })
 
 test("the selection bar fits above the first line and flips below all selected lines when scrolled", async () => {
@@ -200,7 +334,7 @@ test("F10, roving focus, scoped Escape, delayed tooltip and comment preserve the
     }
     await keyTo("F10", "Turn into · Numbered list")
     await keyTo("ArrowRight", "Bold")
-    await keyTo("End", "Pin")
+    await keyTo("End", "Comment")
     assert.equal(await page.run(() => host.commentKey(document.activeElement)), false)
     await keyTo("Home", "Turn into · Numbered list")
     await page.run(async () => {
@@ -268,7 +402,46 @@ test("editing a partial link in a custom surface preserves both unselected ends"
   }), [["a", "https://before.example/"], ["bcd", "https://after.example/"], ["ef", "https://before.example/"]])
 })
 
-test("Comment hides the bar and highlights the selection until focus returns", async () => {
+test("selecting a whole link shows its URL and clearing it unlinks the selected text", async () => {
+  await resize(1024)
+  assert.deepEqual(await page.run(async () => {
+    await host.mount({ surface: true, type: "paragraph", text: "abcdef", href: "https://before.example/" })
+    host.select(9, 3)
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    const button = host.button("createLink")
+    const pressed = button.getAttribute("aria-pressed")
+    button.click()
+    const input = await host.wait(() => document.querySelector(".one-link-input[name=url]"))
+    await host.wait(() => document.activeElement === input)
+    input.select()
+    return [pressed, input.value]
+  }), ["true", "https://before.example/"])
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 })
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter" })
+  assert.deepEqual(await page.run(async () => {
+    await host.wait(() => !document.querySelector(".one-link-input"))
+    return host.editor.getBlock("a").content.map(item => [item.type, item.text])
+  }), [["text", "abcdef"]])
+})
+
+test("Mod+K leaves a multi-cell selection alone when the link button is disabled", async () => {
+  await resize(1024)
+  for (const surface of [true, false]) {
+    assert.deepEqual(await page.run(async surface => {
+      await host.mount({ surface })
+      host.selectCells()
+      await host.wait(() => host.button("createLink")?.getAttribute("aria-disabled") === "true")
+      const handled = !host.editor.domElement.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "k", code: "KeyK", [/Mac/.test(navigator.platform) ? "metaKey" : "ctrlKey"]: true,
+        bubbles: true, cancelable: true,
+      }))
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return [handled, !!document.querySelector(".one-link-input"), host.editor.isFocused()]
+    }, surface), [false, false, true])
+  }
+})
+
+test("outside focus hides the bar without painting a draft and refocusing restores it", async () => {
   await resize(1024)
   for (const surface of [true, false]) {
     for (const shortcut of [true, false]) {
@@ -278,14 +451,19 @@ test("Comment hides the bar and highlights the selection until focus returns", a
           await host.mount({ surface, compose: () => shortcut ? field.focus() : requestAnimationFrame(() => field.focus()) })
           if (shortcut) host.commentKey(host.editor.domElement)
           else host.button("Comment").click()
-          const highlight = () => host.editor.domElement.querySelector("[data-show-selection]")
-          await host.wait(() => document.activeElement === field && highlight() && !host.button("Comment"))
-          const selected = highlight().textContent
+          await host.wait(() => document.activeElement === field && !host.button("Comment"))
+          if (host.editor.domElement.querySelector("[data-show-selection]")) throw Error("Toolbar painted a draft")
           host.editor.focus()
-          await host.wait(() => !highlight())
-          return [host.comments, selected]
+          await host.wait(() => host.button("Comment"))
+          const selected = host.editor.getSelectedText()
+          field.focus()
+          await host.wait(() => !host.button("Comment"))
+          host.editor.setTextCursorPosition("a")
+          host.editor.focus()
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          return [host.comments, selected, !!host.button("Comment")]
         } finally { field.remove() }
-      }, surface, shortcut), [["Keep this"], "Keep this"])
+      }, surface, shortcut), [["Keep this"], "Keep this", false])
     }
   }
 })
