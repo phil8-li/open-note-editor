@@ -200,6 +200,76 @@ import XCTest
     }
     private let url = URL(fileURLWithPath: "/tmp/example.png")
 
+    func testProtectedExcerptIncludesNestedText() {
+        let file = NoteFile.new(blocks: [
+            NoteBlock(id: "future", type: "future", children: [Fixture.paragraph("child", "inside")]),
+            Fixture.paragraph("last", "outside")
+        ])
+        XCTAssertEqual(NotesLibraryModel.excerpt(of: file), "inside outside")
+    }
+
+    func testProtectedAttachmentRefusedBeforeUpload() async {
+        let host = TestHost(), gate = Gate()
+        await gate.open()
+        await host.configure { $0.uploadGate = gate }
+        let file = NoteFile.new(blocks: [
+            NoteBlock(id: "future", type: "future", children: [Fixture.paragraph("child", "inside")]),
+            Fixture.paragraph("empty", "")
+        ])
+        await host.put(file, noteVersion("v1"), at: key())
+        var strings = NotesStrings(), messages: [String] = []
+        strings.protectedBlock = "Locked"
+        let detail = NoteDetailModel(key: key(), host: host, drafts: MemoryDrafts(), strings: strings) { messages.append($0.message) }
+        await detail.session.load()
+        detail.session.blockProtection = .init(ids: ["empty"])
+        var ended = 0
+        for id in ["child", "empty"] {
+            detail.session.selection = caret(id, 0)
+            detail.attachments.add(fileURL: url, contentType: "image/png") { ended += 1 }
+        }
+        await eventually { ended == 2 }
+        let count = await gate.arrivals
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(messages, ["Locked", "Locked"])
+        XCTAssertEqual(detail.session.file, file)
+    }
+
+    func testProtectedAttachmentWhileAuthorizingNeverUploads() async {
+        let (model, session, host, upload) = await attachments()
+        let rights = Gate()
+        await upload.open()
+        await host.configure { $0.rightsGate = rights }
+        var failures: [NoteFailure] = []
+        model.onFailure = { failures.append($0) }
+        model.add(fileURL: url, contentType: "image/png")
+        await rights.arrived()
+        session.blockProtection = .init(ids: ["b1"])
+        await rights.open()
+        await eventually { model.uploads.isEmpty }
+        let count = await upload.arrivals
+        XCTAssertEqual(count, 0)
+        XCTAssertEqual(failures, [.service(message: NotesStrings().protectedBlock)])
+    }
+
+    func testProtectedAttachmentDuringUploadGoesAfterRoot() async {
+        let host = TestHost(), gate = Gate()
+        let root = Fixture.paragraph("root", "parent", children: [Fixture.paragraph("child", "")])
+        await host.put(.new(blocks: [root, Fixture.paragraph("last", "end")]), noteVersion("v1"), at: key())
+        await host.configure { $0.uploadGate = gate }
+        let session = await openSession(host)
+        let model = NoteAttachmentModel(session: session, host: host)
+        session.selection = caret("child", 0)
+        model.onFailure = { _ in XCTFail("Upload was lost") }
+        model.add(fileURL: url, contentType: "image/png")
+        await gate.arrived()
+        session.blockProtection = .init(ids: ["root", "child"])
+        await gate.open()
+        await eventually { model.uploads.isEmpty }
+        XCTAssertEqual(session.file.blocks.first, root)
+        XCTAssertEqual(session.file.blocks[1].props["url"], .string("https://example.com/file.png"))
+        XCTAssertEqual(session.file.blocks.last?.id, "last")
+    }
+
     func testAttachmentGoesBehindItsBlock() async throws {
         let (model, session, _, gate) = await attachments()
         var ended = 0

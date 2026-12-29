@@ -86,6 +86,12 @@ actor Gate {
 
 /// A server in memory that applies each operation id once.
 actor TestHost: NotesHost {
+    let protection: @Sendable (NoteFile) -> NoteBlockProtection
+    init(protection: @escaping @Sendable (NoteFile) -> NoteBlockProtection = { _ in .init() }) {
+        self.protection = protection
+    }
+    @MainActor func blockProtection(for key: NoteDocumentKey, in file: NoteFile) -> NoteBlockProtection { protection(file) }
+
     var documents: [NoteDocumentKey: NoteSnapshot] = [:]
     var libraries: [NoteScope: NotesLibrary] = [:]
     var rights: NotesCapabilities = [.read, .edit, .create, .move, .archive, .restore, .share, .copyLink, .favorite, .attach, .format, .comment, .resolveComment]

@@ -4,6 +4,8 @@ A Swift package for iOS 18 with the same notes as the web editor: a library with
 
 **Status.** The core is tested on Linux and compared with the web engine. The views are written for Xcode 16 and iOS 18. Each statement below that needs a device says so.
 
+[Phone editing behavior and standalone editor hooks](../docs/NATIVE-IOS.md)
+
 ## Install
 
 Add this repository in Xcode with *Add Package Dependencies*, or in `Package.swift`:

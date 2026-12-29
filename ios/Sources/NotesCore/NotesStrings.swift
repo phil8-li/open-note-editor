@@ -101,6 +101,7 @@ public struct NotesStrings: Sendable {
     public var image = "Image"
     public var video = "Video"
     public var audio = "Audio"
+    public var protectedBlock = "This edit would change a read-only block."
     public var unknownBlock = "Content of another version. It is kept as it is."
     public var toggleCheck = "Toggle checkbox"
     public var uploading = "Adding attachment"
@@ -206,6 +207,7 @@ public struct NotesStrings: Sendable {
         case .notPermitted: permissionDenied
         case .composing: formatWaiting
         case .nothingToFormat: formatNothing
+        case .protectedBlock: protectedBlock
         }
     }
 

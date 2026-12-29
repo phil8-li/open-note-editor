@@ -175,6 +175,27 @@ public enum NoteOperation: Equatable, Sendable {
     }
 }
 
+/// A set of block ids, matched by their stored bytes. Read-only blocks are always protected.
+/// Protection extends to every descendant. It is local to the editor and never written into a note.
+public struct NoteBlockProtection: Equatable, Sendable {
+    private let ids: Set<ByteKey>
+
+    public init(ids: some Sequence<String> = []) { self.ids = Set(ids.map(ByteKey.init)) }
+
+    func protects(_ block: NoteBlock) -> Bool {
+        if !ids.isEmpty, let id = block.id, ids.contains(ByteKey(id)) { return true }
+        return block.access == .readOnly
+    }
+
+    func firstProtected(in blocks: [NoteBlock]) -> NoteBlock? {
+        for block in blocks {
+            if protects(block) { return block }
+            if block.hasChildren, let child = firstProtected(in: block.children) { return child }
+        }
+        return nil
+    }
+}
+
 public struct NoteOperationError: Error, Equatable, Sendable {
     public enum Code: String, Sendable {
         case invalidOperation = "invalid-operation"
@@ -182,6 +203,7 @@ public struct NoteOperationError: Error, Equatable, Sendable {
         case textChanged = "text-changed"
         case graphemeSplit = "grapheme-split"
         case tooLarge = "too-large"
+        case protectedBlock = "protected-block"
         case schemaRejected = "schema-rejected"
     }
     public let code: Code
@@ -301,17 +323,23 @@ public enum NoteOperationEngine {
 
     /// All or nothing. New blocks without an id get "<operationID>/<n>", nested ones "<operationID>/n<n>".
     public static func apply(_ operations: [NoteOperation], to file: NoteFile, context: NoteOperationContext,
-                             ledger: inout NoteOperationLedger) throws -> Result {
+                             ledger: inout NoteOperationLedger, protection: NoteBlockProtection = .init()) throws -> Result {
         guard context.operationID.isValid else { throw NoteOperationError(code: .invalidOperation, index: -1, blockID: nil) }
         var steps: [Step] = []
-        return try apply(operations, to: file, context: context, ledger: &ledger, steps: &steps)
+        return try apply(operations, to: file, context: context, ledger: &ledger, steps: &steps, protection: protection)
     }
 
     /// One operation of a list, with the note right before and after it.
-    struct Step: Sendable { let operation: NoteOperation; let before: NoteFile; let after: NoteFile }
+    struct Step: Sendable {
+        let operation: NoteOperation
+        let before: NoteFile
+        let after: NoteFile
+        /// Restoring the previous snapshot would remove a new protected root.
+        let addsProtection: Bool
+    }
 
     static func apply(_ operations: [NoteOperation], to file: NoteFile, context: NoteOperationContext,
-                      ledger: inout NoteOperationLedger, steps: inout [Step]) throws -> Result {
+                      ledger: inout NoteOperationLedger, steps: inout [Step], protection: NoteBlockProtection) throws -> Result {
         try validate(operations)
         let digest = digest(operations)
         switch ledger.judge(context, digest: digest) {
@@ -326,11 +354,12 @@ public enum NoteOperationEngine {
         // Without a digest there is no proof that the payload was the same, but the change is there.
         if file.appliedOperations.contains(where: { sameBytes($0, id) }) || hasBlocks(of: id, in: file.blocks) { return .duplicate }
 
-        var run = Run(operationID: id, blocks: file.blocks)
+        var run = Run(operationID: id, blocks: file.blocks, protection: protection)
         for (index, operation) in operations.enumerated() {
             let before = run.blocks
             try run.apply(operation, index: index)
-            steps.append(Step(operation: operation, before: NoteFile(envelope: file.envelope, blocks: before), after: NoteFile(envelope: file.envelope, blocks: run.blocks)))
+            steps.append(Step(operation: operation, before: NoteFile(envelope: file.envelope, blocks: before),
+                              after: NoteFile(envelope: file.envelope, blocks: run.blocks), addsProtection: run.addsProtection))
         }
         guard run.changed else { return .unchanged }
         ledger.record(context, digest: digest)
@@ -425,7 +454,11 @@ public enum NoteOperationEngine {
         private var topBase = 0
         private var nestedCount = 0
 
-        init(operationID: String, blocks: [NoteBlock]) {
+        private let protection: NoteBlockProtection
+        private(set) var addsProtection = false
+
+        init(operationID: String, blocks: [NoteBlock], protection: NoteBlockProtection) {
+            self.protection = protection
             self.operationID = operationID
             self.blocks = blocks
         }
@@ -434,14 +467,31 @@ public enum NoteOperationEngine {
             if let id, seen.insert(ByteKey(id)).inserted { touched.append(id) }
         }
 
-        private func locate(_ id: String, _ index: Int) throws -> [Int] {
+        private enum Target { case block, subtree, sibling }
+
+        /// Check the path in the current working tree, including changes made earlier in the batch.
+        /// Inserting beside a protected root is safe. Inserting beside one of its children is not.
+        private func locate(_ id: String, _ index: Int, for target: Target = .block) throws -> [Int] {
             guard let path = NoteTree.path(of: id, in: blocks) else {
                 throw NoteOperationError(code: .blockMissing, index: index, blockID: id)
+            }
+            var siblings = blocks
+            for (depth, offset) in path.enumerated() {
+                let block = siblings[offset]
+                if depth == path.count - 1, target == .sibling { break }
+                if protection.protects(block) {
+                    throw NoteOperationError(code: .protectedBlock, index: index, blockID: block.id)
+                }
+                if depth < path.count - 1 { siblings = block.children }
+                else if target == .subtree, let child = protection.firstProtected(in: block.children) {
+                    throw NoteOperationError(code: .protectedBlock, index: index, blockID: child.id)
+                }
             }
             return path
         }
 
         mutating func apply(_ operation: NoteOperation, index: Int) throws {
+            addsProtection = false
             switch operation {
             case .insert(let place, let list): try insert(list, at: place, index)
             case .replace(let id, let list): try replace(id, with: list, index)
@@ -557,7 +607,7 @@ public enum NoteOperationEngine {
             case .start: blocks.insert(contentsOf: list, at: 0)
             case .end: blocks.append(contentsOf: list)
             case .before(let id), .after(let id):
-                let path = try locate(id, index)
+                let path = try locate(id, index, for: .sibling)
                 var offset = path.last!
                 if case .after = place { offset += 1 }
                 NoteTree.updateSiblings(of: path[...], in: &blocks) { $0.insert(contentsOf: list, at: offset) }
@@ -571,6 +621,7 @@ public enum NoteOperationEngine {
         private mutating func insert(_ list: [NoteBlock], at place: NotePlace, _ index: Int) throws {
             let ready = try prepare(list, firstID: nil, replacing: nil, index)
             try self.place(ready, at: place, index)
+            addsProtection = protection.firstProtected(in: ready) != nil
             ready.forEach { touch($0.id) }
             changed = true
         }
@@ -578,7 +629,17 @@ public enum NoteOperationEngine {
         private mutating func replace(_ id: String, with list: [NoteBlock], _ index: Int) throws {
             let path = try locate(id, index)
             let old = NoteTree.block(at: path, in: blocks)
-            let ready = try prepare(list, firstID: id, replacing: old, index)
+            var ready = try prepare(list, firstID: id, replacing: old, index)
+            if let child = protection.firstProtected(in: old.children) {
+                // A mark change rewrites its parent. Keep the original children, including temporary ids.
+                guard ready.count == 1, sameBytes(ready[0].id, old.id), ready[0].children == old.children else {
+                    throw NoteOperationError(code: .protectedBlock, index: index, blockID: child.id)
+                }
+                ready[0].children = old.children
+                addsProtection = protection.protects(ready[0])
+            } else {
+                addsProtection = protection.firstProtected(in: ready) != nil
+            }
             ready.forEach { touch($0.id) }
             if ready.count == 1, ready[0] == old { return }
             NoteTree.updateSiblings(of: path[...], in: &blocks) { $0.replaceSubrange(path.last!...path.last!, with: ready) }
@@ -591,7 +652,6 @@ public enum NoteOperationEngine {
             let path = try locate(id, index)
             let rejected = NoteOperationError(code: .schemaRejected, index: index, blockID: id)
             let old = NoteTree.block(at: path, in: blocks)
-            guard old.access != .readOnly else { throw rejected }
             var next = old
             var known = NoteBlockType.props(of: old.type)
             if let type, !sameBytes(type, old.type) {
@@ -619,6 +679,7 @@ public enum NoteOperationEngine {
             }
             if next == old { return }
             next.keepTemporaryID()
+            addsProtection = protection.protects(next)
             NoteTree.update(at: path[...], in: &blocks) { $0 = next }
             touch(id)
             changed = true
@@ -649,6 +710,7 @@ public enum NoteOperationEngine {
                 block.setInlineItems(next)
             }
             block.keepTemporaryID()
+            addsProtection = protection.protects(block)
             NoteTree.update(at: path[...], in: &blocks) { $0 = block }
             touch(id)
             changed = true
@@ -658,7 +720,7 @@ public enum NoteOperationEngine {
 
         /// Document order, and only the topmost of nested targets.
         private func topmost(_ ids: [String], _ index: Int) throws -> [[Int]] {
-            let paths = try ids.map { try locate($0, index) }.sorted { $0.lexicographicallyPrecedes($1) }
+            let paths = try ids.map { try locate($0, index, for: .subtree) }.sorted { $0.lexicographicallyPrecedes($1) }
             var result: [[Int]] = []
             for path in paths {
                 if let last = result.last, path.starts(with: last) { continue }
@@ -677,6 +739,7 @@ public enum NoteOperationEngine {
             let paths = try topmost(ids, index)
             if paths.filter({ $0.count == 1 }).count == blocks.count {
                 blocks = [NoteBlock(id: "\(operationID)/\(topBase)", type: "paragraph")]
+                addsProtection = protection.protects(blocks[0])
                 topBase += 1
             } else {
                 _ = take(paths)
@@ -688,7 +751,7 @@ public enum NoteOperationEngine {
             let paths = try topmost(ids, index)
             switch place {
             case .before(let id), .after(let id), .inside(let id):
-                let anchor = try locate(id, index)
+                let anchor = try locate(id, index, for: .sibling)
                 if let own = paths.first(where: { anchor.starts(with: $0) }) {
                     throw NoteOperationError(code: .invalidOperation, index: index, blockID: NoteTree.block(at: own, in: blocks).id)
                 }

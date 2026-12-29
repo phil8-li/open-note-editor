@@ -20,8 +20,7 @@ import XCTest
         let controller = NoteEditorController(session: session)
         let view = controller.makeView()
         let commands = NoteEditorCommands()
-        commands.controller = controller
-        controller.commands = commands
+        controller.bind(commands)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
         let owner = UIViewController()
         window.rootViewController = owner
@@ -43,6 +42,87 @@ import XCTest
     private func type(_ text: String, _ bench: Bench) {
         let range = bench.view.selectedRange
         if bench.controller.textView(bench.view, shouldChangeTextIn: range, replacementText: text) { bench.view.insertText(text) }
+    }
+
+    func testStandaloneBindingAndAccessoryLifecycle() async throws {
+        let b = await bench([paragraph("a", "text")])
+        let commands = NoteEditorCommands()
+        let strip = UIView()
+        var attached = false
+        let editor = NoteTextEditor(session: b.session, isEditable: true, commands: commands,
+                                    inputAccessoryView: strip, onResponderChange: { attached = $0 != nil })
+        let host = UIHostingController(rootView: editor)
+        b.window.rootViewController = host
+        host.view.layoutIfNeeded()
+        let view = try XCTUnwrap(commands.responder)
+        XCTAssertTrue(attached)
+        XCTAssertTrue(view.inputAccessoryView === strip)
+        view.selectedRange = NSRange(location: 0, length: 0)
+        commands.perform(NotesCommandID.bold)
+        XCTAssertEqual(commands.pendingStyles?[.bold], true)
+        let panel = UIView()
+        commands.setInputView(panel)
+        XCTAssertTrue(view.inputView === panel)
+        commands.setInputView(nil)
+        XCTAssertNil(view.inputView)
+        host.view.removeFromSuperview()
+        XCTAssertFalse(attached)
+    }
+
+    func testPanelSelectionAndFocus() async throws {
+        let b = await bench([paragraph("a", "a🌱b"), paragraph("b", "end")])
+        b.commands.focus()
+        let focus = b.view.isFirstResponder
+        let range = NSRange(location: 1, length: 5)
+        b.view.selectedRange = range
+        let saved = try XCTUnwrap(b.commands.captureSelection())
+        XCTAssertEqual(saved.wasFirstResponder, focus)
+        b.commands.resignFocus()
+        XCTAssertFalse(b.view.isFirstResponder)
+        b.view.selectedRange = NSRange(location: 0, length: 0)
+        XCTAssertTrue(b.commands.restoreSelection(saved))
+        XCTAssertEqual(b.view.selectedRange, range)
+        XCTAssertEqual(b.session.selection, saved.selection)
+        XCTAssertEqual(b.view.isFirstResponder, focus)
+        b.session.composition.setComposing(true)
+        XCTAssertNil(b.commands.captureSelection())
+        XCTAssertFalse(b.commands.restoreSelection(saved))
+        b.session.composition.setComposing(false)
+        b.commands.perform(NotesCommandID.bold)
+        XCTAssertFalse(b.commands.restoreSelection(saved))
+        let other = await bench([paragraph("a", "a🌱b"), paragraph("b", "end")])
+        XCTAssertFalse(other.commands.restoreSelection(saved))
+    }
+
+    func testPanelCanReturnToConfirmedInsertionInEmptyBody() async throws {
+        let b = await bench([])
+        let saved = try XCTUnwrap(b.commands.captureSelection())
+        XCTAssertNil(saved.selection)
+        XCTAssertTrue(b.commands.restoreSelection(saved))
+        b.commands.insert([paragraph("new", "added")])
+        let target = NoteSelection(caret: .init(blockID: "new", utf16Offset: 5))
+        XCTAssertFalse(b.commands.restoreSelection(saved))
+        XCTAssertTrue(b.commands.restoreSelection(saved, afterEdit: target, revision: b.session.revision))
+        XCTAssertEqual(b.session.selection, target)
+        XCTAssertEqual(b.view.selectedRange, NSRange(location: 5, length: 0))
+    }
+
+    func testCommandsDetachOnReplacementAndEnd() async {
+        let b = await bench([paragraph("a", "one")])
+        let next = NoteEditorCommands()
+        b.controller.bind(next)
+        XCTAssertNil(b.commands.responder)
+        XCTAssertTrue(next.responder === b.view)
+        b.controller.end()
+        XCTAssertNil(next.responder)
+    }
+
+    func testKeyboardMustOverlapEditorWindow() {
+        let bounds = CGRect(x: 0, y: 0, width: 320, height: 600)
+        XCTAssertTrue(NoteDetailView.hasKeyboard(CGRect(x: 0, y: 350, width: 320, height: 250), in: bounds))
+        XCTAssertFalse(NoteDetailView.hasKeyboard(CGRect(x: 0, y: 600, width: 320, height: 250), in: bounds))
+        XCTAssertFalse(NoteDetailView.hasKeyboard(CGRect(x: 400, y: 350, width: 320, height: 250), in: bounds))
+        XCTAssertFalse(NoteDetailView.hasKeyboard(CGRect(x: 0, y: 550, width: 320, height: 50), in: bounds))
     }
 
     func testStaysOnTextKit2AndReadsBack() async {
@@ -346,6 +426,57 @@ import XCTest
         }
         XCTAssertEqual(metrics.last?.isTitleHidden, true)
         XCTAssertGreaterThan(bench.view.textContainerInset.top, 79)
+    }
+
+    func testProtectedSelectionCopyCutPasteBackspaceAndComposition() async throws {
+        let b = await bench([paragraph("a", "one"), paragraph("p", "keep"), paragraph("b", "two", type: "heading")])
+        b.session.blockProtection = .init(ids: ["p"])
+        b.controller.sync()
+        b.commands.focus()
+        let original = b.session.file, revision = b.session.revision
+        var announcements: [String] = []
+        b.controller.announce = { announcements.append($0) }
+        b.view.selectedRange = NSRange(location: 4, length: 4)
+        XCTAssertEqual(b.view.text(in: try XCTUnwrap(b.view.selectedTextRange)), "keep")
+        XCTAssertTrue(b.view.canPerformAction(#selector(UIResponderStandardEditActions.copy(_:)), withSender: nil))
+        b.view.cut(nil)
+        XCTAssertEqual(b.view.selectedRange, NSRange(location: 4, length: 4))
+        XCTAssertEqual(announcements, [NotesStrings().protectedBlock])
+
+        let across = NSRange(location: 2, length: 8)
+        b.view.selectedRange = across
+        for replacement in ["", "replace", "paste\ntext"] {
+            XCTAssertFalse(b.controller.textView(b.view, shouldChangeTextIn: across, replacementText: replacement))
+            XCTAssertEqual(b.view.selectedRange, across)
+        }
+        b.view.setMarkedText("x", selectedRange: NSRange(location: 1, length: 0))
+        XCTAssertNil(b.view.markedTextRange)
+        XCTAssertEqual(b.view.selectedRange, across)
+        b.view.selectedRange = NSRange(location: 9, length: 0)
+        XCTAssertFalse(b.controller.textView(b.view, shouldChangeTextIn: NSRange(location: 8, length: 1), replacementText: ""))
+        XCTAssertEqual(b.view.selectedRange, NSRange(location: 9, length: 0))
+        XCTAssertEqual(b.session.file, original)
+        XCTAssertEqual(b.session.revision, revision)
+        XCTAssertEqual(announcements.count, 6)
+        XCTAssertFalse(b.view.textDragInteraction?.isEnabled == true)
+        check(b)
+    }
+
+    func testUnannouncedNativeReplacementIsRolledBack() async {
+        let b = await bench([paragraph("a", "one"), paragraph("p", "keep"), paragraph("b", "two")])
+        b.session.blockProtection = .init(ids: ["p"])
+        b.controller.sync()
+        var announcements: [String] = []
+        b.controller.announce = { announcements.append($0) }
+        let original = b.session.file
+        for range in [NSRange(location: 4, length: 4), NSRange(location: 1, length: 9)] {
+            b.view.textStorage.replaceCharacters(in: range, with: "correction")
+            b.controller.textViewDidChange(b.view)
+            XCTAssertEqual(b.session.file, original)
+            XCTAssertFalse(b.session.canUndo)
+            check(b)
+        }
+        XCTAssertEqual(announcements, Array(repeating: NotesStrings().protectedBlock, count: 2))
     }
 
     func testProtectedBlocksAndLongNotes() async {

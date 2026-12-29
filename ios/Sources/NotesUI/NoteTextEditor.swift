@@ -10,7 +10,9 @@ public struct NoteTextEditor: UIViewRepresentable {
     let contentInsets: UIEdgeInsets
     let header: AnyView?
     let onTitleMetrics: @MainActor (NotesTitleMetrics) -> Void
-    var commands: NoteEditorCommands?
+    private var commands: NoteEditorCommands?
+    private var inputAccessoryView: UIView?
+    private var onResponderChange: (@MainActor (UITextView?) -> Void)?
     var onFailure: @MainActor (NoteFailure) -> Void = { _ in }
 
     /// `header` has the icon and the title, and ends with the last line of the title.
@@ -21,6 +23,18 @@ public struct NoteTextEditor: UIViewRepresentable {
         self.contentInsets = contentInsets
         self.header = header
         self.onTitleMetrics = onTitleMetrics
+    }
+
+    /// Keep one command object per editor. The accessory is installed before first focus.
+    /// The callback receives the body on window attachment and nil on detachment.
+    public init(session: NoteDocumentSession, isEditable: Bool, contentInsets: UIEdgeInsets = .zero, header: AnyView? = nil,
+                commands: NoteEditorCommands, inputAccessoryView: UIView? = nil,
+                onResponderChange: (@MainActor (UITextView?) -> Void)? = nil,
+                onTitleMetrics: @escaping @MainActor (NotesTitleMetrics) -> Void = { _ in }) {
+        self.init(session: session, isEditable: isEditable, contentInsets: contentInsets, header: header, onTitleMetrics: onTitleMetrics)
+        self.commands = commands
+        self.inputAccessoryView = inputAccessoryView
+        self.onResponderChange = onResponderChange
     }
 
     public func makeCoordinator() -> NoteEditorController { NoteEditorController(session: session) }
@@ -39,23 +53,32 @@ public struct NoteTextEditor: UIViewRepresentable {
     public func updateUIView(_ view: UITextView, context: Context) {
         let controller = context.coordinator
         controller.updateLook(theme: context.environment.notesTheme, strings: context.environment.notesStrings, isEditable: isEditable)
-        update(controller)
         if controller.session !== session { controller.rebind(session) }
-        if controller.lastRevision != session.revision { controller.syncWhenSettled() }
+        update(controller)
+        if controller.needsSync { controller.syncWhenSettled() }
     }
 
     private func update(_ controller: NoteEditorController) {
         controller.onTitleMetrics = onTitleMetrics
         controller.onFailure = onFailure
         controller.setHeader(header, insets: contentInsets)
-        commands?.controller = controller
-        controller.commands = commands
+        controller.bind(commands)
+        controller.onResponderChange = onResponderChange
+        controller.setAccessory(isEditable ? inputAccessoryView : nil)
     }
 
     public static func dismantleUIView(_ view: UITextView, coordinator: NoteEditorController) { coordinator.end() }
 }
 
-/// How a bar outside of the text view reaches it. Commands never move the focus.
+/// A short-lived bookmark for a panel. Valid only in the same editor and document revision.
+public struct NoteEditorSelection {
+    public let selection: NoteSelection?
+    public let wasFirstResponder: Bool
+    fileprivate let binding: UUID
+    fileprivate let revision: UInt64
+}
+
+/// Connects external controls to the body without replacing its delegate.
 @MainActor @Observable public final class NoteEditorCommands {
     @ObservationIgnored weak var controller: NoteEditorController?
     /// Marks that the next typed letter gets.
@@ -65,7 +88,30 @@ public struct NoteTextEditor: UIViewRepresentable {
     public func perform(_ commandID: String) { controller?.perform(commandID) }
     public func setLink(_ href: String?) { controller?.apply { NoteEditing.linkOperations(href, in: $0, selection: $1) } }
     public func insert(_ blocks: [NoteBlock]) { controller?.insert(blocks) }
-    public func focus() { controller?.textView?.becomeFirstResponder() }
+    /// For responder configuration only. Leave the delegate, text and storage under editor control.
+    public var responder: UITextView? { controller?.textView }
+    public func focus() { responder?.becomeFirstResponder() }
+    public func resignFocus() { responder?.resignFirstResponder() }
+
+    /// Supply a keyboard replacement, or nil to return to system input.
+    public func setInputView(_ panel: UIView?) {
+        guard let controller, let view = controller.textView, view.inputView !== panel,
+              panel == nil || (view.isEditable && controller.session.isEditable && !controller.session.composition.isComposing) else { return }
+        view.inputView = panel
+        if view.isFirstResponder { view.reloadInputViews() }
+    }
+
+    public func captureSelection() -> NoteEditorSelection? { controller?.captureSelection() }
+
+    /// Returns false if the bookmark expired, composition is active or focus could not be restored.
+    @discardableResult public func restoreSelection(_ saved: NoteEditorSelection) -> Bool {
+        controller?.restoreSelection(saved, target: saved.selection, revision: saved.revision) ?? false
+    }
+
+    /// After a confirmed edit, use its new target and the revision produced by that edit.
+    @discardableResult public func restoreSelection(_ saved: NoteEditorSelection, afterEdit target: NoteSelection, revision: UInt64) -> Bool {
+        controller?.restoreSelection(saved, target: target, revision: revision) ?? false
+    }
 }
 
 final class NoteTextView: UITextView {
@@ -77,6 +123,11 @@ final class NoteTextView: UITextView {
     /// The note has its own undo steps, which also know the operations. Two of them would fight.
     override var undoManager: UndoManager? { nil }
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        controller?.onResponderChange?(window == nil ? nil : self)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -120,8 +171,14 @@ final class NoteTextView: UITextView {
         return super.gestureRecognizerShouldBegin(gesture)
     }
 
+    override func cut(_ sender: Any?) {
+        // Refuse before the native cut writes to the clipboard. Copy remains available.
+        guard markedTextRange == nil, controller?.allowsEdit(selectedRange) == true else { return }
+        super.cut(sender)
+    }
+
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
-        controller?.willCompose()
+        guard controller?.willCompose() != false else { return }
         super.setMarkedText(markedText, selectedRange: selectedRange)
         controller?.compositionChanged()
     }
@@ -164,9 +221,12 @@ final class NoteTextView: UITextView {
     var commands: NoteEditorCommands?
     var onTitleMetrics: @MainActor (NotesTitleMetrics) -> Void = { _ in }
     var onFailure: @MainActor (NoteFailure) -> Void = { _ in }
+    var announce: @MainActor (String) -> Void = { UIAccessibility.post(notification: .announcement, argument: $0) }
     private(set) var projection: NoteEditorProjection
     private(set) var lastRevision: UInt64 = .max
 
+    var onResponderChange: (@MainActor (UITextView?) -> Void)?
+    private var binding = UUID()
     private let layoutDelegate = NoteLayoutDelegate()
     private let placeholder = UILabel()
     private var isApplying = false
@@ -223,11 +283,80 @@ final class NoteTextView: UITextView {
         return view
     }
 
+    func bind(_ next: NoteEditorCommands?) {
+        guard commands !== next else { return }
+        if commands?.controller === self {
+            commands?.controller = nil
+            commands?.pendingStyles = nil
+        }
+        next?.controller?.bind(nil)
+        commands = next
+        next?.controller = self
+        binding = UUID()
+        clearPanel()
+    }
+
+    func setAccessory(_ accessory: UIView?) {
+        guard let textView, textView.inputAccessoryView !== accessory else { return }
+        textView.inputAccessoryView = accessory
+        if textView.isFirstResponder { textView.reloadInputViews() }
+    }
+
+    private func clearPanel() {
+        guard let textView, textView.inputView != nil else { return }
+        textView.inputView = nil
+        if textView.isFirstResponder { textView.reloadInputViews() }
+    }
+
+    private var canBookmark: Bool {
+        guard let textView else { return false }
+        return !isEnded && !isApplying && dirty == nil && textView.isEditable && session.isEditable
+            && !session.composition.isComposing && textView.markedTextRange == nil
+            && textView.textStorage.length == projection.length
+    }
+
+    fileprivate func captureSelection() -> NoteEditorSelection? {
+        guard canBookmark, lastRevision == session.revision, let textView else { return nil }
+        let range = textView.selectedRange
+        guard range.location != NSNotFound, range.location <= projection.length,
+              range.length <= projection.length - range.location else { return nil }
+        let selected = selection
+        guard selected != nil || session.file.blocks.isEmpty else { return nil }
+        return NoteEditorSelection(selection: selected, wasFirstResponder: textView.isFirstResponder,
+                                   binding: binding, revision: lastRevision)
+    }
+
+    fileprivate func restoreSelection(_ saved: NoteEditorSelection, target: NoteSelection?, revision: UInt64) -> Bool {
+        guard canBookmark, let textView, saved.binding == binding, revision == session.revision else { return false }
+        if lastRevision != revision { sync() }
+        let range: NSRange
+        if let target {
+            guard let offsets = projection.exactRange(of: target) else { return false }
+            range = NSRange(offsets)
+        } else {
+            guard session.file.blocks.isEmpty else { return false }
+            range = NSRange(location: 0, length: 0)
+        }
+        if saved.wasFirstResponder && !textView.isFirstResponder {
+            guard textView.becomeFirstResponder(), canBookmark, revision == session.revision, saved.binding == binding else { return false }
+        }
+        if textView.selectedRange != range {
+            commands?.pendingStyles = nil
+            session.endTypingStep()
+        }
+        select(range.location, NSMaxRange(range))
+        publishSelection()
+        textView.scrollRangeToVisible(range)
+        return true
+    }
+
     /// Another note in the same view. The text of the last one goes to its own session first.
     func rebind(_ next: NoteDocumentSession) {
         if textView?.markedTextRange != nil { textView?.unmarkText() }
         readBack()
         session.composition.setComposing(false)
+        binding = UUID()
+        clearPanel()
         session = next
         projection = NoteEditorProjection(file: NoteFile(envelope: .blockArray, blocks: []))
         commands?.pendingStyles = nil
@@ -249,8 +378,11 @@ final class NoteTextView: UITextView {
         isEnded = true
         textView?.delegate = nil
         textView?.textStorage.delegate = nil
+        if textView?.window != nil { onResponderChange?(nil) }
+        onResponderChange = nil
         textView?.controller = nil
-        commands?.controller = nil
+        bind(nil)
+        setAccessory(nil)
     }
 
     func setHeader(_ header: AnyView?, insets: UIEdgeInsets) {
@@ -279,6 +411,7 @@ final class NoteTextView: UITextView {
         guard let textView else { return }
         if renderer.isEditable != isEditable {
             renderer.isEditable = isEditable
+            if !isEditable { clearPanel() }
             textView.isEditable = isEditable
             session.composition.whenSettled { [weak self] in self?.restyle() }
         }
@@ -363,10 +496,16 @@ final class NoteTextView: UITextView {
 
     // MARK: session to view
 
+    private var currentProjection: NoteEditorProjection {
+        NoteEditorProjection(file: session.file, protection: session.blockProtection)
+    }
+
+    var needsSync: Bool { lastRevision != session.revision || projection.protection != session.blockProtection }
+
     func observe() {
         observation += 1
         let mine = observation
-        withObservationTracking { _ = session.revision } onChange: { [weak self] in
+        withObservationTracking { _ = session.revision; _ = session.blockProtection } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, !self.isEnded, self.observation == mine else { return }
                 self.syncWhenSettled()
@@ -389,9 +528,9 @@ final class NoteTextView: UITextView {
 
     /// Replaces only the paragraphs that differ, and keeps the selection at its place in the note.
     func sync(selection wanted: NoteSelection? = nil) {
-        guard let textView, !isEnded, lastRevision != session.revision || wanted != nil else { return }
+        guard let textView, !isEnded, needsSync || wanted != nil else { return }
         readBack()
-        let old = projection, next = NoteEditorProjection(file: session.file)
+        let old = projection, next = currentProjection
         let before = textView.selectedRange
         let kept = wanted ?? old.selection(from: before.location, to: before.location + before.length)
         projection = next
@@ -514,8 +653,7 @@ final class NoteTextView: UITextView {
         guard !isApplying else { return true }
         if view.markedTextRange != nil { return true }   // Read when the composition ends.
         guard session.isEditable else { return false }
-        if lastRevision != session.revision { sync() }
-        readBack()
+        guard allowsEdit(range) else { return false }
         if projection.isSimple(from: range.location, to: range.location + range.length, text: text) {
             typed = range.location..<(range.location + range.length)
             return true
@@ -525,10 +663,20 @@ final class NoteTextView: UITextView {
         return false
     }
 
+    fileprivate func allowsEdit(_ range: NSRange) -> Bool {
+        if needsSync { sync() }
+        readBack()
+        if projection.protectedLine(from: range.location, to: NSMaxRange(range)) != nil {
+            announceProtection()
+            return false
+        }
+        return true
+    }
+
     /// Changes that touch more than one block are made in the note first.
-    private func change(_ from: Int, _ to: Int, _ text: String, caret: Int?) {
+    @discardableResult private func change(_ from: Int, _ to: Int, _ text: String, caret: Int?) -> Bool {
         let edit = projection.edit(from: from, to: to, text: text, caret: caret, styles: commands?.pendingStyles, in: session.file)
-        guard !edit.operations.isEmpty else { select(edit.caret, edit.caret); return }
+        guard !edit.operations.isEmpty else { select(edit.caret, edit.caret); return false }
         do {
             try session.apply(edit.operations)
             sync()
@@ -536,10 +684,16 @@ final class NoteTextView: UITextView {
             select(edit.caret, edit.caret)
             publishSelection()
             textView?.scrollRangeToVisible(NSRange(location: min(edit.caret, projection.length), length: 0))
-        } catch { failed(error) }
+            return true
+        } catch { failed(error); return false }
+    }
+
+    private func announceProtection() {
+        announce(renderer.strings.protectedBlock)
     }
 
     private func failed(_ error: any Error) {
+        if (error as? NoteOperationError)?.code == .protectedBlock { announceProtection(); return }
         onFailure(error as? NoteFailure ?? .service(message: ""))
     }
 
@@ -549,12 +703,14 @@ final class NoteTextView: UITextView {
     }
 
     /// The old selection covers more than one block: take it out first, so that the composition stays in one paragraph.
-    func willCompose() {
-        guard let textView, textView.markedTextRange == nil, session.isEditable else { return }
+    func willCompose() -> Bool {
+        guard let textView, session.isEditable else { return false }
+        if textView.markedTextRange != nil { return true }
         let range = textView.selectedRange
+        guard allowsEdit(range) else { return false }
         guard range.length > 0 || !projection.lines[projection.lineIndex(at: range.location)].isEditable,
-              !projection.isSimple(from: range.location, to: range.location + range.length, text: "x") else { return }
-        change(range.location, range.location + range.length, range.length == 0 ? "\n" : "", caret: nil)
+              !projection.isSimple(from: range.location, to: range.location + range.length, text: "x") else { return true }
+        return change(range.location, range.location + range.length, range.length == 0 ? "\n" : "", caret: nil)
     }
 
     func compositionChanged() {
@@ -586,6 +742,10 @@ final class NoteTextView: UITextView {
         let paragraph = first == last ? storage.substring(with: NSRange(location: start, length: max(0, line.length + length - oldLength))) : ""
 
         do {
+            // Some input services mutate storage without asking the delegate first.
+            if let protected = projection.protectedLine(from: edit.from, to: edit.to) {
+                throw NoteOperationError(code: .protectedBlock, index: 0, blockID: protected.blockID)
+            }
             if first == last, line.isEditable, !paragraph.contains("\n"), !paragraph.contains("\r") {
                 let pending = commands?.pendingStyles
                 let operations = projection.change(line: first, to: paragraph, edited: (edit.from - start)..<(edit.to - start), styles: pending, in: session.file)
@@ -596,7 +756,7 @@ final class NoteTextView: UITextView {
                 lastTyping = now
                 try session.apply(operations, coalesce: true)
                 lastRevision = session.revision
-                if line.blockID.isEmpty { projection = NoteEditorProjection(file: session.file) }
+                if line.blockID.isEmpty { projection = currentProjection }
                 else if let block = session.file.block(id: line.blockID) { projection.update(line: first, block: block) }
                 commands?.pendingStyles = nil
                 let isSame = projection.lines[first].text.utf16.elementsEqual(paragraph.utf16)
@@ -611,17 +771,18 @@ final class NoteTextView: UITextView {
             }
             let change = projection.edit(from: edit.from, to: edit.to, text: edit.text, in: session.file)
             if !change.operations.isEmpty { try session.apply(change.operations) }
-            projection = NoteEditorProjection(file: session.file)
+            projection = currentProjection
             lastRevision = session.revision
             reset()
             select(change.caret, change.caret)
         } catch {
             // The note did not take it, for example after the rights ended. Show the note again.
-            projection = NoteEditorProjection(file: session.file)
+            projection = currentProjection
             lastRevision = session.revision
-            let caret = textView.selectedRange.location
+            let kept = session.selection.flatMap { projection.exactRange(of: $0) }
+            let caret = min(textView.selectedRange.location, projection.length)
             reset()
-            select(min(caret, projection.length), min(caret, projection.length))
+            select(kept?.lowerBound ?? caret, kept?.upperBound ?? caret)
             failed(error)
         }
     }
@@ -680,6 +841,7 @@ final class NoteTextView: UITextView {
         case NotesCommandID.redo: travel { $0.redo() }
         case NotesCommandID.dismissKeyboard: _ = textView?.window?.endEditing(true)
         default:
+            if let textView, !session.composition.isComposing, !allowsEdit(textView.selectedRange) { return }
             if let flag = NoteEditing.flag(for: commandID), let textView, textView.selectedRange.length == 0 {
                 session.composition.whenSettled { [weak self] in self?.togglePending(flag) }
             } else {
@@ -763,7 +925,8 @@ final class NoteTextView: UITextView {
         guard let textView else { return false }
         let point = touch.location(in: textView)
         guard session.isEditable, session.composition.isComposing == false, let index = lineIndex(at: point) else { return false }
-        return isMarker(point, index) || projection.lines[index].block.access == .table
+        let line = projection.lines[index]
+        return !line.isProtected && (isMarker(point, index) || line.block.access == .table)
     }
     public func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { false }
     public func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool { other is UITapGestureRecognizer }
@@ -782,6 +945,7 @@ final class NoteTextView: UITextView {
     func accessibilityActions() -> [UIAccessibilityCustomAction] {
         guard let textView, session.isEditable else { return [] }
         let line = projection.lines[projection.lineIndex(at: textView.selectedRange.location)]
+        if line.isProtected { return [] }
         if line.block.type == "checkListItem" {
             return [UIAccessibilityCustomAction(name: renderer.strings.toggleCheck) { [weak self] _ in self?.toggleCheck(line); return true }]
         }
@@ -792,6 +956,12 @@ final class NoteTextView: UITextView {
     }
 
     func openTable(_ blockID: String) {
+        guard !session.composition.isComposing else { return }
+        if needsSync { sync() }
+        if projection.lines.first(where: { $0.blockID.utf8.elementsEqual(blockID.utf8) })?.isProtected == true {
+            announceProtection()
+            return
+        }
         guard let textView, case .table(let table)? = session.file.block(id: blockID)?.content else { return }
         var responder: UIResponder? = textView
         while let next = responder, !(next is UIViewController) { responder = next.next }
@@ -929,7 +1099,11 @@ struct NoteTitleField: UIViewRepresentable {
         func textViewDidChange(_ view: UITextView) {
             placeholder.isHidden = !view.text.isEmpty
             guard let session else { return }
-            if view.markedTextRange != nil { session.composition.setComposing(true); return }
+            if view.markedTextRange != nil {
+                session.composition.setComposing(true)
+                (view as? NoteTitleTextView)?.fitComposition()
+                return
+            }
             if let shown, !shown.utf16.elementsEqual(view.text.utf16) {
                 self.shown = view.text
                 try? session.setTitle(view.text)
@@ -943,6 +1117,17 @@ struct NoteTitleField: UIViewRepresentable {
 
 final class NoteTitleTextView: UITextView {
     var onUnmark: (@MainActor () -> Void)?
+
+    /// A candidate is not in the note yet, so no document update measures the header again.
+    func fitComposition() {
+        let height = ceil(sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height)
+        guard bounds.width > 0, height != bounds.height else { return }
+        invalidateIntrinsicContentSize()
+        var parent = superview
+        while let view = parent, !(view is NoteTextView) { parent = view.superview }
+        parent?.setNeedsLayout()
+    }
+
     override func unmarkText() {
         super.unmarkText()
         onUnmark?()

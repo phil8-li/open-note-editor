@@ -83,13 +83,15 @@ final class OperationTests: XCTestCase {
         XCTAssertEqual(next.block(id: "m2")?.content, file.block(id: "m2")?.content)
         // Marks would be lost in a code block.
         XCTAssertEqual(code([.update(id: "m2", blockType: "codeBlock", props: nil)], file), .schemaRejected)
-        XCTAssertEqual(code([.update(id: "m4", blockType: "paragraph", props: nil)], file), .schemaRejected)
+        XCTAssertEqual(code([.update(id: "m4", blockType: "paragraph", props: nil)], file), .protectedBlock)
     }
 
-    func testMoveAndUnknownContentCanBeRepeated() throws {
+    func testUnknownContentCanBeCopiedButNotMoved() throws {
         let file = try NoteDocumentCodec.decode(Data(Fixture.mixed.utf8))
-        let next = try applying([.move(ids: ["m4", "m2a", "m2"], place: .start)], to: file)
-        XCTAssertEqual(next.allIDs.prefix(5), ["m2", "m2a", "m4", "m4a", "m1"])
+        XCTAssertThrowsError(try applying([.move(ids: ["m4", "m2a", "m2"], place: .start)], to: file))
+        XCTAssertThrowsError(try applying([replaceText("m4a", 0, 0, "", "x")], to: file))
+        let next = try applying([.move(ids: ["m2a", "m2"], place: .start)], to: file)
+        XCTAssertEqual(next.allIDs.prefix(5), ["m2", "m2a", "m1", "m3", "m4"])
         XCTAssertEqual(next.block(id: "m4"), file.block(id: "m4"))
         var copy = file.block(id: "m4")!
         copy.setID("copy")

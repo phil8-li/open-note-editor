@@ -30,7 +30,7 @@ import XCTest
     func testNothingIsLostInAProtectedTarget() throws {
         let file = try NoteDocumentCodec.decode(Data(#"[7,{"id":"odd","type":"paragraph","children":{"x":1}},{"id":"u","type":"future","props":7},{"id":"p","type":"paragraph"}]"#.utf8))
         for target in [file.blocks[0].id!, "odd"] {
-            XCTAssertThrowsError(try applying([.move(ids: ["p"], place: .inside(target))], to: file)) { XCTAssertEqual(($0 as? NoteOperationError)?.code, .schemaRejected) }
+            XCTAssertThrowsError(try applying([.move(ids: ["p"], place: .inside(target))], to: file)) { XCTAssertEqual(($0 as? NoteOperationError)?.code, .protectedBlock) }
         }
         XCTAssertThrowsError(try applying([.update(id: "u", blockType: nil, props: NoteJSONObject([("a", .null)]))], to: file))
     }

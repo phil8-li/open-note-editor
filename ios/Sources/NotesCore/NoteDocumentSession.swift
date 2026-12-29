@@ -28,6 +28,16 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
     public private(set) var capabilities: NotesCapabilities = []
     public private(set) var canUndo = false
     public private(set) var canRedo = false
+    /// An explicit policy overrides the host for this session. Old snapshots were checked under the old policy.
+    public var blockProtection: NoteBlockProtection {
+        get { protectionOverride ?? loadedProtection }
+        set {
+            if newValue != blockProtection { clearHistory() }
+            protectionOverride = newValue
+        }
+    }
+    private var protectionOverride: NoteBlockProtection?
+    private var loadedProtection = NoteBlockProtection()
     public var selection: NoteSelection?
     @ObservationIgnored public let composition = NoteCompositionGate()
     /// Why the last "save as a copy" did not work. The conflict is still there then.
@@ -76,7 +86,8 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         let notify: @MainActor (Change, _ before: NoteFile, _ after: NoteFile) -> Void
     }
 
-    public init(key: NoteDocumentKey, host: any NotesHost, drafts: any NoteDraftStoring) {
+    public init(key: NoteDocumentKey, host: any NotesHost, drafts: any NoteDraftStoring, blockProtection: NoteBlockProtection? = nil) {
+        protectionOverride = blockProtection
         self.key = key
         self.host = host
         self.drafts = drafts
@@ -255,6 +266,7 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
 
     private func adopt(_ next: NoteFile, base: NoteSnapshot?, state: NoteDocumentState) {
         let before = file
+        if protectionOverride == nil { loadedProtection = host.blockProtection(for: key, in: next) }
         file = next
         self.base = base
         version = base?.version
@@ -288,10 +300,13 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
         try checkEditable()
         let context = NoteOperationContext(scope: key.scope, documentID: key.documentID, baseVersion: version!, operationID: .make())
         var steps: [NoteOperationEngine.Step] = []
-        guard case .applied(var next, _) = try NoteOperationEngine.apply(operations, to: file, context: context, ledger: &ledger, steps: &steps) else { return }
+        guard case .applied(var next, _) = try NoteOperationEngine.apply(operations, to: file, context: context, ledger: &ledger, steps: &steps, protection: blockProtection) else { return }
         // The file names the saves of this device, not each typed letter.
         next.envelope = file.envelope
+        // History stores whole snapshots. Never retain a way back across a new protected root,
+        // including one introduced midway through a coalesced typing step.
         let step = record(coalesce ? .typing : .single)
+        if steps.contains(where: \.addsProtection) { clearHistory() }
         commit(next, .applied(steps, step: step))
     }
 
@@ -299,12 +314,15 @@ public enum NoteConflictChoice: Hashable, Sendable { case keepLocal, keepServer,
     public func insert(_ draft: NoteDictationDraft) throws {
         guard draft.key == key else { throw NoteFailure.stale }
         guard !composition.isComposing else { throw NoteFormatError.composing }
-        let projection = NoteEditorProjection(file: file)
+        let projection = NoteEditorProjection(file: file, protection: blockProtection)
         var from = projection.length, to = projection.length
         if let place = draft.insertion {
             guard place.anchor.cell == nil, let a = projection.offset(of: place.anchor), let b = projection.offset(of: place.head) else { throw NoteFailure.stale }
             from = min(a, b)
             to = max(a, b)
+        }
+        if let line = projection.protectedLine(from: from, to: to) {
+            throw NoteOperationError(code: .protectedBlock, index: 0, blockID: line.blockID)
         }
         try apply(projection.edit(from: from, to: to, text: draft.editedText, in: file).operations)
     }

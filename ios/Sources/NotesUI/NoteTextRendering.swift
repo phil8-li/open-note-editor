@@ -231,7 +231,7 @@ final class NoteObjectAttachment: NSTextAttachment {
         case "checkListItem": kind = .check(isOn: block.props["checked"]?.boolValue == true)
         case "toggleListItem": kind = .toggle
         case "quote": kind = .quote
-        case "codeBlock" where line.isEditable: kind = .code
+        case "codeBlock" where block.access == .text: kind = .code
         default: break
         }
         if kind == .code { indent += 12 } else if kind != nil { indent += Self.bodyIndent }
@@ -304,7 +304,7 @@ final class NoteObjectAttachment: NSTextAttachment {
 
     func attributed(_ line: NoteEditorLine) -> NSMutableAttributedString {
         let base = paragraphAttributes(line)
-        guard line.isEditable else {
+        guard line.block.access == .text else {
             let result = NSMutableAttributedString(attachment: attachment(for: line.block, font: base[.font] as? UIFont ?? .preferredFont(forTextStyle: .body)))
             result.addAttributes(base, range: NSRange(location: 0, length: result.length))
             return result

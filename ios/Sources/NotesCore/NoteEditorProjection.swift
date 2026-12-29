@@ -9,6 +9,8 @@ public struct NoteEditorLine: Equatable, Sendable {
     public internal(set) var block: NoteBlock
     /// Line breaks inside a block are U+2028, so that one paragraph is one block. The UTF-16 offsets are those of `plainText`.
     public internal(set) var text: String
+    /// True for a protected root and for every line below it, including readable text.
+    public let isProtected: Bool
     public let isEditable: Bool
     /// The number of a numbered item.
     public let ordinal: Int?
@@ -33,9 +35,12 @@ public struct NoteEditorProjection: Sendable {
     public private(set) var lines: [NoteEditorLine] = []
     private var starts: [Int] = []
 
-    public init(file: NoteFile) {
+    public let protection: NoteBlockProtection
+
+    public init(file: NoteFile, protection: NoteBlockProtection = .init()) {
+        self.protection = protection
         var ordinals: [Int: Int] = [:]
-        func add(_ blocks: [NoteBlock], _ parent: [Int]) {
+        func add(_ blocks: [NoteBlock], _ parent: [Int], protected: Bool) {
             ordinals[parent.count] = nil
             for (index, block) in blocks.enumerated() {
                 let depth = parent.count
@@ -44,23 +49,24 @@ public struct NoteEditorProjection: Sendable {
                     ordinal = ordinals[depth].map { $0 == .max ? $0 : $0 + 1 } ?? block.props["start"]?.intValue ?? 1
                 }
                 ordinals[depth] = ordinal
-                lines.append(Self.line(block, parent + [index], ordinal))
-                if block.hasChildren { add(block.children, parent + [index]) }
+                let locked = protected || protection.protects(block)
+                lines.append(Self.line(block, parent + [index], ordinal, protected: locked))
+                if block.hasChildren { add(block.children, parent + [index], protected: locked) }
             }
         }
-        add(file.blocks, [])
+        add(file.blocks, [], protected: false)
         if lines.isEmpty {
             lines = [NoteEditorLine(blockID: "", depth: 0, path: [], block: NoteBlock(newID: nil, type: "paragraph"), text: "",
-                                    isEditable: true, ordinal: nil, length: 0)]
+                                    isProtected: false, isEditable: true, ordinal: nil, length: 0)]
         }
         updateStarts()
     }
 
-    private static func line(_ block: NoteBlock, _ path: [Int], _ ordinal: Int?) -> NoteEditorLine {
+    private static func line(_ block: NoteBlock, _ path: [Int], _ ordinal: Int?, protected: Bool) -> NoteEditorLine {
         let plain = block.plainText
         let text = plain.map(shown) ?? NoteInlineText.object
         return NoteEditorLine(blockID: block.id ?? "", depth: path.count - 1, path: path, block: block, text: text,
-                              isEditable: plain != nil, ordinal: ordinal, length: text.utf16.count)
+                              isProtected: protected, isEditable: plain != nil && !protected, ordinal: ordinal, length: text.utf16.count)
     }
 
     private static func shown(_ text: String) -> String {
@@ -106,6 +112,21 @@ public struct NoteEditorProjection: Sendable {
         return starts[index] + min(position.utf16Offset, lines[index].length)
     }
 
+    /// A panel must never silently redirect an invalid endpoint to the nearest character or another block.
+    public func exactRange(of selection: NoteSelection) -> Range<Int>? {
+        func resolve(_ position: NoteTextPosition) -> Int? {
+            guard position.cell == nil, !position.blockID.isEmpty else { return nil }
+            var found: Int?
+            for index in lines.indices where sameBytes(lines[index].blockID, position.blockID) {
+                guard found == nil, NoteTextBoundary.isBoundary(position.utf16Offset, in: lines[index].text) else { return nil }
+                found = starts[index] + position.utf16Offset
+            }
+            return found
+        }
+        guard let a = resolve(selection.anchor), let b = resolve(selection.head) else { return nil }
+        return min(a, b)..<max(a, b)
+    }
+
     public func selection(from: Int, to: Int) -> NoteSelection? {
         guard let anchor = position(at: from), let head = position(at: to) else { return nil }
         return NoteSelection(anchor: anchor, head: head)
@@ -113,7 +134,7 @@ public struct NoteEditorProjection: Sendable {
 
     /// After a change that the text view made itself in one line.
     public mutating func update(line index: Int, block: NoteBlock) {
-        let next = Self.line(block, lines[index].path, lines[index].ordinal)
+        let next = Self.line(block, lines[index].path, lines[index].ordinal, protected: lines[index].isProtected)
         lines[index].block = block
         lines[index].text = next.text
         if lines[index].length != next.length {
@@ -204,6 +225,12 @@ public struct NoteEditorProjection: Sendable {
 
     // MARK: structure
 
+    /// Include both sides of a paragraph break. Deleting just the break would join its two blocks.
+    public func protectedLine(from: Int, to: Int) -> NoteEditorLine? {
+        let first = lineIndex(at: from), last = lineIndex(at: max(from, to))
+        return lines[first...last].first(where: \.isProtected)
+    }
+
     /// True when the text view may make the change itself, and `change(line:)` reads it afterwards.
     public func isSimple(from: Int, to: Int, text: String) -> Bool {
         let line = lines[lineIndex(at: from)], start = starts[lineIndex(at: from)]
@@ -220,6 +247,7 @@ public struct NoteEditorProjection: Sendable {
         let after = from + text.utf16.count
         let none = NoteEditorEdit(operations: [], caret: to)
 
+        if protectedLine(from: from, to: to) != nil { return none }
         if a.blockID.isEmpty {
             let blocks = text.components(separatedBy: "\n").map { NoteBlock(newID: nil, type: "paragraph", content: .inline($0.isEmpty ? [] : [.text($0, styles: styles)])) }
             return text.isEmpty ? none : NoteEditorEdit(operations: [.insert(place: .end, blocks: blocks)], caret: after)
@@ -253,7 +281,7 @@ public struct NoteEditorProjection: Sendable {
                 return NoteEditorEdit(operations: [.update(id: b.blockID, blockType: "paragraph", props: nil)], caret: to)
             }
             if !a.isEditable || !b.isEditable {
-                // Next to a protected block: remove the empty line, else the block that the key points to. Blocks with children stay.
+                // An unprotected attachment can be removed when it has no children.
                 if b.isEditable, b.length == 0, !b.block.hasChildren { return NoteEditorEdit(operations: [.remove(ids: [b.blockID])], caret: from) }
                 if a.isEditable, a.length == 0, !a.block.hasChildren { return NoteEditorEdit(operations: [.remove(ids: [a.blockID])], caret: from) }
                 let target = isBackspace ? a : b

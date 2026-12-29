@@ -362,8 +362,9 @@ public enum NotesSortOrder: String, CaseIterable, Hashable, Sendable { case host
     static func excerpt(of file: NoteFile, limit: Int = 200) -> String {
         var parts: [String] = []
         var length = 0
-        for line in NoteEditorProjection(file: file).lines where line.isEditable && line.length > 0 {
-            parts.append(line.block.plainText ?? "")
+        for line in NoteEditorProjection(file: file).lines where line.length > 0 {
+            guard let text = line.block.plainText else { continue }
+            parts.append(text)
             length += line.length
             if length >= limit { break }
         }

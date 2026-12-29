@@ -98,8 +98,7 @@ struct NoteDetailView: View {
 
     private var editor: some View {
         var view = NoteTextEditor(session: session, isEditable: session.isEditable, contentInsets: UIEdgeInsets(top: 12, left: 20, bottom: 24, right: 20),
-                                  header: AnyView(header)) { metrics = $0 }
-        view.commands = commands
+                                  header: AnyView(header), commands: commands, onTitleMetrics: { metrics = $0 })
         view.onFailure = { flow.send(NotesFeedback(id: UUID(), kind: .error, message: strings.text(for: $0), undoOperation: nil)) }
         return view
     }
@@ -301,8 +300,14 @@ struct NoteDetailView: View {
 
     private func keyboardChanged(_ notification: Notification) {
         guard let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-        // With a hardware keyboard only a low bar is there, and no key to hide it.
-        isKeyboardUp = frame.height > 120 && frame.minY < UIScreen.main.bounds.height
+        guard let window = commands.responder?.window, let screen = window.windowScene?.screen else { return }
+        if let source = notification.object as? UIScreen, source !== screen { return }
+        isKeyboardUp = Self.hasKeyboard(window.convert(frame, from: screen.coordinateSpace), in: window.bounds)
+    }
+
+    static func hasKeyboard(_ frame: CGRect, in bounds: CGRect) -> Bool {
+        // Exclude the shortcut row shown with a hardware keyboard.
+        frame.height > 120 && bounds.intersects(frame)
     }
 }
 

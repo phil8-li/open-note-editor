@@ -4,6 +4,20 @@ import XCTest
 
 /// E04, E21: UTF-16 positions, commands, and text view changes as operations.
 final class EditingTests: XCTestCase {
+    func testExactSelectionRange() {
+        let view = NoteEditorProjection(file: .new(blocks: [plain("a", "a🌱"), plain("b", "end")]))
+        let start = NoteTextPosition(blockID: "a", utf16Offset: 1)
+        let end = NoteTextPosition(blockID: "b", utf16Offset: 2)
+        XCTAssertEqual(view.exactRange(of: .init(anchor: end, head: start)), 1..<6)
+        XCTAssertEqual(view.exactRange(of: .init(caret: start)), 1..<1)
+        for offset in [-1, 2, 4] {
+            XCTAssertNil(view.exactRange(of: .init(caret: .init(blockID: "a", utf16Offset: offset))))
+        }
+        XCTAssertNil(view.exactRange(of: .init(caret: .init(blockID: "gone", utf16Offset: 0))))
+        let ambiguous = NoteEditorProjection(file: .new(blocks: [plain("a", "one"), plain("a", "two")]))
+        XCTAssertNil(ambiguous.exactRange(of: .init(caret: start)))
+    }
+
     func testBoundaries() {
         let text = "a👩‍👩‍👧‍👦e\u{301}\r\nक्षि🇩🇪"
         var offsets: Set<Int> = [0]
@@ -162,7 +176,7 @@ final class EditingTests: XCTestCase {
             let position = projection.position(at: offset)!
             XCTAssertEqual(projection.offset(of: position), offset)
         }
-        XCTAssertEqual(projection.lines.map(\.isEditable), [true, true, true, false, false, true, true])
+        XCTAssertEqual(projection.lines.map(\.isEditable), [true, true, true, false, false, false, true])
         let breaks = NoteEditorProjection(file: Fixture.note("a\nb"))
         XCTAssertEqual(breaks.text, "a\u{2028}b")
     }
@@ -206,7 +220,7 @@ final class EditingTests: XCTestCase {
         XCTAssertEqual(try edit(file, 3, 4, "", caret: 3).file.texts, ["onetwo"])
     }
 
-    func testProtectedBlocks() throws {
+    func testUnprotectedImageAndReadOnlyChildren() throws {
         let file = NoteFile.new(blocks: [Fixture.paragraph("a", "one"), NoteBlock(id: "i", type: "image", content: .absent), Fixture.paragraph("b", "two")])
         // one\n￼\ntwo
         XCTAssertEqual(try edit(file, 5, 6, "", caret: 6).file.allIDs, ["a", "b"])
@@ -221,7 +235,7 @@ final class EditingTests: XCTestCase {
         XCTAssertEqual(try edit(file, 0, 9, "").file.texts, [""])
         // An unknown block with children is not lost with one key.
         let unknown = NoteFile.new(blocks: [NoteBlock(id: "u", type: "odd", content: .absent, children: [Fixture.paragraph("c", "")]), Fixture.paragraph("b", "two")])
-        XCTAssertEqual(try edit(unknown, 1, 2, "", caret: 2).file.allIDs, ["u", "b"])
+        XCTAssertEqual(try edit(unknown, 1, 2, "", caret: 2).file, unknown)
     }
 
     func testDeletionAcrossLevelsKeepsTheRest() throws {
