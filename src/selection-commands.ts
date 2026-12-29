@@ -22,7 +22,7 @@ export function selectedTextBlocks({ doc, selection }: EditorState) {
 }
 
 export const COLOR_KINDS = ["textColor", "backgroundColor"] as const
-export function selectionColorKinds(editor: BlockNoteEditor<any, any, any>) {
+export function selectionColorKinds(editor: BlockNoteEditor<any, any, any>): (typeof COLOR_KINDS)[number][] {
   return editor.isEditable ? COLOR_KINDS.filter(kind => editor.schema.styleSchema[kind]?.propSchema === "string") : []
 }
 
