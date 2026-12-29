@@ -8,7 +8,7 @@
 - **Coding-agent setup:** https://phil8-li.github.io/open-note-editor/setup.md
 - **LLM index:** https://phil8-li.github.io/open-note-editor/llms.txt
 - **GitHub (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-28
+- **Last updated:** 2026-12-29
 
 ## Side-by-side comparison
 

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedDate": "2026-12-28",
+  "updatedDate": "2026-12-29",
   "name": "Open Note Editor",
   "packageName": "@phil8-li/open-note-editor",
   "siteName": "Open Note Editor",
@@ -8,7 +8,7 @@
   "demoUrl": "https://phil8-li.github.io/open-note-editor/demo/",
   "compareUrl": "https://phil8-li.github.io/open-note-editor/compare/",
   "ogImage": "https://phil8-li.github.io/open-note-editor/assets/og.jpg",
-  "ogImageAlt": "Open Note Editor shows a raw note behind a formatted sheet with matching text highlighted and a check that reads 0 words altered.",
+  "ogImageAlt": "Open Note Editor: Format notes. Keep every word. Three reminders on a single sheet under a warm desk light.",
   "title": "Open Note Editor — React 19 block editor for AI formatting",
   "description": "Open Note Editor by Haoyang (Phil) Li: open-source React 19 block editor with exact-text AI formatting, Fast-justify, bilingual voice notes, and a headless core.",
   "githubDescription": "Open-source React 19 block editor on BlockNote and ProseMirror, with AI formatting that keeps every word, a headless document engine with reviewable proposals, optional offline sync, and bilingual voice notes.",
