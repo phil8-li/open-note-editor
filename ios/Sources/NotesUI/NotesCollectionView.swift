@@ -20,14 +20,16 @@ struct NotesCollectionView: View {
     @State private var viewportTop: CGFloat = 0
     @ScaledMetric(relativeTo: .largeTitle) private var pageTitleSize: CGFloat = 28
     @FocusState private var isSearchFocused: Bool
-    @ScaledMetric(relativeTo: .title2) private var titleSize: CGFloat = 22
-    @ScaledMetric(relativeTo: .subheadline) private var excerptSize: CGFloat = 15
-    @ScaledMetric(relativeTo: .footnote) private var dateSize: CGFloat = 14
+    @State private var drop = FolderDrop()
+    @State private var frames = CardFrames()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.notesStrings) private var strings
     @Environment(\.notesTheme) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.horizontalSizeClass) private var sizeClass
 
+    // Avoid redrawing the collection as each visible source scrolls.
+    private final class CardFrames { var visible: [String: CGRect] = [:] }
     private struct MovingNotes: Identifiable { let id = UUID(); let ids: Set<String> }
     private struct SharedLink: Identifiable { let id = UUID(); let link: NoteShareLink; let canCopy: Bool }
 
@@ -58,7 +60,7 @@ struct NotesCollectionView: View {
             .sheet(item: $movingIDs) { moving in
                 NoteFolderPicker(folders: model.library?.folders ?? []) { folder in
                     movingIDs = nil
-                    Task { await model.perform(.move(toFolderID: folder), on: moving.ids) }
+                    move(moving.ids, to: folder)
                 }
             }
             .sheet(item: $shared) { NoteShareSheet(link: $0.link, canCopy: $0.canCopy) }
@@ -78,6 +80,16 @@ struct NotesCollectionView: View {
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await model.load() }
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { viewportTop = $0 }
+        .task(id: drop.token) { [token = drop.token, hasFlight = drop.flight != nil] in
+            guard let token else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(hasFlight ? 320 : 150))
+                drop.arrive(token)
+                try await Task.sleep(for: .milliseconds(150))
+                drop.finish(token)
+            } catch { drop.cancel(token) }
+        }
+        .onDisappear { drop = FolderDrop() }
         .overlay(alignment: .bottom) { banner }
         .safeAreaInset(edge: .top, spacing: 0) { if model.isSelecting { selectionBar } }
     }
@@ -125,36 +137,49 @@ struct NotesCollectionView: View {
     private func folderRow(_ folders: [NoteFolder]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(strings.folders).font(.headline).foregroundStyle(theme.primaryText).accessibilityAddTraits(.isHeader)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) { ForEach(folders) { folder($0) } }
-            }
-            .scrollClipDisabled()
+            NoteFolderRow { ForEach(folders) { folder($0) } }
         }
+        .zIndex(drop.flight == nil ? 0 : 1)
     }
 
     private func folder(_ folder: NoteFolder) -> some View {
         Button { open(.folder(id: folder.id)) } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                NoteIconView(icon: folder.icon, size: 20)
-                Spacer(minLength: 0)
-                Text(verbatim: folder.name).font(.subheadline.weight(.semibold)).foregroundStyle(theme.primaryText).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                Text(folder.noteCount == 1 ? strings.oneNote : strings.count(strings.noteCount, folder.noteCount)).font(.caption).foregroundStyle(theme.secondaryText)
-            }
-            .padding(12)
-            .frame(width: 160, alignment: .leading)
-            .frame(minHeight: 90)
-            .background(theme.card, in: RoundedRectangle(cornerRadius: theme.cardRadius))
+            NoteFolderView(folder, drop: drop)
         }
         .buttonStyle(.plain)
         .disabled(model.isSelecting)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("notes.folder.\(folder.id)")
+        .onHover { drop.hover(folder.id, active: $0) }
         .dropDestination(for: String.self) { items, _ in
             let ids = Set(items.compactMap { NotesKey.dropped($0, in: model.scope) })
-            guard model.canPerform(.move(toFolderID: folder.id), on: ids) else { return false }
-            Task { await model.perform(.move(toFolderID: folder.id), on: ids) }
-            return true
+            return move(ids, to: folder.id)
+        } isTargeted: { active in
+            drop.target(folder.id, active: active)
         }
+        .zIndex(drop.incoming(for: folder.id) == nil ? 0 : 1)
+    }
+
+    /// Drag, menu, keyboard and accessibility actions all start the same host mutation on release.
+    @discardableResult private func move(_ ids: Set<String>, to folder: String?) -> Bool {
+        let mutation = NoteItemMutation.move(toFolderID: folder)
+        guard model.canPerform(mutation, on: ids) else { return false }
+        var token: UUID?
+        if let folder, route == .allNotes, model.query.isEmpty {
+            var flight: FolderFlight?
+            if !reduceMotion, let id = ids.first(where: { frames.visible[$0] != nil }),
+               let item = model.item(id), let source = frames.visible[id], !source.isEmpty {
+                flight = FolderFlight(item: item, source: source)
+            }
+            token = drop.begin(folder: folder, flight: flight)
+        }
+        Task {
+            await model.perform(mutation, on: ids)
+            if let token, model.isClosed || !ids.contains(where: { model.item($0)?.folderID == folder }) {
+                drop.cancel(token)
+            }
+        }
+        return true
     }
 
     @ViewBuilder private var cards: some View {
@@ -184,40 +209,22 @@ struct NotesCollectionView: View {
                 open(.note(id: item.id, parentFolderID: folder))
             }
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    NoteIconView(icon: item.icon, size: 20)
-                    if item.isFavorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(theme.accent).accessibilityLabel(strings.favorite) }
-                    Spacer(minLength: 44)   // The More button stands there.
+            NoteCardView(item: item, failed: model.batch.failed[item.id] != nil)
+                .overlay { if isSelected { PaperSquircle(radius: theme.cardRadius).strokeBorder(theme.accent, lineWidth: 2) } }
+                .overlay(alignment: .topTrailing) {
+                    if model.isSelecting {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3).foregroundStyle(isSelected ? theme.accent : theme.secondaryText).padding(12)
+                    }
                 }
-                Text(verbatim: item.title.isEmpty ? strings.untitled : item.title)
-                    .font(.system(size: titleSize, weight: .semibold))
-                    .foregroundStyle(theme.primaryText)
-                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
-                Text(verbatim: item.excerpt).font(.system(size: excerptSize)).foregroundStyle(theme.secondaryText).lineLimit(4)
-                Spacer(minLength: 0)
-                Text(item.modifiedAt, style: .date).font(.system(size: dateSize)).foregroundStyle(theme.secondaryText)
-                if model.batch.failed[item.id] != nil {
-                    Label(strings.failedItem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(theme.destructive)
-                }
-            }
-            .multilineTextAlignment(.leading)
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 208, alignment: .topLeading)
-            .background(theme.card, in: RoundedRectangle(cornerRadius: theme.cardRadius))
-            .overlay { if isSelected { RoundedRectangle(cornerRadius: theme.cardRadius).strokeBorder(theme.accent, lineWidth: 2) } }
-            .overlay(alignment: .topTrailing) {
-                if model.isSelecting {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(isSelected ? theme.accent : theme.secondaryText).padding(12)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: theme.cardRadius))
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("notes.card.\(item.id)")
         .draggable(NotesKey.dragged(item.id, in: model.scope))
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frames.visible[item.id] = $0 }
+        .onDisappear { frames.visible[item.id] = nil }
         return chrome.contextActions(NotesContextChrome(targetID: item.id, actions: model.isSelecting ? [] : NotesItemActions.actions(for: item, strings: strings, canSelect: true),
                                                         showsMoreButton: !model.isSelecting) { itemAction($1, $0) }, content: AnyView(content))
     }
