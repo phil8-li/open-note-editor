@@ -66,6 +66,7 @@ function analyzeBlockContainer(node) {
       hasInlineList: false,
       dense: false,
       headingCandidate: false,
+      colonLabel: false,
       listIntentHeading: false,
       sentenceCountAtLeast2: false,
       excerpt: ""
@@ -88,6 +89,7 @@ function analyzeBlockContainer(node) {
       hasInlineList: false,
       dense: false,
       headingCandidate: false,
+      colonLabel: false,
       listIntentHeading: false,
       sentenceCountAtLeast2: false,
       excerpt: ""
@@ -99,6 +101,7 @@ function analyzeBlockContainer(node) {
   const visible = text.replaceAll("\uFFFC", "").trim().length > 0;
   const isToggleable = Boolean(body.attrs?.isToggleable);
   const headingCandidate = visible && isSectionHeadingCandidateText(text);
+  const colonLabel = visible && isColonLabelText(text);
   const listIntentHeading = visible && (kind === "heading" || kind === "paragraph" && headingCandidate) && LIST_INTENT_HEADING_RE.test(text);
   let hasOrdinal = false;
   let hasInlineList = false;
@@ -125,6 +128,7 @@ function analyzeBlockContainer(node) {
     hasInlineList,
     dense,
     headingCandidate,
+    colonLabel,
     listIntentHeading,
     sentenceCountAtLeast2,
     excerpt: visible ? computeExcerpt(text) : ""
@@ -142,7 +146,9 @@ function evaluateEntryOpportunity(entry, prev, next) {
     return makeOpportunity(entry.id, "parallel-list");
   }
   if (entry.dense) return makeOpportunity(entry.id, "dense-paragraph");
-  if (entry.headingCandidate && next && !next.isRich && TEXT_SIBLING_KINDS.has(next.kind)) {
+  if (!next || next.isRich || !TEXT_SIBLING_KINDS.has(next.kind)) return null;
+  const isHeading = entry.colonLabel && next.kind === "paragraph" ? introduces(entry.text, next.text) : entry.headingCandidate;
+  if (isHeading) {
     return makeOpportunity(entry.id, "section-heading");
   }
   return null;
@@ -240,6 +246,14 @@ function isSectionHeadingCandidateText(text) {
   if (/[\r\n.!?。！？]/u.test(trimmed)) return false;
   if (HEADING_DISQUALIFYING_PREFIX_RE.test(trimmed)) return false;
   return true;
+}
+function isColonLabelText(text) {
+  const trimmed = text.trim();
+  return trimmed.length > 2 && trimmed.length <= 80 && /[:：]$/u.test(trimmed) && !/[\r\n\uFFFC。！？]|[.!?]["”'’)]*\s/u.test(trimmed) && !HEADING_DISQUALIFYING_PREFIX_RE.test(trimmed);
+}
+function introduces(label, body) {
+  const width = (text) => text.trim().length + (text.match(/[\u3040-\u30ff\u3400-\u9fff]/gu)?.length ?? 0);
+  return width(body) >= Math.max(40, 2 * width(label));
 }
 function isDenseParagraph(text, sentences) {
   const trimmed = text.trim();

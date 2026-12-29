@@ -80,7 +80,7 @@ What the check guarantees:
 - A plan can add a heading of up to 100 characters above a segment. These words are new, so read them in the review. A mention or a formula is one placeholder character that must stay.
 - The change is one undo step. By default it applies at once and shows "Undo". `formatReviewMode="dialog"` shows it first.
 
-**While the model works, people can type.** A changed block keeps the person's version, and the other blocks are formatted. Only when each block changed, the editor says "The note changed. Request a new format." During a composed word, a format waits for the end of the word.
+**While the model works, people can type.** A changed block keeps the person's version, and the other blocks are formatted, a moved block in its new place. The editor says how many blocks it left out because they changed, were deleted, or are there only as a copy. This is the same after a review in the dialog: [the exact rules](docs/ENGINE.md#approve-once). Only when no block is left, the editor says "The note changed. Request a new format." During a composed word, a format waits for the end of the word.
 
 ### Without an editor
 

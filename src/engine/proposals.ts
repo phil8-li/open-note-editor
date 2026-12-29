@@ -60,6 +60,16 @@ export type NoteHunkConflict = {
   reason: "block-missing" | "block-changed" | "text-changed" | "needs-hunk"
 }
 
+/**
+ * What happened to one approved hunk. `applied` and `moved` are in the transaction, the others are not.
+ * `blockId` names the block that decided it.
+ */
+export type NoteHunkOutcome = {
+  hunkId: string
+  blockId: string | null
+  outcome: "applied" | "moved" | "changed" | "duplicate" | "deleted"
+}
+
 const MAX_PROPOSAL_ID_LENGTH = 160
 const MAX_PROPOSAL_SOURCES = 1_000
 
@@ -335,8 +345,7 @@ export function acceptedNeedsForOperation(
     const { readIds, anchorIds } = referencedIds(h.operation)
     const createdIds: string[] = []
     if (h.operation.type === "insert" || h.operation.type === "replace") collectBlockIds(h.operation.blocks, createdIds)
-    const refs = Array.from(new Set([...readIds, ...anchorIds, ...createdIds]))
-    const matches = refs.length ? locateBlocks(doc, refs) : []
+    const matches = locateBlocks(doc, [...readIds, ...anchorIds, ...createdIds])
     recordTouched(h.operation, h.id, key => addSubtreeTouch(touchedBy, key, h.id), subtreeTouchedBy, matches, doc)
     if (h.operation.type === "insert" && createdIds.length) {
       const createdSet = new Set(createdIds)
@@ -412,8 +421,7 @@ export function extendNoteProposal(
       // Skip rejected and already-accepted hunks (accepted hunks are already present in `doc`).
       if (h.status !== "pending") continue
       const { readIds, anchorIds } = referencedIds(h.operation)
-      const refs = Array.from(new Set([...readIds, ...anchorIds]))
-      const beforeMatches = refs.length ? locateBlocks(simState.doc, refs) : []
+      const beforeMatches = locateBlocks(simState.doc, [...readIds, ...anchorIds])
       try {
         const applied = applyNoteOperations(simState, [h.operation])
         if (applied.status === "applied") simState = simState.apply(applied.transaction)
@@ -452,8 +460,7 @@ export function extendNoteProposal(
     }
 
     const { readIds, anchorIds } = referencedIds(preparedOp)
-    const allRefs = Array.from(new Set([...readIds, ...anchorIds]))
-    const locatedMatches = allRefs.length ? locateBlocks(simState.doc, allRefs) : []
+    const locatedMatches = locateBlocks(simState.doc, [...readIds, ...anchorIds])
     const byId = new Map(locatedMatches.map(m => [m.id, m]))
 
     const base: Record<string, string> = {}
@@ -668,12 +675,9 @@ function errorToConflict(err: unknown, hunkId: string): NoteHunkConflict {
 function selectHunks(proposal: NoteProposal, hunkIds?: readonly string[]): NoteHunk[] {
   if (hunkIds === undefined) return proposal.hunks.filter(h => h.status === "pending")
   if (!Array.isArray(hunkIds)) throw new NoteProposalError("invalid-proposal", "hunkIds must be an array.")
-  const known = new Set(proposal.hunks.map(h => h.id))
-  const chosen = new Set<string>()
-  for (const id of hunkIds) {
-    if (!known.has(id)) throw new NoteProposalError("hunk-missing", `Hunk '${String(id)}' not found.`)
-    chosen.add(id)
-  }
+  const chosen = new Set(hunkIds), unknown = new Set(hunkIds)
+  for (const h of proposal.hunks) unknown.delete(h.id)
+  for (const id of unknown) throw new NoteProposalError("hunk-missing", `Hunk '${String(id)}' not found.`)
   return proposal.hunks.filter(h => chosen.has(h.id))
 }
 
@@ -839,6 +843,85 @@ export function acceptNoteProposal(
   } satisfies NoteOperationMeta)
 
   return { transaction: tr, ...result }
+}
+
+type PlacedBlock = { id: string; node: ProseMirrorNode; parent: string; at: number; twice?: boolean; before?: PlacedBlock; stays?: boolean }
+
+function placeBlocks(node: ProseMirrorNode, parent = "", out = new Map<string, PlacedBlock>()): Map<string, PlacedBlock> {
+  node.forEach(child => {
+    const { id } = child.attrs, seen = out.get(id)
+    if (seen) seen.twice = true
+    else if (id) out.set(id, { id, node: child, parent, at: out.size })
+    if (!child.isTextblock) placeBlocks(child, id || parent, out)
+  })
+  return out
+}
+
+/**
+ * Applies hunks that a person approved while reading `read`, in one undo step, and says for each hunk what happened.
+ * A hunk still counts when its block has the same id, type, text and formatting, also in a new place. A copy is never changed.
+ */
+export function applyApprovedNoteProposal(
+  state: EditorState,
+  read: ProseMirrorNode,
+  proposal: NoteProposal,
+  hunkIds?: readonly string[],
+): ReturnType<typeof acceptNoteProposal> & { outcomes: NoteHunkOutcome[] } {
+  const { proposal: valid } = validateProposal(proposal)
+  const was = placeBlocks(read), is = placeBlocks(state.doc), ledger = findOperationLedgerState(state)
+
+  // A block stays when its parent is the same and it is in the longest run of siblings that keep their order.
+  const runs = new Map<string, PlacedBlock[]>()
+  for (const { id, parent } of was.values()) {
+    const now = is.get(id)
+    if (now?.parent !== parent) continue
+    const run = runs.get(parent) ?? []
+    let from = 0, to = run.length
+    while (from < to) {
+      const mid = (from + to) >> 1
+      if (run[mid].at < now.at) from = mid + 1
+      else to = mid
+    }
+    now.before = run[from - 1]
+    run[from] = now
+    runs.set(parent, run)
+  }
+  for (const run of runs.values()) for (let block = run.at(-1); block; block = block.before) block.stays = true
+
+  const stopped = new Map<string, NoteHunkOutcome>()
+  const targets = selectHunks(valid, hunkIds).filter(h => h.status !== "rejected")
+  for (const { id: hunkId, status, operation, base, needs } of targets) {
+    if (status === "accepted" || ledger?.has(`${valid.id}/${hunkId}`)) continue
+    for (const blockId in base) {
+      const now = is.get(blockId)
+      let twice = now?.twice
+      // `replace` writes the nested blocks again. An id that is also somewhere else does not say which one is meant.
+      if (includesChildren(operation)) now?.node.descendants(node => { twice ||= is.get(node.attrs.id)?.twice })
+      if (twice) stopped.set(hunkId, { hunkId, blockId, outcome: "duplicate" })
+      // `acceptNoteProposal` finds a text again in an edited paragraph. Here the person approved another paragraph.
+      else if (now && base[blockId] && !needs.length && base[blockId] !== readFingerprint(operation, now.node)) {
+        stopped.set(hunkId, { hunkId, blockId, outcome: "changed" })
+      }
+    }
+  }
+
+  const result = acceptNoteProposal(state, valid, targets.map(h => h.id).filter(id => !stopped.has(id)))
+  const copies = new Set(Array.from(is.values(), ({ id, node }) => was.has(id) ? "" : fingerprint(node, false)))
+  return {
+    ...result,
+    outcomes: targets.map(({ id: hunkId, base }) => {
+      const conflict = result.conflicts.find(c => c.hunkId === hunkId), ids = Object.keys(base)
+      const moved = ids.find(id => was.has(id) && !is.get(id)?.stays)
+      const blockId = conflict ? conflict.blockId : moved ?? ids[0] ?? null, old = was.get(blockId!)
+      return stopped.get(hunkId) ?? {
+        hunkId,
+        blockId,
+        outcome: conflict
+          ? conflict.reason !== "block-missing" ? "changed" : old && copies.has(fingerprint(old.node, false)) ? "duplicate" : "deleted"
+          : !result.accepted.includes(hunkId) ? "duplicate" : moved ? "moved" : "applied",
+      }
+    }),
+  }
 }
 
 export function rejectNoteProposal(proposal: NoteProposal, hunkIds?: readonly string[]): NoteProposal {

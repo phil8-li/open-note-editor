@@ -8,6 +8,7 @@ import { formatNoteDocument, noteFormatSources } from "../dist/auto-format.js"
 import {
   detectFormatOpportunities,
   detectSelectionFormatOpportunity,
+  updateFormatOpportunities,
 } from "../dist/format-detector.js"
 
 const schema = new Schema({
@@ -525,4 +526,71 @@ test("format-detector source has zero React, DOM, or ODS imports", () => {
   assert.doesNotMatch(source, /@phil8-li\/open-design-system/u)
   assert.doesNotMatch(source, /@phil8-li\/open-icon-library/u)
   assert.doesNotMatch(source, /\bwindow\.|\bdocument\./u)
+})
+
+// A line that ends with a colon. Escapes keep the source in English: \uFF1A is the full-width colon.
+const BODY = "The team reads each request on Monday, picks the three that help the most people, and answers all the others in writing."
+const CJK_BODY = "\u6BCF\u5468\u4E00\u6211\u4EEC\u9605\u8BFB\u6240\u6709\u8BF7\u6C42\uFF0C\u9009\u51FA\u6700\u6709\u7528\u7684\u4E09\u4E2A\uFF0C\u5176\u4F59\u7684\u4E66\u9762\u56DE\u590D\u3002"
+const colonReason = (line, next = BODY, kind = "paragraph") =>
+  detectFormatOpportunities(makeDoc(textBlock("line", "paragraph", line), textBlock("next", kind, next))).find(entry => entry.blockId === "line")?.reason
+
+test("a line that ends with a colon and is much shorter than the next paragraph is offered as a heading", () => {
+  for (const line of [
+    "How we choose:",
+    "How we choose:  ",
+    "Version 2.0 goals:",
+    "How the group chooses what it does next and why:", // 48 characters
+    "How the group chooses what it does next, and why it says no:", // longer than other headings may be
+  ]) assert.equal(colonReason(line), "section-heading", line)
+  assert.equal(colonReason("\u9009\u62E9\u65B9\u6CD5\uFF1A", CJK_BODY), "section-heading")
+  assert.equal(colonReason("How we choose\uFF1A", CJK_BODY), "section-heading")
+  // A list after the line works as before.
+  assert.equal(colonReason("Things to bring:", "Tent", "bulletListItem"), "section-heading")
+})
+
+test("a colon line before a short line, or a line that is not a label, is not offered as a heading", () => {
+  for (const [line, next] of [
+    ["Name:", "Robin"],
+    ["Date:", "The third of May"],
+    ["Goals for this month:", "Finish the garden and paint the door."],
+    ["The group met, talked for an hour, and in the end wrote down this:", "It is better to do one thing well than to begin three things at once and end none."],
+    ["\u59D3\u540D\uFF1A", "\u5F20\u4E09\uFF0C\u5317\u4EAC\u3002"],
+    ["We met on Monday. Here is the plan:", BODY],
+    ["Really? Here is the plan:", BODY],
+    ["- How we choose:", BODY],
+    ["1. How we choose:", BODY],
+    ["Step 2 of the plan:", BODY],
+    ["\u9996\u5148\uFF1A", CJK_BODY],
+    [":", BODY],
+    [`${"A very long line that only ends like a label ".repeat(2)}:`, BODY.repeat(4)],
+  ]) assert.equal(colonReason(line, next), undefined, line)
+  const [hardBreak, mention] = [schema.nodes.hardBreak.create(), schema.nodes.personMention.create()]
+  for (const inline of [hardBreak, mention]) {
+    const line = schema.nodes.blockContainer.create({ id: "line" }, schema.nodes.paragraph.create(null, [schema.text("Notes for"), inline, schema.text("today:")]))
+    assert.deepEqual(detectFormatOpportunities(makeDoc(line, textBlock("next", "paragraph", BODY))), [])
+  }
+  assert.deepEqual(detectFormatOpportunities(makeDoc(textBlock("line", "paragraph", "How we choose:"))), [], "nothing follows")
+})
+
+test("a colon line keeps every character as a heading, and the suggestion follows the length of the next paragraph", () => {
+  const line = "How we choose:  "
+  const doc = makeDoc(textBlock("line", "paragraph", line), textBlock("next", "paragraph", BODY))
+  const formatted = formatNoteDocument(doc, { blocks: [
+    { id: "line", segments: [{ text: line, kind: "heading", level: 2 }] },
+    { id: "next", segments: [{ text: BODY, kind: "paragraph" }] },
+  ] }, () => "new")
+  assert.equal(formatted.firstChild.child(0).firstChild.type.name, "heading")
+  assert.equal(formatted.textContent, line + BODY)
+
+  let state = EditorState.create({ doc: makeDoc(textBlock("a", "paragraph", BODY), textBlock("line", "paragraph", "Reasons:"), textBlock("next", "paragraph", "Few.")) })
+  let known = detectFormatOpportunities(state.doc)
+  assert.deepEqual(known, [])
+  const end = () => state.doc.content.size - 3
+  for (const [change, offered] of [[tr => tr.insertText(` ${BODY}`, end()), true], [tr => tr.delete(end() - BODY.length, end()), false]]) {
+    const tr = change(state.tr)
+    known = updateFormatOpportunities(state.doc, known, tr)
+    state = state.apply(tr)
+    assert.deepEqual(known, detectFormatOpportunities(state.doc))
+    assert.equal(known.length, offered ? 1 : 0)
+  }
 })

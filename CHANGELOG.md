@@ -4,6 +4,11 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 
 ## Unreleased
 
+- **[Approve once](docs/ENGINE.md#approve-once).** `applyApprovedNoteProposal` applies each approved hunk whose block is still the same, also when it moved, and reports `applied`, `moved`, `changed`, `duplicate` or `deleted` for each one. A copy is never changed. One undo takes back only this batch.
+- The editor uses the same rules for a format of the note, a block or a selection. Before, a format in the review stopped when a level 2 heading had changed above a level 3 heading, a deleted block was not reported, and one changed block refused a whole selection.
+- The place of a voice note follows its words through a split, a join and a move. A new block with the id of a deleted one does not get the voice note.
+- A line with a colon at its end is offered as a heading when the next paragraph is prose and at least twice as long. `Name:` above a short line is not offered any more.
+
 - Hosts with an exhaustive switch over `NoteFormatError` or `NoteOperationError.Code` must handle the new `.protectedBlock` case.
 
 - [Phone editors](docs/NATIVE-IOS.md#protected-blocks) now protect read-only blocks, host-selected ids and their descendants. Edits across them are refused as a whole. Selection and copy remain available.

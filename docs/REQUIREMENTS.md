@@ -9,6 +9,7 @@ What the package must do, and the check for each. The goals that are not met are
 | Unknown content survives open, edit and save | `test/engine-document.test.mjs`, `test/browser/editor.test.mjs` |
 | 1,000 repeated deliveries of one commit insert it once | `test/engine-operations.test.mjs`, `test/note-commits.test.mjs` |
 | An accepted part of a proposal changes nothing else | `test/engine-proposals.test.mjs` |
+| An approval stays valid for each block that did not change, and never reaches a copy | `test/approved-edits.test.mjs` |
 | 1,000 rounds with offline edits, lost answers and restarts end with the same note, or name the lost text | `test/sync.test.mjs` |
 | Notes and names of the version before keep working | `test/compatibility.test.mjs` |
 | A long note opens and can be edited at 100,000 blocks | Measured: [PERFORMANCE.md](PERFORMANCE.md) |

@@ -29,12 +29,12 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 
 | Subject | Files in `test/` |
 | --- | --- |
-| Engine | `engine-document`, `engine-operations`, `engine-proposals`, `engine-hosts`, `block-actions` |
+| Engine | `engine-document`, `engine-operations`, `engine-proposals`, `approved-edits`, `engine-hosts`, `block-actions` |
 | Opening and saving in the editor | `note-state`, `note-snapshot`, `compatibility` |
 | Sync | `sync` with `sync-rounds.mjs`, the random edits and their check; `collab-and-long-audio` |
 | Formats | `auto-format`, `agent`, `format-detector`, `format-undo`, `note-commits` |
 | Long notes, line breaking | `block-window`, `fast-justify` |
-| Voice | `voice-format`, `voice-recovery`, `server-lock` |
+| Voice | `voice-anchor`, `voice-format`, `voice-recovery`, `server-lock` |
 | Interface parts | `menus`, `block-controls`, `editor-ui`, `floating-position`, `inert-editor-shell`, `mobile-posture`, `table-layout` |
 | Animations | `format-transition`, `content-transform`, `siri-transition`, `siri-wave-transition`, `gemini-transition`, `waves-transition`, `blueprint-transition` |
 | Package | `package-entrypoints`, `package-size`, `css-package` |
