@@ -17,7 +17,9 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 - The browser tests need Google Chrome or Chromium. `CHROME_BIN` sets the path.
 - `npm test` alone skips one test, the soak.
 - `node scripts/bench-editor.mjs` measures the mounted editor in Chrome: [PERFORMANCE.md](PERFORMANCE.md#how-it-was-measured).
-- A page that does not answer for 3 minutes fails its test, and Chrome is closed. In CI, a job ends after 45 minutes.
+- `node scripts/bench-table-window.mjs --rows 10000` measures opening, scrolling and typing in a table. Add `--windowing off` to mount all cells.
+- `node --expose-gc scripts/bench-sync.mjs` measures rebase, application and the first letter after a merge at 100,000 paragraphs.
+- A page that does not answer for 3 minutes (5 for the large-table comparison) fails its test, and Chrome is closed. In CI, a job ends after 45 minutes.
 - The speech server has its own tests, without a model or a GPU: `cd server && uv run pytest test_server.py -q`. They need a Mac with Apple Silicon, because its packages do.
 - The site: `npm run build:site`, `npm run check:site`, `node scripts/aeo-gen.mjs --check`, `node scripts/aeo-audit.mjs`.
 
@@ -33,14 +35,14 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 | Opening and saving in the editor | `note-state`, `note-snapshot`, `compatibility` |
 | Sync | `sync` with `sync-rounds.mjs`, the random edits and their check; `collab-and-long-audio` |
 | Formats | `auto-format`, `agent`, `format-detector`, `format-undo`, `note-commits` |
-| Long notes, line breaking | `block-window`, `fast-justify` |
+| Long notes, large tables, line breaking | `block-window`, `table-window`, `fast-justify` |
 | Voice | `voice-format`, `voice-recovery`, `server-lock` |
 | Interface parts | `menus`, `block-controls`, `editor-ui`, `floating-position`, `inert-editor-shell`, `mobile-posture`, `table-layout` |
 | Animations | `format-transition`, `content-transform`, `siri-transition`, `siri-wave-transition`, `gemini-transition`, `waves-transition`, `blueprint-transition` |
 | Package | `package-entrypoints`, `package-size`, `css-package` |
 | Fixed defects | `hardening-regressions`, `polish2-regressions` |
 | Documents and site facts | `docs` |
-| The mounted editor in Chrome | `browser/editor`, `browser/docs` |
+| The mounted editor in Chrome | `browser/editor`, `browser/table-window`, `browser/docs` |
 
 ## Rules for tests
 

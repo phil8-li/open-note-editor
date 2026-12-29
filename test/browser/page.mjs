@@ -21,6 +21,8 @@ import { createElement } from "react"
 import { createRoot } from "react-dom/client"
 import { flushSync } from "react-dom"
 import { TextSelection } from "@tiptap/pm/state"
+import { CellSelection, TableMap } from "@tiptap/pm/tables"
+import { Decoration, DecorationSet } from "@tiptap/pm/view"
 import { NoteEditor } from "./dist/index.js"
 import * as engine from "./dist/engine/index.js"
 import * as sync from "./dist/sync.js"
@@ -30,6 +32,32 @@ const host = window.host = { engine, sync, errors: [], changes: 0, last: null, f
 addEventListener("error", event => host.errors.push(String(event.message)))
 host.view = () => editor.prosemirrorView
 host.undo = () => editor.undo()
+host.redo = () => editor.redo()
+host.tableNote = count => [{
+  id: "grid", type: "table", content: {
+    type: "tableContent", columnWidths: [200, 180],
+    rows: Array.from({ length: count }, (_, i) => ({ cells: ["Row " + i, "Item " + i] })),
+  },
+}, { id: "end", type: "paragraph", content: "End" }]
+host.focusCell = row => {
+  const view = host.view(), { doc } = view.state, map = TableMap.get(doc.nodeAt(2))
+  const from = 3 + map.map[row * map.width], to = from + doc.nodeAt(from).nodeSize
+  const focusable = DecorationSet.create(doc, [Decoration.node(from, to, { tabindex: "-1" })])
+  view.setProps({ decorations: state => state.doc === doc ? focusable : null })
+  const cell = view.nodeDOM(from)
+  cell.focus({ preventScroll: true })
+  return cell
+}
+host.tableSelection = (first, last = first, cells = false) => {
+  const view = host.view(), { doc } = view.state, table = doc.firstChild.firstChild.firstChild
+  const map = TableMap.get(table), start = 3 // doc > blockGroup > blockContainer > table
+  const at = (row, column) => start + map.map[row * map.width + column]
+  const selection = cells ? CellSelection.create(doc, at(first, 0), at(last, 1))
+    : TextSelection.create(doc, at(first, 0) + 2, at(last, 0) + (first === last ? 2 : 5))
+  view.focus()
+  const tr = view.state.tr.setSelection(selection)
+  view.dispatch(first === last ? tr.scrollIntoView() : tr)
+}
 host.render = next => {
   props = { ...props, ...next }
   flushSync(() => root.render(createElement(NoteEditor, {

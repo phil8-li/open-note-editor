@@ -7,6 +7,7 @@ import { NOTE_DROP_CURSOR, NoteSideMenuController, NoteTableHandlesController } 
 import { NoteBlockMenuHost, NoteSlashMenuController, NoteLinkToolbarController, NoteFormattingToolbarController } from "./menu-controllers.js";
 import { getNoteBlockSchema } from "./block-actions.js";
 import { BLOCK_WINDOW_KEY, compositionSettled, createBlockWindowPlugin } from "./block-window.js";
+import { createTableWindowPlugin, TABLE_WINDOW_KEY } from "./table-window.js";
 import { windowedNoteSchema } from "./window-schema.js";
 import { effectiveJustificationForElement, noteContentOptions, useContentSemantics } from "./content-options.js";
 import { measureFirstLine } from "./first-line.js";
@@ -258,7 +259,7 @@ function precedingHeadingContext(doc, blockId) {
   return {};
 }
 function isWindowed(state) {
-  return Boolean(BLOCK_WINDOW_KEY.getState(state)?.on);
+  return Boolean(BLOCK_WINDOW_KEY.getState(state)?.on || TABLE_WINDOW_KEY.getState(state)?.tables.length);
 }
 function canReplay(snapshot, state) {
   return isSnapshotReplayable(snapshot, state.doc) && Boolean(snapshot?.scope || !isWindowed(state));
@@ -503,7 +504,7 @@ function EditorSession(props) {
     // eslint-disable-line react-hooks/exhaustive-deps -- mode updates live via setFastJustifyMode
   );
   const windowExtension = useMemo(
-    () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin()] }),
+    () => createExtension({ key: "one-block-window", prosemirrorPlugins: [createBlockWindowPlugin(), createTableWindowPlugin()] }),
     []
   );
   const [direct] = useState(() => directBlocks(initialBlocks));

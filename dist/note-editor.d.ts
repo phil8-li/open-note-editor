@@ -121,8 +121,8 @@ export type NoteEditorProps = ({
         undo?: (state: EditorState, dispatch: (tr: Transaction) => void) => boolean;
     };
     /**
-     * "auto" (default): a note above 2,000 top-level blocks keeps only the blocks near the viewport and the
-     * selection in the page. "off": every block stays in the page. The document is complete in both modes.
+     * "auto" (default): above 2,000 top-level blocks or 2,000 rows in one table, keep only the blocks or rows
+     * near the viewport and selection in the page. "off": render everything. The document is complete in both modes.
      * Read when the editor mounts.
      */
     windowing?: "auto" | "off";

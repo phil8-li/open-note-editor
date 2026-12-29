@@ -4,6 +4,9 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 
 ## Unreleased
 
+- **Large tables.** The editor opens independent rows in groups. Above 2,000 rows it mounts cells near the viewport, selection and focus, keeping overlapping rowspans together. `windowing="off"` mounts them all. [Measurements and limits](docs/PERFORMANCE.md#large-tables)
+- **Offline sync.** Large rebases share indexed pages of blocks between intermediate documents. The server protocol, saved records and undo grouping are unchanged. [Measurements](docs/PERFORMANCE.md#sync)
+
 - Hosts with an exhaustive switch over `NoteFormatError` or `NoteOperationError.Code` must handle the new `.protectedBlock` case.
 
 - [Phone editors](docs/NATIVE-IOS.md#protected-blocks) now protect read-only blocks, host-selected ids and their descendants. Edits across them are refused as a whole. Selection and copy remain available.
