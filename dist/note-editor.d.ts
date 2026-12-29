@@ -1,4 +1,5 @@
 import { type BlockNoteEditor, type BlockNoteEditorOptions, type Block, type PartialBlock } from "@blocknote/core";
+import type { SelectionToolbarProps } from "./selection-controller.tsx";
 import type { EditorState, Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { type Ref } from "react";
@@ -137,5 +138,5 @@ export type NoteEditorProps = ({
      * Without it the editor takes no files, and says so. Give it at mount; a later function replaces it.
      */
     uploadFile?: (file: File, blockId?: string) => Promise<string | Record<string, any>>;
-};
+} & SelectionToolbarProps;
 export declare function NoteEditor(props: NoteEditorProps): import("react").JSX.Element;

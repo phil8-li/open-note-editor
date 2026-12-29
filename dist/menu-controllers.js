@@ -1,16 +1,16 @@
 "use client";
 
 // src/menu-controllers.tsx
-import { FormattingToolbarExtension, SuggestionMenu } from "@blocknote/core/extensions";
+import { SuggestionMenu } from "@blocknote/core/extensions";
 import { useBlockNoteEditor, useEditorDOMElement, useExtension, useExtensionState } from "@blocknote/react";
 import { useEffect, useState } from "react";
 import { useEditorSurfaceState } from "./editor-surface-state.js";
 import { createNoteKeyboardExtension } from "./keyboard.js";
 import { lazyComponent } from "./lazy-component.js";
+import { NoteFormattingToolbarController } from "./selection-controller.js";
 import { NoteLinkToolbarController } from "./link-controller.js";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 var BlockHost = /* @__PURE__ */ lazyComponent(() => import("./block-menu.js").then((m) => m.BlockMenuPopover));
-var SelectionBar = /* @__PURE__ */ lazyComponent(() => import("./selection-toolbar.js").then((m) => m.NoteFormattingToolbarController));
 var SlashMenu = /* @__PURE__ */ lazyComponent(() => import("./insert-menu.js").then((m) => m.NoteSlashMenuController));
 var preloadBlockMenu = BlockHost.preload;
 var preloadSlashMenu = SlashMenu.preload;
@@ -32,17 +32,6 @@ function NoteBlockMenuHost() {
     /* @__PURE__ */ jsx("div", { className: "one-sr-only", "aria-live": "polite", children: selectedBlockId ? "Block selected. Press Enter for actions, Backspace or Delete to remove, or Escape again to exit the editor." : "" }),
     activated && /* @__PURE__ */ jsx(BlockHost, {})
   ] });
-}
-function NoteFormattingToolbarController() {
-  const dom = useEditorDOMElement();
-  const show = useExtensionState(FormattingToolbarExtension);
-  const activated = useActivated(Boolean(show));
-  useEffect(() => {
-    if (!dom || activated) return;
-    dom.addEventListener("pointerdown", SelectionBar.preload, { once: true, passive: true });
-    return () => dom.removeEventListener("pointerdown", SelectionBar.preload);
-  }, [activated, dom]);
-  return activated ? /* @__PURE__ */ jsx(SelectionBar, {}) : null;
 }
 function NoteSlashMenuController() {
   const dom = useEditorDOMElement();

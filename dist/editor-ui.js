@@ -101,6 +101,7 @@ var NOTE_SHORTCUTS = {
   duplicate: "Mod-d",
   toggleCheck: "Mod-Enter",
   link: "Mod-k",
+  comment: "Mod-Alt-m",
   undo: "Mod-z"
 };
 var NOTE_ICON_SIZE = 16;

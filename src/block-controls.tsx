@@ -827,7 +827,7 @@ function NoteTableHandleMenu(props: TableHandleMenuProps) {
   }
 
   return (
-    <Components.Generic.Menu.Dropdown className="bn-menu-dropdown bn-table-handle-menu">
+    <Components.Generic.Menu.Dropdown className="one-menu-surface bn-menu-dropdown bn-table-handle-menu">
       <Components.Generic.Menu.Item className="bn-menu-item" onClick={() => add(beforeSide)}>
         {beforeLabel}
       </Components.Generic.Menu.Item>

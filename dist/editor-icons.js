@@ -27,6 +27,7 @@ function noteIcon(name, shapes, filled = false) {
   Icon.displayName = name;
   return Icon;
 }
+var ClearIcon = noteIcon("clear-formatting", [["path", { d: "M4 5h15m-7 0L7 19m8-5 6 6m0-6-6 6" }]]);
 var H = (tail) => [["path", { d: "M4 12h8" }], ["path", { d: "M4 18V6" }], ["path", { d: "M12 18V6" }], ["path", { d: tail }]];
 var GripVerticalIcon = noteIcon("grip-vertical", [
   ["circle", { cx: 9, cy: 6, r: 1.5 }],
@@ -131,6 +132,7 @@ export {
   BLOCK_TYPE_ICONS,
   BaselineIcon,
   BoldIcon,
+  ClearIcon,
   GripVerticalIcon,
   Heading1Icon,
   Heading2Icon,

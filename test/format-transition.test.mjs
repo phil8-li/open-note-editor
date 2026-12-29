@@ -1019,9 +1019,9 @@ test("floating pills and the selection Auto-format button are wired as the v2 co
   assert.match(src, /stage\.setAttribute\("data-scope", "scoped"\)/)
   assert.match(src, /\.one-body\[data-format-scope\] > \.one-note-live \[data-node-type="blockOuter"\]\[data-id=/)
   // Selection toolbar (src/selection-toolbar.tsx, mounted explicitly): fixed catalog controls
-  // ([Turn into] | B I U S code | link | colour | Format), hairlines, and Mod+Shift+F.
+  // with host controls, hairlines and Mod+Shift+F.
   assert.match(src, /formattingToolbar=\{false\}/)
-  assert.match(src, /<NoteFormattingToolbarController \/>/)
+  assert.match(src, /<NoteFormattingToolbarController onComment=\{onComment\} toolbarItems=\{toolbarItems\} \/>/)
   assert.match(src, /<NoteActionsContext\.Provider value=\{noteActions\}>/)
   const toolbar = await readFile(resolve(root, "src/selection-toolbar.tsx"), "utf8")
   assert.match(toolbar, /<FormattingToolbarController formattingToolbar=\{SelectionFormattingToolbar\} floatingUIOptions=\{floatingUIOptions\} \/>/)
@@ -1050,6 +1050,7 @@ test("src/editor.css imports siri-wave first, drops container rules, and styles 
     "./gemini-transition.css",
     "./waves-transition.css",
     "./fast-justify.css",
+    "./toolbar.css",
   ]) {
     assert.ok(editorCss.includes(`@import url("${sheet}");`), `editor.css must import ${sheet}`)
   }
@@ -1088,8 +1089,11 @@ test("src/editor.css imports siri-wave first, drops container rules, and styles 
   for (const rule of rules.filter(r => r.selector.includes(".one-block-format-pill") && r.selector !== ".one-block-format-pill")) {
     rule.walkDecls("font-weight", () => assert.fail(`${rule.selector} must not change font-weight`))
   }
-  assert.ok(rules.some(r => r.selector === ".one-toolbar-sep"))
-  assert.ok(rules.some(r => r.selector.includes(".one-selection-format-btn")))
+  const toolbarCss = await readFile(resolve(root, "src/toolbar.css"), "utf8")
+  for (const selector of [".one-toolbar-sep", ".one-selection-format-btn", ".one-selection-bar"]) {
+    assert.ok(toolbarCss.includes(selector))
+    assert.ok(!editorCss.includes(selector), selector + " belongs only to toolbar.css")
+  }
   assert.ok(rules.some(r => r.selector === '.one-format-stage[data-scope="scoped"]'))
 })
 

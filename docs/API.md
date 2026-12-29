@@ -4,13 +4,14 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 
 ## Entries
 
-`package.json` has 29 entries: 19 with JavaScript, 9 stylesheets, and `./package.json`.
+`package.json` has 31 entries: 20 with JavaScript, 10 stylesheets, and `./package.json`.
 
 | Entry | Names | Use | Needs |
 | --- | ---: | --- | --- |
 | `.` | 127 | `NoteEditor` with its interface, voice panel, hooks | React 19, both UI packages |
 | `./react` | 178 | Your BlockNote interface: `NoteEditorSurface`, `NoteEditorBody`, `useCreateNoteEditor`, `useVoiceNote`, `useDictationDraft`, and all animations | React 19 |
 | `./comments` | 6 | [Anchored comments](COMMENTS.md), mentions, margin layout and thread cards | React 19, icon library and design tokens |
+| `./toolbar` | 1 | `NoteFormattingToolbarController` for a custom surface | React 19, Open Icon Library |
 | `./engine` | 35 | Notes without a page: operations, proposals, provenance, versions, search | |
 | `./sync` | 8 | Offline edits and several devices | |
 | `./core` | 145 | Format checks, format and voice transactions, transcript formatter, suggestions, Fast-justify | |
@@ -25,9 +26,9 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 | `./siri`, `./waves` | 11, 21 | Old names. Both run `siri-wave` | A browser |
 | `./content-transform` | 45 | The shared parts of the animations | A browser |
 
-Stylesheets: `./style.css` for the editor and `./comments.css` for optional comment cards and highlights. Alone, if you use only that part: `./fast-justify.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./siri.css`, `./waves.css`, `./mobile-glass.css`.
+Stylesheets: `./style.css` for the editor and `./comments.css` for optional comment cards and highlights. Alone, if you use only that part: `./toolbar.css`, `./fast-justify.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./siri.css`, `./waves.css`, `./mobile-glass.css`.
 
-`.`, `./react` and `./comments` start with `"use client"`. Import `./mobile-posture` from a client component of yours. Every entry can be imported on a server; those that need a browser use it only when you call them.
+`.`, `./react`, `./toolbar` and `./comments` start with `"use client"`. Import `./mobile-posture` from a client component of yours. Every entry can be imported on a server; those that need a browser use it only when you call them.
 
 ## NoteEditor
 
@@ -51,10 +52,38 @@ Stylesheets: `./style.css` for the editor and `./comments.css` for optional comm
 | `dictation`, `voice`, `voiceCapture`, `formatVoice`, `voiceServerUrl`, `voiceSamples`, `voiceLanding` | see [VOICE.md](VOICE.md) | Speech |
 | `initialVoiceRecords`, `onVoiceRecordSave`, `voiceHandleRef` | records, callback, ref | Saved transcripts, and control from code |
 | `collabHistory` | hooks | Your own undo, for a host whose history is not ProseMirror's |
+| `onComment` | `() => void` | Adds Comment and Mod+Alt+M for selected text on desktop. Read the selection from `editorRef.current` in the callback. The host opens and saves comments. |
+| `toolbarItems` | React nodes | Host controls come last, after Format and Comment when present. Use labelled buttons for arrow-key navigation. Below 1024 px they move into More with the alignment choices. |
 
-**Keyboard.** Mod is Command on a Mac, else Control. Mod+/ opens the block menu, Mod+Shift+Up and Down move a block, Mod+D duplicates it, Mod+Enter toggles a to-do, Tab and Shift+Tab nest, Alt+F10 goes to the toolbar. With `requestFormat`, Mod+Shift+F formats the selection and Mod+Shift+Enter the note.
+**Keyboard.** Mod is Command on a Mac, else Control. Mod+/ opens the block menu, Mod+Shift+Up and Down move a block, Mod+D duplicates it, Mod+Enter toggles a to-do, Tab and Shift+Tab nest, F10 or Alt+F10 focuses the toolbar. Left and Right move between buttons, Home and End jump to the first and last. Escape closes an open menu first. With `requestFormat`, Mod+Shift+F formats the selection and Mod+Shift+Enter the note.
 
 **A long note** has some differences while its window is on. A format of the whole note has no animation and no replay. Printing has all blocks up to 10,000, above that only those in the page. The browser's own search sees only the blocks in the page: use `findNoteText`.
+
+### Selection toolbar in a custom surface
+
+Install Open Icon Library for `./toolbar`. Import `./toolbar.css` to style the bar, menus, link form and tooltips without an editor wrapper or Open Design System. Keep your own editor styles. If you already load `./style.css`, it includes the toolbar styles.
+
+Disable the default formatting toolbar so only one bar appears. Read the live selection before moving focus to the comment field.
+
+```tsx
+import "@phil8-li/open-note-editor/toolbar.css"
+import { NoteEditorSurface, useCreateNoteEditor } from "@phil8-li/open-note-editor/react"
+import { NoteFormattingToolbarController } from "@phil8-li/open-note-editor/toolbar"
+
+export function WritingArea({ comment }: { comment: (from: number, to: number) => void }) {
+  const editor = useCreateNoteEditor()
+  return (
+    <NoteEditorSurface editor={editor} formattingToolbar={false}>
+      <NoteFormattingToolbarController onComment={() => {
+        const { from, to } = editor.prosemirrorState.selection
+        comment(from, to)
+      }} />
+    </NoteEditorSurface>
+  )
+}
+```
+
+The stylesheet follows the surface theme and has defaults for missing tokens. Set `--popover`, `--popover-foreground`, `--border`, `--ring` and `--radius-3xl` on a common ancestor of the editor and its portal, such as `:root`, to match your app. When the comment field takes focus, the bar closes and the selected text stays highlighted. Return focus to the editor on cancel or submit to clear that highlight. Editing a link on selected text changes only the selected range.
 
 ## ./core
 

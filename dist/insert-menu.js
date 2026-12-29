@@ -303,7 +303,7 @@ function NoteSlashMenu(props) {
   const showEmpty = items.length === 0 && (loadingState === "loaded" || loadingState === "loading");
   const blockMenuShortcut = formatShortcut(NOTE_SHORTCUTS.blockMenu);
   const captionText = selectedItem?.iconKind === "ai" && aiState.busy ? AI_LABELS.noteBusy : selectedItem?.subtext;
-  return /* @__PURE__ */ jsxs("div", { id: "bn-suggestion-menu", className: "bn-suggestion-menu one-slash-menu", role: "listbox", "aria-label": "Insert block", children: [
+  return /* @__PURE__ */ jsxs("div", { id: "bn-suggestion-menu", className: "one-menu-surface bn-suggestion-menu one-slash-menu", role: "listbox", "aria-label": "Insert block", children: [
     /* @__PURE__ */ jsxs("div", { className: "one-slash-list", children: [
       groupedRows,
       showEmpty && /* @__PURE__ */ jsxs("div", { className: "one-slash-empty", children: [

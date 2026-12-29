@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { createRoot } from "react-dom/client"
 import { Button } from "@phil8-li/open-design-system/react/button"
 import { Moon, Play, RotateCcw, Sun, UploadCloudIcon } from "@phil8-li/open-icon-library/react"
-import { ariaKeyshortcuts, formatShortcut } from "../src/editor-ui.ts"
 import { DemoComments } from "./demo-comments.tsx"
 import { createNoteComments } from "../src/comments.tsx"
 import { NoteEditor } from "../src/note-editor.tsx"
@@ -888,9 +887,6 @@ function Demo() {
       <div className="demo-header-row">
         <span className="demo-brand">Open Note Editor</span>
         <div className="demo-header-actions">
-          <Button type="button" variant="ghost" title={`Comment · ${formatShortcut("Mod-Alt-m")}`}
-            aria-keyshortcuts={ariaKeyshortcuts("Mod-Alt-m")} onMouseDown={event => event.preventDefault()}
-            onClick={comments.start}>Comment</Button>
           <Button type="button" variant="ghost" className="demo-settings-toggle"
             aria-expanded={settingsOpen} aria-controls="demo-settings-panel"
             onClick={() => setSettingsOpen(open => !open)}>
@@ -983,6 +979,7 @@ function Demo() {
           voice={voice} voiceServerUrl={VOICE_SERVER} voiceHandleRef={voiceHandle}
           formatVoice={formatter === "rules" ? rulesFormatter : undefined}
           editorRef={editorRef}
+          onComment={mobile ? undefined : comments.start}
           onChange={save} />
         {!mobile && <DemoComments controller={comments} noteId={note.id} />}
       </div>

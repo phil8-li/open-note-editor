@@ -5,6 +5,7 @@
 @import url("./gemini-transition.css");
 @import url("./waves-transition.css");
 @import url("./fast-justify.css");
+@import url("./toolbar.css");
 
 /* Roles. Tier 3 Open Design System tokens first, then the compiled kit's semantic tokens, so the
    editor resolves the same colors with `css/index.css` or with `compiled-tailwind.css` alone. */
@@ -112,8 +113,6 @@
   --one-menu-width: min(260px, calc(100vw - 16px));
   --one-menu-width-block: 240px;
   --one-menu-max-block: min(360px, 50vh);
-  --one-toolbar-h: 36px;
-  --one-toolbar-btn: 28px;
   --one-touch-target: 44px;
   --one-z-side: 20;
   --one-z-toolbar: 25;
@@ -124,7 +123,7 @@
   --one-radius-sm: 8px;
   --one-radius-md: var(--radius-md, 10px);
   --one-radius-lg: var(--radius-lg, 12px);
-  --one-radius-popover: 12px;
+  --one-radius-popover: var(--radius-3xl, 22px);
   --one-radius-pill: 999px;
 
   /* Motion: opacity/colour animate, layout never does. Mirrored in JS by MOTION (editor-ui.ts). */
@@ -256,7 +255,7 @@
   resize: vertical;
   padding: var(--one-space-md);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--one-radius-popover);
   background: var(--background);
   color: var(--foreground);
   font: inherit;
@@ -282,7 +281,7 @@
 .one-status:not(:empty), .one-toast {
   padding: var(--one-space-md);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--one-radius-popover);
   background: var(--popover);
   color: var(--popover-foreground);
   box-shadow: var(--elev-2);
@@ -317,7 +316,7 @@
   max-block-size: calc(100% - 2rem);
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: var(--radius-3xl);
+  border-radius: var(--radius-3xl, 22px);
   background: var(--background);
   color: var(--foreground);
 }
@@ -335,7 +334,7 @@
   border-block: 1px solid var(--border);
 }
 .one-review footer { justify-content: flex-end; }
-.one-editor [data-slot="button"] { border-radius: var(--action-button-radius, var(--radius-xl)); }
+.one-editor [data-slot="button"] { border-radius: var(--radius-2xl, 18px); }
 
 /* ---- Voice mode panel ------------------------------------------------------------------- */
 
@@ -345,7 +344,7 @@
   box-sizing: border-box;
   margin-block-start: 0;
   border: 1px solid var(--one-hairline);
-  border-radius: var(--radius-3xl);
+  border-radius: var(--radius-3xl, 22px);
   background: var(--card, var(--background));
   color: var(--foreground);
 }
@@ -525,13 +524,13 @@
   display: inline-flex;
   gap: 2px;
   padding: 4px;
-  border-radius: var(--radius-xl);
+  border-radius: var(--one-radius-popover);
   background: var(--one-track);
 }
 .one-tabs > button, .one-view-switch > button {
   min-block-size: 28px;
   padding: 4px 12px;
-  border-radius: var(--radius-sm);
+  border-radius: calc(var(--one-radius-popover) - 4px);
   font-size: var(--one-small);
   color: var(--muted-foreground);
   transition: background-color 150ms ease, color 150ms ease;
@@ -764,7 +763,7 @@
   resize: vertical;
   padding: var(--one-space-md);
   border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--one-radius-popover);
   background: var(--background);
   color: var(--foreground);
   font: inherit;
@@ -929,35 +928,6 @@
   z-index: 6;
   inset: 0;
   pointer-events: none;
-}
-
-/* ---- Selection toolbar: hairline, then Auto-format -------------------------------------------- */
-
-.one-toolbar-sep {
-  align-self: stretch;
-  flex: none;
-  inline-size: 1px;
-  margin-block: 5px;
-  margin-inline: -1px;
-  background: var(--border);
-}
-.bn-toolbar .one-selection-format-btn {
-  inline-size: auto;
-  gap: 4px;
-  padding-inline: 6px 7px;
-  color: var(--popover-foreground);
-  font-family: var(--one-font-sans);
-  font-size: var(--one-text-ui);
-  font-weight: 500;
-  white-space: nowrap;
-}
-.bn-toolbar .one-selection-format-btn svg {
-  flex: none;
-  color: var(--one-accent);
-}
-.bn-toolbar .one-selection-format-btn:focus-visible {
-  outline: var(--one-focus-width) solid var(--one-focus-ring);
-  outline-offset: 1px;
 }
 
 /* ---- Interaction, touch and preferences (extended in pkg:chrome) ------------------------------ */
@@ -1325,7 +1295,7 @@
   transform: translateX(-50%) translateY(-100%);
   padding: var(--one-space-xs) var(--one-space-sm);
   border: 1px solid var(--border);
-  border-radius: var(--one-radius-xs);
+  border-radius: var(--one-radius-popover);
   background-color: var(--popover);
   color: var(--popover-foreground);
   box-shadow: var(--one-shadow-popover);
@@ -1666,14 +1636,6 @@
 .one-editor :is(.one-block-menu, .one-block-submenu) {
   position: fixed;
   z-index: var(--one-z-popover);
-  box-sizing: border-box;
-  padding: var(--one-menu-pad);
-  border: 1px solid var(--border);
-  border-radius: var(--one-radius-popover);
-  background: var(--popover);
-  color: var(--popover-foreground, var(--one-ink));
-  box-shadow: var(--one-shadow-popover);
-  font-family: var(--one-font-sans);
   opacity: 1;
 }
 .one-editor :is(.one-block-menu, .one-block-submenu)[data-state="closed"] {
@@ -1695,6 +1657,7 @@
   min-block-size: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  --_tb-inner: calc(var(--_tb-radius) - var(--_tb-pad) - 1px - 2px);
   padding: 2px;
   scroll-padding-block: 6px;
 }
@@ -1792,7 +1755,7 @@
   block-size: var(--one-menu-cell-h);
   padding: 0;
   border: none;
-  border-radius: var(--one-radius-sm);
+  border-radius: var(--radius-2xl, 18px);
   background: transparent;
   color: var(--popover-foreground, var(--one-ink));
   cursor: pointer;
@@ -1901,11 +1864,6 @@
   .one-editor .one-block-menu {
     inline-size: max(var(--one-menu-width-block), calc(var(--one-touch-target) * 5 + 24px));
   }
-  .one-editor :is(.one-block-menu, .one-block-submenu) .bn-menu-item {
-    min-block-size: var(--one-touch-target);
-    block-size: auto;
-    padding-block: 6px;
-  }
   .one-editor .one-block-turn-grid {
     grid-template-columns: repeat(5, var(--one-touch-target));
     gap: 2px;
@@ -1919,9 +1877,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .one-editor .one-block-turn-cell,
-  .one-editor :is(.one-block-menu, .one-block-submenu),
-  .one-editor :is(.one-block-menu, .one-block-submenu) .bn-menu-item {
+  .one-editor .one-block-turn-cell {
     transition: none;
   }
   .one-editor .one-block-turn-cell:active {
@@ -1929,9 +1885,6 @@
   }
 }
 @media (forced-colors: active) {
-  .one-editor :is(.one-block-menu, .one-block-submenu) {
-    border: 1px solid CanvasText;
-  }
   .one-editor .one-block-turn-cell[aria-pressed="true"],
   .one-editor .bn-block-outer[data-one-block-selected],
   .one-editor:focus-visible {
@@ -1941,15 +1894,7 @@
 
 /* === end pkg:block-menu === */
 
-/* === pkg:menus === (shared popover/menu/tooltip look, insert/slash menu, selection bar,
-   link toolbar, color swatch grid, kbd labels) */
-.one-editor {
-  --one-text-menu: .875rem;
-  --one-leading-menu: 1.25rem;
-  --one-link-field-w: 320px;
-  --one-swatch: 20px;
-  --one-swatch-gap: 4px;
-}
+/* === pkg:menus === (toolbar.css supplies the shared panels, menu rows and tooltips) */
 .one-editor .bn-mantine[data-mantine-color-scheme] {
   --mantine-color-text: var(--popover-foreground);
   --mantine-color-dimmed: var(--one-ink-muted);
@@ -1958,98 +1903,9 @@
   --mantine-font-family: var(--one-font-sans);
 }
 
-/* Shared panel look across menus, toolbars, popovers and tooltips */
-.one-editor :is(.bn-menu-dropdown, .bn-suggestion-menu, .bn-toolbar, .bn-formatting-toolbar, .bn-link-toolbar, .bn-form-popover) {
-  box-sizing: border-box;
-  padding: var(--one-menu-pad);
-  border: 1px solid var(--border);
-  border-radius: var(--one-radius-popover);
-  background: var(--popover);
-  color: var(--popover-foreground);
-  box-shadow: var(--one-shadow-popover);
-  font-family: var(--one-font-sans);
-}
-.one-editor :is(.bn-toolbar, .bn-formatting-toolbar, .bn-link-toolbar) {
-  min-block-size: var(--one-toolbar-h);
-  block-size: var(--one-toolbar-h);
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  width: fit-content;
-  max-width: calc(100vw - 16px);
-  overflow: visible;
-}
-
-/* Shared menu rows (32px single-line, 16px icon, 14/20 label, no boxed icon) */
-.one-editor :is(.bn-menu-item, .bn-suggestion-menu-item) {
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  inline-size: 100%;
-  min-block-size: var(--one-menu-row);
-  block-size: var(--one-menu-row);
-  padding: 0 8px;
-  border: none;
-  border-radius: var(--one-radius-sm);
-  background: transparent;
-  color: var(--popover-foreground);
-  font-family: var(--one-font-sans);
-  font-size: var(--one-text-menu);
-  line-height: var(--one-leading-menu);
-  font-weight: 400;
-  text-align: start;
-  cursor: pointer;
-  user-select: none;
-  transition: background-color var(--one-dur-hover) var(--one-ease-standard), color var(--one-dur-hover) var(--one-ease-standard);
-}
-.one-editor :is(.bn-menu-item, .bn-suggestion-menu-item) svg {
-  inline-size: var(--one-icon);
-  block-size: var(--one-icon);
-  flex: none;
-}
-.one-editor .bn-menu-item .mantine-Menu-itemSection[data-position="left"] {
-  margin-inline-end: 0;
-  display: inline-flex;
-  align-items: center;
-  color: var(--one-ink-muted);
-}
-.one-editor .bn-menu-item .mantine-Menu-itemSection[data-position="right"] {
-  margin-inline-start: 0;
-}
-.one-editor .bn-menu-item .mantine-Menu-itemLabel {
-  flex: 1 1 auto;
-  min-inline-size: 0;
-}
-.one-editor :is(.bn-menu-item, .bn-suggestion-menu-item):where([aria-selected="true"], [data-hovered], [data-menu-active], [aria-expanded="true"], :hover, :focus-visible):not(:disabled, [data-disabled], [aria-disabled="true"]) {
-  background: var(--one-tint-selected);
-  color: var(--one-ink);
-}
-.one-editor :is(.bn-menu-item, .bn-suggestion-menu-item):where([aria-selected="true"], [data-hovered], [data-menu-active], [aria-expanded="true"], :hover, :focus-visible):not(:disabled, [data-disabled], [aria-disabled="true"]) :is(.one-slash-icon, .one-block-menu-icon, .mantine-Menu-itemSection[data-position="left"]) {
-  color: var(--one-ink);
-}
 .one-editor .bn-suggestion-menu-item .bn-mt-suggestion-menu-item-section[data-position="left"] {
   background: transparent;
   padding: 0;
-}
-.one-editor :is(.bn-menu-item, .bn-suggestion-menu-item):where(:disabled, [data-disabled], [aria-disabled="true"]) {
-  opacity: var(--one-disabled-opacity);
-  color: var(--one-ink-muted);
-  background: transparent;
-  cursor: default;
-}
-
-/* Group labels & dividers */
-.one-editor :is(.bn-suggestion-menu-label, .mantine-Menu-label) {
-  padding: 6px 8px 2px;
-  background: transparent;
-  color: var(--one-ink-muted);
-  font-family: var(--one-font-sans);
-  font-size: var(--one-text-label);
-  font-weight: 600;
-  line-height: 1rem;
 }
 .one-editor .one-slash-group:first-child {
   padding-block-start: 2px;
@@ -2059,83 +1915,8 @@
   border-color: var(--border);
 }
 
-/* Shortcut kbd labels: --one-text-ui-sm muted, never uppercase */
-.one-editor :is(.bn-menu-dropdown, .bn-suggestion-menu, .bn-tooltip, .one-tooltip) kbd,
-.one-editor .one-kbd {
-  flex: none;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--one-ink-muted);
-  font-family: var(--one-font-sans);
-  font-size: var(--one-text-ui-sm);
-  font-weight: 400;
-  line-height: 1;
-  text-transform: none;
-  white-space: nowrap;
-}
-
-/* Focus ring inside menus & toolbars: 1px offset */
-.one-editor :is(.bn-menu-dropdown, .bn-suggestion-menu, .bn-toolbar, .bn-formatting-toolbar, .bn-link-toolbar, .bn-form-popover) :is(button, [role="option"], [role="menuitem"], input):focus-visible {
-  outline: var(--one-focus-width) solid var(--one-focus-ring);
-  outline-offset: 1px;
-}
-
-/* Tooltips (Mantine tooltips + MenuTooltip) */
-.one-editor .mantine-Tooltip-tooltip {
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-.one-editor .bn-tooltip,
-.one-editor .one-tooltip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--one-radius-xs);
-  background: var(--popover);
-  color: var(--popover-foreground);
-  box-shadow: var(--one-shadow-popover);
-  font-family: var(--one-font-sans);
-  font-size: var(--one-text-ui-sm);
-  line-height: 1rem;
-  white-space: nowrap;
-  pointer-events: none;
-}
-.one-editor .one-tooltip {
-  position: fixed;
-  z-index: var(--one-z-tooltip);
-}
 .one-editor .one-z-tooltip-layer {
   z-index: var(--one-z-tooltip) !important;
-}
-.one-editor .one-tooltip[data-placement="top"] { transform: translate(-50%, -100%); }
-.one-editor .one-tooltip[data-placement="bottom"] { transform: translate(-50%, 0); }
-.one-editor .one-tooltip[data-placement="right"] { transform: translate(0, -50%); }
-.one-editor .one-tooltip[data-placement="left"] { transform: translate(-100%, -50%); }
-.one-editor .bn-tooltip p {
-  margin: 0;
-  font-size: var(--one-text-ui-sm);
-  line-height: 1rem;
-  color: var(--popover-foreground);
-}
-.one-editor .bn-tooltip p:nth-child(2),
-.one-editor .one-tooltip-shortcut {
-  color: var(--one-ink-muted);
-  font-size: var(--one-text-ui-sm);
-}
-.one-editor .one-tooltip-wrap {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-}
-.one-editor .one-tooltip-wrap-block {
-  display: block;
-  inline-size: 100%;
 }
 
 /* Insert / slash menu */
@@ -2145,7 +1926,6 @@
   inline-size: var(--one-menu-width);
   max-inline-size: var(--one-menu-width);
   max-block-size: min(var(--one-menu-max-block), var(--one-slash-max-h, 100dvh));
-  padding: var(--one-menu-pad);
   overflow: hidden;
 }
 .one-editor .one-slash-list {
@@ -2223,332 +2003,6 @@
   opacity: 0;
 }
 
-/* Selection bar & Link toolbar buttons */
-.one-editor .one-tb-btn,
-.one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root) {
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  min-inline-size: var(--one-toolbar-btn);
-  inline-size: var(--one-toolbar-btn);
-  block-size: var(--one-toolbar-btn);
-  padding: 0;
-  border: none;
-  border-radius: var(--one-radius-sm);
-  background: transparent;
-  color: var(--popover-foreground);
-  font-family: var(--one-font-sans);
-  font-size: var(--one-text-ui);
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  user-select: none;
-  transition: background-color var(--one-dur-hover) var(--one-ease-standard), color var(--one-dur-hover) var(--one-ease-standard), scale var(--one-dur-press) var(--one-ease-standard);
-}
-.one-editor .one-tb-btn svg,
-.one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root) svg {
-  flex: none;
-}
-.one-editor .one-tb-btn.one-tb-turn-into {
-  inline-size: 36px;
-  padding: 0 4px;
-  gap: 2px;
-}
-.one-editor .one-tb-btn.one-tb-color {
-  inline-size: 28px;
-  padding: 0 1px;
-  gap: 0;
-}
-
-.one-editor .one-tb-btn.one-selection-format-btn {
-  inline-size: auto;
-  gap: 3px;
-  padding-inline: 3px 5px;
-}
-.one-editor .one-tb-chevron {
-  color: var(--one-ink-muted);
-}
-.one-editor .one-tb-color-glyph {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  inline-size: 16px;
-  block-size: 16px;
-  border-radius: 4px;
-}
-.one-editor .one-tb-btn.one-link-edit-btn {
-  inline-size: auto;
-  padding-inline: 8px;
-  gap: 5px;
-}
-.one-editor .one-tb-btn:where(:disabled, [data-disabled], [aria-disabled="true"]) {
-  opacity: var(--one-disabled-opacity);
-  color: var(--one-ink-muted);
-  cursor: default;
-}
-.one-editor .one-tb-btn:hover:not(:disabled, [data-disabled], [aria-disabled="true"], [aria-pressed="true"], [data-selected]),
-.one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root):hover:not(:disabled, [data-disabled], [data-selected]) {
-  background: var(--one-tint-hover);
-  color: var(--one-ink);
-}
-.one-editor .one-tb-btn:active:not(:disabled, [data-disabled], [aria-disabled="true"]),
-.one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root):active:not(:disabled, [data-disabled]) {
-  background: var(--one-tint-press);
-  scale: var(--one-press-scale);
-}
-.one-editor .one-tb-btn:where([aria-pressed="true"], [data-selected]),
-.one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root)[data-selected] {
-  background: var(--one-tint-selected);
-  color: var(--one-ink);
-}
-.one-editor .one-tb-btn:where(:disabled, [data-disabled], [aria-disabled="true"]),
-.one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root):where(:disabled, [data-disabled]) {
-  background: transparent;
-  color: var(--popover-foreground);
-  opacity: var(--one-disabled-opacity);
-  cursor: default;
-}
-
-/* Turn-into dropdown menu */
-.one-editor .one-turn-into-menu {
-  min-inline-size: 240px;
-  max-block-size: var(--one-menu-max-block);
-  overflow-y: auto;
-}
-.one-editor .one-turn-into-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  inline-size: 100%;
-}
-.one-editor .one-turn-into-label {
-  flex: 1 1 auto;
-  min-inline-size: 0;
-}
-.one-editor .one-turn-into-check {
-  inline-size: 14px;
-  block-size: 14px;
-  color: var(--one-ink);
-}
-
-/* Link form popover (320px field) */
-.one-editor .bn-form-popover.one-link-popover {
-  padding: var(--one-menu-pad);
-  min-inline-size: 0;
-}
-.one-editor .one-link-form {
-  display: grid;
-  gap: 4px;
-  inline-size: min(var(--one-link-field-w), calc(100vw - 24px));
-}
-.one-editor .one-link-field {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-.one-editor .one-link-field-icon {
-  position: absolute;
-  inset-inline-start: 8px;
-  display: inline-flex;
-  align-items: center;
-  color: var(--one-ink-muted);
-  pointer-events: none;
-}
-.one-editor .one-link-input {
-  box-sizing: border-box;
-  inline-size: 100%;
-  block-size: var(--one-menu-row);
-  padding-block: 0;
-  padding-inline: 30px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--one-radius-sm);
-  background: var(--background);
-  color: var(--popover-foreground);
-  font-family: var(--one-font-sans);
-  font-size: var(--one-text-ui);
-  line-height: 1.25rem;
-}
-.one-editor .one-link-input::placeholder {
-  color: var(--one-ink-muted);
-}
-.one-editor .one-link-error {
-  padding-inline: 4px;
-  font-size: var(--one-text-ui-sm);
-  line-height: 1rem;
-  color: var(--one-danger);
-}
-.one-editor .one-selection-bar-hint {
-  display: inline-flex;
-  align-items: center;
-  padding-inline: 6px 2px;
-  margin-inline-start: 2px;
-  border-inline-start: 1px solid var(--border);
-  opacity: 0.72;
-  pointer-events: none;
-}
-@media (max-width: 540px) {
-  .one-editor .one-selection-bar-hint {
-    display: none;
-  }
-}
-
-/* ColorSwatchGrid: 2x10 swatches (20px cells, 4px gaps, ~236x76) */
-.one-editor .bn-menu-dropdown.bn-color-picker-dropdown,
-.one-editor .one-color-popover {
-  min-inline-size: 0;
-  inline-size: max-content;
-  overflow: visible;
-  padding: var(--one-menu-pad);
-}
-.one-editor .one-swatches {
-  display: grid;
-  gap: 6px;
-  inline-size: calc(var(--one-swatch) * 10 + var(--one-swatch-gap) * 9);
-}
-.one-editor .one-swatch-status {
-  font-size: var(--one-text-ui-sm);
-  font-weight: 500;
-  line-height: 16px;
-  min-block-size: 16px;
-  color: var(--one-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.one-editor .one-swatch-group {
-  display: grid;
-  gap: 2px;
-}
-.one-editor .one-swatch-label {
-  font-size: var(--one-text-label);
-  font-weight: 600;
-  line-height: 12px;
-  color: var(--one-ink-muted);
-}
-.one-editor .one-swatch-row {
-  display: grid;
-  grid-template-columns: repeat(10, var(--one-swatch));
-  gap: var(--one-swatch-gap);
-}
-.one-editor .one-swatch {
-  position: relative;
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  inline-size: var(--one-swatch);
-  block-size: var(--one-swatch);
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--one-radius-xs);
-  font-family: var(--one-font-sans);
-  font-size: var(--one-text-ui-sm);
-  font-weight: 600;
-  line-height: 1;
-  cursor: pointer;
-  transition: scale var(--one-dur-press) var(--one-ease-standard), border-color var(--one-dur-hover) var(--one-ease-standard);
-}
-.one-editor .one-swatch:where([data-text-color], [data-background-color="default"]) {
-  background-color: var(--one-tint-surface);
-}
-.one-editor .one-swatch[data-text-color="default"] {
-  color: var(--one-ink);
-}
-.one-editor .one-swatch[data-background-color="default"][data-none]::after {
-  content: "";
-  position: absolute;
-  inline-size: 12px;
-  block-size: 1.5px;
-  background: var(--one-ink-muted);
-  transform: rotate(-45deg);
-}
-.one-editor .one-swatch:hover {
-  border-color: var(--one-rule-strong);
-}
-.one-editor .one-swatch:active {
-  scale: var(--one-press-scale);
-}
-.one-editor .one-swatch[aria-pressed="true"] {
-  outline: 2px solid var(--one-ink);
-  outline-offset: -1px;
-}
-.one-editor .one-swatch:focus-visible {
-  outline: var(--one-focus-width) solid var(--one-focus-ring);
-  outline-offset: 1px;
-}
-
-@media (pointer: coarse) {
-  .one-editor {
-    --one-swatch: var(--one-touch-target);
-    --one-swatch-gap: 4px;
-  }
-  .one-editor .one-swatches {
-    inline-size: calc(var(--one-swatch) * 5 + var(--one-swatch-gap) * 4);
-  }
-  .one-editor .one-swatch-row {
-    grid-template-columns: repeat(5, var(--one-swatch));
-  }
-  .one-editor :is(.bn-toolbar, .bn-formatting-toolbar, .bn-link-toolbar) {
-    block-size: auto;
-    min-block-size: var(--one-touch-target);
-    max-inline-size: calc(100vw - 16px);
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    padding: 4px;
-  }
-  .one-editor .one-tb-btn,
-  .one-editor .bn-toolbar :is(.mantine-Button-root, .mantine-ActionIcon-root) {
-    min-inline-size: var(--one-touch-target);
-    inline-size: auto;
-    min-block-size: var(--one-touch-target);
-    block-size: var(--one-touch-target);
-    padding-inline: 10px;
-  }
-  .one-editor .one-tb-btn.one-tb-turn-into,
-  .one-editor .one-tb-btn.one-tb-color {
-    min-inline-size: var(--one-touch-target);
-    inline-size: auto;
-    padding-inline: 10px;
-  }
-  .one-editor .bn-suggestion-menu-item {
-    min-block-size: var(--one-touch-target);
-    block-size: auto;
-    padding-block: 6px;
-  }
-  .one-editor .one-turn-into-menu .bn-menu-item {
-    min-block-size: var(--one-touch-target);
-    block-size: auto;
-    padding-block: 6px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .one-editor :is(.bn-menu-item, .bn-suggestion-menu-item, .one-tb-btn, .bn-toolbar .mantine-Button-root, .bn-toolbar .mantine-ActionIcon-root, .one-swatch) {
-    transition: none;
-  }
-}
-@media (forced-colors: active) {
-  .one-editor :is(.bn-menu-dropdown, .bn-suggestion-menu, .bn-toolbar, .bn-formatting-toolbar, .bn-link-toolbar, .bn-form-popover, .bn-tooltip, .one-tooltip, .one-swatch) {
-    border: 1px solid CanvasText;
-  }
-  .one-editor .one-swatch[data-forced-code]::before {
-    content: attr(data-forced-code);
-    font-size: var(--one-text-label);
-    line-height: 1;
-    color: CanvasText;
-  }
-  .one-editor .one-swatch[data-text-color] > span {
-    display: none;
-  }
-  .one-editor .one-swatch[data-background-color="default"][data-none]::after {
-    content: none;
-  }
-  .one-editor :is(.bn-menu-item, .bn-suggestion-menu-item, .one-tb-btn, .one-swatch):where([aria-selected="true"], [aria-pressed="true"], [data-selected]) {
-    outline: 2px solid Highlight;
-  }
-}
 /* === end pkg:menus === */
 
 /* === pkg:chrome === (top toolbar, AI suggestion affordance, undo chip/toasts, review dialog,
@@ -2560,7 +2014,7 @@
   min-block-size: 32px;
   padding-inline: var(--one-space-sm);
   border: 1px solid transparent;
-  border-radius: var(--one-radius-sm);
+  border-radius: var(--radius-2xl, 18px);
   background: transparent;
   color: var(--one-ink);
   font-size: var(--one-text-ui);
@@ -2577,13 +2031,12 @@
 }
 .one-editor .one-toolbar .one-view-switch {
   padding: 2px;
-  border-radius: var(--one-radius-sm);
 }
 .one-editor .one-toolbar .one-view-switch > button {
   min-block-size: 28px;
   block-size: 28px;
   padding: 2px 10px;
-  border-radius: var(--one-radius-xs);
+  border-radius: calc(var(--one-radius-popover) - 2px);
   font-size: var(--one-text-ui);
 }
 .one-editor .one-toolbar .one-toolbar-label-short {
@@ -2756,7 +2209,6 @@
 
 .one-toast {
   border-color: var(--one-rule-strong);
-  border-radius: var(--one-radius-lg);
   background: var(--popover);
   color: var(--popover-foreground);
   box-shadow: var(--one-shadow-popover);
@@ -2808,7 +2260,7 @@
   block-size: auto;
   padding-block: var(--one-space-xs);
   padding-inline: var(--one-space-md) var(--one-space-xs);
-  border-radius: var(--one-radius-lg);
+  border-radius: var(--one-radius-popover);
 }
 .one-undo-chip-sep {
   color: var(--one-ink-muted);
@@ -2860,7 +2312,6 @@
 }
 .one-editor .one-review {
   border-color: var(--border);
-  border-radius: var(--one-radius-popover);
   box-shadow: var(--one-shadow-popover);
 }
 .one-editor .one-review[open][data-state="open"] {

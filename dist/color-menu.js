@@ -3,9 +3,9 @@
 // src/color-menu.tsx
 import { useBlockNoteEditor, useEditorState } from "@blocknote/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { COLOR_KINDS, selectionColorKinds } from "./selection-commands.js";
 import { jsx, jsxs } from "react/jsx-runtime";
 var NOTE_COLORS = ["default", "gray", "brown", "red", "orange", "yellow", "green", "blue", "purple", "pink"];
-var COLOR_KINDS = ["textColor", "backgroundColor"];
 var COLS = NOTE_COLORS.length;
 var TOTAL_CELLS = COLOR_KINDS.length * COLS;
 var COLOR_FORCED_CODE = {
@@ -96,9 +96,10 @@ function ColorSwatchGrid({
       };
     }
   });
-  const activeTextIdx = NOTE_COLORS.indexOf(active.textColor);
-  const activeBgIdx = NOTE_COLORS.indexOf(active.backgroundColor);
-  const initialFocusIndex = activeTextIdx > 0 ? activeTextIdx : activeBgIdx > 0 ? COLS + activeBgIdx : Math.max(0, activeTextIdx);
+  const kinds = scope.kind === "selection" ? selectionColorKinds(editor) : COLOR_KINDS;
+  const activeTextIdx = kinds.includes("textColor") ? NOTE_COLORS.indexOf(active.textColor) : -1;
+  const activeBgIdx = kinds.includes("backgroundColor") ? NOTE_COLORS.indexOf(active.backgroundColor) : -1;
+  const initialFocusIndex = activeTextIdx > 0 ? activeTextIdx : activeBgIdx > 0 || !kinds.includes("textColor") ? COLS + Math.max(0, activeBgIdx) : 0;
   const [focusedIndex, setFocusedIndex] = useState(initialFocusIndex);
   const [previewIndex, setPreviewIndex] = useState(null);
   useEffect(() => {
@@ -114,7 +115,7 @@ function ColorSwatchGrid({
     return () => cancelAnimationFrame(frame);
   }, [autoFocus, initialFocusIndex]);
   const apply = useCallback((kind, color) => {
-    if (!editor.isEditable) return;
+    if (!editor.isEditable || editor.prosemirrorView.composing) return;
     if (scope.kind === "selection") {
       if (color === "default") editor.removeStyles({ [kind]: color });
       else editor.addStyles({ [kind]: color });
@@ -141,14 +142,16 @@ function ColorSwatchGrid({
     if (next === null) return;
     event.preventDefault();
     event.stopPropagation();
-    setFocusedIndex(next);
-    setPreviewIndex(next);
-    cellRefs.current[next]?.focus();
+    const target = cellRefs.current[next] ? next : (next + COLS) % TOTAL_CELLS;
+    setFocusedIndex(target);
+    setPreviewIndex(target);
+    cellRefs.current[target]?.focus();
   }, [onDone]);
   const statusText = describeCell(previewIndex ?? focusedIndex);
   return /* @__PURE__ */ jsxs("div", { className: "one-swatches", role: "group", "aria-label": "Colour", children: [
     /* @__PURE__ */ jsx("div", { className: "one-swatch-status", "aria-live": "polite", children: statusText }),
     COLOR_KINDS.map((kind, rowIndex) => {
+      if (!kinds.includes(kind)) return null;
       const isText = kind === "textColor";
       const activeColor = isText ? active.textColor : active.backgroundColor;
       const groupLabel = isText ? "Text" : "Highlight";

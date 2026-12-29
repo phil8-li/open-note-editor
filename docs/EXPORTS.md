@@ -489,6 +489,13 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | --- | --- | --- | --- |
 | `prefersReducedMotion` | function | `.` `./core` `./content-transform` `./react` | True when `prefers-reduced-motion: reduce` matches (false during SSR). |
 
+## src/selection-controller
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `NoteFormattingToolbarController` | function | `./toolbar` | Mount inside NoteEditorSurface with formattingToolbar={false} to use the selection bar. |
+| `SelectionToolbarProps` | type | `./toolbar` |  |
+
 ## src/siri-transition
 
 | Name | Kind | Entries | About |

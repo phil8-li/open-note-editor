@@ -85,7 +85,7 @@ export async function openHost(source = HOST, modules = {}, limit = 180_000) {
     else response.writeHead(200, { "content-type": "text/html" }).end(
       '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/stdin.css"><div id="root" style="max-width:760px;margin:0 auto"></div><script type="module" src="/stdin.js"></script>')
   })
-  await new Promise(done => server.listen(0, "127.0.0.1", done))
+  await new Promise((done, reject) => server.once("error", reject).listen(0, "127.0.0.1", done))
 
   const profile = mkdtempSync(join(tmpdir(), "note-editor-test-"))
   const chrome = spawn(chromePath, [

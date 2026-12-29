@@ -4,8 +4,13 @@ import { resolve } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { build } from "esbuild"
-import { BlockNoteEditor } from "@blocknote/core"
+import { BlockNoteEditor, BlockNoteSchema, defaultStyleSpecs } from "@blocknote/core"
 import { getDefaultSlashMenuItems } from "@blocknote/core/extensions"
+import { Schema } from "@tiptap/pm/model"
+import { EditorState, TextSelection } from "@tiptap/pm/state"
+import { history, undo } from "@tiptap/pm/history"
+import { createBlockAlignmentTransaction, executeTurnIntoBlocks } from "../dist/block-actions.js"
+import { canComment, clearSelectionFormatting, isCommentShortcut, selectedTextBlocks, selectionColorKinds } from "../dist/selection-commands.js"
 
 import { moveSwatchFocus, NOTE_COLORS } from "../dist/color-menu.js"
 import { NOTE_BLOCK_TYPES } from "../dist/editor-ui.js"
@@ -136,7 +141,7 @@ test("pkg:menus modules use zero react-icons, keep required exports, and pkg:men
   const start = css.indexOf("/* === pkg:menus ===")
   const end = css.indexOf("/* === end pkg:menus === */")
   assert.ok(start > 0 && end > start)
-  const menusCss = css.slice(start, end)
+  const menusCss = css.slice(start, end) + await readFile(resolve(root, "src/toolbar.css"), "utf8")
   assert.doesNotMatch(menusCss, /#[0-9a-fA-F]{3,8}\b/, "pkg:menus CSS must not contain hex color literals")
   assert.doesNotMatch(menusCss, /\brgba?\(/, "pkg:menus CSS must not contain rgb/rgba color literals")
 })
@@ -153,4 +158,71 @@ test("ASTRA-F17: buildSlashMenuItems exposes 'More blocks...' on empty query and
   assert.ok(expanded.length > initial.length)
   assert.equal(expanded.some(item => item.key === ONE_MORE_BLOCKS_KEY), false)
   assert.ok(expanded.some(item => item.group === "More"))
+})
+
+test("selection commands keep links, other marks and unselected text through clear and undo", () => {
+  const schema = new Schema({
+    nodes: { doc: { content: "text*" }, text: {} },
+    marks: { bold: {}, code: {}, textColor: {}, link: {}, preservedStyles: {}, annotation: {} },
+  })
+  const marks = Object.values(schema.marks).map(type => type.create())
+  const doc = schema.node("doc", null, schema.text("abcdef", marks))
+  assert.equal(canComment(EditorState.create({ doc })), false)
+  let state = EditorState.create({ doc, selection: TextSelection.create(doc, 5, 1), plugins: [history()] })
+  assert.equal(canComment(state), true)
+  state = state.apply(clearSelectionFormatting(state))
+  assert.equal(state.selection.anchor, 5)
+  assert.equal(state.selection.head, 1)
+  assert.deepEqual(state.doc.child(1).marks.map(mark => mark.type.name), ["link", "preservedStyles", "annotation"])
+  assert.deepEqual(state.doc.child(0).marks, marks)
+  assert.deepEqual(state.doc.child(2).marks, marks)
+  assert.equal(clearSelectionFormatting(state), null)
+  assert.ok(undo(state, tr => { state = state.apply(tr) }))
+  assert.ok(state.doc.eq(doc))
+})
+
+test("the comment shortcut accepts Option-modified M and ignores composition and repeats", () => {
+  const mac = { key: "µ", code: "KeyM", altKey: true, metaKey: true, ctrlKey: false }
+  const pc = { key: "m", altKey: true, ctrlKey: true, metaKey: false }
+  assert.equal(isCommentShortcut(mac, true), true)
+  assert.equal(isCommentShortcut(pc, false), true)
+  assert.equal(isCommentShortcut({ ...pc, key: "µ", code: "KeyM", getModifierState: key => key === "AltGraph" }, false), false)
+  assert.equal(isCommentShortcut(mac, false), false)
+  assert.equal(isCommentShortcut(pc, true), false)
+  for (const override of [{ altKey: false }, { repeat: true }, { shiftKey: true }, { isComposing: true }, { defaultPrevented: true }]) {
+    assert.equal(isCommentShortcut({ ...mac, ...override }, true), false)
+  }
+})
+
+test("alignment and list conversion include selected descendants only, in either direction", () => {
+  const editor = BlockNoteEditor.create({ initialContent: [
+    { id: "p", type: "paragraph", content: "Parent", children: [
+      { id: "c", type: "paragraph", content: "Child" },
+      { id: "s", type: "paragraph", content: "Sibling" },
+    ] },
+  ] })
+  const select = (anchor, head) => {
+    editor.transact(tr => tr.setSelection(TextSelection.create(tr.doc, anchor, head)))
+    return selectedTextBlocks(editor.prosemirrorState).map(b => b.id)
+  }
+  assert.deepEqual(select(14, 16), ["c"])
+  assert.deepEqual(select(15, 4), ["p", "c"])
+  const ids = select(4, 15)
+  const tr = createBlockAlignmentTransaction(editor.prosemirrorState, ids, "center", "left")
+  const next = editor.prosemirrorState.apply(tr)
+  assert.deepEqual(selectedTextBlocks(next).map(b => [b.id, b.props.textAlignment]), [["p", "center"], ["c", "center"]])
+  const aligned = []
+  tr.doc.descendants(node => { if (node.isTextblock) aligned.push(node.attrs.textAlignment) })
+  assert.deepEqual(aligned, ["center", "center", "left"])
+  assert.ok(executeTurnIntoBlocks(editor, ids, { type: "numberedListItem" }))
+  assert.deepEqual(["p", "c", "s"].map(id => editor.getBlock(id).type), ["numberedListItem", "numberedListItem", "paragraph"])
+})
+
+test("selection colors require editable string marks, independently for each row", () => {
+  for (const names of [[], ["backgroundColor"], ["textColor"], ["textColor", "backgroundColor"]]) {
+    const styleSpecs = Object.fromEntries(names.map(name => [name, defaultStyleSpecs[name]]))
+    const editor = BlockNoteEditor.create({ schema: BlockNoteSchema.create({ styleSpecs }) })
+    assert.deepEqual(selectionColorKinds(editor), names)
+    assert.deepEqual(selectionColorKinds({ schema: editor.schema, isEditable: false }), [])
+  }
 })

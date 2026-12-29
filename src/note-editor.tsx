@@ -4,6 +4,7 @@ import { createExtension, docToBlocks, type BlockNoteEditor, type BlockNoteEdito
 import { NoteEditorSurface, useCreateNoteEditor } from "./surface.ts"
 import { NOTE_DROP_CURSOR, NoteSideMenuController, NoteTableHandlesController } from "./block-controls.tsx"
 import { NoteBlockMenuHost, NoteSlashMenuController, NoteLinkToolbarController, NoteFormattingToolbarController } from "./menu-controllers.tsx"
+import type { SelectionToolbarProps } from "./selection-controller.tsx"
 import { getNoteBlockSchema } from "./block-actions.ts"
 import { BLOCK_WINDOW_KEY, compositionSettled, createBlockWindowPlugin } from "./block-window.ts"
 import { windowedNoteSchema } from "./window-schema.ts"
@@ -203,7 +204,7 @@ export type NoteEditorProps = ({ initialBlocks?: PartialBlock[]; initialMarkdown
    * Without it the editor takes no files, and says so. Give it at mount; a later function replaces it.
    */
   uploadFile?: (file: File, blockId?: string) => Promise<string | Record<string, any>> // eslint-disable-line @typescript-eslint/no-explicit-any
-}
+} & SelectionToolbarProps
 
 type FormatPhase = { kind: "idle" }
   | { kind: "requesting" }
@@ -2346,7 +2347,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     <div ref={bodyRef} id={showRaw ? undefined : viewId} className="one-body" hidden={showRaw}>
       <div className="one-note-live">
         {/* Floating surfaces are mounted explicitly (seams owned by the refinement packages). */}
-        <NoteEditorSurfaceHost noteId={noteId} editor={editor} editable={editable} theme={theme} noteActions={noteActions} reportChange={reportChange} />
+        <NoteEditorSurfaceHost noteId={noteId} editor={editor} editable={editable} theme={theme} noteActions={noteActions} reportChange={reportChange}
+          onComment={props.onComment} toolbarItems={props.toolbarItems} />
       </div>
       {selectionFormatOn && <FormatPillLayer key={noteId} editor={editor} bodyRef={bodyRef} hidden={pillsHidden}
         busyBlockId={scopedBusy?.kind === "block" ? scopedBusy.blockId : null}
@@ -2377,7 +2379,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   </>
 }
 
-const NoteEditorSurfaceHost = memo(function NoteEditorSurfaceHost({ noteId, editor, editable, theme, noteActions, reportChange }: {
+const NoteEditorSurfaceHost = memo(function NoteEditorSurfaceHost({ noteId, editor, editable, theme, noteActions, reportChange, onComment, toolbarItems }: SelectionToolbarProps & {
   noteId: string
   editor: BlockNoteEditor<any, any, any>
   editable: boolean
@@ -2390,7 +2392,7 @@ const NoteEditorSurfaceHost = memo(function NoteEditorSurfaceHost({ noteId, edit
       onChange={reportChange} formattingToolbar={false} linkToolbar={false} slashMenu={false} sideMenu={false}
       tableHandles={false}>
       <Fragment key={noteId}>
-        <NoteFormattingToolbarController />
+        <NoteFormattingToolbarController onComment={onComment} toolbarItems={toolbarItems} />
         <NoteLinkToolbarController />
         <NoteSlashMenuController />
         <NoteSideMenuController />

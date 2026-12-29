@@ -357,7 +357,7 @@ function NoteSlashMenu(props: SuggestionMenuProps<SlashMenuItem>) {
     : selectedItem?.subtext
 
   return (
-    <div id="bn-suggestion-menu" className="bn-suggestion-menu one-slash-menu" role="listbox" aria-label="Insert block">
+    <div id="bn-suggestion-menu" className="one-menu-surface bn-suggestion-menu one-slash-menu" role="listbox" aria-label="Insert block">
       <div className="one-slash-list">
         {groupedRows}
         {showEmpty && (

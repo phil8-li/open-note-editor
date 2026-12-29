@@ -66,6 +66,7 @@ export declare const NOTE_SHORTCUTS: {
     readonly duplicate: "Mod-d";
     readonly toggleCheck: "Mod-Enter";
     readonly link: "Mod-k";
+    readonly comment: "Mod-Alt-m";
     readonly undo: "Mod-z";
 };
 export declare const NOTE_ICON_SIZE = 16;

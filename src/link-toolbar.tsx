@@ -8,12 +8,12 @@
  */
 import type { BlockNoteEditor } from "@blocknote/core"
 import { useBlockNoteEditor, useComponentsContext, useEditorState, type LinkToolbarProps } from "@blocknote/react"
-import { CopyIcon, ExternalLink, Link2, Pencil, Trash2 } from "@phil8-li/open-icon-library/react"
 import {
   cloneElement, createElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
   type ChangeEvent, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode,
 } from "react"
 import { createPortal } from "react-dom"
+import { CopyIcon, ExternalLink, Link2, Pencil } from "@phil8-li/open-icon-library/react"
 import { TextIcon } from "./editor-icons.tsx"
 import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.ts"
 import { NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.ts"

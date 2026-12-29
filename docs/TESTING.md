@@ -41,7 +41,7 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 | Package | `package-entrypoints`, `package-size`, `css-package` |
 | Fixed defects | `hardening-regressions`, `polish2-regressions` |
 | Documents and site facts | `docs` |
-| The mounted editor in Chrome | `browser/editor`, `browser/comments`, `browser/docs` |
+| The mounted editor in Chrome | `browser/editor`, `browser/comments`, `browser/docs`, `browser/selection-toolbar` |
 
 ## Rules for tests
 
