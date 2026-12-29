@@ -53,15 +53,32 @@ import "@phil8-li/open-design-system/compiled-tailwind.css"
 import "@phil8-li/open-note-editor/style.css"
 import { NoteEditor } from "@phil8-li/open-note-editor"
 
+function readSaved() {
+  if (typeof window === "undefined") return undefined
+  try {
+    const raw = localStorage.getItem("workshop")
+    const parsed: unknown = raw ? JSON.parse(raw) : null
+    return Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function Notes() {
-  const saved = typeof window === "undefined" ? null : localStorage.getItem("workshop")
+  const saved = readSaved()
   return (
     <main style={{ maxWidth: 720, margin: "0 auto", padding: "48px 56px" }}>
       <NoteEditor
         noteId="workshop"
         label="Workshop notes"
-        {...(saved ? { initialBlocks: JSON.parse(saved) } : { initialMarkdown: "## Questions\nWhat should we test next?" })}
-        onChange={({ blocks }) => localStorage.setItem("workshop", JSON.stringify(blocks))}
+        {...(saved ? { initialBlocks: saved } : { initialMarkdown: "## Questions\nWhat should we test next?" })}
+        onChange={({ blocks }) => {
+          try {
+            localStorage.setItem("workshop", JSON.stringify(blocks))
+          } catch {
+            // Keep editing if storage is full or unavailable.
+          }
+        }}
       />
     </main>
   )

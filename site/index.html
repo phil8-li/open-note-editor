@@ -168,15 +168,32 @@ import "@phil8-li/open-design-system/compiled-tailwind.css"
 import "@phil8-li/open-note-editor/style.css"
 import { NoteEditor } from "@phil8-li/open-note-editor"
 
+function readSaved() {
+  if (typeof window === "undefined") return undefined
+  try {
+    const raw = localStorage.getItem("workshop")
+    const parsed: unknown = raw ? JSON.parse(raw) : null
+    return Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function Notes() {
-  const saved = typeof window === "undefined" ? null : localStorage.getItem("workshop")
+  const saved = readSaved()
   return (
     &lt;main style={{ maxWidth: 720, margin: "0 auto", padding: "48px 56px" }}&gt;
       &lt;NoteEditor
         noteId="workshop"
         label="Workshop notes"
-        {...(saved ? { initialBlocks: JSON.parse(saved) } : { initialMarkdown: "## Questions\nWhat should we test next?" })}
-        onChange={({ blocks }) =&gt; localStorage.setItem("workshop", JSON.stringify(blocks))}
+        {...(saved ? { initialBlocks: saved } : { initialMarkdown: "## Questions\nWhat should we test next?" })}
+        onChange={({ blocks }) =&gt; {
+          try {
+            localStorage.setItem("workshop", JSON.stringify(blocks))
+          } catch {
+            // Keep editing if storage is full or unavailable.
+          }
+        }}
       /&gt;
     &lt;/main&gt;
   )
@@ -229,7 +246,7 @@ console.log(session.toMarkdown())</code></pre>
           <li><b>300</b> blocks in one format request</li>
           <li><b>None</b> no model included</li>
         </ul>
-        <p class="facts-source">554 JavaScript tests and 61 Python tests</p>
+        <p class="facts-source">555 JavaScript tests and 61 Python tests</p>
       </div>
       <p class="limit">Your app handles accounts and storage.</p>
       <div class="links">
