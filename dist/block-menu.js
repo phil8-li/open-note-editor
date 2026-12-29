@@ -1,6 +1,7 @@
 "use client";
 
 // src/block-menu.tsx
+import { executeTurnIntoBlocks } from "./turn-into.js";
 import { SuggestionMenu } from "@blocknote/core/extensions";
 import { useBlockNoteEditor, useDictionary, useEditorState, useExtension } from "@blocknote/react";
 import { closeHistory } from "@tiptap/pm/history";
@@ -35,7 +36,6 @@ import {
   createDuplicateBlocksTransaction,
   dispatchEditableTransaction,
   executeTableMenuAction,
-  executeTurnIntoBlocks,
   findBlockInDoc,
   findBlockOpportunity,
   formatDeleteLabel,

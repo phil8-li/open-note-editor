@@ -15,9 +15,10 @@ import {
   type ReactNode, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
 } from "react"
 import {
-  canTurnIntoBlocks, createBlockAlignmentTransaction, dispatchEditableTransaction, executeTurnIntoBlocks, isTurnIntoMatch,
+  canTurnIntoBlocks, createBlockAlignmentTransaction, dispatchEditableTransaction, isTurnIntoMatch,
   resolveAlignmentState, TURN_INTO_BLOCK_TYPES, turnIntoUpdateFor, type BlockLike,
 } from "./block-actions.ts"
+import { executeTurnIntoBlocks } from "./turn-into.ts"
 import { ColorSwatchGrid } from "./lazy-menu.tsx"
 import {
   AlignCenterIcon, AlignJustifyIcon, AlignLeftIcon, AlignRightIcon, BaselineIcon, BLOCK_TYPE_ICONS, BoldIcon,

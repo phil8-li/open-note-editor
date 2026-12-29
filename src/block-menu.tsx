@@ -7,6 +7,7 @@
  * SelectionBookmark focus restoration, and single-pass document capability checks.
  */
 import type { Block } from "@blocknote/core"
+import { executeTurnIntoBlocks } from "./turn-into.ts"
 import { SuggestionMenu } from "@blocknote/core/extensions"
 import { useBlockNoteEditor, useDictionary, useEditorState, useExtension } from "@blocknote/react"
 import { closeHistory } from "@tiptap/pm/history"
@@ -43,7 +44,6 @@ import {
   createDuplicateBlocksTransaction,
   dispatchEditableTransaction,
   executeTableMenuAction,
-  executeTurnIntoBlocks,
   findBlockInDoc,
   findBlockOpportunity,
   formatDeleteLabel,

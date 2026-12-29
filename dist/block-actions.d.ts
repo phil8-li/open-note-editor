@@ -17,6 +17,7 @@ export type BlockLike = {
 };
 export type BlockAlignmentChoice = "justify" | "left" | "center" | "right";
 export type AlignmentMenuState = Record<BlockAlignmentChoice, boolean>;
+export declare const TURN_INTO_COMPATIBLE_TYPES: Set<string>;
 /** The 10 catalog entries rendered in the 5×2 Turn-into icon grid, in canonical catalog order. */
 export declare const TURN_INTO_BLOCK_TYPES: readonly NoteBlockType[];
 export declare function defaultBlockId(): string;
@@ -309,15 +310,6 @@ export declare function resolveAlignmentState(blocks: readonly BlockLike[], note
  * `closeHistory` transaction so explicit "Left" vs "Justify (note default)" is undoable in one step.
  */
 export declare function createBlockAlignmentTransaction(state: EditorState, targetBlockIds: readonly string[], choice: BlockAlignmentChoice, noteTextJustify: TextJustifyMode): Transaction | null;
-/**
- * Shared Turn-into execution helper used by both the Selection bar and the Block actions menu.
- * Revalidates that all target IDs still exist in `state.doc` and remain compatible before editing.
- */
-export declare function executeTurnIntoBlocks(editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
-targetBlockIds: readonly string[], update: {
-    type: string;
-    props?: Record<string, unknown>;
-}): boolean;
 export declare function findBlockOpportunity(opportunities: readonly FormatOpportunity[], targetBlockIds: readonly string[]): FormatOpportunity | null;
 export declare function formatDeleteLabel(count: number): string;
 export declare function formatTurnIntoTooltip(entry: NoteBlockType, apple?: boolean): {

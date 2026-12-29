@@ -5,8 +5,9 @@
  */
 import type { Block, BlockNoteEditor } from "@blocknote/core"
 import {
-  createDeleteBlocksTransaction, createDuplicateBlocksTransaction, dispatchEditableTransaction, executeTurnIntoBlocks,
+  createDeleteBlocksTransaction, createDuplicateBlocksTransaction, dispatchEditableTransaction,
 } from "../../src/block-actions.ts"
+import { executeTurnIntoBlocks } from "../../src/turn-into.ts"
 
 export type Editor = BlockNoteEditor<any, any, any> // eslint-disable-line @typescript-eslint/no-explicit-any
 type AnyBlock = Block<any, any, any> // eslint-disable-line @typescript-eslint/no-explicit-any
