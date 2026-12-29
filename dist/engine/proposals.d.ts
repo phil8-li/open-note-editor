@@ -28,6 +28,15 @@ export type NoteHunkConflict = {
     blockId: string | null;
     reason: "block-missing" | "block-changed" | "text-changed" | "needs-hunk";
 };
+/**
+ * What happened to one approved hunk. `applied` and `moved` are in the transaction, the others are not.
+ * `blockId` names the block that decided it.
+ */
+export type NoteHunkOutcome = {
+    hunkId: string;
+    blockId: string | null;
+    outcome: "applied" | "moved" | "changed" | "duplicate" | "deleted";
+};
 export declare function validateProposal(proposal: unknown, skipCachedOps?: boolean): {
     proposal: NoteProposal;
     counters: {
@@ -65,6 +74,13 @@ export declare function acceptNoteProposal(state: EditorState, proposal: NotePro
     refused?: ({
         hunkId: string;
     } & NoteOperationRefusal)[];
+};
+/**
+ * Applies hunks that a person approved while reading `read`, in one undo step, and says for each hunk what happened.
+ * A hunk still counts when its block has the same id, type, text and formatting, also in a new place. A copy is never changed.
+ */
+export declare function applyApprovedNoteProposal(state: EditorState, read: ProseMirrorNode, proposal: NoteProposal, hunkIds?: readonly string[]): ReturnType<typeof acceptNoteProposal> & {
+    outcomes: NoteHunkOutcome[];
 };
 export declare function rejectNoteProposal(proposal: NoteProposal, hunkIds?: readonly string[]): NoteProposal;
 export declare function createNoteFormatProposal(doc: ProseMirrorNode, plan: unknown, input: {

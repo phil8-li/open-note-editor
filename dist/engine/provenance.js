@@ -10,31 +10,17 @@ var SOURCE_VERSION_KEYS = /* @__PURE__ */ new Set(["id", "version"]);
 var TEXT_RELOCATE_KEYS = /* @__PURE__ */ new Set(["id", "cell", "from", "to"]);
 var NOTE_PLACE_KEYS = /* @__PURE__ */ new Set(["before", "after", "inside", "at"]);
 var isCount = (value) => Number.isInteger(value) && value >= 0;
+function hasOnlyPlainProperties(value, isAllowed) {
+  return !Object.getOwnPropertySymbols(value).length && Object.entries(Object.getOwnPropertyDescriptors(value)).every(([key, d], index) => isAllowed(key, index) && !d.get && !d.set && (d.enumerable || key === "length"));
+}
 function isStrictPlainObject(value, allowed) {
-  if (!isPlainObject(value) || Object.getOwnPropertySymbols(value).length > 0) return false;
-  const descs = Object.getOwnPropertyDescriptors(value);
-  for (const key of Object.keys(descs)) {
-    const d = descs[key];
-    if (!d.enumerable || d.get || d.set || !allowed.has(key)) return false;
-  }
-  return true;
+  return isPlainObject(value) && hasOnlyPlainProperties(value, (key) => allowed.has(key));
 }
 function isStrictArray(value) {
-  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return false;
-  if (Object.getOwnPropertySymbols(value).length > 0) return false;
-  const descs = Object.getOwnPropertyDescriptors(value);
-  for (const key of Object.keys(descs)) {
-    if (key === "length") continue;
-    const idx = Number(key);
-    const d = descs[key];
-    if (!Number.isInteger(idx) || idx < 0 || idx >= value.length || String(idx) !== key || !d.enumerable || d.get || d.set) {
-      return false;
-    }
-  }
-  for (let i = 0; i < value.length; i++) {
-    if (!Object.hasOwn(descs, String(i))) return false;
-  }
-  return true;
+  return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype && hasOnlyPlainProperties(value, (key, index) => key === (index < value.length ? String(index) : "length"));
+}
+function readCell(cell) {
+  return isStrictArray(cell) && cell.length === 2 && isCount(cell[0]) && isCount(cell[1]) ? [cell[0], cell[1]] : null;
 }
 function validateUniqueProposal(proposal) {
   const { proposal: valid } = validateProposal(proposal);
@@ -49,11 +35,8 @@ function readSourcePlace(place) {
   if (!isStrictPlainObject(place, PLACE_KEYS)) return null;
   const { blockId, cell, from, to, quote } = place;
   if (blockId !== void 0 && !isValidId(blockId)) return null;
-  let cleanCell;
-  if (cell !== void 0) {
-    if (!Array.isArray(cell) || cell.length !== 2 || !isStrictArray(cell) || !isCount(cell[0]) || !isCount(cell[1])) return null;
-    cleanCell = [cell[0], cell[1]];
-  }
+  const cleanCell = cell === void 0 ? void 0 : readCell(cell);
+  if (cleanCell === null) return null;
   if (from === void 0 !== (to === void 0)) return null;
   if (from !== void 0 && (!isCount(from) || !isCount(to) || from > to)) return null;
   if (quote !== void 0 && typeof quote !== "string") return null;
@@ -211,11 +194,8 @@ function readReplaceTextPlace(place) {
   if (!isStrictPlainObject(place, TEXT_RELOCATE_KEYS)) return null;
   const { id, cell, from, to } = place;
   if (!isValidId(id) || !isCount(from) || !isCount(to) || from > to) return null;
-  let cleanCell;
-  if (cell !== void 0) {
-    if (!Array.isArray(cell) || cell.length !== 2 || !isStrictArray(cell) || !isCount(cell[0]) || !isCount(cell[1])) return null;
-    cleanCell = [cell[0], cell[1]];
-  }
+  const cleanCell = cell === void 0 ? void 0 : readCell(cell);
+  if (cleanCell === null) return null;
   return { id, ...cleanCell !== void 0 ? { cell: cleanCell } : {}, from, to };
 }
 function readBlockPlace(place) {
@@ -226,10 +206,7 @@ function readBlockPlace(place) {
   if (k === "at") return place.at === "start" || place.at === "end" ? { at: place.at } : null;
   const target = place[k];
   if (!isValidId(target)) return null;
-  if (k === "before") return { before: target };
-  if (k === "after") return { after: target };
-  if (k === "inside") return { inside: target };
-  return null;
+  return { [k]: target };
 }
 function relocateNoteHunk(doc, proposal, hunkId, place) {
   const valid = validateUniqueProposal(proposal);
@@ -252,15 +229,7 @@ function relocateNoteHunk(doc, proposal, hunkId, place) {
   if (operation.type === "replaceText") {
     const target = readReplaceTextPlace(place);
     if (!target) return refused("invalid-place");
-    next = {
-      type: "replaceText",
-      id: target.id,
-      ...target.cell !== void 0 ? { cell: target.cell } : {},
-      from: target.from,
-      to: target.to,
-      expect: operation.expect,
-      text: operation.text
-    };
+    next = { type: "replaceText", ...target, expect: operation.expect, text: operation.text };
   } else if (operation.type === "insert") {
     const target = readBlockPlace(place);
     if (!target) return refused("invalid-place");

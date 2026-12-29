@@ -72,32 +72,24 @@ const NOTE_PLACE_KEYS = new Set(["before", "after", "inside", "at"])
 
 const isCount = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0
 
-function isStrictPlainObject(value: unknown, allowed: ReadonlySet<string>): value is Record<string, unknown> {
-  if (!isPlainObject(value) || Object.getOwnPropertySymbols(value).length > 0) return false
-  const descs = Object.getOwnPropertyDescriptors(value)
-  for (const key of Object.keys(descs)) {
-    const d = descs[key]
-    if (!d.enumerable || d.get || d.set || !allowed.has(key)) return false
-  }
-  return true
+/** Only own, enumerable data properties: no accessor runs and nothing hides. */
+function hasOnlyPlainProperties(value: object, isAllowed: (key: string, index: number) => boolean): boolean {
+  return !Object.getOwnPropertySymbols(value).length && Object.entries(Object.getOwnPropertyDescriptors(value))
+    .every(([key, d], index) => isAllowed(key, index) && !d.get && !d.set && (d.enumerable || key === "length"))
 }
 
+function isStrictPlainObject(value: unknown, allowed: ReadonlySet<string>): value is Record<string, unknown> {
+  return isPlainObject(value) && hasOnlyPlainProperties(value, key => allowed.has(key))
+}
+
+/** The own keys of an array without holes or extra properties are `0`, `1`, … and then `length`. */
 function isStrictArray(value: unknown): value is readonly unknown[] {
-  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return false
-  if (Object.getOwnPropertySymbols(value).length > 0) return false
-  const descs = Object.getOwnPropertyDescriptors(value)
-  for (const key of Object.keys(descs)) {
-    if (key === "length") continue
-    const idx = Number(key)
-    const d = descs[key]
-    if (!Number.isInteger(idx) || idx < 0 || idx >= value.length || String(idx) !== key || !d.enumerable || d.get || d.set) {
-      return false
-    }
-  }
-  for (let i = 0; i < value.length; i++) {
-    if (!Object.hasOwn(descs, String(i))) return false
-  }
-  return true
+  return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype
+    && hasOnlyPlainProperties(value, (key, index) => key === (index < value.length ? String(index) : "length"))
+}
+
+function readCell(cell: unknown): [number, number] | null {
+  return isStrictArray(cell) && cell.length === 2 && isCount(cell[0]) && isCount(cell[1]) ? [cell[0], cell[1]] : null
 }
 
 function validateUniqueProposal(proposal: unknown): NoteProposal {
@@ -114,11 +106,8 @@ function readSourcePlace(place: unknown): NoteSourcePlace | null {
   if (!isStrictPlainObject(place, PLACE_KEYS)) return null
   const { blockId, cell, from, to, quote } = place
   if (blockId !== undefined && !isValidId(blockId)) return null
-  let cleanCell: [number, number] | undefined
-  if (cell !== undefined) {
-    if (!Array.isArray(cell) || cell.length !== 2 || !isStrictArray(cell) || !isCount(cell[0]) || !isCount(cell[1])) return null
-    cleanCell = [cell[0], cell[1]]
-  }
+  const cleanCell = cell === undefined ? undefined : readCell(cell)
+  if (cleanCell === null) return null
   if ((from === undefined) !== (to === undefined)) return null
   if (from !== undefined && (!isCount(from) || !isCount(to) || from > to)) return null
   if (quote !== undefined && typeof quote !== "string") return null
@@ -319,11 +308,8 @@ function readReplaceTextPlace(
   if (!isStrictPlainObject(place, TEXT_RELOCATE_KEYS)) return null
   const { id, cell, from, to } = place
   if (!isValidId(id) || !isCount(from) || !isCount(to) || from > to) return null
-  let cleanCell: [number, number] | undefined
-  if (cell !== undefined) {
-    if (!Array.isArray(cell) || cell.length !== 2 || !isStrictArray(cell) || !isCount(cell[0]) || !isCount(cell[1])) return null
-    cleanCell = [cell[0], cell[1]]
-  }
+  const cleanCell = cell === undefined ? undefined : readCell(cell)
+  if (cleanCell === null) return null
   return { id, ...(cleanCell !== undefined ? { cell: cleanCell } : {}), from, to }
 }
 
@@ -335,10 +321,7 @@ function readBlockPlace(place: unknown): NotePlace | null {
   if (k === "at") return place.at === "start" || place.at === "end" ? { at: place.at } : null
   const target = place[k]
   if (!isValidId(target)) return null
-  if (k === "before") return { before: target }
-  if (k === "after") return { after: target }
-  if (k === "inside") return { inside: target }
-  return null
+  return { [k]: target } as NotePlace
 }
 
 /**
@@ -373,15 +356,7 @@ export function relocateNoteHunk(
   if (operation.type === "replaceText") {
     const target = readReplaceTextPlace(place)
     if (!target) return refused("invalid-place")
-    next = {
-      type: "replaceText",
-      id: target.id,
-      ...(target.cell !== undefined ? { cell: target.cell } : {}),
-      from: target.from,
-      to: target.to,
-      expect: operation.expect,
-      text: operation.text,
-    }
+    next = { type: "replaceText", ...target, expect: operation.expect, text: operation.text }
   } else if (operation.type === "insert") {
     const target = readBlockPlace(place)
     if (!target) return refused("invalid-place")

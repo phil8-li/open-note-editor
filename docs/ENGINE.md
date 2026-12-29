@@ -212,6 +212,55 @@ The steps are `createNoteProposal`, `extendNoteProposal` (each operation becomes
 | `text-changed` | The expected text is not there, or is there more than once | Relocate a `replaceText` to an explicit range, or propose again from the current note |
 | `needs-hunk` | An earlier hunk was not accepted (or failed strict verification) | With a strict ledger, check `refused` first; otherwise accept the hunks in `needs` too |
 
+### Approve once
+
+A person reads a proposal and approves it. Meanwhile the note changes. `applyApprovedNoteProposal` applies each approved hunk whose block is still the same, and says for each hunk what happened. Nobody has to approve the unchanged ones again. Pass the document that the person approved as `read`:
+
+```js
+import { applyApprovedNoteProposal, createNoteProposal, createNoteSession, extendNoteProposal, finishNoteProposal, noteBlocks } from "@phil8-li/open-note-editor/engine"
+
+const session = createNoteSession(["Water", "Weeds", "Tools", "Seeds", "Fence"].map(text => ({ id: text.toLowerCase(), type: "paragraph", content: text })))
+const read = session.state.doc
+const proposal = finishNoteProposal(extendNoteProposal(
+  createNoteProposal({ id: "headings", author: { kind: "agent", id: "helper" } }), read,
+  ["water", "weeds", "tools", "seeds", "fence"].map(id => ({ type: "update", id, blockType: "heading", props: { level: 2 } })),
+))
+
+// The person approves all five. Before that arrives, others edit the note.
+session.apply([
+  { type: "move", ids: ["weeds"], place: { at: "end" } },
+  { type: "replaceText", id: "tools", from: 0, to: 0, expect: "", text: "Sharp " },
+  { type: "insert", place: { at: "end" }, blocks: [{ id: "copy", type: "paragraph", content: "Seeds" }] },
+  { type: "remove", ids: ["seeds", "fence"] },
+])
+
+const { transaction, outcomes } = applyApprovedNoteProposal(session.state, read, proposal)
+if (transaction) session.dispatch(transaction)
+for (const { blockId, outcome } of outcomes) console.log(blockId, outcome)
+console.log(noteBlocks(session.state.doc).map(block => `${block.id}: ${block.type}`).join(", "))
+```
+
+```text
+water applied
+weeds moved
+tools changed
+seeds duplicate
+fence deleted
+water: heading, tools: paragraph, weeds: heading, copy: paragraph
+```
+
+| `outcome` | Applied | Meaning |
+| --- | --- | --- |
+| `applied` | Yes | The block has the same id, type, text, formatting and place |
+| `moved` | Yes, in the new place | Only the place is different: another parent, or another order among its old neighbours. An insert or a delete near it is not a move. After a swap of two neighbours, one of them has this label |
+| `changed` | No | The type, the text, a style or a property is different. For `replace`, `remove` and `move` a block below it counts too, because the hunk would lose that edit. Also a hunk that needs one that was not applied: see `conflicts` |
+| `duplicate` | No | The hunk was applied before, the id is in the note twice, or the block is gone and a new block has the same content. A copy is never changed, because equal text does not prove the same paragraph |
+| `deleted` | No | The block, or the block that gives an `insert` its place, is gone |
+
+- All applied hunks are one undo step. It takes back nothing else.
+- The result also has everything that `acceptNoteProposal` returns. The difference: `acceptNoteProposal` finds the words of a `replaceText` again in a paragraph that was edited, and this function does not.
+- To leave out hunks with an old source, pass the ids that `reviewNoteProposal` calls `valid` as the last argument.
+
 ### Per-hunk provenance and relocation
 
 Keep per-hunk source versions in a companion `NoteProvenance` JSON object beside the proposal. `NoteProposal` stays unchanged and strict. `reviewNoteProposal` is strictly read-only: it checks both source versions and document conflicts for every hunk, including transitive `needs` dependencies.
@@ -443,6 +492,7 @@ An anchor is a block id and an offset. It is JSON, so you can store it or send i
 | `checkNoteProposal(doc, proposal)` | Conflicts |
 | `previewNoteProposal(state, proposal, hunkIds?)` | `{ doc, conflicts }` |
 | `acceptNoteProposal(state, proposal, hunkIds?)` | `{ transaction, proposal, accepted, conflicts, refused? }`. `transaction` is null when nothing is left to do |
+| `applyApprovedNoteProposal(state, read, proposal, hunkIds?)` | The same, and `outcomes`: `{ hunkId, blockId, outcome }` for each hunk |
 | `bindNoteProvenance(proposal, entries)`, `readNoteProvenance(proposal, json)` | A validated, owned companion `NoteProvenance` record without changing the proposal JSON |
 | `reviewNoteProposal(doc, proposal, provenance, sources)` | Read-only `NoteHunkReview[]` with source status, transitive `through` dependencies, owned `entries`, and document `conflict` |
 | `relocateNoteHunk(doc, proposal, hunkId, place)` | `{ status: "relocated", hunkId, proposal, needs }` or `{ status: "refused", hunkId, reason }` |

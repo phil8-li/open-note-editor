@@ -48,6 +48,7 @@ export {
 export {
   acceptNoteProposal,
   appendNoteProposalText,
+  applyApprovedNoteProposal,
   checkNoteProposal,
   createNoteFormatProposal,
   createNoteProposal,
@@ -57,6 +58,7 @@ export {
   rejectNoteProposal,
   type NoteHunk,
   type NoteHunkConflict,
+  type NoteHunkOutcome,
   type NoteProposal,
   type NoteSource,
 } from "./proposals.ts"

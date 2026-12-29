@@ -244,6 +244,7 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | --- | --- | --- | --- |
 | `acceptNoteProposal` | function | `./engine` | Accepts the chosen ready hunks as one undo step. |
 | `appendNoteProposalText` | function | `./engine` | `(proposal: NoteProposal, hunkId: string, text: string): NoteProposal` |
+| `applyApprovedNoteProposal` | function | `./engine` | Applies hunks that a person approved while reading `read`, in one undo step, and says for each hunk what happened. |
 | `checkNoteProposal` | function | `./engine` | `(doc: ProseMirrorNode, proposal: NoteProposal): NoteHunkConflict[]` |
 | `createNoteFormatProposal` | function | `./engine` | `(doc: ProseMirrorNode, plan: unknown, input: { id: string; author: NoteAuthor; }): NoteProposal` |
 | `createNoteProposal` | function | `./engine` | `(input: { id: string; author: NoteAuthor; sources?: readonly NoteSource[]; }): NoteProposal` |
@@ -253,6 +254,7 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | `rejectNoteProposal` | function | `./engine` | `(proposal: NoteProposal, hunkIds?: readonly string[]): NoteProposal` |
 | `NoteHunk` | type | `./engine` |  |
 | `NoteHunkConflict` | type | `./engine` |  |
+| `NoteHunkOutcome` | type | `./engine` | What happened to one approved hunk. |
 | `NoteProposal` | type | `./engine` |  |
 | `NoteSource` | type | `./engine` |  |
 

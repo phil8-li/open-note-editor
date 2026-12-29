@@ -1,5 +1,5 @@
 import { closeHistory } from "@tiptap/pm/history"
-import type { Node as ProseMirrorNode, NodeType, Schema } from "@tiptap/pm/model"
+import type { Fragment, Node as ProseMirrorNode, NodeType, Schema } from "@tiptap/pm/model"
 import { TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state"
 import {
   formatNoteBlockPartialSelection,
@@ -26,7 +26,7 @@ export type SelectionRange = { from: number; to: number }
 export const VOICE_HISTORY_META_KEY = "openNoteEditorVoice"
 
 export type VoiceInsertionAnchor = {
-  /** Stable BlockNote `blockContainer` ID captured when Voice Mode started. */
+  /** ID of the BlockNote `blockContainer` around the place. A split can change it. Empty until a new block gets its ID. */
   blockId: string
   /** Offset inside the block's body content at capture time. */
   relativeOffset: number
@@ -75,7 +75,6 @@ function findEnclosingBlockContainer(
   }
   if (!targetNode || targetPos < 0) return null
   const blockId = typeof targetNode.attrs?.id === "string" ? targetNode.attrs.id : ""
-  if (!blockId) return null
   return { blockPos: targetPos, node: targetNode, blockId }
 }
 
@@ -84,13 +83,13 @@ function findBlockContainerById(
   blockId: string,
   hintPos?: number,
 ): { blockPos: number; node: ProseMirrorNode } | null {
-  if (!blockId) return null
   if (hintPos !== undefined && hintPos >= 0 && hintPos <= doc.content.size) {
     const hinted = findEnclosingBlockContainer(doc, hintPos)
-    if (hinted && hinted.blockId === blockId) {
+    if (hinted && (!blockId || hinted.blockId === blockId)) {
       return { blockPos: hinted.blockPos, node: hinted.node }
     }
   }
+  if (!blockId) return null
   let found: { blockPos: number; node: ProseMirrorNode } | null = null
   doc.descendants((node, pos) => {
     if (found) return false
@@ -106,7 +105,7 @@ function findBlockContainerById(
 /** Capture a stable block-ID + relative-offset anchor for later voice insertion. */
 export function captureVoiceInsertionAnchor(state: EditorState): VoiceInsertionAnchor | null {
   const found = findEnclosingBlockContainer(state.doc, state.selection.$from.pos)
-  if (!found) return null
+  if (!found?.blockId) return null
   const relativeOffset = Math.max(0, state.selection.$from.pos - (found.blockPos + 2))
   return {
     blockId: found.blockId,
@@ -116,32 +115,56 @@ export function captureVoiceInsertionAnchor(state: EditorState): VoiceInsertionA
   }
 }
 
+/** Where `offset` in `before` is in `after`, and how much of `before` is still there at both ends. */
+function followOffset(before: Fragment, after: Fragment, offset: number): { offset: number; same: number } {
+  const start = before.findDiffStart(after)
+  if (start === null) return { offset, same: before.size }
+  const { a, b } = before.findDiffEnd(after)!
+  // With repeated letters both ends can claim the same text.
+  const overlap = Math.max(0, start - Math.min(a, b)), end = a + overlap
+  return { offset: offset <= start ? offset : offset < end ? b + overlap : offset + after.size - before.size, same: start + before.size - end }
+}
+
+/** True for a binding that writes the whole note again for each remote change. */
+function rewritesNote(tr: Transaction): boolean {
+  let whole = false
+  tr.mapping.maps.forEach((map, i) => map.forEach((from, to) => { if (from === 0 && to === tr.docs[i].content.size) whole = true }))
+  return whole
+}
+
 /**
  * Map a captured `VoiceInsertionAnchor` through any local or remote ProseMirror transaction.
- * Preserves the exact block identity across peer insertions/deletions before the anchor, and
- * latches `valid: false` if the anchored block itself was deleted so a peer reusing the same ID
- * can never silently revive a stale anchor without explicit re-anchoring.
+ * The place stays between the same words: a split can take it into the new block, and a moved block takes it along.
+ * When the block was deleted, `valid` is false for ever. A new block with the same ID does not bring it back, also not
+ * in the same transaction: only an equal body proves a move.
  */
 export function mapVoiceInsertionAnchor(
   anchor: VoiceInsertionAnchor | null,
   tr: Transaction,
 ): VoiceInsertionAnchor | null {
-  if (!anchor) return null
-  if (!anchor.valid) return anchor
-  if (!tr.docChanged) return anchor
-  const mappedPos = Math.min(Math.max(0, tr.mapping.map(anchor.pos, 1)), tr.doc.content.size)
-  const located = findBlockContainerById(tr.doc, anchor.blockId, mappedPos)
-  if (!located) {
-    return { ...anchor, pos: mappedPos, valid: false }
+  if (!anchor?.valid || !tr.docChanged) return anchor
+  const old = findBlockContainerById(tr.before, anchor.blockId, anchor.pos), body = old?.node.firstChild
+  if (!old || !body) return { ...anchor, valid: false }
+  const offset = Math.min(anchor.relativeOffset, body.content.size)
+  const place = tr.mapping.mapResult(old.blockPos + 2 + offset, 1)
+  const found = place.deletedAcross ? null : findEnclosingBlockContainer(tr.doc, place.pos)
+  if (found) {
+    const { blockId, blockPos } = found
+    return { blockId, relativeOffset: Math.max(0, place.pos - blockPos - 2), pos: place.pos, valid: true }
   }
-  const body = located.node.firstChild
-  const maxRel = body ? body.content.size : 0
-  const clampedRel = Math.min(anchor.relativeOffset, maxRel)
-  const nextPos = Math.min(located.blockPos + 2 + clampedRel, tr.doc.content.size)
+
+  // The text around the place is gone. The block itself can still be there, or be in another place.
+  const inside = tr.mapping.mapResult(old.blockPos + 1, -1)
+  const kept = inside.deleted ? null : findEnclosingBlockContainer(tr.doc, inside.pos)
+  const now = kept ?? findBlockContainerById(tr.doc, anchor.blockId), nextBody = now?.node.firstChild
+  const next = nextBody && followOffset(body.content, nextBody.content, offset)
+  if (!next || !(kept || nextBody.eq(body) || (rewritesNote(tr) && next.same > 0 && next.same * 2 >= body.content.size))) {
+    return { ...anchor, pos: place.pos, valid: false }
+  }
   return {
-    blockId: anchor.blockId,
-    relativeOffset: clampedRel,
-    pos: nextPos,
+    blockId: kept?.blockId ?? anchor.blockId,
+    relativeOffset: next.offset,
+    pos: now.blockPos + 2 + next.offset,
     valid: true,
   }
 }

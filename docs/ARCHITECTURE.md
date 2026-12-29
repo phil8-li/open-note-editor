@@ -74,6 +74,7 @@ Each layer imports only what is below it. The document layer imports no React an
 | `src/sync.ts` | Plugin, rebase, server for tests, storage, loop |
 | `src/block-actions.ts` | The schema, and delete, duplicate, align, move |
 | `src/transactions.ts`, `src/auto-format.ts`, `src/operation-id.ts` | Format and voice builders, plan check, the rule for operation ids |
+| `src/approved-format.ts` | A format plan on a note that changed: the engine decides for each block, and the native nodes keep comment marks |
 | `src/block-window.ts`, `src/window-schema.ts` | Which blocks are in the page, and list numbers for them |
 | `src/note-editor.tsx` | The complete editor. `note-state.ts` opens a note in it, `note-snapshot.ts` reads it |
 | `src/use-voice-note.ts`, `src/voice-*.ts*`, `src/local-voice-provider.ts`, `src/external-voice-provider.ts` | Voice |

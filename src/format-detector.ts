@@ -90,6 +90,8 @@ type BlockEntry = {
   hasInlineList: boolean
   dense: boolean
   headingCandidate: boolean
+  /** The text ends with a colon, so it can introduce the paragraph below. */
+  colonLabel: boolean
   listIntentHeading: boolean
   sentenceCountAtLeast2: boolean
   excerpt: string
@@ -115,7 +117,7 @@ function analyzeBlockContainer(node: ProseMirrorNode): BlockEntry {
   if (!body) {
     const empty: BlockEntry = {
       id, kind: "", text: "", plain: false, isToggleable: false, isRich: false, visible: false,
-      hasOrdinal: false, hasInlineList: false, dense: false, headingCandidate: false,
+      hasOrdinal: false, hasInlineList: false, dense: false, headingCandidate: false, colonLabel: false,
       listIntentHeading: false, sentenceCountAtLeast2: false, excerpt: "",
     }
     blockAnalysisCache.set(node, empty)
@@ -126,7 +128,7 @@ function analyzeBlockContainer(node: ProseMirrorNode): BlockEntry {
   if (isRich) {
     const rich: BlockEntry = {
       id, kind, text: "", plain: false, isToggleable: false, isRich: true, visible: true,
-      hasOrdinal: false, hasInlineList: false, dense: false, headingCandidate: false,
+      hasOrdinal: false, hasInlineList: false, dense: false, headingCandidate: false, colonLabel: false,
       listIntentHeading: false, sentenceCountAtLeast2: false, excerpt: "",
     }
     blockAnalysisCache.set(node, rich)
@@ -136,6 +138,7 @@ function analyzeBlockContainer(node: ProseMirrorNode): BlockEntry {
   const visible = text.replaceAll("\uFFFC", "").trim().length > 0
   const isToggleable = Boolean(body.attrs?.isToggleable)
   const headingCandidate = visible && isSectionHeadingCandidateText(text)
+  const colonLabel = visible && isColonLabelText(text)
   const listIntentHeading = visible
     && (kind === "heading" || (kind === "paragraph" && headingCandidate))
     && LIST_INTENT_HEADING_RE.test(text)
@@ -164,6 +167,7 @@ function analyzeBlockContainer(node: ProseMirrorNode): BlockEntry {
     hasInlineList,
     dense,
     headingCandidate,
+    colonLabel,
     listIntentHeading,
     sentenceCountAtLeast2,
     excerpt: visible ? computeExcerpt(text) : "",
@@ -186,7 +190,12 @@ function evaluateEntryOpportunity(
     return makeOpportunity(entry.id, "parallel-list")
   }
   if (entry.dense) return makeOpportunity(entry.id, "dense-paragraph")
-  if (entry.headingCandidate && next && !next.isRich && TEXT_SIBLING_KINDS.has(next.kind)) {
+  if (!next || next.isRich || !TEXT_SIBLING_KINDS.has(next.kind)) return null
+  // "Name:" above "Robin" is a field, not a heading. Prose below makes the difference.
+  const isHeading = /[:：]\s*$/u.test(entry.text) && next.kind === "paragraph"
+    ? entry.colonLabel && introduces(entry.text, next.text)
+    : entry.headingCandidate
+  if (isHeading) {
     return makeOpportunity(entry.id, "section-heading")
   }
   return null
@@ -292,6 +301,22 @@ function isSectionHeadingCandidateText(text: string): boolean {
   if (/[\r\n.!?。！？]/u.test(trimmed)) return false
   if (HEADING_DISQUALIFYING_PREFIX_RE.test(trimmed)) return false
   return true
+}
+
+/** A line with a colon at its end can be longer than another heading, and can have a period in a number. */
+function isColonLabelText(text: string): boolean {
+  const trimmed = text.trim()
+  return trimmed.length >= 2 && trimmed.length <= 80
+    && /[:：]$/u.test(trimmed)
+    && !/^[:：]+$/u.test(trimmed)
+    && !/[\r\n\uFFFC。！？]|[.!?]["”'’)]*\s/u.test(trimmed)
+    && !HEADING_DISQUALIFYING_PREFIX_RE.test(trimmed)
+}
+
+/** True when `body` is prose that is at least twice as long as `label`. A CJK character counts as two letters. */
+function introduces(label: string, body: string): boolean {
+  const width = (text: string) => text.trim().length + (text.match(/[\u3040-\u30ff\u3400-\u9fff]/gu)?.length ?? 0)
+  return width(body) >= Math.max(40, 2 * width(label))
 }
 
 function isDenseParagraph(text: string, sentences: readonly string[]): boolean {

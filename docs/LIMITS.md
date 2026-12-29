@@ -153,7 +153,7 @@ The format functions throw a normal `Error` whose message is a sentence for the 
 
 | Message | Meaning |
 | --- | --- |
-| "The note changed. Request a new format." | The blocks to format changed after the request. Ask again. |
+| "The note changed. Request a new format." | Every block to format changed or is gone since the request. Ask again. |
 | "The format could not be checked. Try again. Your note has not changed." | The model changed words, left something out, or returned no valid JSON |
 | "This note is too long to format at once. Format a shorter note." | More than 300 blocks or 60,000 characters. Format a selection. |
 | "The format response is too large. Try again." | More than 200,000 characters |
