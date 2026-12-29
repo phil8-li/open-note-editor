@@ -688,7 +688,7 @@ function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
         "aria-label": "Block actions",
         "data-state": closing ? "closed" : "open",
         "data-scroll-more": hasScrollMore ? "true" : void 0,
-        className: "bn-menu-dropdown bn-drag-handle-menu one-block-menu",
+        className: "one-menu-surface bn-menu-dropdown bn-drag-handle-menu one-block-menu",
         style: {
           position: "fixed",
           left: menuPos.left,
@@ -1003,7 +1003,7 @@ function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
         role: "dialog",
         "aria-label": "Color",
         "data-state": "open",
-        className: "bn-menu-dropdown one-block-submenu one-color-popover",
+        className: "one-menu-surface bn-menu-dropdown one-block-submenu one-color-popover",
         style: {
           position: "fixed",
           left: submenuPos.left,
@@ -1032,7 +1032,7 @@ function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
         role: "menu",
         "aria-label": "Align",
         "data-state": "open",
-        className: "bn-menu-dropdown one-block-submenu",
+        className: "one-menu-surface bn-menu-dropdown one-block-submenu",
         style: {
           position: "fixed",
           left: submenuPos.left,
@@ -1123,7 +1123,7 @@ function BlockActionsMenu({ blockMenu, closing = false, onDismiss }) {
         role: "menu",
         "aria-label": `Table rows and columns (${tableContext.targetLabel})`,
         "data-state": "open",
-        className: "bn-menu-dropdown one-block-submenu",
+        className: "one-menu-surface bn-menu-dropdown one-block-submenu",
         style: {
           position: "fixed",
           left: submenuPos.left,

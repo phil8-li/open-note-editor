@@ -1,16 +1,16 @@
 "use client"
 
-import { FormattingToolbarExtension, SuggestionMenu } from "@blocknote/core/extensions"
+import { SuggestionMenu } from "@blocknote/core/extensions"
 import { useBlockNoteEditor, useEditorDOMElement, useExtension, useExtensionState } from "@blocknote/react"
 import { useEffect, useState } from "react"
 import { useEditorSurfaceState } from "./editor-surface-state.ts"
 import { createNoteKeyboardExtension } from "./keyboard.ts"
 import { lazyComponent } from "./lazy-component.tsx"
 
+export { NoteFormattingToolbarController } from "./selection-controller.tsx"
 export { NoteLinkToolbarController } from "./link-controller.tsx"
 
 const BlockHost = /* @__PURE__ */ lazyComponent(() => import("./block-menu.tsx").then(m => m.BlockMenuPopover))
-const SelectionBar = /* @__PURE__ */ lazyComponent(() => import("./selection-toolbar.tsx").then(m => m.NoteFormattingToolbarController))
 const SlashMenu = /* @__PURE__ */ lazyComponent(() => import("./insert-menu.tsx").then(m => m.NoteSlashMenuController))
 
 export const preloadBlockMenu = BlockHost.preload
@@ -36,19 +36,6 @@ export function NoteBlockMenuHost() {
     </div>
     {activated && <BlockHost />}
   </>
-}
-
-export function NoteFormattingToolbarController() {
-  const dom = useEditorDOMElement()
-  const show = useExtensionState(FormattingToolbarExtension)
-  const activated = useActivated(Boolean(show))
-  useEffect(() => {
-    if (!dom || activated) return
-    // Begin the load while the user is still dragging the selection.
-    dom.addEventListener("pointerdown", SelectionBar.preload, { once: true, passive: true })
-    return () => dom.removeEventListener("pointerdown", SelectionBar.preload)
-  }, [activated, dom])
-  return activated ? <SelectionBar /> : null
 }
 
 export function NoteSlashMenuController() {

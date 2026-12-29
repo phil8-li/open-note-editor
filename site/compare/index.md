@@ -52,6 +52,7 @@
 | --- | --- | --- | --- | --- |
 | `@phil8-li/open-note-editor` | JS/TS (client) | 127 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
 | `@phil8-li/open-note-editor/react` | JS/TS (client) | 178 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
+| `@phil8-li/open-note-editor/toolbar` | JS/TS (client) | 1 | React 19, OIL | Optional selection toolbar for a hosted BlockNote surface |
 | `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 145 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
 | `@phil8-li/open-note-editor/engine` | JS/TS (Node/SSR) | 35 | None | Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export |
 | `@phil8-li/open-note-editor/sync` | JS/TS (Node/browser) | 8 | None | Optional offline edits and several devices, with a server that you provide |
@@ -66,13 +67,13 @@
 | `@phil8-li/open-note-editor/fast-justify` | JS/TS (pure + PM) | 19 | None | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
 | `@phil8-li/open-note-editor/mobile-posture` | JS/TS (client) | 18 | React 19 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (27 package.json exports total).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Nine CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (29 package.json exports total).
 
 ## Supported runtimes and environments
 
 | Environment | Entry points | Requirements | Notes |
 | --- | --- | --- | --- |
-| React 19 and Next.js | Root (.), ./react | React 19+, Node.js 24+, "use client" boundary | Hydration-safe SSR loading skeleton; pass conditions: ["style"] when bundling with esbuild |
+| React 19 and Next.js | Root (.), ./react, ./toolbar | React 19+, Node.js 24+, "use client" boundary | Hydration-safe SSR loading skeleton; pass conditions: ["style"] when bundling with esbuild |
 | Node.js, route handlers, and AI agents | ./engine, ./sync, ./core, ./format-detector | Node.js 24+, ESM | Zero React, ODS, or OIL runtime imports; TypeScript with Bundler resolution, or NodeNext with skipLibCheck |
 | Modern web browsers (voice fallback) | ./browser-speech, ./core | Web Speech API (optional) | Explicit on-device or browser-managed processing; unsupported browsers fall back cleanly |
 | Optional local voice server | ./local-voice + server/ | Apple Silicon Mac, Python 3.12, uv | Runs on 127.0.0.1:8765 with ~4.4 GB model download; localhost-only CORS; 200 MB upload cap |
@@ -96,9 +97,9 @@ It is built for frontend and full-stack engineers creating React 19 or Next.js n
 
 Install it directly from its pinned GitHub codeload tarball URL with Node.js 24 or later. For the standalone React 19 editor, install the pinned open-note-editor tarball alongside its pinned open-design-system and open-icon-library peer tarballs. For headless Node.js formatting via ./core or hosted ./react, install only the open-note-editor tarball.
 
-### Which entry point should I import: root, ./react, ./engine, or ./core?
+### Which entry point should I import: root, ./react, ./toolbar, ./engine, or ./core?
 
-Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./engine (35 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer.
+Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./toolbar and ./toolbar.css with Open Icon Library to add the selection toolbar. Import ./engine (35 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer.
 
 ### What license does Open Note Editor use?
 
@@ -126,4 +127,4 @@ It has no cloud storage, no hosted backend, no CRDT and no shared cursors. The o
 
 ### How can I verify changes or contribute to the repository?
 
-Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 40 JavaScript test files / 554 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.
+Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 40 JavaScript test files / 561 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.

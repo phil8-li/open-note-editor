@@ -4,6 +4,10 @@ What the package bounds, what it does not promise, and what your app does for ea
 
 ## Known limits
 
+**Selection toolbar**
+
+On coarse pointers and at widths up to 560 px the compact controls stay in place. The desktop Comment shortcut ignores a caret, AltGr, key repeats and text composition. The callback receives no stored range. Capture the selection before moving focus and map it across later edits. Colors shows only the text and highlight styles supported by an editable schema. Clear formatting removes the toolbar’s inline styles and preserves links, host marks and block structure.
+
 **Protected blocks on the phone**
 
 - [Block protection](NATIVE-IOS.md#protected-blocks) applies to local edits and follows block ids, including temporary ids for the current file. The host chooses ids again when a file opens. Protection is never serialized. Check permissions separately when saving.

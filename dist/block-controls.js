@@ -733,7 +733,7 @@ function NoteTableHandleMenu(props) {
       tableHandles.addRowOrColumn(index, { orientation: "column", side });
     }
   };
-  return /* @__PURE__ */ jsxs(Components.Generic.Menu.Dropdown, { className: "bn-menu-dropdown bn-table-handle-menu", children: [
+  return /* @__PURE__ */ jsxs(Components.Generic.Menu.Dropdown, { className: "one-menu-surface bn-menu-dropdown bn-table-handle-menu", children: [
     /* @__PURE__ */ jsx(Components.Generic.Menu.Item, { className: "bn-menu-item", onClick: () => add(beforeSide), children: beforeLabel }),
     /* @__PURE__ */ jsx(Components.Generic.Menu.Item, { className: "bn-menu-item", onClick: () => add(afterSide), children: afterLabel }),
     /* @__PURE__ */ jsx(Components.Generic.Menu.Divider, {}),

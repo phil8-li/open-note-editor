@@ -54,21 +54,12 @@ function getViewportRect(padding = 0) {
   const height = vv?.height ?? window.innerHeight;
   return makeRect(left, top, left + Math.max(0, width - padding * 2), top + Math.max(0, height - padding * 2));
 }
-function getEditorSafeBoundaryRect(editor, padding = 8) {
-  const dom = editor.domElement;
-  const body = dom?.closest(".one-body");
-  if (!body) return void 0;
-  const editorRoot = dom?.closest(".one-editor");
-  const toolbar = editorRoot?.querySelector(".one-toolbar");
-  const vp = getViewportRect(padding);
-  const bodyRect = body.getBoundingClientRect();
-  let left = Math.max(vp.left, bodyRect.left);
-  let right = Math.min(vp.right, bodyRect.right);
-  let top = vp.top;
-  let bottom = vp.bottom;
-  const win = body.ownerDocument.defaultView;
-  let ancestor = body;
-  while (ancestor && ancestor !== body.ownerDocument.documentElement) {
+function getScrollportRect(start, padding, startRect) {
+  let { left, right, top, bottom } = getViewportRect(padding);
+  if (!start) return makeRect(left, top, right, bottom);
+  const win = start.ownerDocument.defaultView;
+  let ancestor = start;
+  while (ancestor && ancestor !== start.ownerDocument.documentElement) {
     const cs = win?.getComputedStyle(ancestor);
     if (cs) {
       const ovX = cs.overflowX;
@@ -76,25 +67,39 @@ function getEditorSafeBoundaryRect(editor, padding = 8) {
       const clipX = ovX === "hidden" || ovX === "clip" || ovX === "auto" || ovX === "scroll";
       const clipY = ovY === "hidden" || ovY === "clip" || ovY === "auto" || ovY === "scroll";
       if (clipX || clipY) {
-        const ar = ancestor === body ? bodyRect : ancestor.getBoundingClientRect();
+        const ar = ancestor === start && startRect ? startRect : ancestor.getBoundingClientRect();
         if (clipX) {
-          left = Math.max(left, ar.left + padding);
-          right = Math.min(right, ar.right - padding);
+          const scale = ancestor.offsetWidth ? ar.width / ancestor.offsetWidth : 1;
+          const edge = ar.left + (ancestor.clientLeft ?? 0) * scale;
+          left = Math.max(left, edge + padding);
+          right = Math.min(right, (ancestor.clientWidth ? edge + ancestor.clientWidth * scale : ar.right) - padding);
         }
         if (clipY) {
-          top = Math.max(top, ar.top + padding);
-          bottom = Math.min(bottom, ar.bottom - padding);
+          const scale = ancestor.offsetHeight ? ar.height / ancestor.offsetHeight : 1;
+          const edge = ar.top + (ancestor.clientTop ?? 0) * scale;
+          top = Math.max(top, edge + padding);
+          bottom = Math.min(bottom, (ancestor.clientHeight ? edge + ancestor.clientHeight * scale : ar.bottom) - padding);
         }
       }
     }
     ancestor = ancestor.parentElement;
   }
-  if (toolbar) {
-    const tr = toolbar.getBoundingClientRect();
-    if (tr.height > 0 && tr.bottom > 0) {
-      top = Math.max(top, tr.bottom + 4);
-    }
-  }
+  return makeRect(left, top, right, bottom);
+}
+function belowToolbar(rect, root) {
+  const toolbar = root?.querySelector(".one-toolbar")?.getBoundingClientRect();
+  return toolbar && toolbar.height > 0 && toolbar.bottom > 0 ? makeRect(rect.left, Math.max(rect.top, toolbar.bottom + 4), rect.right, rect.bottom) : rect;
+}
+function getEditorSafeBoundaryRect(editor, padding = 8) {
+  const dom = editor.domElement;
+  const body = dom?.closest(".one-body");
+  if (!body) return void 0;
+  const editorRoot = dom?.closest(".one-editor");
+  const bodyRect = body.getBoundingClientRect();
+  const scrollport = belowToolbar(getScrollportRect(body, padding, bodyRect), editorRoot);
+  const left = Math.max(scrollport.left, bodyRect.left);
+  const right = Math.min(scrollport.right, bodyRect.right);
+  let { top, bottom } = scrollport;
   if (bodyRect.top > top) {
     top = bodyRect.top;
   }
@@ -122,8 +127,6 @@ function getEditorSafeBoundaryRect(editor, padding = 8) {
       bottom = Math.min(bottom, siblingLimit);
     }
   }
-  if (right < left) right = left;
-  if (bottom < top) bottom = top;
   return makeRect(left, top, right, bottom);
 }
 function flipPlacementVertical(placement) {
@@ -134,6 +137,7 @@ function flipPlacementVertical(placement) {
 function noteToolbarMiddleware(editor, distance = 8, padding = 8, options) {
   const maxBlockVar = options?.maxBlockVar;
   const minHeight = options?.minHeight ?? 64;
+  const getBoundary = () => options?.selection ? belowToolbar(getScrollportRect(editor.domElement, padding), editor.domElement?.closest(".one-editor")) : getEditorSafeBoundaryRect(editor, padding);
   const middlewares = [
     {
       name: "oneOffset",
@@ -149,7 +153,7 @@ function noteToolbarMiddleware(editor, distance = 8, padding = 8, options) {
     {
       name: "oneFlip",
       async fn(state) {
-        const safe = getEditorSafeBoundaryRect(editor, padding) ?? getViewportRect(padding);
+        const safe = getBoundary() ?? getViewportRect(padding);
         const prev = state.middlewareData?.oneFlip;
         if (prev?.done) return {};
         const floating = state.elements?.floating;
@@ -215,7 +219,7 @@ function noteToolbarMiddleware(editor, distance = 8, padding = 8, options) {
   middlewares.push({
     name: "oneShift",
     async fn(state) {
-      const boundary = getEditorSafeBoundaryRect(editor, padding);
+      const boundary = getBoundary();
       let x = state.x;
       let y = state.y;
       if (boundary) {
@@ -227,6 +231,7 @@ function noteToolbarMiddleware(editor, distance = 8, padding = 8, options) {
         else if (bd.right > 0) x -= bd.right;
         if (bd.top > 0) y += bd.top;
         else if (bd.bottom > 0) y -= bd.bottom;
+        if (options?.selection) return { x, y };
       }
       const vp = await state.platform.detectOverflow(
         { ...state, x, y },

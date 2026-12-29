@@ -27,7 +27,7 @@ It has no backend, no accounts and no storage. It has no CRDT, no Yjs, no shared
 
 `package.json` asks for Node.js 24 or later. The archive of one commit is the package.
 
-For the editor with its own interface, install it with its two UI packages:
+For the full editor, install both UI packages. For the [selection toolbar](docs/API.md#selection-toolbar-in-a-custom-surface) alone, omit Open Design System and import `./toolbar.css`.
 
 ```sh
 npm install \

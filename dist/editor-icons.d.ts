@@ -10,6 +10,7 @@ export type NoteIconProps = Omit<SVGProps<SVGSVGElement>, "ref"> & {
     size?: number | string;
 };
 export type NoteIcon = ForwardRefExoticComponent<NoteIconProps & RefAttributes<SVGSVGElement>>;
+export declare const ClearIcon: NoteIcon;
 /** Six-dot grip, filled so it reads at 16px (the dots are the drag affordance, not strokes). */
 export declare const GripVerticalIcon: NoteIcon;
 export declare const TextIcon: NoteIcon;

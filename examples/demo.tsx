@@ -975,6 +975,7 @@ function Demo() {
           voice={voice} voiceServerUrl={VOICE_SERVER} voiceHandleRef={voiceHandle}
           formatVoice={formatter === "rules" ? rulesFormatter : undefined}
           editorRef={editorRef}
+          onComment={mobile ? undefined : () => window.alert("Comment requested for the selection. This demo saves no comments.")}
           onChange={save} />
       </div>
       {!isVoiceTab && !mobile && voiceBar}

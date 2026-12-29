@@ -3,7 +3,7 @@ import test from "node:test"
 import { Schema } from "@tiptap/pm/model"
 import { EditorState, TextSelection } from "@tiptap/pm/state"
 import { getEditorSurfaceStore, isSurfaceBlockingAiForEditor, resolveSafeSelectionBookmark } from "../dist/editor-surface-state.js"
-import { clampMenuViewportPosition, getEditorSafeBoundaryRect } from "../dist/floating-position.js"
+import { clampMenuViewportPosition, getEditorSafeBoundaryRect, noteToolbarMiddleware } from "../dist/floating-position.js"
 
 const schema = new Schema({
   nodes: {
@@ -91,4 +91,63 @@ test("safe boundaries measure clipping ancestors but skip visible ones and reuse
   const safe = getEditorSafeBoundaryRect(editor, 8)
   assert.equal(bodyReads, 1)
   assert.deepEqual([safe.left, safe.right, safe.top, safe.bottom], [28, 792, 18, 492])
+})
+
+test("selection bar flips before clamping when neither side fits the scrollport", async () => {
+  const scrollport = { top: 50, left: 40, right: 900, bottom: 800 }
+  const body = {
+    ownerDocument: { defaultView: { getComputedStyle: node => node.style } },
+    style: { overflowX: "visible", overflowY: "visible" },
+    getBoundingClientRect: () => ({ top: 184, left: 100, right: 820, bottom: 600 }),
+    parentElement: { style: { overflowX: "auto", overflowY: "auto" }, getBoundingClientRect: () => scrollport },
+  }
+  const editor = { domElement: { ownerDocument: body.ownerDocument, parentElement: body, closest: selector => selector === ".one-body" ? body : null } }
+  const [offset, flip, shift] = noteToolbarMiddleware(editor, 8, 8, { selection: true })
+  const selection = { top: 200, bottom: 320, left: 610, right: 680 }
+  const state = {
+    placement: "top-start", x: selection.left, y: selection.top - 46,
+    elements: { reference: { getBoundingClientRect: () => selection } },
+    rects: { floating: { width: 400, height: 46 } },
+    platform: { detectOverflow: ({ x, y }, { boundary }) => ({
+      left: boundary.left - x, right: x + 400 - boundary.right, top: boundary.top - y, bottom: y + 46 - boundary.bottom,
+    }) },
+  }
+  assert.equal((await flip.fn(state)).reset, undefined)
+  assert.deepEqual(await shift.fn({ ...state, ...offset.fn(state) }), { x: 492, y: 146 })
+  scrollport.top = 165
+  assert.equal((await flip.fn(state)).reset.placement, "bottom-start")
+  state.placement = "bottom-start"
+  state.y = selection.bottom
+  scrollport.bottom = 357
+  assert.deepEqual(await shift.fn({ ...state, ...offset.fn(state) }), { x: 492, y: 303 })
+  selection.top = 40
+  selection.bottom = 850
+  assert.deepEqual(await shift.fn({ ...state, y: 858 }), { x: 492, y: 303 })
+  assert.deepEqual(await shift.fn({ ...state, placement: "top-start", y: -14 }), { x: 492, y: 173 })
+})
+
+test("the selection bar excludes the sticky toolbar even when the body does not clip", async () => {
+  const toolbar = { getBoundingClientRect: () => ({ bottom: 60, height: 40 }) }
+  const root = { querySelector: selector => selector === ".one-toolbar" ? toolbar : null }
+  const domElement = { ownerDocument: {}, closest: selector => selector === ".one-editor" ? root : null }
+  const [, flip] = noteToolbarMiddleware({ domElement }, 8, 8, { selection: true })
+  const result = await flip.fn({
+    placement: "top", elements: { reference: { getBoundingClientRect: () => ({ top: 116, bottom: 138 }) } },
+    rects: { floating: { height: 46 } },
+  })
+  assert.equal(result.reset?.placement, "bottom")
+})
+
+test("selection clipping scales client dimensions, borders and scrollbar gutters into viewport coordinates", async () => {
+  const domElement = {
+    ownerDocument: { defaultView: { getComputedStyle: () => ({ overflowX: "auto", overflowY: "auto" }) } },
+    closest: () => null,
+    offsetWidth: 500, offsetHeight: 400, clientLeft: 4, clientTop: 2, clientWidth: 480, clientHeight: 380,
+    getBoundingClientRect: () => ({ left: 20, top: 40, width: 750, height: 600, right: 770, bottom: 640 }),
+  }
+  const [, , shift] = noteToolbarMiddleware({ domElement }, 8, 8, { selection: true })
+  await shift.fn({ x: 50, y: 100, platform: { detectOverflow: (_, { boundary }) => {
+    assert.deepEqual([boundary.left, boundary.top, boundary.right, boundary.bottom], [34, 51, 738, 605])
+    return {}
+  } } })
 })

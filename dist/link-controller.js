@@ -155,7 +155,7 @@ function captureLinkDraft(editor) {
     isExisting: Boolean(existingUrl)
   };
 }
-function NoteLinkToolbarController() {
+function NoteLinkToolbarController({ selectionOnly = false } = {}) {
   const editor = useBlockNoteEditor();
   const editorDOMElement = useEditorDOMElement();
   const formattingToolbar = useExtension(FormattingToolbarExtension);
@@ -196,9 +196,8 @@ function NoteLinkToolbarController() {
     setDraft(next);
   }, [editor, formattingToolbar, surfaceStore]);
   useEffect(() => {
-    const active = Boolean(draft);
-    showSelection(active, "oneLinkPopover");
-    if (active) {
+    if (draft) {
+      showSelection(true, "oneLinkPopover");
       if (ownerTokenRef.current === void 0) {
         ownerTokenRef.current = surfaceStore.acquireSurface("linkDraftOpen");
       }
@@ -235,7 +234,8 @@ function NoteLinkToolbarController() {
     if (!editorDOMElement) return;
     const apple = isApplePlatform();
     const onKeyDown = (event) => {
-      if (event.altKey || event.shiftKey || event.repeat) return;
+      if (event.altKey || event.shiftKey || event.repeat || event.isComposing || editor.prosemirrorView.composing) return;
+      if (selectionOnly && !formattingToolbar.store.state) return;
       const mod = apple ? event.metaKey && !event.ctrlKey : event.ctrlKey || event.metaKey;
       if (!mod || event.key.toLowerCase() !== "k") return;
       if (!editor.isEditable || !linkSchemaEnabled(editor)) return;
@@ -250,7 +250,7 @@ function NoteLinkToolbarController() {
     const onPointerOver = (event) => {
       if (event.target?.closest?.("a[href]")) NoteLinkToolbar.preload();
     };
-    editorDOMElement.addEventListener("pointerover", onPointerOver);
+    if (!selectionOnly) editorDOMElement.addEventListener("pointerover", onPointerOver);
     editorDOMElement.addEventListener("keydown", onKeyDown, true);
     editorDOMElement.addEventListener(OPEN_LINK_EVENT, onOpenEvent);
     return () => {
@@ -258,7 +258,7 @@ function NoteLinkToolbarController() {
       editorDOMElement.removeEventListener("keydown", onKeyDown, true);
       editorDOMElement.removeEventListener(OPEN_LINK_EVENT, onOpenEvent);
     };
-  }, [editor, editorDOMElement, openDraft]);
+  }, [editor, editorDOMElement, formattingToolbar, openDraft, selectionOnly]);
   const restoreCaret = useCallback((target) => {
     setDraft(null);
     setDraftError(null);
@@ -348,7 +348,7 @@ function NoteLinkToolbarController() {
     elementProps: { className: "one-z-tooltip-layer" }
   }), [draft, editor, restoreCaret, toolbarTransition]);
   return /* @__PURE__ */ jsxs(Fragment, { children: [
-    isEditable ? /* @__PURE__ */ jsx(LinkToolbarController, { linkToolbar: NoteLinkToolbar, floatingUIOptions: linkToolbarFloating }) : /* @__PURE__ */ jsx(ReadOnlyLinkToolbarHost, { editor }),
+    !selectionOnly && (isEditable ? /* @__PURE__ */ jsx(LinkToolbarController, { linkToolbar: NoteLinkToolbar, floatingUIOptions: linkToolbarFloating }) : /* @__PURE__ */ jsx(ReadOnlyLinkToolbarHost, { editor })),
     /* @__PURE__ */ jsx(PositionPopover, { position: draft?.range, ...draftFloating, children: draft && isEditable && /* @__PURE__ */ jsx("div", { className: "bn-form-popover one-link-popover", children: /* @__PURE__ */ jsx(
       LinkFormFields,
       {

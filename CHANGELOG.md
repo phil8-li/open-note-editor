@@ -4,6 +4,8 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 
 ## Unreleased
 
+- The [desktop selection toolbar](docs/API.md#selection-toolbar-in-a-custom-surface) shows the current style, list and alignment controls, and a More menu. Pass `onComment` for Comment and Mod+Alt+M, or `toolbarItems` for custom controls. Import `NoteFormattingToolbarController` from `./toolbar` and load `./toolbar.css` for a custom surface. The full editor already includes these styles. Editing a link preserves the text outside the selection. Comment keeps the selection highlighted while the field has focus. `./react` still needs neither UI package.
+
 - Hosts with an exhaustive switch over `NoteFormatError` or `NoteOperationError.Code` must handle the new `.protectedBlock` case.
 
 - [Phone editors](docs/NATIVE-IOS.md#protected-blocks) now protect read-only blocks, host-selected ids and their descendants. Edits across them are refused as a whole. Selection and copy remain available.

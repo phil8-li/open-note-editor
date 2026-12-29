@@ -34,6 +34,8 @@ type OpenLinkEventDetail = {
 export declare function requestSelectionLinkPopover(editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
 detail?: OpenLinkEventDetail): void;
 export declare function linkSchemaEnabled(editor: BlockNoteEditor<any, any, any>): boolean;
-/** Mounted inside `NoteEditorSurface` (which is rendered with `linkToolbar={false}`). */
-export declare function NoteLinkToolbarController(): import("react").JSX.Element;
+/** A custom surface keeps its own hover/caret toolbar and shares only the range editor. */
+export declare function NoteLinkToolbarController({ selectionOnly }?: {
+    selectionOnly?: boolean;
+}): import("react").JSX.Element;
 export {};

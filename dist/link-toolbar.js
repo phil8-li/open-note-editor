@@ -2,7 +2,6 @@
 
 // src/link-toolbar.tsx
 import { useBlockNoteEditor, useComponentsContext, useEditorState } from "@blocknote/react";
-import { CopyIcon, ExternalLink, Link2, Pencil } from "@phil8-li/open-icon-library/react";
 import {
   cloneElement,
   createElement,
@@ -15,6 +14,7 @@ import {
   useState
 } from "react";
 import { createPortal } from "react-dom";
+import { CopyIcon, ExternalLink, Link2, Pencil } from "@phil8-li/open-icon-library/react";
 import { TextIcon } from "./editor-icons.js";
 import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.js";
 import { NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.js";

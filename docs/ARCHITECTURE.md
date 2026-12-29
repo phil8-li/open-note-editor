@@ -6,7 +6,7 @@
 Your app: accounts, storage, permission, model calls, sync server
    │ blocks, NoteFile, plans, proposals, batches          ▲ snapshots, transactions, conflicts
    ▼                                                      │
-┌ Interface  src/note-editor.tsx, src/voice-mode.tsx, menus, animations      entries . and ./react ┐
+┌ Interface  src/note-editor.tsx, src/voice-mode.tsx, menus, animations   .    ./react   ./toolbar ┐
 │    mounts BlockNote, wires formats and voice, shows messages                                     │
 ├ Optional   src/sync.ts                                                      entry ./sync         ┤
 │    a plugin with the unsent steps, the rebase, storage, the loop                                 │

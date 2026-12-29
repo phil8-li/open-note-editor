@@ -1,0 +1,10 @@
+import type { BlockNoteEditor } from "@blocknote/core";
+import { type EditorState } from "@tiptap/pm/state";
+import type { BlockLike } from "./block-actions.ts";
+export declare const COMPACT_TOOLBAR_QUERY = "(pointer: coarse), (max-width: 560px)";
+export declare function selectedTextBlocks({ doc, selection }: EditorState): BlockLike[];
+export declare const COLOR_KINDS: readonly ["textColor", "backgroundColor"];
+export declare function selectionColorKinds(editor: BlockNoteEditor<any, any, any>): ("textColor" | "backgroundColor")[];
+export declare function clearSelectionFormatting(state: EditorState): import("prosemirror-state").Transaction | null;
+export declare function canComment(state: EditorState): boolean;
+export declare function isCommentShortcut(event: KeyboardEvent, apple?: boolean): boolean;
