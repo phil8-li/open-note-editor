@@ -274,7 +274,11 @@ function buildIndexMd(entity, dateModified) {
     "",
     "## Live browser playground and demo",
     "",
-    `[Check that no word changed](${entity.url}#demo) formats meeting notes, English and Chinese, or your own text locally. A fourth example shows a rejected change.`,
+    "**Format sample** turns three reminders into a list and checks every character. Undo restores the paragraph. [See the check in action](" + entity.url + "#story).",
+    "",
+    "Your app supplies accounts, storage, permissions and any sync server or model calls.",
+    "",
+    `[Try it with your own words](${entity.url}#demo) starts with an editable note. The sample uses the local formatter without a model. Other examples show meeting notes, English and Chinese, and a rejected change.`,
     "",
     `The full-screen editor at [${entity.demoUrl}](${entity.demoUrl}) runs in the browser with ${c.demoSampleNotes} sample notes (Editorial essay, Product review, EN + 中文 sync, Voice mode sync) and ${c.voiceSampleTranscripts} bilingual voice transcript samples (EN + 中文 mixed, English product review, 中文项目复盘) in Stream or Instant playback.`,
     "",
@@ -782,7 +786,7 @@ ${safeJson}
 </head>
 <body id="top">
   <a class="skip-link" href="#main">Skip to content</a>
-  <header class="nav" data-nav data-on="paper">
+  <header class="nav" data-nav data-on="white">
     <div class="nav-id"><a class="nav-name" href="../">Open Note Editor</a></div>
     <nav class="nav-links" aria-label="Comparison sections">
       <a data-wide href="#comparison">Matrix</a>
@@ -797,20 +801,20 @@ ${safeJson}
     <article class="wrap doc">
         <h1 class="section-title" id="page-title">Compare Open Note Editor with other React block editors</h1>
         <p class="lead">Open Note Editor by Haoyang (Phil) Li is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.</p>
-        <div class="steps-foot">
+        <div class="links">
           <a class="btn" href="../#playground">Try the editor</a>
           <a class="link" href="../demo/">Full-screen demo</a>
           <a class="link" href="../setup.md">Setup for agents</a>
           <a class="link" href="${escapeHtml(entity.codeRepository)}" target="_blank" rel="noopener">GitHub</a>
         </div>
-        <div class="meta-strip">
+        <div class="meta-line">
           <span>Updated <time datetime="${escapeHtml(dateModified)}">${escapeHtml(longDate)}</time></span>
           <span>v${escapeHtml(entity.softwareVersion)} · MIT repo (BlockNote deps MPL-2.0) · ${c.jsTestCases} JS tests</span>
           <a href="./index.md">Read as Markdown</a>
           <a href="../llms.txt">llms.txt</a>
         </div>
 
-    <section class="band band-1" id="comparison" aria-labelledby="h-comparison">
+    <section class="band" id="comparison" aria-labelledby="h-comparison">
         <div class="section-head">
           <h2 id="h-comparison">How Open Note Editor compares side by side</h2>
           <p class="section-summary">Compare document model, styling surface, exact-text AI validation, headless agent support, transitions, bilingual typography, voice capture, collaboration, distribution, and licensing.</p>
@@ -833,7 +837,7 @@ ${compRows}
         <p class="table-note">${escapeHtml(entity.comparison.note)}</p>
     </section>
 
-    <section class="band band-0" id="fit" aria-labelledby="h-fit">
+    <section class="band" id="fit" aria-labelledby="h-fit">
         <div class="section-head">
           <h2 id="h-fit">When Open Note Editor fits well</h2>
           <p class="section-summary">Pick Open Note Editor when your application needs strict formatting validation, bilingual typography or voice notes, and full ownership of storage and models.</p>
@@ -851,7 +855,7 @@ ${altHtml}
         </div>
     </section>
 
-    <section class="band band-1" id="entrypoints" aria-labelledby="h-entrypoints">
+    <section class="band" id="entrypoints" aria-labelledby="h-entrypoints">
         <div class="section-head">
           <h2 id="h-entrypoints">Package entry points and supported runtimes</h2>
           <p class="section-summary">Import only the layer your app requires. The standalone root entry pairs with Open Design System and Open Icon Library; <code>./react</code> and <code>./core</code> work without either peer.</p>
@@ -896,7 +900,7 @@ ${runtimeRows}
         </div>
     </section>
 
-    <section class="band band-0" id="faq" aria-labelledby="h-faq">
+    <section class="band" id="faq" aria-labelledby="h-faq">
         <div class="section-head">
           <h2 id="h-faq">Questions about Open Note Editor</h2>
           <p class="section-summary">Direct answers about exact-text AI formatting, installation, entry points, voice mode, transitions, licensing, and contributing.</p>
@@ -908,8 +912,8 @@ ${faqHtml}
     </article>
   </main>
 
-  <footer class="footer stage-section" data-compact>
-    <div class="utility">
+  <footer class="footer" data-scheme="black" data-compact>
+    <div class="end">
       <nav aria-label="Project">
         <ul>
           <li><a href="../">Home</a></li>
@@ -922,11 +926,7 @@ ${faqHtml}
           <li><a href="${escapeHtml(entity.codeRepository)}/blob/main/INTEGRATION.md" target="_blank" rel="noopener">Integration guide</a></li>
         </ul>
       </nav>
-      <div class="utility-end">
-        <span>Open Note Editor by <a href="${escapeHtml(entity.owner.url)}" target="_blank" rel="noopener">${escapeHtml(entity.owner.name)}</a> (${escapeHtml(entity.owner.alternateName)}) · MIT License (BlockNote deps MPL-2.0) · ${c.jsTestCases} JS tests</span>
-        <span>Updated <time datetime="${escapeHtml(dateModified)}">${escapeHtml(longDate)}</time></span>
-        <a href="#top">Back to top ↑</a>
-      </div>
+      <a href="#top">Back to top <span aria-hidden="true">&nbsp;↑</span></a>
     </div>
   </footer>
   <script type="module">const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>

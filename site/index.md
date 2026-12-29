@@ -10,11 +10,15 @@ Open Note Editor (`@phil8-li/open-note-editor`, v0.3.0) by [Phil Li](https://www
 - **Coding-agent setup guide:** [https://phil8-li.github.io/open-note-editor/setup.md](https://phil8-li.github.io/open-note-editor/setup.md)
 - **LLM index:** [https://phil8-li.github.io/open-note-editor/llms.txt](https://phil8-li.github.io/open-note-editor/llms.txt)
 - **Source repository (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-28
+- **Last updated:** 2026-12-29
 
 ## Live browser playground and demo
 
-[Check that no word changed](https://phil8-li.github.io/open-note-editor/#demo) formats meeting notes, English and Chinese, or your own text locally. A fourth example shows a rejected change.
+**Format sample** turns three reminders into a list and checks every character. Undo restores the paragraph. [See the check in action](https://phil8-li.github.io/open-note-editor/#story).
+
+Your app supplies accounts, storage, permissions and any sync server or model calls.
+
+[Try it with your own words](https://phil8-li.github.io/open-note-editor/#demo) starts with an editable note. The sample uses the local formatter without a model. Other examples show meeting notes, English and Chinese, and a rejected change.
 
 The full-screen editor at [https://phil8-li.github.io/open-note-editor/demo/](https://phil8-li.github.io/open-note-editor/demo/) runs in the browser with 4 sample notes (Editorial essay, Product review, EN + 中文 sync, Voice mode sync) and 3 bilingual voice transcript samples (EN + 中文 mixed, English product review, 中文项目复盘) in Stream or Instant playback.
 

@@ -138,9 +138,14 @@ test("versions, entries and counts in the documentation and on the site are thos
   assert.match(read("CHANGELOG.md"), new RegExp(`^## ${manifest.version.replaceAll(".", "\\.")}$`, "m"))
   assert.ok(read("README.md").includes(`version ${manifest.version}.`))
   const home = read("site/index.html")
+  assert.equal(home.match(/\bdata-beat\b/g)?.length, 1, "one scroll story")
+  const facts = home.match(/<ul [^>]*id="facts"[^>]*>(.*?)<\/ul>/s)?.[1]
+  assert.equal(facts?.match(/<li>/g)?.length, 4, "four project facts")
   for (const text of [
-    `<li>v${manifest.version}</li>`, `<li>${counts.jsTestCases} JavaScript tests</li>`,
-    `<li>${counts.pythonTestCases} Python tests</li>`, `<li>${counts.featuredBlockTypes} block types</li>`,
+    `MIT licensed, v${manifest.version}.</p>`,
+    `<p class="facts-source">${counts.jsTestCases} JavaScript tests and ${counts.pythonTestCases} Python tests</p>`,
+    `<li><b>${counts.featuredBlockTypes}</b> block types</li>`,
+    `<li><b>${counts.maxSourceBlocks}</b> blocks in one format request</li>`,
   ]) assert.ok(home.includes(text), `site/index.html: ${text}`)
   for (const entry of [".", "./engine", "./core"]) {
     const row = home.split("\n").find(line => line.includes(`<th scope="row"><code>${entry}</code></th>`))
