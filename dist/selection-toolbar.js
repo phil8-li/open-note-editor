@@ -34,12 +34,12 @@ import {
   canTurnIntoBlocks,
   createBlockAlignmentTransaction,
   dispatchEditableTransaction,
-  executeTurnIntoBlocks,
   isTurnIntoMatch,
   resolveAlignmentState,
   TURN_INTO_BLOCK_TYPES,
   turnIntoUpdateFor
 } from "./block-actions.js";
+import { executeTurnIntoBlocks } from "./turn-into.js";
 import { ColorSwatchGrid } from "./lazy-menu.js";
 import {
   AlignCenterIcon,

@@ -11,11 +11,11 @@ import {
   columnLetters,
   dispatchEditableTransaction,
   executeTableMenuAction,
-  executeTurnIntoBlocks,
   getNoteBlockSchema,
   getTableMenuContext,
   resolveTableTargetContext,
 } from "../dist/block-actions.js"
+import { executeTurnIntoBlocks } from "../dist/turn-into.js"
 import { createLocalVoiceProvider } from "../dist/local-voice-provider.js"
 import { browserDictation } from "../dist/browser-speech.js"
 import { createNoteKeyboardExtension, hasBlockingOverlayOpen } from "../dist/keyboard.js"

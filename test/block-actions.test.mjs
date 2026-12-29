@@ -19,7 +19,6 @@ import {
   createBlockAlignmentTransaction,
   createDeleteBlocksTransaction,
   createDuplicateBlocksTransaction,
-  executeTurnIntoBlocks,
   findBlockOpportunity,
   findDeletionFallbackBlockId,
   formatDeleteLabel,
@@ -32,6 +31,7 @@ import {
   TURN_INTO_BLOCK_TYPES,
   turnIntoUpdateFor,
 } from "../dist/block-actions.js"
+import { executeTurnIntoBlocks } from "../dist/turn-into.js"
 import { createFastJustifyPlugin, FAST_JUSTIFY_PLUGIN_KEY } from "../dist/fast-justify.js"
 
 const schema = new Schema({
