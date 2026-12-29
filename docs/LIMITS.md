@@ -54,6 +54,12 @@ What the package bounds, what it does not promise, and what your app does for ea
 
 **iOS.** `NotesUI` edits text, lists, headings and table cells. It has no sync client, and shows images as cards: [what is not supported](../ios/README.md#not-supported). Its operation errors have the codes of the engine below.
 
+### Comments
+
+- A missing range or block leaves the thread detached. When offsets drift on load, only an exact quote in the same text block can relocate a highlight. The nearest match wins. Other changes show the saved quote with “The original text changed” and disable Replace. Keep mapped ranges with the note, especially after splits and joins.
+- The host bounds the thread and entry lists. Tests cover 100 card positions and 4,000-character bodies. The picker shows the first 20 matches. Enter submits a nonblank draft, Shift+Enter inserts a line, and composition does neither. A rejected action offers an inline retry. Unsaved drafts live in the mounted card. Starting again focuses a nonempty draft. Closing it or changing notes discards it. Missing anchors share one block lookup pass per transaction.
+- Use a host list for detached threads on narrow screens. The host supplies a sheet if desired. The package has no comment storage, notification delivery or assistant service.
+
 ## Bounds
 
 | What | Bound | Then |

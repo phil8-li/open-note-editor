@@ -22,6 +22,7 @@ Each layer imports only what is below it. The document layer imports no React an
 | Thing | Owner |
 | --- | --- |
 | The document and undo | One ProseMirror `EditorState`: in the mounted editor, or in a session |
+| [Comments](COMMENTS.md) | The app owns people, threads, permissions and replies. A view plugin maps ranges and selection bookmarks. Decorations stay outside document content and history. |
 | A proposal | Your app, as JSON. It is never inside the note |
 | Which blocks are in the page | `src/block-window.ts`, in plugin state only |
 | Unsent edits | The sync plugin, and its copy in your storage |
@@ -75,6 +76,7 @@ Each layer imports only what is below it. The document layer imports no React an
 | `src/block-actions.ts` | The schema, and delete, duplicate, align, move |
 | `src/transactions.ts`, `src/auto-format.ts`, `src/operation-id.ts` | Format and voice builders, plan check, the rule for operation ids |
 | `src/block-window.ts`, `src/window-schema.ts` | Which blocks are in the page, and list numbers for them |
+| `src/comments.tsx` | Optional React entry and placement. `comment-extension.ts` tracks highlights, `comment-model.ts` handles ranges, mentions and layout, and `comment-card.tsx` and `comments.css` render threads. |
 | `src/note-editor.tsx` | The complete editor. `note-state.ts` opens a note in it, `note-snapshot.ts` reads it |
 | `src/use-voice-note.ts`, `src/voice-*.ts*`, `src/local-voice-provider.ts`, `src/external-voice-provider.ts` | Voice |
 | `src/fast-justify.ts` | Line breaking, as decorations |

@@ -73,12 +73,12 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | Package version | `0.3.0` (Node `>=24`, React `^19.0.0`, ESM) |
 | Runtime dependencies | 4 (`@blocknote/core`, `@blocknote/mantine`, `@blocknote/react` 0.54.0, `@tiptap/pm` 3.31.3; zero Yjs/CRDT deps) |
 | Block types | 16 featured (10 convertible via Turn into) + 7 extra slash-menu entries + 1 AI action |
-| Package exports | 27 total (18 JS/TS, 8 CSS, 1 `./package.json`) |
+| Package exports | 29 total (19 JS/TS, 9 CSS, 1 `./package.json`) |
 | Runtime exports (main entries) | 127 in root `.`, 178 in `./react`, 145 in `./core` |
 | Format transitions | 3 canonical (`siri-wave`, `gemini`, `blueprint`) + 2 aliases (`siri`, `waves`); 160 ms reduced motion |
 | Format opportunity detectors | 4 (`ordinal-steps`, `parallel-list`, `dense-paragraph`, `section-heading`) |
 | Formatting request limits | 300 blocks, 60,000 chars, 600 output segments, 200,000-char response |
-| JavaScript tests | 40 files, 554 test cases (`npm test`) |
+| JavaScript tests | 41 files, 570 test cases (`npm test`) |
 | Python voice-server tests | 1 file, 51 functions, 61 static cases (`pytest`) |
 
 ## Package entry points
@@ -87,6 +87,7 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | --- | --- | --- | --- | --- |
 | `@phil8-li/open-note-editor` | JS/TS (client) | 127 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
 | `@phil8-li/open-note-editor/react` | JS/TS (client) | 178 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
+| `@phil8-li/open-note-editor/comments` | JS/TS (client) | 6 | React 19, ODS, OIL | Optional selection comments, mentions and reusable thread cards |
 | `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 145 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
 | `@phil8-li/open-note-editor/engine` | JS/TS (Node/SSR) | 35 | None | Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export |
 | `@phil8-li/open-note-editor/sync` | JS/TS (Node/browser) | 8 | None | Optional offline edits and several devices, with a server that you provide |
@@ -101,7 +102,7 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | `@phil8-li/open-note-editor/fast-justify` | JS/TS (pure + PM) | 19 | None | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
 | `@phil8-li/open-note-editor/mobile-posture` | JS/TS (client) | 18 | React 19 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Eight CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (27 package.json exports total).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Nine CSS exports ship alongside ./package.json: ./style.css, ./comments.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, and ./mobile-glass.css (29 package.json exports total).
 
 ## Install in a React app or Node
 

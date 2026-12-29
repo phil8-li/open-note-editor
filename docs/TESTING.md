@@ -35,12 +35,13 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 | Formats | `auto-format`, `agent`, `format-detector`, `format-undo`, `note-commits` |
 | Long notes, line breaking | `block-window`, `fast-justify` |
 | Voice | `voice-format`, `voice-recovery`, `server-lock` |
+| Comment anchors, layout, mentions and state | `comments` |
 | Interface parts | `menus`, `block-controls`, `editor-ui`, `floating-position`, `inert-editor-shell`, `mobile-posture`, `table-layout` |
 | Animations | `format-transition`, `content-transform`, `siri-transition`, `siri-wave-transition`, `gemini-transition`, `waves-transition`, `blueprint-transition` |
 | Package | `package-entrypoints`, `package-size`, `css-package` |
 | Fixed defects | `hardening-regressions`, `polish2-regressions` |
 | Documents and site facts | `docs` |
-| The mounted editor in Chrome | `browser/editor`, `browser/docs` |
+| The mounted editor in Chrome | `browser/editor`, `browser/comments`, `browser/docs` |
 
 ## Rules for tests
 

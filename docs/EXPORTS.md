@@ -90,6 +90,42 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | --- | --- | --- | --- |
 | `browserDictation` | function | `./browser-speech` | `({ language, processing, }: { language?: string; processing: "on-device" \| "browser-managed"; }): DictationProvider \| undefined` |
 
+## src/comment-card
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `NoteCommentCard` | function | `./comments` | `(props: NoteCommentCardProps): import("react").JSX.Element` |
+| `noteCommentLabels` | value | `./comments` | `{ comment: string; reply: string; deletedAccount: string; send: string; close: string; more: …` |
+| `NoteCommentCardProps` | type | `./comments` |  |
+| `NoteCommentLabels` | type | `./comments` |  |
+
+## src/comment-extension
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `createNoteComments` | function | `./comments` | One controller per editor. |
+| `NoteCommentsController` | type | `./comments` |  |
+
+## src/comment-model
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `commentParts` | function | `./comments` | Split plain text into literal and mentioned runs. |
+| `layoutCommentCards` | function | `./comments` | Place cards around the active line, shifting overflowing predecessors below it. |
+| `NoteCommentDraft` | type | `./comments` |  |
+| `NoteCommentEntry` | type | `./comments` |  |
+| `NoteCommentOptions` | type | `./comments` |  |
+| `NoteCommentPerson` | type | `./comments` |  |
+| `NoteCommentRange` | type | `./comments` |  |
+| `NoteCommentThread` | type | `./comments` |  |
+
+## src/comments
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `NoteComments` | function | `./comments` | Mount outside the editable DOM. |
+| `NoteCommentsProps` | type | `./comments` |  |
+
 ## src/content-transform
 
 | Name | Kind | Entries | About |

@@ -4,12 +4,13 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 
 ## Entries
 
-`package.json` has 27 entries: 18 with JavaScript, 8 stylesheets, and `./package.json`.
+`package.json` has 29 entries: 19 with JavaScript, 9 stylesheets, and `./package.json`.
 
 | Entry | Names | Use | Needs |
 | --- | ---: | --- | --- |
 | `.` | 127 | `NoteEditor` with its interface, voice panel, hooks | React 19, both UI packages |
 | `./react` | 178 | Your BlockNote interface: `NoteEditorSurface`, `NoteEditorBody`, `useCreateNoteEditor`, `useVoiceNote`, `useDictationDraft`, and all animations | React 19 |
+| `./comments` | 6 | [Anchored comments](COMMENTS.md), mentions, margin layout and thread cards | React 19, icon library and design tokens |
 | `./engine` | 35 | Notes without a page: operations, proposals, provenance, versions, search | |
 | `./sync` | 8 | Offline edits and several devices | |
 | `./core` | 145 | Format checks, format and voice transactions, transcript formatter, suggestions, Fast-justify | |
@@ -24,9 +25,9 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 | `./siri`, `./waves` | 11, 21 | Old names. Both run `siri-wave` | A browser |
 | `./content-transform` | 45 | The shared parts of the animations | A browser |
 
-Stylesheets: `./style.css` for the editor. Alone, if you use only that part: `./fast-justify.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./siri.css`, `./waves.css`, `./mobile-glass.css`.
+Stylesheets: `./style.css` for the editor and `./comments.css` for optional comment cards and highlights. Alone, if you use only that part: `./fast-justify.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./siri.css`, `./waves.css`, `./mobile-glass.css`.
 
-`.` and `./react` start with `"use client"`. Import `./mobile-posture` from a client component of yours. Every entry can be imported on a server; those that need a browser use it only when you call them.
+`.`, `./react` and `./comments` start with `"use client"`. Import `./mobile-posture` from a client component of yours. Every entry can be imported on a server; those that need a browser use it only when you call them.
 
 ## NoteEditor
 

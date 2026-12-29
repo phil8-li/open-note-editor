@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { createRoot } from "react-dom/client"
 import { Button } from "@phil8-li/open-design-system/react/button"
 import { Moon, Play, RotateCcw, Sun, UploadCloudIcon } from "@phil8-li/open-icon-library/react"
+import { ariaKeyshortcuts, formatShortcut } from "../src/editor-ui.ts"
+import { DemoComments } from "./demo-comments.tsx"
+import { createNoteComments } from "../src/comments.tsx"
 import { NoteEditor } from "../src/note-editor.tsx"
 import {
   type FormatTransitionOrigin, type FormatTransitionStyle, type NoteEditorFormatHandle, type NoteEditorSnapshot,
@@ -662,6 +665,7 @@ function Demo() {
     if (typeof document !== "undefined") document.documentElement.classList.toggle("dark", initial)
     return initial
   })
+  const [comments] = useState(createNoteComments)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [mode, setMode] = useState<"stream" | "instant">("stream")
   const [formatter, setFormatter] = useState<"model" | "rules">("model")
@@ -884,6 +888,9 @@ function Demo() {
       <div className="demo-header-row">
         <span className="demo-brand">Open Note Editor</span>
         <div className="demo-header-actions">
+          <Button type="button" variant="ghost" title={`Comment · ${formatShortcut("Mod-Alt-m")}`}
+            aria-keyshortcuts={ariaKeyshortcuts("Mod-Alt-m")} onMouseDown={event => event.preventDefault()}
+            onClick={comments.start}>Comment</Button>
           <Button type="button" variant="ghost" className="demo-settings-toggle"
             aria-expanded={settingsOpen} aria-controls="demo-settings-panel"
             onClick={() => setSettingsOpen(open => !open)}>
@@ -961,8 +968,9 @@ function Demo() {
         </select>}
       </div>
       {isVoiceTab && !mobile && voiceBar}
-      <div ref={editorHostRef}>
+      <div ref={editorHostRef} style={{ position: "relative" }}>
         <NoteEditor noteId={`${note.id}-${resetVersion}`} label={note.title}
+          extensions={[comments.extension]}
           initialBlocks={initialBlocks}
           initialVoiceRecords={note.records}
           theme={theme}
@@ -976,6 +984,7 @@ function Demo() {
           formatVoice={formatter === "rules" ? rulesFormatter : undefined}
           editorRef={editorRef}
           onChange={save} />
+        {!mobile && <DemoComments controller={comments} noteId={note.id} />}
       </div>
       {!isVoiceTab && !mobile && voiceBar}
     </article>
