@@ -306,9 +306,6 @@ export function createLocalHeadingTransitionController(options = {}) {
       return false
     }
 
-    startCount += 1
-    onStart?.({ count: startCount, blockIds: [...resultBlockIds], renderer: handle?.renderer })
-
     const runRecord = {
       handle,
       stage,
@@ -344,6 +341,15 @@ export function createLocalHeadingTransitionController(options = {}) {
         teardown()
       },
     )
+
+    startCount += 1
+    try {
+      onStart?.({ count: startCount, blockIds: [...resultBlockIds], renderer: handle?.renderer })
+    } catch {
+      runRecord.cancel()
+      return false
+    }
+    if (destroyed || active !== runRecord) return false
     return true
   }
 

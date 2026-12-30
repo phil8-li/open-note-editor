@@ -456,4 +456,30 @@ test("transition controller lifecycle: guards, events, blur continues, switch/un
     assert.equal(fake.runs.length, 0)
     assert.equal(farView.session.toFile().blocks[0].type, "heading")
   }
+
+  // onStart failures and reentrant cancel/destroy tear down cleanly without losing applied=true.
+  for (const mode of ["throw", "cancel", "destroy"]) {
+    const dom = createMockDom(["h1", "p1"])
+    const fake = makeFakeRunner()
+    let ctrl
+    ctrl = createLocalHeadingTransitionController({
+      hostEl: dom.hostEl,
+      editorEl: dom.editorEl,
+      runTransition: fake.runner,
+      onStart: () => {
+        if (mode === "throw") throw new Error("onStart boom")
+        if (mode === "cancel") ctrl.cancel()
+        if (mode === "destroy") ctrl.destroy()
+      },
+    })
+    const { session, view } = makeView(blocks.slice(0, 2))
+    const r = ctrl.commit({ view, plan: planFor(view.state, ["h1"]) })
+    assert.equal(r.applied, true, mode)
+    assert.equal(r.animated, false, mode)
+    assert.equal(fake.runs.length, 1, mode)
+    assert.equal(fake.runs[0].state, "cancelled", mode)
+    assert.equal(session.toFile().blocks[0].type, "heading", mode)
+    await Promise.resolve()
+    assertClean(dom, ctrl)
+  }
 })
