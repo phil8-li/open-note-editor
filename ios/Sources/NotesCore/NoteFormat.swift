@@ -112,6 +112,31 @@ public enum NoteFormatEngine {
         return result
     }
 
+    /// Offline preview of existing paragraphs that could become level-two headings.
+    /// Keep the next eligible source as context even when only the title is selected.
+    public static func localHeadingCandidates(in file: NoteFile, selection: NoteSelection? = nil,
+                                              protection: NoteBlockProtection = .init()) -> [NoteFormatSource] {
+        let all = sources(in: file, selection: nil, protection: protection)
+        let selected = selection.flatMap { selection in
+            selection.isCollapsed ? nil : Set(sources(in: file, selection: selection, protection: protection).map { ByteKey($0.id) })
+        }
+        var seen = Set<ByteKey>()
+        var result: [NoteFormatSource] = []
+        for (index, source) in all.enumerated() {
+            let id = ByteKey(source.id)
+            guard !source.id.isEmpty, seen.insert(id).inserted else { return [] }
+            guard source.kind == "paragraph", selected?.contains(id) != false else { continue }
+            let text = source.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let count = text.utf16.count
+            guard let last = text.last, count <= 64, !text.contains(where: { $0.isNewline }) else { continue }
+            if ":：".contains(last) || (count <= 32 && !".!?。！？;；,，".contains(last)
+                && index + 1 < all.count && all[index + 1].text.utf16.count > count * 2) {
+                result.append(source)
+            }
+        }
+        return result
+    }
+
     private static func collect(_ blocks: [NoteBlock], _ allowed: Set<ByteKey>?, _ result: inout [NoteFormatSource], _ protection: NoteBlockProtection = .init()) {
         for block in blocks {
             if protection.protects(block) { continue }

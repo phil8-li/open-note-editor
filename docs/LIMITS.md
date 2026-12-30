@@ -162,6 +162,10 @@ From `onError` of a provider, and in `useVoiceNote().error`:
 
 `LocalVoiceServerError` has `server-unreachable` or `transcription-failed`, and `loading: true` while the models load. `VoiceAnchorStaleError` has the code `anchor-stale`.
 
+## Local headings
+
+The preview scans eligible sources once. It skips non-paragraphs and multi-line labels. A trimmed label ending in a colon can have up to 64 UTF-16 units. Other labels need at most 32 units, no final sentence punctuation and a following source longer than twice the label. Missing or duplicate IDs produce no suggestions. Apply the usual format limits before committing a batch.
+
 ## Format errors
 
 The format functions throw a normal `Error` whose message is a sentence for the person. The editor shows it. The note did not change.

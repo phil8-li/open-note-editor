@@ -9,3 +9,7 @@ export * from "./voice-format.js";
 export * from "./local-voice-provider.js";
 export * from "./external-voice-provider.js";
 export * from "./fast-justify.js";
+import { localHeadingPlan } from "./local-headings.js";
+export {
+  localHeadingPlan
+};

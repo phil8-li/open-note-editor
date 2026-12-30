@@ -33,6 +33,19 @@ import XCTest
         XCTAssertEqual(NoteFormatEngine.sources(in: file, selection: nil)[0].level, 1)
     }
 
+    func testOfflineHeadingsPreserveSelectionContextAndProtection() {
+        let file = Fixture.note("  计划  ", "A longer paragraph.", "  目标： ", "Question?",
+                                String(repeating: "x", count: 66), "Two\u{2028}lines:",
+                                String(repeating: "a", count: 63) + ":", String(repeating: "a", count: 64) + ":")
+        let all = NoteFormatEngine.localHeadingCandidates(in: file)
+        XCTAssertEqual(all.map(\.id), ["b1", "b3", "b7"])
+        XCTAssertEqual(NoteFormatEngine.localHeadingCandidates(in: file, selection: caret("b2", 1)), all)
+        let selection = range("b1", 3, "b1", 2)
+        XCTAssertEqual(NoteFormatEngine.localHeadingCandidates(in: file, selection: selection).map(\.text), ["  计划  "])
+        XCTAssertTrue(NoteFormatEngine.localHeadingCandidates(in: file, selection: selection, protection: .init(ids: ["b1"])).isEmpty)
+        XCTAssertTrue(NoteFormatEngine.localHeadingCandidates(in: Fixture.note("a", "bc")).isEmpty)
+    }
+
     func testPlanRules() {
         let one = Fixture.note("Plan e\u{301} go")
         XCTAssertNil(error(one, [[seg("Plan e\u{301} go", "heading", 2)]]))
