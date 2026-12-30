@@ -13,9 +13,9 @@ on:
         default: "de41f815ba97788e7c71c3cfc369a89df44ed64c"
         type: string
       runner:
-        description: "macOS runner label (default: macos-15-intel for reliable runner acquisition with Xcode 16 + iOS 18)"
+        description: "macOS runner label (default: Apple silicon with Xcode 16 and iOS 18)"
         required: false
-        default: "macos-15-intel"
+        default: "macos-15"
         type: choice
         options:
           - macos-15-intel
@@ -36,6 +36,9 @@ env:
   XCODEGEN_VERSION: "2.49.1"
   XCODEGEN_SHA256: "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
 
+# Use one architecture throughout each run. The simulator products built in one
+# job must run on every shard. On Intel, even the accessibility daemon timed
+# out at launch before the first test and taps took several seconds.
 # Two parallel lanes keep at most 2 macOS jobs queued at any time (avoiding
 # GitHub's 15-minute runner acquisition timeout) while keeping every individual
 # job under 20 minutes with zero tests dropped.
@@ -49,7 +52,7 @@ env:
 jobs:
   # Lane A.1 — Standalone verification: NEVER checks out open-design-system.
   notesui-blank-and-e11:
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: Checkout open-note-editor
@@ -228,7 +231,7 @@ jobs:
   notesui-swiftpm-tests:
     needs: notesui-blank-and-e11
     if: ${{ !cancelled() }}
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: Checkout open-note-editor
@@ -400,7 +403,7 @@ jobs:
   notesstandalone-build:
     needs: notesui-swiftpm-tests
     if: ${{ !cancelled() }}
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: Checkout open-note-editor
@@ -545,7 +548,7 @@ jobs:
   notesstandalone-ui-iphone-1:
     needs: notesstandalone-build
     if: ${{ !cancelled() && needs.notesstandalone-build.result == 'success' }}
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: Checkout open-note-editor
@@ -740,7 +743,7 @@ jobs:
   notesstandalone-ui-iphone-2:
     needs: [notesstandalone-build, notesstandalone-ui-iphone-1]
     if: ${{ !cancelled() && needs.notesstandalone-build.result == 'success' }}
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: Checkout open-note-editor
@@ -933,7 +936,7 @@ jobs:
 
   # Lane B.1 — Combined NotesLab build once, then test on iPhone and iPad.
   noteslab-build:
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: Checkout open-note-editor
@@ -1130,7 +1133,7 @@ jobs:
   noteslab-ui-iphone-1:
     needs: noteslab-build
     if: ${{ !cancelled() && needs.noteslab-build.result == 'success' }}
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: Select Xcode (prefer 16)
@@ -1314,7 +1317,7 @@ jobs:
   noteslab-ui-iphone-2:
     needs: [noteslab-build, noteslab-ui-iphone-1]
     if: ${{ !cancelled() && needs.noteslab-build.result == 'success' }}
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: Select Xcode (prefer 16)
@@ -1498,7 +1501,7 @@ jobs:
   noteslab-ui-ipad-1:
     needs: [noteslab-build, noteslab-ui-iphone-2]
     if: ${{ !cancelled() && needs.noteslab-build.result == 'success' }}
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: Select Xcode (prefer 16)
@@ -1682,7 +1685,7 @@ jobs:
   noteslab-ui-ipad-2:
     needs: [noteslab-build, noteslab-ui-ipad-1]
     if: ${{ !cancelled() && needs.noteslab-build.result == 'success' }}
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: Select Xcode (prefer 16)
