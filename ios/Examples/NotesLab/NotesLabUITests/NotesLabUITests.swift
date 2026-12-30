@@ -345,7 +345,18 @@ final class NotesLabUITests: XCTestCase {
         XCTAssertTrue(waitForElement("mobile.toast.action", in: standard).exists)
         XCTAssertTrue(waitForElement("mobile.toast.close", in: standard).exists)
         attachScreenshot("09-preset-toast")
-        element("mobile.toast.action", in: standard).tap()
+        // On iOS 18, element.tap() can try to scroll this fixed overlay into view.
+        // Tap the actual on-screen Undo button without asking AX to scroll.
+        let undo = standard.buttons["mobile.toast.action"].firstMatch
+        XCTAssertEqual(undo.label, "Undo")
+        XCTAssertTrue(undo.isEnabled)
+        let button = undo.frame
+        let viewport = standard.frame
+        XCTAssertFalse(button.isEmpty)
+        XCTAssertTrue(viewport.contains(button))
+        standard.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: button.midX - viewport.minX, dy: button.midY - viewport.minY))
+            .tap()
         XCTAssertTrue(element("mobile.toast", in: standard).waitForNonExistence(timeout: 5))
 
         let errorApp = launch(arguments: ["toast-hold", "toast-error"])
