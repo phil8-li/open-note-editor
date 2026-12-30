@@ -43,6 +43,7 @@ Not tested on any browser: a real input method such as Pinyin (Chromium's compos
 | `./engine`, `./sync`, `./core`, `./table-layout`, `./format-detector` | Yes | Yes | No | No |
 | `./react`, `./mobile-posture` | Import only | Yes | 19 | No |
 | `./toolbar` | Import only | Yes | 19 | Open Icon Library |
+| `./comments` | Import only | Yes | 19 | Both |
 | `.` | Import and server rendering | Yes | 19 | Both |
 | Speech server in `server/` | | | | A Mac with Apple Silicon, Python 3.12, `uv` |
 

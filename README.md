@@ -26,7 +26,7 @@ It has no backend, no accounts and no storage. It has no CRDT, no Yjs, no shared
 
 ## Install
 
-**Unreleased** — `./library`, `./library.css`, `applyApprovedNoteProposal` and table row windowing require a source build. The pinned archive below predates them.
+**Unreleased** — `./library`, `./library.css`, `./toolbar`, `./toolbar.css`, `./comments`, `./comments.css`, `applyApprovedNoteProposal`, `localHeadingPlan` and table row windowing require a source build. The pinned archive below predates them.
 
 `package.json` asks for Node.js 24 or later. The archive of one commit is the package.
 

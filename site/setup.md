@@ -2,7 +2,7 @@
 
 For AI coding agents and developers. Execute the steps in order and show each command before running it. Ask the user before anything that requires API keys, credentials, network model downloads, or paid services. Never invent API keys or substitute an unpublished npm registry name.
 
-**Unreleased** — `./library`, `./library.css`, `applyApprovedNoteProposal` and table row windowing require a source build. The pinned archive below predates them.
+**Unreleased** — `./library`, `./library.css`, `./toolbar`, `./toolbar.css`, `./comments`, `./comments.css`, `applyApprovedNoteProposal`, `localHeadingPlan` and table row windowing require a source build. The pinned archive below predates them.
 
 **Important distribution note:** `@phil8-li/open-note-editor` is not published on the npm registry yet. Install it from the pinned GitHub codeload tarball URLs below. Never invent or swap commit hashes without checking the repository.
 
@@ -128,7 +128,7 @@ node --input-type=module -e 'import * as core from "@phil8-li/open-note-editor/c
 
 Expected output: `function function`.
 
-- **In a cloned repository (Option C):** run the build and all JavaScript tests (`46` files, `690` test cases):
+- **In a cloned repository (Option C):** run the build and all JavaScript tests (`46` files, `691` test cases):
 
 ```sh
 npm test
