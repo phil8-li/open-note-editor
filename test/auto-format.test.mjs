@@ -653,3 +653,32 @@ test("format preserves block color, highlight, alignment and textAlignOverride a
   assert.equal(minimalFormatted.firstChild.childCount, 2)
   assert.deepEqual(Object.keys(minimalFormatted.firstChild.child(0).firstChild.attrs), [])
 })
+
+test("offline heading suggestions preserve original text, scope and surrounding context", async () => {
+  const { localHeadingPlan } = await import("../dist/core.js")
+  const row = (id, text, kind = "paragraph") => ({ id, text, kind })
+  const sources = [
+    row("a", "  计划  "), row("b", "A longer paragraph."), row("c", "Item:", "bulletListItem"),
+    row("d", "  目标： "), row("e", "Question?"), row("f", "x".repeat(65) + ":"),
+    row("g", "Two\u2028lines:"), row("h", "a".repeat(63) + ":"), row("i", "a".repeat(64) + ":"),
+  ]
+  const selected = localHeadingPlan(sources, new Set(["a", "c"]))
+  assert.deepEqual(selected.blocks, [{ id: "a", segments: [{ text: "  计划  ", kind: "heading", level: 2 }] }])
+  assert.deepEqual(readNoteFormatPlan(selected, sources.slice(0, 1)), selected)
+  const before = doc(block("a", "paragraph", sources[0].text), block("b", "paragraph", sources[1].text))
+  let state = EditorState.create({ doc: before, plugins: [history()] })
+  const edit = createScopedNoteFormatTransaction(state, before, ["a"], selected)
+  state = state.apply(edit.transaction)
+  assert.equal(state.doc.firstChild.firstChild.firstChild.type.name, "heading")
+  assert.equal(state.doc.textContent, before.textContent)
+  assert.ok(state.doc.firstChild.lastChild.eq(before.firstChild.lastChild))
+  assert.ok(undo(state, tr => { state = state.apply(tr) }))
+  assert.ok(state.doc.eq(before))
+  const changed = EditorState.create({ doc: doc(block("a", "paragraph", "Changed"), before.firstChild.lastChild) })
+  assert.throws(() => createScopedNoteFormatTransaction(changed, before, ["a"], selected), /note changed/i)
+  assert.deepEqual(localHeadingPlan(sources).blocks.map(b => b.id), ["a", "d", "h"])
+  assert.deepEqual(localHeadingPlan(sources, new Set()).blocks, [])
+  assert.deepEqual(localHeadingPlan([row("x", "A:"), row("x", "B:")]).blocks, [])
+  assert.deepEqual(localHeadingPlan([row("x", "a"), row("y", "bc")]).blocks, [])
+  assert.deepEqual(localHeadingPlan([row("x", "a".repeat(33)), row("y", "b".repeat(70))]).blocks, [])
+})

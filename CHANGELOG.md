@@ -4,6 +4,8 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 
 ## Unreleased
 
+- Preview level 2 headings offline with `localHeadingPlan` in `./core` and `NoteFormatEngine.localHeadingCandidates` in Swift. Selecting a title still uses the following paragraph for context.
+
 - [Folders and note cards](docs/API.md#folders-and-note-cards) in `./library` and `./library.css`, with a [runnable example](examples/library.tsx). Drag, keyboard and menu moves share one host callback. The iOS collection uses native paper previews. No new package dependency.
 - **[Approve once](docs/ENGINE.md#approve-once).** `applyApprovedNoteProposal` applies each approved hunk whose block is still the same, also when it moved, and reports `applied`, `moved`, `changed`, `duplicate` or `deleted` for each one. A copy is never changed. One undo takes back only this batch.
 - The editor uses the same rules for a format of the note, a block or a selection. Before, a format in the review stopped when a level 2 heading had changed above a level 3 heading, a deleted block was not reported, and one changed block refused a whole selection.
