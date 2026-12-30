@@ -46,6 +46,131 @@ import XCTest
         XCTAssertTrue(NoteFormatEngine.localHeadingCandidates(in: Fixture.note("a", "bc")).isEmpty)
     }
 
+    func testLocalHeadingsSharedFixture() throws {
+        struct FixtureCase: Decodable {
+            let name: String
+            let sources: [NoteFormatSource]
+            let selected: [String]?
+            let expected: [String]
+        }
+        struct FixtureFile: Decodable {
+            let version: Int
+            let cases: [FixtureCase]
+        }
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("test/fixtures/local-headings.json"))
+        let fixture = try JSONDecoder().decode(FixtureFile.self, from: data)
+        XCTAssertEqual(fixture.version, 1)
+        XCTAssertGreaterThanOrEqual(fixture.cases.count, 25)
+        for item in fixture.cases {
+            let actual = NoteFormatEngine.localHeadingCandidates(in: item.sources, selected: item.selected)
+            XCTAssertEqual(actual.count, item.expected.count, "\(item.name): count mismatch \(actual.map(\.id)) != \(item.expected)")
+            for (candidate, expectedID) in zip(actual, item.expected) {
+                XCTAssertTrue(sameBytes(candidate.id, expectedID), "\(item.name): id mismatch \(candidate.id) != \(expectedID)")
+                XCTAssertEqual(candidate.kind, "paragraph", "\(item.name): expected paragraph")
+                if let source = item.sources.first(where: { sameBytes($0.id, expectedID) }) {
+                    XCTAssertTrue(sameBytes(candidate.text, source.text), "\(item.name): exact original text changed")
+                }
+            }
+        }
+    }
+
+    func testLocalHeadingsDocumentParityProtectionUndoAndIdempotency() async throws {
+        var bold = NoteStyles()
+        bold[.bold] = true
+        let h1 = NoteBlock(id: "title", type: "heading", props: NoteJSONObject([("level", .number(.init(1)))]), content: .inline([.text("Q2 记录")]))
+        let lead = NoteBlock(id: "h1", type: "paragraph", content: .inline([
+            .text("  "), .text("Plan", styles: bold), .text(" "),
+            .link(href: "https://example.com/p", content: [.text("A")]), .text("  "),
+        ]))
+        let body = Fixture.paragraph("p1", "A much longer following paragraph that acts strictly as context.")
+        let guarded = Fixture.paragraph("g1", "Locked:")
+        let file = NoteFile.new(blocks: [h1, lead, body, guarded])
+        let protection = NoteBlockProtection(ids: ["g1"])
+
+        // Collapsed cursor considers the whole note; protection omits `g1`.
+        XCTAssertEqual(NoteFormatEngine.localHeadingCandidates(in: file, selection: caret("p1", 2), protection: protection).map(\.id), ["h1"])
+        // Single-word selection inside `h1` proposes the whole block with `p1` as context.
+        XCTAssertEqual(NoteFormatEngine.localHeadingCandidates(in: file, selection: range("h1", 2, "h1", 6), protection: protection).map(\.id), ["h1"])
+        // Non-collapsed selection inside a protected block returns empty (not whole note).
+        XCTAssertTrue(NoteFormatEngine.localHeadingCandidates(in: file, selection: range("g1", 0, "g1", 4), protection: protection).isEmpty)
+        // Protected context paragraph is skipped by `sources(in:selection:protection:)`.
+        XCTAssertTrue(NoteFormatEngine.localHeadingCandidates(in: file, selection: nil, protection: NoteBlockProtection(ids: ["p1", "g1"])).isEmpty)
+
+        // Apply only the accepted candidate via NoteFormatEngine.proposal (keeping existing H1 untouched).
+        let (model, session, _) = await model(file)
+        _ = model
+        let candidates = NoteFormatEngine.localHeadingCandidates(in: session.file, protection: protection)
+        let req = NoteFormatRequest(
+            key: key(), baseVersion: noteVersion("v1"), revision: session.revision, generation: 1,
+            extent: .selection, selection: nil, sources: candidates
+        )
+        let plan = NoteFormatPlan(blocks: candidates.map { .init(id: $0.id, segments: [seg($0.text, "heading", 2)]) })
+        var proposal = try NoteFormatEngine.proposal(for: req, plan: plan, file: session.file)
+        XCTAssertEqual(NoteHeadingTransition.promotedBlockIDs(in: proposal), [])
+        proposal.hunks[0].decision = .accepted
+        XCTAssertEqual(NoteHeadingTransition.promotedBlockIDs(in: proposal), ["h1"])
+
+        let before = session.file
+        let comment = NoteCommentAnchor(blockID: "h1", from: 2, to: 6, quote: "Plan")
+        let ops = NoteFormatEngine.operations(accepting: proposal)
+        try session.apply(ops)
+        XCTAssertEqual(session.file.block(id: "title"), h1)
+        XCTAssertEqual(session.file.block(id: "h1")?.type, "heading")
+        XCTAssertEqual(session.file.block(id: "h1")?.props["level"]?.intValue, 2)
+        XCTAssertEqual(session.file.block(id: "h1")?.inlineItems, lead.inlineItems)
+        XCTAssertEqual(session.file.block(id: "p1"), body)
+        XCTAssertEqual(session.file.block(id: "g1"), guarded)
+        let mapped = comment.mapped(through: ops[0], before: before, after: session.file)
+        XCTAssertNil(mapped.invalidation)
+        XCTAssertEqual(session.file.text(mapped.blockID)?.utf16Slice(mapped.from, mapped.to), "Plan")
+
+        // Idempotent on repeated execution.
+        XCTAssertTrue(NoteFormatEngine.localHeadingCandidates(in: session.file, protection: protection).isEmpty)
+
+        // Single undo restores the full original document.
+        session.undo()
+        XCTAssertEqual(session.file, before)
+        XCTAssertFalse(session.canUndo)
+    }
+
+    func testHeadingTransitionHelperTimingAndFiltering() {
+        let start = NoteHeadingTransition.frame(at: 0)
+        let mid = NoteHeadingTransition.frame(at: 0.5)
+        let end = NoteHeadingTransition.frame(at: 1)
+        XCTAssertEqual(start.opacity, 0, accuracy: 0.0001)
+        XCTAssertEqual(end.opacity, 0, accuracy: 0.0001)
+        XCTAssertGreaterThan(mid.opacity, 0.9)
+        XCTAssertLessThan(start.center, mid.center)
+        XCTAssertLessThan(mid.center, end.center)
+        XCTAssertEqual(NoteHeadingTransition.frame(at: -5), start)
+        XCTAssertEqual(NoteHeadingTransition.frame(at: 5), end)
+        XCTAssertEqual(NoteHeadingTransition.frame(at: .nan), end)
+        for step in 0...10 {
+            let stops = NoteHeadingTransition.stops(for: NoteHeadingTransition.frame(at: Double(step) / 10))
+            XCTAssertEqual(stops.count, 3)
+            XCTAssertLessThanOrEqual(stops[0], stops[1])
+            XCTAssertLessThanOrEqual(stops[1], stops[2])
+            XCTAssertGreaterThanOrEqual(stops[0], 0)
+            XCTAssertLessThanOrEqual(stops[2], 1)
+        }
+        let before = NoteEditorProjection(file: NoteFile.new(blocks: [
+            Fixture.paragraph("p1", "Intro"),
+            Fixture.paragraph("p2", "Body"),
+            NoteBlock(id: "h0", type: "heading", props: NoteJSONObject([("level", .number(.init(2)))]), content: .inline([.text("Existing")])),
+        ]))
+        let after = NoteEditorProjection(file: NoteFile.new(blocks: [
+            NoteBlock(id: "p1", type: "heading", props: NoteJSONObject([("level", .number(.init(2)))]), content: .inline([.text("Intro")])),
+            Fixture.paragraph("p2", "Body"),
+            NoteBlock(id: "h0", type: "heading", props: NoteJSONObject([("level", .number(.init(2)))]), content: .inline([.text("Existing")])),
+        ]))
+        let promoted = NoteHeadingTransition.promotedBlockIDs(from: before, to: after)
+        XCTAssertEqual(promoted, ["p1"])
+        XCTAssertEqual(NoteHeadingTransition.promotedBlockIDs(from: after, to: before), [])
+        XCTAssertEqual(NoteHeadingTransition.filter(["p2", "p1", "p1", "h0"], confirmedIn: promoted), ["p1"])
+    }
+
     func testPlanRules() {
         let one = Fixture.note("Plan e\u{301} go")
         XCTAssertNil(error(one, [[seg("Plan e\u{301} go", "heading", 2)]]))

@@ -164,7 +164,7 @@ From `onError` of a provider, and in `useVoiceNote().error`:
 
 ## Local headings
 
-The preview scans eligible sources once. It skips non-paragraphs and multi-line labels. A trimmed label ending in a colon can have up to 64 UTF-16 units. Other labels need at most 32 units, no final sentence punctuation and a following source longer than twice the label. Missing or duplicate IDs produce no suggestions. Apply the usual format limits before committing a batch.
+The preview scans eligible sources once. It skips non-paragraphs and multi-line labels. Trimming uses the ECMAScript `String.prototype.trim` whitespace and line terminator set in both TypeScript and Swift (including `U+FEFF`, excluding `U+0085` and `U+200B`), and checks the final UTF-16 code unit without canonical equivalence or grapheme clustering. A trimmed label ending in `:` or `：` can have up to 64 UTF-16 units. Other labels need at most 32 trimmed UTF-16 units, no final sentence punctuation, and a following source whose raw UTF-16 length is strictly greater than twice the trimmed label length. Missing or duplicate IDs produce no suggestions. Apply sparse plans with `createScopedNoteFormatTransaction` (not padded to a whole-note plan, which cannot represent existing level-1 headings) and apply the usual format limits before committing a batch. Source extraction (`noteFormatSources` vs Swift `NoteFormatEngine.sources`) retains its existing blank-block filter behavior for `U+0085` and `U+FEFF`.
 
 ## Format errors
 

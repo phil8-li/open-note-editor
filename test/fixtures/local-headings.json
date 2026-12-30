@@ -1,0 +1,338 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "empty sources",
+      "sources": [],
+      "selected": null,
+      "expected": []
+    },
+    {
+      "name": "half-width and full-width colons without next block",
+      "sources": [
+        { "id": "a", "text": "Summary:", "kind": "paragraph" },
+        { "id": "b", "text": "目标：", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["a", "b"]
+    },
+    {
+      "name": "colon with surrounding spaces preserved",
+      "sources": [
+        { "id": "a", "text": "  目标：  ", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["a"]
+    },
+    {
+      "name": "last block without colon is rejected",
+      "sources": [
+        { "id": "a", "text": "Overview", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": []
+    },
+    {
+      "name": "UTF-16 64 boundary with half-width colon (64 accepted, 65 rejected)",
+      "sources": [
+        { "id": "a", "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:", "kind": "paragraph" },
+        { "id": "b", "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["a"]
+    },
+    {
+      "name": "UTF-16 64 boundary with full-width colon (64 accepted, 65 rejected)",
+      "sources": [
+        { "id": "a", "text": "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三：", "kind": "paragraph" },
+        { "id": "b", "text": "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四：", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["a"]
+    },
+    {
+      "name": "UTF-16 32 boundary without colon (32 accepted, 33 rejected)",
+      "sources": [
+        { "id": "a", "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "kind": "paragraph" },
+        { "id": "p1", "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.", "kind": "paragraph" },
+        { "id": "b", "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "kind": "paragraph" },
+        { "id": "p2", "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["a"]
+    },
+    {
+      "name": "emoji surrogate pair across UTF-16 32 boundary (16 emoji = 32 accepted, 16 emoji + x = 33 rejected)",
+      "sources": [
+        { "id": "a", "text": "🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱", "kind": "paragraph" },
+        { "id": "p1", "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "kind": "paragraph" },
+        { "id": "b", "text": "🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱x", "kind": "paragraph" },
+        { "id": "p2", "text": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["a"]
+    },
+    {
+      "name": "emoji surrogate pair across UTF-16 64 boundary (31 emoji + colon = 63 accepted, 32 emoji + colon = 65 rejected)",
+      "sources": [
+        { "id": "a", "text": "🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱:", "kind": "paragraph" },
+        { "id": "b", "text": "🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱🌱:", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["a"]
+    },
+    {
+      "name": "CJK Extension B surrogate pair counts as 2 UTF-16 units",
+      "sources": [
+        { "id": "a", "text": "\ud840\udc00", "kind": "paragraph" },
+        { "id": "p1", "text": "1234", "kind": "paragraph" },
+        { "id": "b", "text": "\ud840\udc00", "kind": "paragraph" },
+        { "id": "p2", "text": "12345", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["b"]
+    },
+    {
+      "name": "strict next length 2n rejected and 2n+1 accepted",
+      "sources": [
+        { "id": "a", "text": "a", "kind": "paragraph" },
+        { "id": "p1", "text": "bc", "kind": "paragraph" },
+        { "id": "b", "text": "Plan", "kind": "paragraph" },
+        { "id": "p2", "text": "12345678", "kind": "paragraph" },
+        { "id": "c", "text": "Plan", "kind": "paragraph" },
+        { "id": "p3", "text": "123456789", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["c"]
+    },
+    {
+      "name": "next length is raw UTF-16 (includes edge and consecutive whitespace)",
+      "sources": [
+        { "id": "a", "text": "Plan", "kind": "paragraph" },
+        { "id": "p1", "text": "  abcd  ", "kind": "paragraph" },
+        { "id": "b", "text": "Plan", "kind": "paragraph" },
+        { "id": "p2", "text": "   abc   ", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["b"]
+    },
+    {
+      "name": "label length is trimmed UTF-16 while inner consecutive whitespace is kept",
+      "sources": [
+        { "id": "a", "text": "   Plan   ", "kind": "paragraph" },
+        { "id": "p1", "text": "123456789", "kind": "paragraph" },
+        { "id": "b", "text": "a   b", "kind": "paragraph" },
+        { "id": "p2", "text": "1234567890", "kind": "paragraph" },
+        { "id": "c", "text": "a   b", "kind": "paragraph" },
+        { "id": "p3", "text": "12345678901", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["a", "c"]
+    },
+    {
+      "name": "every sentence-end punctuation mark is rejected",
+      "sources": [
+        { "id": "s1", "text": "Dot.", "kind": "paragraph" },
+        { "id": "b1", "text": "A long enough following paragraph.", "kind": "paragraph" },
+        { "id": "s2", "text": "Bang!", "kind": "paragraph" },
+        { "id": "b2", "text": "A long enough following paragraph.", "kind": "paragraph" },
+        { "id": "s3", "text": "Ask?", "kind": "paragraph" },
+        { "id": "b3", "text": "A long enough following paragraph.", "kind": "paragraph" },
+        { "id": "s4", "text": "句号。", "kind": "paragraph" },
+        { "id": "b4", "text": "A long enough following paragraph.", "kind": "paragraph" },
+        { "id": "s5", "text": "感叹！", "kind": "paragraph" },
+        { "id": "b5", "text": "A long enough following paragraph.", "kind": "paragraph" },
+        { "id": "s6", "text": "疑问？", "kind": "paragraph" },
+        { "id": "b6", "text": "A long enough following paragraph.", "kind": "paragraph" },
+        { "id": "s7", "text": "Semi;", "kind": "paragraph" },
+        { "id": "b7", "text": "A long enough following paragraph.", "kind": "paragraph" },
+        { "id": "s8", "text": "分号；", "kind": "paragraph" },
+        { "id": "b8", "text": "A long enough following paragraph.", "kind": "paragraph" },
+        { "id": "s9", "text": "Comma,", "kind": "paragraph" },
+        { "id": "b9", "text": "A long enough following paragraph.", "kind": "paragraph" },
+        { "id": "s10", "text": "逗号，", "kind": "paragraph" },
+        { "id": "b10", "text": "A long enough following paragraph.", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": []
+    },
+    {
+      "name": "non-ending punctuation is accepted when short with long next",
+      "sources": [
+        { "id": "a", "text": "Phase 1 (draft)", "kind": "paragraph" },
+        { "id": "b", "text": "This following paragraph exceeds twice the length of the heading label.", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["a"]
+    },
+    {
+      "name": "internal newlines are rejected (LF, CR, VT, FF, NEL, LS, PS)",
+      "sources": [
+        { "id": "n1", "text": "A\nB:", "kind": "paragraph" },
+        { "id": "n2", "text": "A\rB:", "kind": "paragraph" },
+        { "id": "n3", "text": "A\u000bB:", "kind": "paragraph" },
+        { "id": "n4", "text": "A\fB:", "kind": "paragraph" },
+        { "id": "n5", "text": "A\u0085B:", "kind": "paragraph" },
+        { "id": "n6", "text": "A\u2028B:", "kind": "paragraph" },
+        { "id": "n7", "text": "A\u2029B:", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": []
+    },
+    {
+      "name": "leading and trailing JS-trimmed whitespace and line terminators are stripped",
+      "sources": [
+        { "id": "w1", "text": "\nPlan:\n", "kind": "paragraph" },
+        { "id": "w2", "text": "\r\n\tPlan:\u000b\f\r\n", "kind": "paragraph" },
+        { "id": "w3", "text": "\u00a0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000Plan:\u3000", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["w1", "w2", "w3"]
+    },
+    {
+      "name": "trailing NEL (U+0085) is not trimmed and is rejected as a newline",
+      "sources": [
+        { "id": "a", "text": "Plan\u0085", "kind": "paragraph" },
+        { "id": "b", "text": "A longer paragraph that follows it.", "kind": "paragraph" },
+        { "id": "c", "text": "\u0085Plan:", "kind": "paragraph" },
+        { "id": "d", "text": "Plan:\u0085", "kind": "paragraph" },
+        { "id": "e", "text": "\u0085", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": []
+    },
+    {
+      "name": "edge ZWSP (U+200B) is kept (not trimmed)",
+      "sources": [
+        { "id": "z1", "text": "\u200baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:", "kind": "paragraph" },
+        { "id": "z2", "text": "Plan:\u200b", "kind": "paragraph" },
+        { "id": "z3", "text": "\u200bPlan:", "kind": "paragraph" },
+        { "id": "z4", "text": "\u200b", "kind": "paragraph" },
+        { "id": "p4", "text": "1234", "kind": "paragraph" },
+        { "id": "z5", "text": "\u200b", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["z3", "z4"]
+    },
+    {
+      "name": "edge BOM (U+FEFF) is trimmed",
+      "sources": [
+        { "id": "f1", "text": "\ufeffaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:", "kind": "paragraph" },
+        { "id": "f2", "text": "Plan:\ufeff", "kind": "paragraph" },
+        { "id": "f3", "text": "\ufeff", "kind": "paragraph" },
+        { "id": "p3", "text": "A longer following paragraph.", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["f1", "f2"]
+    },
+    {
+      "name": "final Greek question mark (U+037E) is not semicolon (no canonical equivalence)",
+      "sources": [
+        { "id": "a", "text": "Why\u037e", "kind": "paragraph" },
+        { "id": "b", "text": "A longer following paragraph.", "kind": "paragraph" },
+        { "id": "c", "text": "Why;", "kind": "paragraph" },
+        { "id": "d", "text": "A longer following paragraph.", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["a"]
+    },
+    {
+      "name": "Arabic number sign (U+0600) before final colon or period does not hide the final code unit",
+      "sources": [
+        { "id": "a", "text": "Item \u0600:", "kind": "paragraph" },
+        { "id": "b", "text": "Item \u0600.", "kind": "paragraph" },
+        { "id": "p", "text": "A much longer following paragraph.", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["a"]
+    },
+    {
+      "name": "combining mark after colon changes final code unit",
+      "sources": [
+        { "id": "a", "text": "Plan:\u0301", "kind": "paragraph" },
+        { "id": "b", "text": "Plan:\u0301", "kind": "paragraph" },
+        { "id": "p", "text": "1234567890123", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": ["b"]
+    },
+    {
+      "name": "whitespace-only paragraph is skipped",
+      "sources": [
+        { "id": "a", "text": "   \t  ", "kind": "paragraph" },
+        { "id": "b", "text": "A longer following paragraph.", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": []
+    },
+    {
+      "name": "duplicate id anywhere returns empty (even after valid match or outside selection)",
+      "sources": [
+        { "id": "ok", "text": "Title:", "kind": "paragraph" },
+        { "id": "dup", "text": "First paragraph.", "kind": "paragraph" },
+        { "id": "dup", "text": "Second paragraph.", "kind": "paragraph" }
+      ],
+      "selected": ["ok"],
+      "expected": []
+    },
+    {
+      "name": "empty id anywhere returns empty (even outside selection)",
+      "sources": [
+        { "id": "ok", "text": "Title:", "kind": "paragraph" },
+        { "id": "", "text": "Body.", "kind": "paragraph" }
+      ],
+      "selected": ["ok"],
+      "expected": []
+    },
+    {
+      "name": "NFC and NFD ids are distinct (not duplicate)",
+      "sources": [
+        { "id": "\u00e9", "text": "One:", "kind": "paragraph" },
+        { "id": "e\u0301", "text": "Two:", "kind": "paragraph" }
+      ],
+      "selected": ["e\u0301"],
+      "expected": ["e\u0301"]
+    },
+    {
+      "name": "empty selection array returns empty",
+      "sources": [
+        { "id": "a", "text": "Title:", "kind": "paragraph" },
+        { "id": "b", "text": "Body paragraph.", "kind": "paragraph" }
+      ],
+      "selected": [],
+      "expected": []
+    },
+    {
+      "name": "selected single heading keeps unselected next paragraph as context",
+      "sources": [
+        { "id": "a", "text": "  计划  ", "kind": "paragraph" },
+        { "id": "b", "text": "A longer paragraph that stays unselected.", "kind": "paragraph" },
+        { "id": "c", "text": "Other:", "kind": "paragraph" }
+      ],
+      "selected": ["a"],
+      "expected": ["a"]
+    },
+    {
+      "name": "non-paragraph kinds are skipped as candidates but serve as next context",
+      "sources": [
+        { "id": "h1", "text": "Existing heading:", "kind": "heading", "level": 1 },
+        { "id": "p1", "text": "Before heading", "kind": "paragraph" },
+        { "id": "h2", "text": "A much longer existing heading level two", "kind": "heading", "level": 2 },
+        { "id": "p2", "text": "Before bullet", "kind": "paragraph" },
+        { "id": "l1", "text": "A much longer bullet item providing context:", "kind": "bulletListItem" },
+        { "id": "n1", "text": "Numbered:", "kind": "numberedListItem" }
+      ],
+      "selected": null,
+      "expected": ["p1", "p2"]
+    },
+    {
+      "name": "idempotency after paragraphs become level-2 headings",
+      "sources": [
+        { "id": "a", "text": "Overview", "kind": "heading", "level": 2 },
+        { "id": "b", "text": "A longer body paragraph that already follows the heading.", "kind": "paragraph" }
+      ],
+      "selected": null,
+      "expected": []
+    }
+  ]
+}

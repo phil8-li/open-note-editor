@@ -112,6 +112,10 @@ public struct NoteEditorSelection {
     @discardableResult public func restoreSelection(_ saved: NoteEditorSelection, afterEdit target: NoteSelection, revision: UInt64) -> Bool {
         controller?.restoreSelection(saved, target: target, revision: revision) ?? false
     }
+
+    func highlightPromotedHeadings(_ blockIDs: [String], revision: UInt64) {
+        controller?.scheduleHeadingHighlight(for: blockIDs, revision: revision)
+    }
 }
 
 final class NoteTextView: UITextView {
@@ -222,8 +226,13 @@ final class NoteTextView: UITextView {
     var onTitleMetrics: @MainActor (NotesTitleMetrics) -> Void = { _ in }
     var onFailure: @MainActor (NoteFailure) -> Void = { _ in }
     var announce: @MainActor (String) -> Void = { UIAccessibility.post(notification: .announcement, argument: $0) }
+    var isReduceMotionEnabled: @MainActor () -> Bool = { UIAccessibility.isReduceMotionEnabled }
     private(set) var projection: NoteEditorProjection
     private(set) var lastRevision: UInt64 = .max
+    private(set) var activeHeadingOverlay: NoteHeadingGlyphOverlay?
+    private var pendingHeadingHighlight: (ids: [String], revision: UInt64)?
+    private var lastSyncedPromotions: (revision: UInt64, ids: [String])?
+    private var lastContainerInset: UIEdgeInsets = .zero
 
     var onResponderChange: (@MainActor (UITextView?) -> Void)?
     private var binding = UUID()
@@ -277,6 +286,7 @@ final class NoteTextView: UITextView {
         view.addSubview(placeholder)
         traitRegistration = view.registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitUserInterfaceStyle.self, UITraitLayoutDirection.self]) {
             [weak self] (view: NoteTextView, _: UITraitCollection) in
+            self?.cancelHeadingHighlight()
             self?.renderer.traits = view.traitCollection
             self?.session.composition.whenSettled { self?.restyle() }
         }
@@ -355,6 +365,7 @@ final class NoteTextView: UITextView {
 
     /// Another note in the same view. The text of the last one goes to its own session first.
     func rebind(_ next: NoteDocumentSession) {
+        cancelHeadingHighlight(clearPending: true)
         if textView?.markedTextRange != nil { textView?.unmarkText() }
         readBack()
         session.composition.setComposing(false)
@@ -377,6 +388,7 @@ final class NoteTextView: UITextView {
     }
 
     func end() {
+        cancelHeadingHighlight(clearPending: true)
         readBack()
         isEnded = true
         textView?.delegate = nil
@@ -415,6 +427,7 @@ final class NoteTextView: UITextView {
         if renderer.isEditable != isEditable {
             renderer.isEditable = isEditable
             if !isEditable {
+                cancelHeadingHighlight(clearPending: true)
                 // Drain composition against the locked renderer before a quick
                 // unlock or a rebind can accept provisional text as an edit.
                 if textView.markedTextRange != nil { textView.unmarkText() }
@@ -444,6 +457,10 @@ final class NoteTextView: UITextView {
     func layoutChanged() {
         guard let textView else { return }
         let inset = textView.textContainerInset, width = textView.bounds.width - inset.left - inset.right
+        if width != lastWidth || inset != lastContainerInset || textView.markedTextRange != nil {
+            cancelHeadingHighlight()
+        }
+        lastContainerInset = inset
         placeholder.font = .preferredFont(forTextStyle: .body, compatibleWith: textView.traitCollection)
         placeholder.text = renderer.strings.bodyPlaceholder
         placeholder.isHidden = !(projection.length == 0 && projection.lines.count == 1 && projection.lines[0].block.type == "paragraph" && renderer.isEditable)
@@ -554,11 +571,14 @@ final class NoteTextView: UITextView {
     func sync(selection wanted: NoteSelection? = nil) {
         guard let textView, !isEnded, needsSync || wanted != nil else { return }
         readBack()
+        cancelHeadingHighlight()
         let old = projection, next = currentProjection
         let before = textView.selectedRange
         let kept = wanted ?? old.selection(from: before.location, to: before.location + before.length)
+        let promoted = lastRevision == .max ? [] : NoteHeadingTransition.promotedBlockIDs(from: old, to: next)
         projection = next
         lastRevision = session.revision
+        lastSyncedPromotions = promoted.isEmpty ? nil : (revision: lastRevision, ids: promoted)
         if textView.textStorage.length != old.length { reset() } else if let change = next.textChange(from: old) { replace(change) }
         if let kept, let a = next.offset(of: kept.anchor), let b = next.offset(of: kept.head) {
             select(min(a, b), max(a, b))
@@ -566,6 +586,57 @@ final class NoteTextView: UITextView {
             select(min(before.location, next.length), min(before.location, next.length))
         }
         layoutChanged()
+        if let pending = pendingHeadingHighlight {
+            if pending.revision == lastRevision {
+                pendingHeadingHighlight = nil
+                let confirmed = NoteHeadingTransition.filter(pending.ids, confirmedIn: promoted)
+                lastSyncedPromotions = nil
+                playHeadingHighlight(for: confirmed)
+            } else if pending.revision < lastRevision {
+                pendingHeadingHighlight = nil
+            }
+        }
+    }
+
+    func scheduleHeadingHighlight(for blockIDs: [String], revision: UInt64) {
+        cancelHeadingHighlight(clearPending: true)
+        guard !blockIDs.isEmpty, !isEnded, renderer.isEditable, !isReduceMotionEnabled() else { return }
+        if lastRevision == revision {
+            guard let synced = lastSyncedPromotions, synced.revision == revision else { return }
+            lastSyncedPromotions = nil
+            let confirmed = NoteHeadingTransition.filter(blockIDs, confirmedIn: synced.ids)
+            playHeadingHighlight(for: confirmed)
+        } else if lastRevision == .max || lastRevision < revision {
+            pendingHeadingHighlight = (ids: blockIDs, revision: revision)
+        }
+    }
+
+    func cancelHeadingHighlight(clearPending: Bool = false) {
+        if clearPending {
+            pendingHeadingHighlight = nil
+            lastSyncedPromotions = nil
+        }
+        guard let overlay = activeHeadingOverlay else { return }
+        activeHeadingOverlay = nil
+        overlay.stop()
+    }
+
+    private func playHeadingHighlight(for blockIDs: [String]) {
+        guard !blockIDs.isEmpty, !isEnded, !isReduceMotionEnabled(),
+              let textView, textView.markedTextRange == nil,
+              !session.composition.isComposing else { return }
+        textView.layoutIfNeeded()
+        // `NotesFlow.send` already posts the accessibility announcement and keeps the Undo banner
+        // open under VoiceOver, so this purely visual glyph sweep emits no duplicate announcement.
+        let overlay = NoteHeadingGlyphOverlay.start(
+            in: textView,
+            projection: projection,
+            blockIDs: blockIDs,
+            accent: UIColor(renderer.theme.accent)
+        ) { [weak self] in
+            self?.activeHeadingOverlay = nil
+        }
+        activeHeadingOverlay = overlay
     }
 
     private func replace(_ change: NoteEditorProjection.TextChange) {
@@ -618,6 +689,7 @@ final class NoteTextView: UITextView {
 
     /// Fonts and colors after a change of text size or appearance. The characters stay.
     private func restyle() {
+        cancelHeadingHighlight()
         guard let textView, textView.textStorage.length == projection.length else { return }
         let selected = textView.selectedRange
         edit { storage in
@@ -668,6 +740,7 @@ final class NoteTextView: UITextView {
         // The storage of a text view changes on the main thread only.
         MainActor.assumeIsolated {
             guard !isApplying else { return }
+            cancelHeadingHighlight(clearPending: true)
             let start = editedRange.location, tail = length - editedRange.location - editedRange.length
             dirty = dirty.map { (min($0.start, start), min($0.tail, tail)) } ?? (start, tail)
         }
@@ -741,6 +814,7 @@ final class NoteTextView: UITextView {
     func compositionChanged() {
         guard let textView, !isApplying else { return }
         if textView.markedTextRange != nil {
+            cancelHeadingHighlight()
             session.composition.setComposing(true)
             placeholder.isHidden = true
             return
