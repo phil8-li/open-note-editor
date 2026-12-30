@@ -63,6 +63,7 @@ export type NoteOperationLedgerState = {
   ids(): string[]
   readonly size: number
   judge?(id: string, operations: readonly NoteOperation[], doc: ProseMirrorNode, target?: string): Verdict
+  approvalJudge?: NoteOperationLedgerState["judge"]
   record?(): NoteOperationLedgerRecord
   add?(ids: readonly string[], digests?: Digests): NoteOperationLedgerState
 }
@@ -312,14 +313,6 @@ export function hasOperationBlocks(doc: ProseMirrorNode, operationId: string): b
   return found
 }
 
-function makeLedgerState(entries: readonly string[], limit: number): NoteOperationLedgerState {
-  const set = new Set<string>()
-  for (let i = Math.max(0, entries.length - limit); i < entries.length; i++) {
-    if (entries[i]) set.add(entries[i])
-  }
-  return { has: id => set.has(id), ids: () => Array.from(set), get size() { return set.size } }
-}
-
 /** The ids that the ledger of this state remembers, oldest first. Save them with the note, and pass them as `applied`. */
 export function appliedNoteOperations(state: EditorState): string[] {
   return findOperationLedgerState(state)?.ids() ?? []
@@ -425,7 +418,7 @@ function readRecord(
 // Each state owns its entries. Share the filter until the first eviction in the next transaction.
 function strictLedger(documentId: string, entries: Map<string, LedgerEntry>, limit: number, filter?: Uint8Array): NoteOperationLedgerState {
   filter = evictOverflow(entries, limit, filter, true)
-  return {
+  const ledger: NoteOperationLedgerState = {
     has: id => entries.has(id),
     ids: () => Array.from(entries.keys()),
     get size() { return entries.size },
@@ -458,6 +451,13 @@ function strictLedger(documentId: string, entries: Map<string, LedgerEntry>, lim
       return strictLedger(documentId, next, limit, filter)
     },
   }
+  // The default ledger keeps payload evidence in memory for approvals only.
+  if (!documentId) {
+    ledger.approvalJudge = ledger.judge
+    delete ledger.judge
+    delete ledger.record
+  }
+  return ledger
 }
 
 export function createNoteOperationLedger(options?: {
@@ -491,7 +491,7 @@ export function createNoteOperationLedger(options?: {
     initial = strictLedger(documentId, entries, limit, filter)
   } else {
     if (options?.record !== undefined) fail("invalid-operation", "A ledger record requires strict mode.")
-    initial = makeLedgerState(options?.applied ?? [], limit)
+    initial = strictLedger("", new Map(options?.applied?.slice(-limit).filter(Boolean).map(id => [id, { documentId: "" }])), limit)
   }
   const spec: PluginSpec<NoteOperationLedgerState> & { noteOperationLedger: true } = {
     noteOperationLedger: true,
@@ -502,7 +502,7 @@ export function createNoteOperationLedger(options?: {
         if (!meta) return value
         const incoming = [...(meta.operationId ? [meta.operationId] : []), ...(meta.operationIds ?? [])].filter(id => id && !value.has(id))
         if (!incoming.length) return value
-        return value.add ? value.add(incoming, meta.digests) : makeLedgerState([...value.ids(), ...incoming], limit)
+        return value.add!(incoming, meta.digests)
       },
     },
   }
@@ -582,13 +582,13 @@ function applyUpdate(tr: Transaction, schema: Schema, op: Extract<NoteOperation,
   const nextAttrs: Record<string, unknown> = {}
   for (const [k, def] of Object.entries(attrSpec)) nextAttrs[k] = k in body.attrs ? body.attrs[k] : def.default
 
-  let preservedProps: Record<string, unknown> = {}
+  const preservedProps: Record<string, unknown> = Object.create(null)
   let preservedKeys: Record<string, unknown> | undefined
   if (typeof body.attrs[PRESERVED_PROPS_KEY] === "string" && body.attrs[PRESERVED_PROPS_KEY]) {
     try {
       const p = JSON.parse(body.attrs[PRESERVED_PROPS_KEY] as string)
       if (isPlainObject(p)) {
-        if (isPlainObject(p.props)) preservedProps = { ...p.props }
+        if (isPlainObject(p.props)) Object.assign(preservedProps, p.props)
         if (isPlainObject(p.keys)) preservedKeys = p.keys
       }
     } catch { /* ignore */ }
@@ -599,7 +599,7 @@ function applyUpdate(tr: Transaction, schema: Schema, op: Extract<NoteOperation,
   if (op.props) {
     for (const [k, v] of Object.entries(op.props)) {
       if (v === undefined || k === PRESERVED_PROPS_KEY) continue
-      if (k in attrSpec) {
+      if (Object.hasOwn(attrSpec, k)) {
         const propMeta = blockMeta?.propSchema[k]
         const defVal = attrSpec[k]?.default
         const valid = propMeta

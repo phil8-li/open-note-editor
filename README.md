@@ -26,6 +26,8 @@ It has no backend, no accounts and no storage. It has no CRDT, no Yjs, no shared
 
 ## Install
 
+**Unreleased** — `./library`, `./library.css`, `applyApprovedNoteProposal` and table row windowing require a source build. The pinned archive below predates them.
+
 `package.json` asks for Node.js 24 or later. The archive of one commit is the package.
 
 For the full editor, install both UI packages. For the [selection toolbar](docs/API.md#selection-toolbar-in-a-custom-surface) alone, omit Open Design System and import `./toolbar.css`.
@@ -52,32 +54,45 @@ This component works as printed in Vite and in Next.js. It opens the saved block
 
 import "@phil8-li/open-design-system/compiled-tailwind.css"
 import "@phil8-li/open-note-editor/style.css"
+import { useState } from "react"
 import { NoteEditor } from "@phil8-li/open-note-editor"
 
 function readSaved() {
-  if (typeof window === "undefined") return undefined
-  try {
-    const raw = localStorage.getItem("workshop")
-    const parsed: unknown = raw ? JSON.parse(raw) : null
-    return Array.isArray(parsed) ? parsed : undefined
-  } catch {
-    return undefined
+  const key = "workshop"
+  if (typeof window === "undefined") return { key }
+  for (const name of [key, key + ".recovery"]) {
+    try {
+      const raw = localStorage.getItem(name)
+      if (raw === null) return { key: name }
+      const blocks: unknown = JSON.parse(raw)
+      if (Array.isArray(blocks) && blocks.every(block =>
+        block !== null && typeof block === "object" && typeof block.type === "string"
+      )) return { key: name, blocks }
+    } catch {
+      // Leave unreadable data in place and try the recovery draft.
+    }
   }
+  return { key: null }
 }
 
 export function Notes() {
-  const saved = readSaved()
+  const [saved] = useState(readSaved)
+  const [error, setError] = useState("")
   return (
     <main style={{ maxWidth: 720, margin: "0 auto", padding: "48px 56px" }}>
+      {saved.key !== "workshop" && <p>Could not open the original note. Editing a recovery draft.</p>}
+      {error && <p role="alert">{error}</p>}
       <NoteEditor
         noteId="workshop"
         label="Workshop notes"
-        {...(saved ? { initialBlocks: saved } : { initialMarkdown: "## Questions\nWhat should we test next?" })}
+        {...(saved.blocks ? { initialBlocks: saved.blocks } : { initialMarkdown: "## Questions\nWhat should we test next?" })}
         onChange={({ blocks }) => {
           try {
-            localStorage.setItem("workshop", JSON.stringify(blocks))
+            if (!saved.key) throw new Error()
+            localStorage.setItem(saved.key, JSON.stringify(blocks))
+            setError("")
           } catch {
-            // Keep editing if storage is full or unavailable.
+            setError("Changes not saved. Storage is full or unavailable. Copy your edits before closing.")
           }
         }}
       />

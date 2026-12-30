@@ -110,3 +110,13 @@ test("each large table has its own viewport; short tables need none", () => {
   assert.equal(windows(state).length, 1)
   assert.equal(state.doc.nodeAt(windows(state)[0].pos), second)
 })
+
+test("note edge shortcuts outside a windowed table keep the default behavior", () => {
+  for (const rows of [2, 2100]) {
+    const state = start(note(nodes.paragraph.create(null, schema.text("Outside")), table(rows)))
+    const plugin = TABLE_WINDOW_KEY.get(state)
+    for (const key of ["Home", "End", "ArrowUp", "ArrowDown"]) {
+      assert.equal(plugin.props.handleKeyDown({ state, dispatch() {} }, { key, ctrlKey: false, metaKey: true }), false)
+    }
+  }
+})

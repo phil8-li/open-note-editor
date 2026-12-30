@@ -1,4 +1,4 @@
-import { type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, type Transaction } from "@tiptap/pm/state";
 import { type NoteHunkOutcome } from "./engine/proposals.ts";
 import { type SelectionRange } from "./transactions.ts";
@@ -11,6 +11,7 @@ export type ApprovedNoteFormat = {
     transaction: Transaction;
     sourceBlockIds: string[];
     resultBlockIds: string[];
+    outcomes: NoteHunkOutcome[];
     /** The planned blocks that are not in the transaction: `changed`, `duplicate` or `deleted`. */
     left: NoteHunkOutcome[];
 };

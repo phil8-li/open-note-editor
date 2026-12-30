@@ -67,17 +67,9 @@ function restoreInlineItem(item) {
     return parsed !== void 0 ? parsed : item;
   }
   if (item.type === "text" && isPlainObject(item.styles) && PRESERVED_STYLES_KEY in item.styles) {
-    const nextStyles = {};
-    for (const [k, v] of Object.entries(item.styles)) {
-      if (k !== PRESERVED_STYLES_KEY) nextStyles[k] = v;
-    }
-    const parsed = parseJson(item.styles[PRESERVED_STYLES_KEY]);
-    if (isPlainObject(parsed)) {
-      for (const [k, v] of Object.entries(parsed)) {
-        if (!(k in nextStyles)) nextStyles[k] = v;
-      }
-    }
-    return { ...item, styles: nextStyles };
+    const { [PRESERVED_STYLES_KEY]: payload, ...styles } = item.styles;
+    const parsed = parseJson(payload);
+    return { ...item, styles: isPlainObject(parsed) ? { ...parsed, ...styles } : styles };
   }
   if (item.type === "link" && Array.isArray(item.content)) {
     const next = mapChanged(item.content, restoreInlineItem);
@@ -119,20 +111,17 @@ function decodeNoteBlock(raw) {
   let emptyMeta = null;
   const spec = typeof raw.type === "string" ? getSchemaMeta(getNoteBlockSchema()).blocks.get(raw.type) : void 0;
   if (isPlainObject(raw.props) && PRESERVED_PROPS_KEY in raw.props) {
-    nextProps = {};
-    for (const [k, v] of Object.entries(raw.props)) {
-      if (k !== PRESERVED_PROPS_KEY) nextProps[k] = v;
-    }
-    const parsed = parseJson(raw.props[PRESERVED_PROPS_KEY]);
+    const { [PRESERVED_PROPS_KEY]: payload, ...live } = raw.props;
+    nextProps = live;
+    const parsed = parseJson(payload);
     if (isPlainObject(parsed)) {
       if (isPlainObject(parsed.props)) {
+        nextProps = { ...parsed.props, ...live };
         for (const [k, v] of Object.entries(parsed.props)) {
           if (spec && spec.knownProps.has(k)) {
             const def = spec.propSchema[k]?.default;
             const unchanged = nextProps[k] === def && (k !== "textAlignment" || nextProps.textAlignOverride !== true);
             if (unchanged) nextProps[k] = v;
-          } else {
-            nextProps[k] = v;
           }
         }
       }
@@ -168,8 +157,7 @@ function decodeNoteBlock(raw) {
   if (restoredProps !== raw.props) out.props = restoredProps;
   if (nextContent !== raw.content) out.content = nextContent;
   if (nextChildren !== raw.children) out.children = nextChildren;
-  if (extraKeys) Object.assign(out, extraKeys);
-  return out;
+  return extraKeys ? { ...out, ...extraKeys } : out;
 }
 function isValidKnownPropValue(spec, value) {
   if (!spec || value === null || typeof value === "object") return false;
@@ -207,7 +195,7 @@ function encodeTextItem(item, meta, report) {
   }
   if (!hasExtra) return item;
   const knownStyles = {};
-  const extraStyles = {};
+  const extraStyles = /* @__PURE__ */ Object.create(null);
   for (const [k, v] of Object.entries(styles)) {
     if (v === void 0) continue;
     if ((!hasCode || k === "code") && isKnownStyleValid(meta, k, v)) knownStyles[k] = v;
@@ -313,7 +301,7 @@ function wrapAsUnknownBlock(restored, meta, report, newId, includeChildren = tru
   const hasValidId = typeof restored.id === "string" && restored.id.length > 0;
   const id = hasValidId ? restored.id : newId();
   const hasArrayChildren = Array.isArray(restored.children);
-  const payloadObj = {};
+  const payloadObj = /* @__PURE__ */ Object.create(null);
   for (const [key, value] of Object.entries(restored)) {
     if (key === "id" && (hasValidId || value === void 0)) continue;
     if (key === "children" && (hasArrayChildren || value === void 0)) continue;
@@ -407,7 +395,7 @@ function encodeOneBlock(input, meta, report, newId, includeChildren = true) {
   }
   const id = hasId ? restored.id : newId();
   const knownProps = {};
-  const extraProps = {};
+  const extraProps = /* @__PURE__ */ Object.create(null);
   if (rawProps) {
     for (const [k, v] of Object.entries(rawProps)) {
       if (v === void 0) continue;
@@ -415,7 +403,7 @@ function encodeOneBlock(input, meta, report, newId, includeChildren = true) {
       else extraProps[k] = v;
     }
   }
-  const extraKeys = {};
+  const extraKeys = /* @__PURE__ */ Object.create(null);
   if (hasExtraKeys) {
     for (const [k, v] of Object.entries(restored)) {
       if (!STANDARD_BLOCK_KEYS.has(k) && v !== void 0) extraKeys[k] = v;

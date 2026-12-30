@@ -138,8 +138,10 @@ test("an edit in one block during a whole-note format keeps that block and forma
 
 test("a reviewed format still applies after edits: the changed level 2 heading stays, the level 3 heading below it is applied, and the note says what it left out", async () => {
   const result = await page.run(async () => {
+    let outcomes
     const heading = { a: 2, b: 3 }
     await host.mount({
+      onFormatOutcomes: items => { outcomes = items.map(item => [item.blockId, item.outcome]) },
       initialBlocks: ["a", "b", "c", "d", "e"].map(id => ({ id, type: "paragraph", content: "Text " + id })), formatReviewMode: "dialog",
       requestFormat: async sources => ({ blocks: sources.map(({ id, text }) => ({ id, segments: [{ text, ...(heading[id] ? { kind: "heading", level: heading[id] } : { kind: "bulletListItem" }) }] })) }),
     })
@@ -154,8 +156,9 @@ test("a reviewed format still applies after edits: the changed level 2 heading s
     host.press("Apply format", document.querySelector("dialog")); await host.pause(700)
     const after = look(), status = document.querySelector(".one-status").textContent
     host.undo()
-    return { before, after, status, undone: look() }
+    return { before, after, status, outcomes, undone: look() }
   })
+  assert.deepEqual(result.outcomes, [["a", "changed"], ["b", "applied"], ["c", "applied"], ["d", "deleted"], ["e", "moved"]])
   assert.deepEqual(result.before, ["e paragraph", "a paragraph", "b paragraph", "c paragraph"])
   assert.deepEqual(result.after, ["e bulletListItem", "a paragraph", "b heading", "c bulletListItem"])
   assert.equal(result.status, "Note formatted. 1 block changed while formatting and was left as it is. 1 block was deleted before the format.")

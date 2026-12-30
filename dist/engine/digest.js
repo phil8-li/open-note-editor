@@ -149,18 +149,17 @@ function canonicalize(value, seen) {
     }
     if (!isPlainObject(obj)) invalidData();
     const descs = Object.getOwnPropertyDescriptors(obj);
-    const keys = Object.keys(descs).sort();
-    const parts = [];
+    const parts = /* @__PURE__ */ Object.create(null);
     const data = {};
-    for (const key of keys) {
+    for (const key of Object.keys(descs)) {
       const d = descs[key];
       if (!d.enumerable || d.get || d.set) invalidData();
       if (d.value === void 0) continue;
       const entry = canonicalize(d.value, seen);
-      parts.push(`${JSON.stringify(key)}:${entry.json}`);
+      parts[key] = `${JSON.stringify(key)}:${entry.json}`;
       Object.defineProperty(data, key, { value: entry.data, enumerable: true, writable: true, configurable: true });
     }
-    return { json: `{${parts.join(",")}}`, data };
+    return { json: `{${Object.keys(parts).sort().map((key) => parts[key]).join(",")}}`, data };
   } finally {
     seen.delete(obj);
   }

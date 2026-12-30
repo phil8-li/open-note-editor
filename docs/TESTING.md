@@ -11,6 +11,7 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 | `npm run test:integration` | Three examples, sync, package entries, and the mounted editor in Chrome | 30 s to 8 min |
 | `npm run test:compatibility` | A note and every name of version 0.2.0 | 30 s |
 | `npm run test:performance` | Bundle sizes, and document work at 10,000 blocks | 5 s |
+| `npm run test:approved` | 100,000 concurrent edit rounds with an independent record, full editor text, subset approvals and undo. Set `NOTE_TEST_SEED` to change the seed. | Varies |
 | `npm run test:stress` | 10,000 rounds of each random test. `NOTE_TEST_ROUNDS` changes the number | 20 min |
 | `npm run test:soak` | A sync session of real minutes with a memory limit. `NOTE_SOAK_MINUTES`, 5 if not set | 5 min |
 

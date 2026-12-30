@@ -56,9 +56,9 @@ Run the first four before you say that a change is done, and the last one for a 
 
 | What | Limit | Guard |
 | --- | ---: | --- |
-| `./engine`, everything / the three main functions | 28,899 / 11,930 bytes after gzip | `test/package-size.test.mjs` |
+| `./engine`, everything / the three main functions | 29,291 / 11,930 bytes after gzip | `test/package-size.test.mjs` |
 | `./sync`, everything / the client | 19,575 / 18,816 bytes | the same |
-| Two format functions of `./core` | 3,500 bytes | the same |
+| `./core`, everything / two format functions | 98,274 / 3,500 bytes | the same |
 | An edit at 10,000 blocks, without a page, p95 | 8 ms | Measure: [PERFORMANCE.md](docs/PERFORMANCE.md) |
 | Key to screen at 10,000 blocks, p95 | 50 ms | Measure |
 | Memory of a sync session | 5 MB for each hour | `npm run test:soak` |

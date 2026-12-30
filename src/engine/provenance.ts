@@ -1,7 +1,7 @@
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
 import { isPlainObject, NoteOperationError, NoteProposalError } from "./errors.ts"
 import { isValidId, MAX_OPERATION_CHARS, measureJsonChars, type NoteOperation, type NotePlace } from "./operations.ts"
-import { acceptedNeedsForOperation, checkNoteProposal, extendNoteProposal, validateProposal, type NoteHunk, type NoteHunkConflict, type NoteProposal } from "./proposals.ts"
+import { acceptedNeedsForOperation, checkNoteProposal, extendProposal, validateProposal, type NoteHunk, type NoteHunkConflict, type NoteProposal } from "./proposals.ts"
 
 /** Where in a source document a hunk draws from. `quote` holds source text, so handle it like the source. */
 export type NoteSourcePlace = {
@@ -92,16 +92,6 @@ function readCell(cell: unknown): [number, number] | null {
   return isStrictArray(cell) && cell.length === 2 && isCount(cell[0]) && isCount(cell[1]) ? [cell[0], cell[1]] : null
 }
 
-function validateUniqueProposal(proposal: unknown): NoteProposal {
-  const { proposal: valid } = validateProposal(proposal)
-  const seen = new Set<string>()
-  for (const h of valid.hunks) {
-    if (seen.has(h.id)) throw new NoteProposalError("invalid-proposal", "Hunk ids must be unique.")
-    seen.add(h.id)
-  }
-  return valid
-}
-
 function readSourcePlace(place: unknown): NoteSourcePlace | null {
   if (!isStrictPlainObject(place, PLACE_KEYS)) return null
   const { blockId, cell, from, to, quote } = place
@@ -123,6 +113,14 @@ function invalidProvenance(what: string): never {
   throw new NoteProposalError("invalid-proposal", `Invalid provenance: ${what}.`)
 }
 
+function checkEntries(value: unknown): asserts value is readonly unknown[] {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) invalidProvenance("expected an array")
+  if (value.length > MAX_PROVENANCE_ENTRIES) {
+    throw new NoteProposalError("too-large", `Provenance exceeds ${MAX_PROVENANCE_ENTRIES} entries.`)
+  }
+  if (!isStrictArray(value)) invalidProvenance("expected a plain array")
+}
+
 function readProvenanceForProposal(valid: NoteProposal, json: unknown): NoteProvenance {
   if (!isStrictPlainObject(json, PROVENANCE_KEYS) || json.version !== 1) {
     invalidProvenance("wrong form or unsupported version")
@@ -130,13 +128,7 @@ function readProvenanceForProposal(valid: NoteProposal, json: unknown): NoteProv
   if (typeof json.proposalId !== "string" || json.proposalId !== valid.id) {
     invalidProvenance("proposalId does not match the proposal")
   }
-  if (!Array.isArray(json.entries) || Object.getPrototypeOf(json.entries) !== Array.prototype) {
-    invalidProvenance("entries must be an array")
-  }
-  if (json.entries.length > MAX_PROVENANCE_ENTRIES) {
-    throw new NoteProposalError("too-large", `Provenance exceeds ${MAX_PROVENANCE_ENTRIES} entries.`)
-  }
-  if (!isStrictArray(json.entries)) invalidProvenance("entries must be a plain array")
+  checkEntries(json.entries)
 
   const hunks = new Set(valid.hunks.map(h => h.id))
   const sources = new Set(valid.sources.map(s => s.id))
@@ -182,13 +174,13 @@ function readProvenanceForProposal(valid: NoteProposal, json: unknown): NoteProv
 
 /** Validates stored provenance JSON against its proposal and returns an owned copy. Never puts quote text in errors. */
 export function readNoteProvenance(proposal: NoteProposal, json: unknown): NoteProvenance {
-  const valid = validateUniqueProposal(proposal)
+  const valid = validateProposal(proposal).proposal
   return readProvenanceForProposal(valid, json)
 }
 
 /** Binds proposal hunks to the source versions behind them in a companion JSON record. Hunks without entries stay `unknown`. */
 export function bindNoteProvenance(proposal: NoteProposal, entries: readonly NoteHunkSource[]): NoteProvenance {
-  const valid = validateUniqueProposal(proposal)
+  const valid = validateProposal(proposal).proposal
   return readProvenanceForProposal(valid, { version: 1, proposalId: valid.id, entries })
 }
 
@@ -202,27 +194,19 @@ export function reviewNoteProposal(
   provenance: NoteProvenance | null,
   sources: readonly NoteSourceVersion[],
 ): NoteHunkReview[] {
-  const valid = validateUniqueProposal(proposal)
+  const valid = validateProposal(proposal).proposal
   const entries = provenance === null ? [] : readProvenanceForProposal(valid, provenance).entries
-  if (!Array.isArray(sources) || Object.getPrototypeOf(sources) !== Array.prototype) {
-    throw new NoteProposalError("invalid-proposal", "Source versions must be an array.")
-  }
-  if (sources.length > MAX_PROVENANCE_ENTRIES) {
-    throw new NoteProposalError("too-large", `Source version list exceeds ${MAX_PROVENANCE_ENTRIES} items.`)
-  }
-  if (!isStrictArray(sources)) {
-    throw new NoteProposalError("invalid-proposal", "Source versions must be a plain array.")
-  }
+  checkEntries(sources)
 
   const now = new Map<string, string>()
   for (let i = 0; i < sources.length; i++) {
     const item = sources[i]
     if (!isStrictPlainObject(item, SOURCE_VERSION_KEYS) || !isValidId(item.id) || !isValidId(item.version)) {
-      throw new NoteProposalError("invalid-proposal", `Invalid source version at index ${i}.`)
+      invalidProvenance(`source version ${i}`)
     }
     const prev = now.get(item.id)
     if (prev !== undefined && prev !== item.version) {
-      throw new NoteProposalError("invalid-proposal", `Conflicting versions for source at index ${i}.`)
+      invalidProvenance(`conflicting source version ${i}`)
     }
     now.set(item.id, item.version)
   }
@@ -335,7 +319,7 @@ export function relocateNoteHunk(
   hunkId: string,
   place: NoteRelocationTarget,
 ): NoteRelocation {
-  const valid = validateUniqueProposal(proposal)
+  const valid = validateProposal(proposal).proposal
   if (typeof hunkId !== "string") throw new NoteProposalError("hunk-missing", "Hunk not found.")
   const at = valid.hunks.findIndex(h => h.id === hunkId)
   const hunk = valid.hunks[at]
@@ -371,13 +355,13 @@ export function relocateNoteHunk(
 
   try {
     const priorHunks = valid.hunks.slice(0, at)
-    const earlier = extendNoteProposal({ ...valid, status: "streaming", hunks: priorHunks }, doc, [next])
-    const relocatedHunk = earlier.hunks[at]
+    // The explicit relocation target already contains accepted edits.
+    const pending = priorHunks.filter(h => h.status === "pending")
+    const earlier = extendProposal({ ...valid, status: "streaming", hunks: pending }, doc, [next], {
+      moveBase: operation.type === "move" ? hunk.base : undefined,
+    })
+    const relocatedHunk = earlier.hunks[pending.length]
     const { base } = relocatedHunk
-    // Moved blocks must keep their original fingerprints so user edits are never overwritten silently.
-    if (operation.type === "move" && operation.ids.some(id => base[id] !== hunk.base[id])) {
-      return refused("text-changed")
-    }
     const storedOp = next.type === "insert" ? relocatedHunk.operation : next
     const needSet = new Set([...acceptedNeedsForOperation(doc, priorHunks, storedOp), ...relocatedHunk.needs])
     const needs = priorHunks.map(h => h.id).filter(id => needSet.has(id))
