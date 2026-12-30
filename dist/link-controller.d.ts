@@ -1,5 +1,7 @@
 /** Keep synchronous editor events, keyboard handling and draft capture independent of the UI chunk. */
-import type { BlockNoteEditor } from "@blocknote/core";
+import { type BlockNoteEditor } from "@blocknote/core";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { type EditorState } from "@tiptap/pm/state";
 /** Finds the word surrounding `offset` inside a text string (`""` if cursor is in whitespace/empty). */
 export declare function findWordUnderCaret(text: string, offset: number): {
     start: number;
@@ -34,6 +36,11 @@ type OpenLinkEventDetail = {
 export declare function requestSelectionLinkPopover(editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
 detail?: OpenLinkEventDetail): void;
 export declare function linkSchemaEnabled(editor: BlockNoteEditor<any, any, any>): boolean;
-/** Mounted inside `NoteEditorSurface` (which is rendered with `linkToolbar={false}`). */
-export declare function NoteLinkToolbarController(): import("react").JSX.Element;
+export declare function canLinkSelection(editor: BlockNoteEditor<any, any, any>): boolean;
+export declare function selectedLinkUrl({ doc, selection }: EditorState): string;
+export declare function canApplyLink(doc: ProseMirrorNode, from: number, to: number): boolean;
+/** A custom surface keeps its own hover/caret toolbar and shares only the range editor. */
+export declare function NoteLinkToolbarController({ selectionOnly }?: {
+    selectionOnly?: boolean;
+}): import("react").JSX.Element;
 export {};

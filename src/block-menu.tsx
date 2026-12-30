@@ -7,6 +7,7 @@
  * SelectionBookmark focus restoration, and single-pass document capability checks.
  */
 import type { Block } from "@blocknote/core"
+import { executeTurnIntoBlocks } from "./turn-into.ts"
 import { SuggestionMenu } from "@blocknote/core/extensions"
 import { useBlockNoteEditor, useDictionary, useEditorState, useExtension } from "@blocknote/react"
 import { closeHistory } from "@tiptap/pm/history"
@@ -43,7 +44,6 @@ import {
   createDuplicateBlocksTransaction,
   dispatchEditableTransaction,
   executeTableMenuAction,
-  executeTurnIntoBlocks,
   findBlockInDoc,
   findBlockOpportunity,
   formatDeleteLabel,
@@ -790,7 +790,7 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
         aria-label="Block actions"
         data-state={closing ? "closed" : "open"}
         data-scroll-more={hasScrollMore ? "true" : undefined}
-        className="bn-menu-dropdown bn-drag-handle-menu one-block-menu"
+        className="one-menu-surface bn-menu-dropdown bn-drag-handle-menu one-block-menu"
         style={{
           position: "fixed",
           left: menuPos.left,
@@ -1086,7 +1086,7 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
           role="dialog"
           aria-label="Color"
           data-state="open"
-          className="bn-menu-dropdown one-block-submenu one-color-popover"
+          className="one-menu-surface bn-menu-dropdown one-block-submenu one-color-popover"
           style={{
             position: "fixed",
             left: submenuPos.left,
@@ -1113,7 +1113,7 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
           role="menu"
           aria-label="Align"
           data-state="open"
-          className="bn-menu-dropdown one-block-submenu"
+          className="one-menu-surface bn-menu-dropdown one-block-submenu"
           style={{
             position: "fixed",
             left: submenuPos.left,
@@ -1191,7 +1191,7 @@ export function BlockActionsMenu({ blockMenu, closing = false, onDismiss }: Bloc
           role="menu"
           aria-label={`Table rows and columns (${tableContext.targetLabel})`}
           data-state="open"
-          className="bn-menu-dropdown one-block-submenu"
+          className="one-menu-surface bn-menu-dropdown one-block-submenu"
           style={{
             position: "fixed",
             left: submenuPos.left,

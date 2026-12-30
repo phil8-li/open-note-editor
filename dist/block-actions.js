@@ -139,39 +139,6 @@ function createBlockAlignmentTransaction(state, targetBlockIds, choice, noteText
   }
   return tr;
 }
-function executeTurnIntoBlocks(editor, targetBlockIds, update) {
-  if (!editor.isEditable) return false;
-  const uniqueIds = Array.from(new Set(targetBlockIds.filter(Boolean)));
-  if (!uniqueIds.length) return false;
-  const blocks = uniqueIds.map((id) => {
-    try {
-      return editor.getBlock(id);
-    } catch {
-      return void 0;
-    }
-  });
-  if (blocks.some((b) => !b)) return false;
-  const resolved = blocks;
-  if (!canTurnIntoBlocks(resolved)) return false;
-  let mutated = false;
-  editor.transact((tr) => {
-    closeHistory(tr);
-    for (const block of resolved) {
-      const current = editor.getBlock(block.id);
-      if (!current || !canTurnIntoBlock(current)) continue;
-      editor.updateBlock(current, update);
-      mutated = true;
-    }
-  });
-  if (mutated) {
-    try {
-      const view = editor.prosemirrorView;
-      view.dispatch(closeHistory(view.state.tr));
-    } catch {
-    }
-  }
-  return mutated;
-}
 function findBlockOpportunity(opportunities, targetBlockIds) {
   if (!opportunities.length || !targetBlockIds.length) return null;
   const targets = new Set(targetBlockIds);
@@ -942,6 +909,7 @@ function executeTableMenuAction(editor, action, options) {
 }
 export {
   TURN_INTO_BLOCK_TYPES,
+  TURN_INTO_COMPATIBLE_TYPES,
   anyBlockHasAlignment,
   applyBlockDeletions,
   canMoveBlocksDownInDoc,
@@ -961,7 +929,6 @@ export {
   defaultBlockId,
   dispatchEditableTransaction,
   executeTableMenuAction,
-  executeTurnIntoBlocks,
   findBlockInDoc,
   findBlockOpportunity,
   findDeletionFallbackBlockId,

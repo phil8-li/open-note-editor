@@ -84,12 +84,12 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | Package version | `0.3.0` (Node `>=24`, React `^19.0.0`, ESM) |
 | Runtime dependencies | 4 (`@blocknote/core`, `@blocknote/mantine`, `@blocknote/react` 0.54.0, `@tiptap/pm` 3.31.3; zero Yjs/CRDT deps) |
 | Block types | 16 featured (10 convertible via Turn into) + 7 extra slash-menu entries + 1 AI action |
-| Package exports | 29 total (19 JS/TS, 9 CSS, 1 `./package.json`) |
+| Package exports | 31 total (20 JS/TS, 10 CSS, 1 `./package.json`) |
 | Runtime exports (main entries) | 127 in root `.`, 178 in `./react`, 145 in `./core` |
 | Format transitions | 3 canonical (`siri-wave`, `gemini`, `blueprint`) + 2 aliases (`siri`, `waves`); 160 ms reduced motion |
 | Format opportunity detectors | 4 (`ordinal-steps`, `parallel-list`, `dense-paragraph`, `section-heading`) |
 | Formatting request limits | 300 blocks, 60,000 chars, 600 output segments, 200,000-char response |
-| JavaScript tests | 44 files, 632 test cases (`npm test`) |
+| JavaScript tests | 44 files, 610 test cases (`npm test`) |
 | Python voice-server tests | 1 file, 51 functions, 61 static cases (`pytest`) |
 
 ## Package entry points
@@ -98,6 +98,7 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | --- | --- | --- | --- | --- |
 | `@phil8-li/open-note-editor` | JS/TS (client) | 127 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
 | `@phil8-li/open-note-editor/react` | JS/TS (client) | 178 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
+| `@phil8-li/open-note-editor/toolbar` | JS/TS (client) | 1 | React 19, OIL | Optional selection toolbar for a hosted BlockNote surface |
 | `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 145 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
 | `@phil8-li/open-note-editor/engine` | JS/TS (Node/SSR) | 36 | None | Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export |
 | `@phil8-li/open-note-editor/sync` | JS/TS (Node/browser) | 8 | None | Optional offline edits and several devices, with a server that you provide |
@@ -113,7 +114,7 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | `@phil8-li/open-note-editor/library` | JS/TS (client) | 10 | React 19 | Paper folders, note cards and moves by drag, keyboard or menu |
 | `@phil8-li/open-note-editor/mobile-posture` | JS/TS (client) | 18 | React 19 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Nine CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (29 package.json exports total).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Ten CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (31 package.json exports total).
 
 ## Install in a React app or Node
 
@@ -171,8 +172,6 @@ See [setup.md](https://phil8-li.github.io/open-note-editor/setup.md) for the ful
 # Set up Open Note Editor
 
 For AI coding agents and developers. Execute the steps in order and show each command before running it. Ask the user before anything that requires API keys, credentials, network model downloads, or paid services. Never invent API keys or substitute an unpublished npm registry name.
-
-**Unreleased** — `./library`, `./library.css`, `applyApprovedNoteProposal` and table row windowing require a source build. The pinned archive below predates them.
 
 **Important distribution note:** `@phil8-li/open-note-editor` is not published on the npm registry yet. Install it from the pinned GitHub codeload tarball URLs below. Never invent or swap commit hashes without checking the repository.
 
@@ -298,7 +297,7 @@ node --input-type=module -e 'import * as core from "@phil8-li/open-note-editor/c
 
 Expected output: `function function`.
 
-- **In a cloned repository (Option C):** run the build and all JavaScript tests (`44` files, `632` test cases):
+- **In a cloned repository (Option C):** run the build and all JavaScript tests (`44` files, `610` test cases):
 
 ```sh
 npm test
@@ -334,6 +333,7 @@ cd server && uv run pytest test_server.py -q
 | --- | --- | --- |
 | `@phil8-li/open-note-editor` | 127 | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
 | `@phil8-li/open-note-editor/react` | 178 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
+| `@phil8-li/open-note-editor/toolbar` | 1 | Optional selection toolbar for a hosted BlockNote surface |
 | `@phil8-li/open-note-editor/core` | 145 | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
 | `@phil8-li/open-note-editor/engine` | 36 | Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export |
 | `@phil8-li/open-note-editor/sync` | 8 | Optional offline edits and several devices, with a server that you provide |
@@ -349,7 +349,7 @@ cd server && uv run pytest test_server.py -q
 | `@phil8-li/open-note-editor/library` | 10 | Paper folders, note cards and moves by drag, keyboard or menu |
 | `@phil8-li/open-note-editor/mobile-posture` | 18 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Nine CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (29 package.json exports total).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Ten CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (31 package.json exports total).
 
 ## 6. If a step fails
 
@@ -425,6 +425,7 @@ Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-w
 | --- | --- | --- | --- | --- |
 | `@phil8-li/open-note-editor` | JS/TS (client) | 127 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
 | `@phil8-li/open-note-editor/react` | JS/TS (client) | 178 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
+| `@phil8-li/open-note-editor/toolbar` | JS/TS (client) | 1 | React 19, OIL | Optional selection toolbar for a hosted BlockNote surface |
 | `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 145 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
 | `@phil8-li/open-note-editor/engine` | JS/TS (Node/SSR) | 36 | None | Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export |
 | `@phil8-li/open-note-editor/sync` | JS/TS (Node/browser) | 8 | None | Optional offline edits and several devices, with a server that you provide |
@@ -440,13 +441,13 @@ Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-w
 | `@phil8-li/open-note-editor/library` | JS/TS (client) | 10 | React 19 | Paper folders, note cards and moves by drag, keyboard or menu |
 | `@phil8-li/open-note-editor/mobile-posture` | JS/TS (client) | 18 | React 19 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Nine CSS exports ship alongside ./package.json: ./style.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (29 package.json exports total).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Ten CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (31 package.json exports total).
 
 ## Supported runtimes and environments
 
 | Environment | Entry points | Requirements | Notes |
 | --- | --- | --- | --- |
-| React 19 and Next.js | Root (.), ./react | React 19+, Node.js 24+, "use client" boundary | Hydration-safe SSR loading skeleton; pass conditions: ["style"] when bundling with esbuild |
+| React 19 and Next.js | Root (.), ./react, ./toolbar | React 19+, Node.js 24+, "use client" boundary | Hydration-safe SSR loading skeleton; pass conditions: ["style"] when bundling with esbuild |
 | Node.js, route handlers, and AI agents | ./engine, ./sync, ./core, ./format-detector | Node.js 24+, ESM | Zero React, ODS, or OIL runtime imports; TypeScript with Bundler resolution, or NodeNext with skipLibCheck |
 | Modern web browsers (voice fallback) | ./browser-speech, ./core | Web Speech API (optional) | Explicit on-device or browser-managed processing; unsupported browsers fall back cleanly |
 | Optional local voice server | ./local-voice + server/ | Apple Silicon Mac, Python 3.12, uv | Runs on 127.0.0.1:8765 with ~4.4 GB model download; localhost-only CORS; 200 MB upload cap |
@@ -470,9 +471,9 @@ It is built for frontend and full-stack engineers creating React 19 or Next.js n
 
 Install it directly from its pinned GitHub codeload tarball URL with Node.js 24 or later. For the standalone React 19 editor, install the pinned open-note-editor tarball alongside its pinned open-design-system and open-icon-library peer tarballs. For headless Node.js formatting via ./core or hosted ./react, install only the open-note-editor tarball.
 
-### Which entry point should I import: root, ./react, ./engine, or ./core?
+### Which entry point should I import: root, ./react, ./toolbar, ./engine, or ./core?
 
-Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./engine (36 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer.
+Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./toolbar and ./toolbar.css with Open Icon Library to add the selection toolbar. Import ./engine (36 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (145 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer.
 
 ### What license does Open Note Editor use?
 
@@ -500,4 +501,4 @@ It has no cloud storage, no hosted backend, no CRDT and no shared cursors. The o
 
 ### How can I verify changes or contribute to the repository?
 
-Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 44 JavaScript test files / 632 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.
+Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 44 JavaScript test files / 610 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.

@@ -8,15 +8,15 @@
  */
 import type { BlockNoteEditor } from "@blocknote/core"
 import { useBlockNoteEditor, useComponentsContext, useEditorState, type LinkToolbarProps } from "@blocknote/react"
-import { CopyIcon, ExternalLink, Link2, Pencil, Trash2 } from "@phil8-li/open-icon-library/react"
 import {
   cloneElement, createElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
   type ChangeEvent, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode,
 } from "react"
 import { createPortal } from "react-dom"
+import { CopyIcon, ExternalLink, Link2, Pencil } from "@phil8-li/open-icon-library/react"
 import { TextIcon } from "./editor-icons.tsx"
 import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.ts"
-import { NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.ts"
+import { isComposingKey, NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.ts"
 import { clampMenuViewportPosition, getEditorSafeBoundaryRect, getViewportRect } from "./floating-position.ts"
 import { linkSchemaEnabled, requestSelectionLinkPopover } from "./link-controller.tsx"
 
@@ -40,22 +40,25 @@ function mergeDescribedBy(existing: string | undefined, added: string | undefine
   return Array.from(new Set(parts.join(" ").split(/\s+/u))).join(" ")
 }
 
-function handleToolbarRovingKeyDown(container: HTMLElement | null, event: ReactKeyboardEvent<HTMLElement>) {
+export function getToolbarButtons(container: HTMLElement | null) {
+  if (!container) return []
+  return Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+    .filter(el => el.offsetParent !== null && !el.disabled && !el.closest(".bn-menu-dropdown"))
+}
+
+export function handleToolbarRovingKeyDown(container: HTMLElement | null, event: ReactKeyboardEvent<HTMLElement>) {
   if (!container) return
   const key = event.key
   if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return
-  const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
-    .filter(el => el.offsetParent !== null && !el.disabled)
+  const buttons = getToolbarButtons(container)
   if (buttons.length < 2) return
   const idx = event.target instanceof HTMLButtonElement ? buttons.indexOf(event.target) : -1
   if (idx < 0) return
   event.preventDefault()
-  let nextIdx = idx
-  if (key === "ArrowRight") nextIdx = (idx + 1) % buttons.length
-  else if (key === "ArrowLeft") nextIdx = (idx - 1 + buttons.length) % buttons.length
-  else if (key === "Home") nextIdx = 0
-  else nextIdx = buttons.length - 1
-  buttons[nextIdx]?.focus()
+  const rtl = getComputedStyle(container.querySelector(".bn-toolbar") ?? container).direction === "rtl"
+  const step = (key === "ArrowRight") !== rtl ? 1 : -1
+  const next = key === "Home" ? 0 : key === "End" ? buttons.length - 1 : (idx + step + buttons.length) % buttons.length
+  buttons[next]?.focus()
 }
 
 async function copyUrlToClipboard(url: string): Promise<boolean> {
@@ -273,6 +276,7 @@ export function LinkFormFields({
   error,
   onClearError,
   onSubmit,
+  onUnlink,
   onCancel,
 }: {
   initialUrl: string
@@ -282,8 +286,10 @@ export function LinkFormFields({
   error?: string | null
   onClearError?: () => void
   onSubmit: (url: string, text: string) => void
+  onUnlink?: () => void
   onCancel: () => void
 }) {
+  const editor = useBlockNoteEditor()
   const [url, setUrl] = useState(initialUrl)
   const [text, setText] = useState(initialText)
   const urlInputRef = useRef<HTMLInputElement>(null)
@@ -300,7 +306,11 @@ export function LinkFormFields({
   }, [initialText, showTextField])
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+    if (isComposingKey(event.nativeEvent, editor.prosemirrorView)) {
+      event.stopPropagation()
+      return
+    }
+    if (event.key === "Enter") {
       event.preventDefault()
       event.stopPropagation()
       onSubmit(url, text)
@@ -353,6 +363,11 @@ export function LinkFormFields({
           onKeyDown={handleKeyDown}
         />
       </label>
+      {onUnlink && (
+        <button type="button" className="one-tb-btn" aria-label="Remove link" title="Remove link" onClick={onUnlink}>
+          <UnlinkIcon />
+        </button>
+      )}
       {error && (
         <div className="one-link-error" role="alert">
           {error}
@@ -409,7 +424,10 @@ export function NoteLinkToolbar(props: LinkToolbarProps) {
     <div
       ref={toolbarElRef}
       className="one-toolbar-roving"
-      onKeyDown={event => handleToolbarRovingKeyDown(toolbarElRef.current, event)}
+      onKeyDown={event => {
+        if (isComposingKey(event.nativeEvent, editor.prosemirrorView)) event.stopPropagation()
+        else handleToolbarRovingKeyDown(toolbarElRef.current, event)
+      }}
     >
       <Components.LinkToolbar.Root className="bn-toolbar bn-link-toolbar one-link-toolbar">
         {canModify && (
@@ -469,7 +487,7 @@ export function NoteLinkToolbar(props: LinkToolbarProps) {
               className="one-tb-btn"
               aria-label="Remove link"
               onClick={() => {
-                if (!editor.isEditable || !linkSchemaEnabled(editor)) return
+                if (!editor.isEditable || editor.prosemirrorView.composing || !linkSchemaEnabled(editor)) return
                 const state = editor.prosemirrorState
                 if (!state.doc.eq(snappedDoc)) return
                 if (snappedRange.from < 0 || snappedRange.to > state.doc.content.size || snappedRange.from > snappedRange.to) return
@@ -576,6 +594,7 @@ export function ReadOnlyLinkToolbarHost({ editor }: { editor: BlockNoteEditor<an
       onMouseEnter={clearClose}
       onMouseLeave={scheduleClose}
       onKeyDown={event => {
+        if (isComposingKey(event.nativeEvent, editor.prosemirrorView)) return
         if (event.key === "Escape") {
           event.preventDefault()
           setHovered(null)

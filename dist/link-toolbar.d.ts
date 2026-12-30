@@ -6,9 +6,11 @@
  */
 import type { BlockNoteEditor } from "@blocknote/core";
 import { type LinkToolbarProps } from "@blocknote/react";
-import { type ReactNode } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 export { noteSlashMiddleware, noteToolbarMiddleware } from "./floating-position.ts";
 export { findWordUnderCaret, normalizeLinkUrl, validateLinkUrl, requestSelectionLinkPopover, NoteLinkToolbarController, } from "./link-controller.tsx";
+export declare function getToolbarButtons(container: HTMLElement | null): HTMLButtonElement[];
+export declare function handleToolbarRovingKeyDown(container: HTMLElement | null, event: ReactKeyboardEvent<HTMLElement>): void;
 export declare function MenuTooltip({ mainTooltip, secondaryTooltip, placement, fullWidth, disabled, children, }: {
     mainTooltip: string;
     secondaryTooltip?: string;
@@ -17,7 +19,7 @@ export declare function MenuTooltip({ mainTooltip, secondaryTooltip, placement, 
     disabled?: boolean;
     children: ReactNode;
 }): import("react").JSX.Element;
-export declare function LinkFormFields({ initialUrl, initialText, showTextField, isExisting, error, onClearError, onSubmit, onCancel, }: {
+export declare function LinkFormFields({ initialUrl, initialText, showTextField, isExisting, error, onClearError, onSubmit, onUnlink, onCancel, }: {
     initialUrl: string;
     initialText: string;
     showTextField: boolean;
@@ -25,6 +27,7 @@ export declare function LinkFormFields({ initialUrl, initialText, showTextField,
     error?: string | null;
     onClearError?: () => void;
     onSubmit: (url: string, text: string) => void;
+    onUnlink?: () => void;
     onCancel: () => void;
 }): import("react").JSX.Element;
 export declare function NoteLinkToolbar(props: LinkToolbarProps): import("react").JSX.Element | null;

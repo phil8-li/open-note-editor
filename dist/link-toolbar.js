@@ -2,7 +2,6 @@
 
 // src/link-toolbar.tsx
 import { useBlockNoteEditor, useComponentsContext, useEditorState } from "@blocknote/react";
-import { CopyIcon, ExternalLink, Link2, Pencil } from "@phil8-li/open-icon-library/react";
 import {
   cloneElement,
   createElement,
@@ -15,9 +14,10 @@ import {
   useState
 } from "react";
 import { createPortal } from "react-dom";
+import { CopyIcon, ExternalLink, Link2, Pencil } from "@phil8-li/open-icon-library/react";
 import { TextIcon } from "./editor-icons.js";
 import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.js";
-import { NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.js";
+import { isComposingKey, NOTE_ICON_SIZE, NOTE_ICON_STROKE } from "./editor-ui.js";
 import { clampMenuViewportPosition, getEditorSafeBoundaryRect, getViewportRect } from "./floating-position.js";
 import { linkSchemaEnabled, requestSelectionLinkPopover } from "./link-controller.js";
 import { noteSlashMiddleware, noteToolbarMiddleware } from "./floating-position.js";
@@ -43,21 +43,23 @@ function mergeDescribedBy(existing, added) {
   if (!parts.length) return void 0;
   return Array.from(new Set(parts.join(" ").split(/\s+/u))).join(" ");
 }
+function getToolbarButtons(container) {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll("button")).filter((el) => el.offsetParent !== null && !el.disabled && !el.closest(".bn-menu-dropdown"));
+}
 function handleToolbarRovingKeyDown(container, event) {
   if (!container) return;
   const key = event.key;
   if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "Home" && key !== "End") return;
-  const buttons = Array.from(container.querySelectorAll("button")).filter((el) => el.offsetParent !== null && !el.disabled);
+  const buttons = getToolbarButtons(container);
   if (buttons.length < 2) return;
   const idx = event.target instanceof HTMLButtonElement ? buttons.indexOf(event.target) : -1;
   if (idx < 0) return;
   event.preventDefault();
-  let nextIdx = idx;
-  if (key === "ArrowRight") nextIdx = (idx + 1) % buttons.length;
-  else if (key === "ArrowLeft") nextIdx = (idx - 1 + buttons.length) % buttons.length;
-  else if (key === "Home") nextIdx = 0;
-  else nextIdx = buttons.length - 1;
-  buttons[nextIdx]?.focus();
+  const rtl = getComputedStyle(container.querySelector(".bn-toolbar") ?? container).direction === "rtl";
+  const step = key === "ArrowRight" !== rtl ? 1 : -1;
+  const next = key === "Home" ? 0 : key === "End" ? buttons.length - 1 : (idx + step + buttons.length) % buttons.length;
+  buttons[next]?.focus();
 }
 async function copyUrlToClipboard(url) {
   try {
@@ -265,8 +267,10 @@ function LinkFormFields({
   error,
   onClearError,
   onSubmit,
+  onUnlink,
   onCancel
 }) {
+  const editor = useBlockNoteEditor();
   const [url, setUrl] = useState(initialUrl);
   const [text, setText] = useState(initialText);
   const urlInputRef = useRef(null);
@@ -280,7 +284,11 @@ function LinkFormFields({
     requestAnimationFrame(() => focusTarget?.focus());
   }, [initialText, showTextField]);
   const handleKeyDown = (event) => {
-    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+    if (isComposingKey(event.nativeEvent, editor.prosemirrorView)) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
       onSubmit(url, text);
@@ -331,6 +339,7 @@ function LinkFormFields({
         }
       )
     ] }),
+    onUnlink && /* @__PURE__ */ jsx("button", { type: "button", className: "one-tb-btn", "aria-label": "Remove link", title: "Remove link", onClick: onUnlink, children: /* @__PURE__ */ jsx(UnlinkIcon, {}) }),
     error && /* @__PURE__ */ jsx("div", { className: "one-link-error", role: "alert", children: error })
   ] });
 }
@@ -373,7 +382,10 @@ function NoteLinkToolbar(props) {
     {
       ref: toolbarElRef,
       className: "one-toolbar-roving",
-      onKeyDown: (event) => handleToolbarRovingKeyDown(toolbarElRef.current, event),
+      onKeyDown: (event) => {
+        if (isComposingKey(event.nativeEvent, editor.prosemirrorView)) event.stopPropagation();
+        else handleToolbarRovingKeyDown(toolbarElRef.current, event);
+      },
       children: /* @__PURE__ */ jsxs(Components.LinkToolbar.Root, { className: "bn-toolbar bn-link-toolbar one-link-toolbar", children: [
         canModify && /* @__PURE__ */ jsx(MenuTooltip, { mainTooltip: "Edit link", children: /* @__PURE__ */ jsxs(
           "button",
@@ -429,7 +441,7 @@ function NoteLinkToolbar(props) {
             className: "one-tb-btn",
             "aria-label": "Remove link",
             onClick: () => {
-              if (!editor.isEditable || !linkSchemaEnabled(editor)) return;
+              if (!editor.isEditable || editor.prosemirrorView.composing || !linkSchemaEnabled(editor)) return;
               const state = editor.prosemirrorState;
               if (!state.doc.eq(snappedDoc)) return;
               if (snappedRange.from < 0 || snappedRange.to > state.doc.content.size || snappedRange.from > snappedRange.to) return;
@@ -528,6 +540,7 @@ function ReadOnlyLinkToolbarHost({ editor }) {
         onMouseEnter: clearClose,
         onMouseLeave: scheduleClose,
         onKeyDown: (event) => {
+          if (isComposingKey(event.nativeEvent, editor.prosemirrorView)) return;
           if (event.key === "Escape") {
             event.preventDefault();
             setHovered(null);
@@ -572,6 +585,8 @@ export {
   NoteLinkToolbarController,
   ReadOnlyLinkToolbarHost,
   findWordUnderCaret,
+  getToolbarButtons,
+  handleToolbarRovingKeyDown,
   normalizeLinkUrl,
   noteSlashMiddleware,
   noteToolbarMiddleware,

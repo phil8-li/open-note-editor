@@ -6,7 +6,7 @@
 Your app: accounts, storage, permission, model calls, sync server
    │ blocks, NoteFile, plans, proposals, batches          ▲ snapshots, transactions, conflicts
    ▼                                                      │
-┌ Interface  src/note-editor.tsx, src/voice-mode.tsx, menus, animations      entries . and ./react ┐
+┌ Interface  src/note-editor.tsx, src/voice-mode.tsx, menus, animations   .    ./react   ./toolbar ┐
 │    mounts BlockNote, wires formats and voice, shows messages                                     │
 ├ Optional   src/sync.ts                                                      entry ./sync         ┤
 │    a plugin with the unsent steps, the rebase, storage, the loop                                 │
@@ -75,6 +75,7 @@ Each layer imports only what is below it. The document layer imports no React an
 | `src/engine/` | `document.ts` open, save, migrate, find; `operations.ts` operations and the ledger; `digest.ts` canonical JSON, SHA-256 and eviction bits; `proposals.ts`; `provenance.ts` companion per-hunk provenance, read-only review and hunk relocation; `anchors.ts`; `markdown.ts`; `placeholders.ts` unknown content; `session.ts`; `errors.ts` |
 | `src/sync.ts` | Plugin, rebase, server for tests, storage, loop |
 | `src/block-actions.ts` | The schema, and delete, duplicate, align, move |
+| `src/turn-into.ts` | Block and list conversion. Apart from `block-actions.ts`, so that `./engine` does not load it |
 | `src/transactions.ts`, `src/auto-format.ts`, `src/operation-id.ts` | Format and voice builders, plan check, the rule for operation ids |
 | `src/approved-format.ts` | A format plan on a note that changed: the engine decides for each block, and the native nodes keep comment marks |
 | `src/block-window.ts`, `src/table-window.ts`, `src/window-schema.ts` | Which blocks and table rows are in the page, and list numbers |

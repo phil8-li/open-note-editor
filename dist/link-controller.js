@@ -1,6 +1,7 @@
 "use client";
 
 // src/link-controller.tsx
+import { isTableCellSelection } from "@blocknote/core";
 import {
   DEFAULT_LINK_PROTOCOL,
   FormattingToolbarExtension,
@@ -18,7 +19,7 @@ import {
 import { TextSelection } from "@tiptap/pm/state";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getEditorSurfaceStore, useEditorSurfaceState } from "./editor-surface-state.js";
-import { isApplePlatform } from "./editor-ui.js";
+import { isApplePlatform, isComposingKey } from "./editor-ui.js";
 import { noteToolbarMiddleware, useFloatingTransition } from "./floating-position.js";
 import { lazyComponent } from "./lazy-component.js";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
@@ -109,11 +110,35 @@ function requestSelectionLinkPopover(editor, detail) {
 function linkSchemaEnabled(editor) {
   return "link" in editor.schema.inlineContentSchema && editor.schema.inlineContentSchema.link === "link";
 }
+function canLinkSelection(editor) {
+  return editor.isEditable && linkSchemaEnabled(editor) && !isTableCellSelection(editor.prosemirrorState.selection);
+}
+function selectedLinkUrl({ doc, selection }) {
+  if (selection.empty || isTableCellSelection(selection)) return "";
+  let url;
+  doc.nodesBetween(selection.from, selection.to, (node) => {
+    if (url === "") return false;
+    if (!node.isText) return;
+    const href = node.marks.find((mark) => mark.type.name === "link")?.attrs.href;
+    url = href && (url === void 0 || url === href) ? href : "";
+  });
+  return url ?? "";
+}
+function canApplyLink(doc, from, to) {
+  const link = doc.type.schema.marks.link;
+  if (!link) return false;
+  let allowed = true;
+  doc.nodesBetween(from, to, (node, _pos, parent) => {
+    if (!allowed) return false;
+    if (node.isText && (!parent?.type.allowsMarkType(link) || node.marks.some((mark) => mark.type !== link && mark.type.excludes(link)))) allowed = false;
+  });
+  return allowed;
+}
 function captureLinkDraft(editor) {
-  if (!editor.isEditable || !linkSchemaEnabled(editor)) return null;
+  if (!canLinkSelection(editor)) return null;
   const state = editor.prosemirrorState;
   const { selection } = state;
-  if (selection.$from.parent.type.spec.code) return null;
+  if (selection.$from.sameParent(selection.$to) && selection.$from.parent.type.spec.code) return null;
   const blocks = editor.getSelection()?.blocks || [editor.getTextCursorPosition().block];
   if (!blocks.some((b) => b.content !== void 0)) return null;
   if (selection.empty) {
@@ -122,7 +147,7 @@ function captureLinkDraft(editor) {
       return {
         snapshotDoc: state.doc,
         range: { from: existing.from, to: existing.to },
-        restoreSelection: { from: selection.from, to: selection.to },
+        restoreSelection: selection.getBookmark(),
         capturedText: existing.text,
         text: existing.text,
         url: existing.href,
@@ -134,7 +159,7 @@ function captureLinkDraft(editor) {
     return {
       snapshotDoc: state.doc,
       range: { from: word.from, to: word.to },
-      restoreSelection: { from: selection.from, to: selection.to },
+      restoreSelection: selection.getBookmark(),
       capturedText: word.text,
       text: word.text,
       url: "",
@@ -142,20 +167,20 @@ function captureLinkDraft(editor) {
       isExisting: false
     };
   }
-  const existingUrl = editor.getSelectedLinkUrl() ?? "";
+  const existingUrl = selectedLinkUrl(state);
   const selectedText = editor.getSelectedText();
   return {
     snapshotDoc: state.doc,
     range: { from: selection.from, to: selection.to },
-    restoreSelection: { from: selection.from, to: selection.to },
+    restoreSelection: selection.getBookmark(),
     capturedText: selectedText,
     text: selectedText,
     url: existingUrl,
     twoFields: false,
-    isExisting: Boolean(existingUrl)
+    isExisting: state.doc.rangeHasMark(selection.from, selection.to, state.schema.marks.link)
   };
 }
-function NoteLinkToolbarController() {
+function NoteLinkToolbarController({ selectionOnly = false } = {}) {
   const editor = useBlockNoteEditor();
   const editorDOMElement = useEditorDOMElement();
   const formattingToolbar = useExtension(FormattingToolbarExtension);
@@ -168,6 +193,7 @@ function NoteLinkToolbarController() {
   const [draftError, setDraftError] = useState(null);
   const ownerTokenRef = useRef(void 0);
   const openDraft = useCallback((explicitDetail) => {
+    if (editor.prosemirrorView.composing) return;
     setDraftError(null);
     if (explicitDetail) {
       if (!editor.isEditable || !linkSchemaEnabled(editor)) return;
@@ -182,7 +208,7 @@ function NoteLinkToolbarController() {
         range: { from, to },
         snapshotDoc: state.doc,
         capturedText: state.doc.textBetween(from, to),
-        restoreSelection: { from: state.selection.from, to: state.selection.to }
+        restoreSelection: state.selection.getBookmark()
       };
       formattingToolbar?.store.setState(false);
       ownerTokenRef.current = surfaceStore.acquireSurface("linkDraftOpen");
@@ -196,9 +222,8 @@ function NoteLinkToolbarController() {
     setDraft(next);
   }, [editor, formattingToolbar, surfaceStore]);
   useEffect(() => {
-    const active = Boolean(draft);
-    showSelection(active, "oneLinkPopover");
-    if (active) {
+    if (draft) {
+      showSelection(true, "oneLinkPopover");
       if (ownerTokenRef.current === void 0) {
         ownerTokenRef.current = surfaceStore.acquireSurface("linkDraftOpen");
       }
@@ -235,10 +260,11 @@ function NoteLinkToolbarController() {
     if (!editorDOMElement) return;
     const apple = isApplePlatform();
     const onKeyDown = (event) => {
-      if (event.altKey || event.shiftKey || event.repeat) return;
+      if (event.altKey || event.shiftKey || event.repeat || isComposingKey(event, editor.prosemirrorView)) return;
+      if (selectionOnly && !formattingToolbar.store.state) return;
       const mod = apple ? event.metaKey && !event.ctrlKey : event.ctrlKey || event.metaKey;
       if (!mod || event.key.toLowerCase() !== "k") return;
-      if (!editor.isEditable || !linkSchemaEnabled(editor)) return;
+      if (!canLinkSelection(editor)) return;
       event.preventDefault();
       event.stopPropagation();
       openDraft();
@@ -250,7 +276,7 @@ function NoteLinkToolbarController() {
     const onPointerOver = (event) => {
       if (event.target?.closest?.("a[href]")) NoteLinkToolbar.preload();
     };
-    editorDOMElement.addEventListener("pointerover", onPointerOver);
+    if (!selectionOnly) editorDOMElement.addEventListener("pointerover", onPointerOver);
     editorDOMElement.addEventListener("keydown", onKeyDown, true);
     editorDOMElement.addEventListener(OPEN_LINK_EVENT, onOpenEvent);
     return () => {
@@ -258,27 +284,27 @@ function NoteLinkToolbarController() {
       editorDOMElement.removeEventListener("keydown", onKeyDown, true);
       editorDOMElement.removeEventListener(OPEN_LINK_EVENT, onOpenEvent);
     };
-  }, [editor, editorDOMElement, openDraft]);
+  }, [editor, editorDOMElement, formattingToolbar, openDraft, selectionOnly]);
   const restoreCaret = useCallback((target) => {
     setDraft(null);
     setDraftError(null);
     try {
       const state = editor.prosemirrorState;
-      if (!state.doc.eq(target.snapshotDoc)) return;
-      editor.transact((tr) => {
-        const max = tr.doc.content.size;
-        const from = Math.max(0, Math.min(target.restoreSelection.from, max));
-        const to = Math.max(from, Math.min(target.restoreSelection.to, max));
-        tr.setSelection(TextSelection.create(tr.doc, from, to));
-      });
+      if (editor.prosemirrorView.composing || !state.doc.eq(target.snapshotDoc)) return;
+      editor.transact((tr) => tr.setSelection(target.restoreSelection.resolve(tr.doc)));
       requestAnimationFrame(() => editor.focus());
     } catch {
     }
   }, [editor]);
-  const applyDraft = useCallback((target, rawUrl, rawText) => {
-    const validation = validateLinkUrl(rawUrl);
+  const applyDraft = useCallback((target, rawUrl, rawText, unlink = false) => {
+    if (editor.prosemirrorView.composing) return;
+    const validation = !target.twoFields && !unlink && rawUrl.trim() === target.url ? { kind: "unchanged" } : validateLinkUrl(rawUrl);
     if (validation.kind === "invalid") {
       setDraftError(validation.reason);
+      return;
+    }
+    if (validation.kind === "valid" && !target.twoFields && !canApplyLink(target.snapshotDoc, target.range.from, target.range.to)) {
+      setDraftError("Some selected text cannot contain links. Select a smaller range.");
       return;
     }
     setDraftError(null);
@@ -288,12 +314,11 @@ function NoteLinkToolbarController() {
     if (!state.doc.eq(target.snapshotDoc)) return;
     const max = state.doc.content.size;
     if (target.range.from < 0 || target.range.to > max || target.range.from > target.range.to) return;
-    const $from = state.doc.resolve(target.range.from);
-    if ($from.parent.type.spec.code) return;
+    if (target.twoFields && state.doc.resolve(target.range.from).parent.type.spec.code) return;
     const liveSliceText = state.doc.textBetween(target.range.from, target.range.to);
     if (liveSliceText !== target.capturedText) return;
-    if (validation.kind === "empty") {
-      if (target.isExisting) {
+    if (validation.kind !== "valid") {
+      if (validation.kind === "empty" && target.isExisting) {
         editor.transact((tr) => {
           const linkMarkType = editor.pmSchema.marks.link;
           if (linkMarkType) tr.removeMark(target.range.from, target.range.to, linkMarkType).setMeta("preventAutolink", true);
@@ -316,7 +341,7 @@ function NoteLinkToolbarController() {
         tr.setSelection(TextSelection.create(tr.doc, linkEnd));
       } else {
         tr.addMark(target.range.from, target.range.to, linkMark);
-        tr.setSelection(TextSelection.create(tr.doc, target.range.from, target.range.to));
+        tr.setSelection(target.restoreSelection.resolve(tr.doc));
       }
     });
     requestAnimationFrame(() => editor.focus());
@@ -341,14 +366,14 @@ function NoteLinkToolbarController() {
         }
       },
       placement: "bottom-start",
-      middleware: noteToolbarMiddleware(editor)
+      middleware: noteToolbarMiddleware(editor, 8, 8, { selection: true })
     },
     useTransitionStylesProps: toolbarTransition,
     focusManagerProps: { disabled: true },
     elementProps: { className: "one-z-tooltip-layer" }
   }), [draft, editor, restoreCaret, toolbarTransition]);
   return /* @__PURE__ */ jsxs(Fragment, { children: [
-    isEditable ? /* @__PURE__ */ jsx(LinkToolbarController, { linkToolbar: NoteLinkToolbar, floatingUIOptions: linkToolbarFloating }) : /* @__PURE__ */ jsx(ReadOnlyLinkToolbarHost, { editor }),
+    !selectionOnly && (isEditable ? /* @__PURE__ */ jsx(LinkToolbarController, { linkToolbar: NoteLinkToolbar, floatingUIOptions: linkToolbarFloating }) : /* @__PURE__ */ jsx(ReadOnlyLinkToolbarHost, { editor })),
     /* @__PURE__ */ jsx(PositionPopover, { position: draft?.range, ...draftFloating, children: draft && isEditable && /* @__PURE__ */ jsx("div", { className: "bn-form-popover one-link-popover", children: /* @__PURE__ */ jsx(
       LinkFormFields,
       {
@@ -359,6 +384,7 @@ function NoteLinkToolbarController() {
         error: draftError,
         onClearError: () => setDraftError(null),
         onSubmit: (u, t) => applyDraft(draft, u, t),
+        onUnlink: draft.isExisting && !draft.url ? () => applyDraft(draft, "", draft.text, true) : void 0,
         onCancel: () => restoreCaret(draft)
       }
     ) }) })
@@ -366,9 +392,12 @@ function NoteLinkToolbarController() {
 }
 export {
   NoteLinkToolbarController,
+  canApplyLink,
+  canLinkSelection,
   findWordUnderCaret,
   linkSchemaEnabled,
   normalizeLinkUrl,
   requestSelectionLinkPopover,
+  selectedLinkUrl,
   validateLinkUrl
 };

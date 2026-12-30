@@ -8,12 +8,13 @@
  */
 import { useBlockNoteEditor, useEditorState } from "@blocknote/react"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
+import { isComposingKey } from "./editor-ui.ts"
+import { COLOR_KINDS, selectionColorKinds } from "./selection-commands.ts"
 
 export const NOTE_COLORS = ["default", "gray", "brown", "red", "orange", "yellow", "green", "blue", "purple", "pink"] as const
 export type NoteColor = typeof NOTE_COLORS[number]
 export type ColorScope = { kind: "selection" } | { kind: "block"; blockIds: readonly string[] }
 
-const COLOR_KINDS = ["textColor", "backgroundColor"] as const
 const COLS = NOTE_COLORS.length
 const TOTAL_CELLS = COLOR_KINDS.length * COLS
 
@@ -41,12 +42,15 @@ function describeCell(index: number): string {
 }
 
 /** Computes the next flat cell index (0..19) for roving arrow-key navigation (default 2×10, or 4×5 on coarse screens). */
-export function moveSwatchFocus(index: number, key: string, cols: number = COLS): number | null {
+export function moveSwatchFocus(index: number, key: string, cols: number = COLS, rtl = false): number | null {
   const safeCols = Math.max(1, Math.min(COLS, cols))
   const safe = ((index % TOTAL_CELLS) + TOTAL_CELLS) % TOTAL_CELLS
   const visualRows = Math.ceil(TOTAL_CELLS / safeCols)
   const vRow = Math.floor(safe / safeCols)
   const vCol = safe % safeCols
+  if (rtl && (key === "ArrowLeft" || key === "ArrowRight")) {
+    key = key === "ArrowLeft" ? "ArrowRight" : "ArrowLeft"
+  }
   switch (key) {
     case "ArrowRight": {
       const nextCol = (vCol + 1) % safeCols
@@ -113,13 +117,11 @@ export function ColorSwatchGrid({
     },
   })
 
-  const activeTextIdx = NOTE_COLORS.indexOf(active.textColor as NoteColor)
-  const activeBgIdx = NOTE_COLORS.indexOf(active.backgroundColor as NoteColor)
-  const initialFocusIndex = activeTextIdx > 0
-    ? activeTextIdx
-    : activeBgIdx > 0
-      ? COLS + activeBgIdx
-      : Math.max(0, activeTextIdx)
+  const kinds = scope.kind === "selection" ? selectionColorKinds(editor) : COLOR_KINDS
+  const activeTextIdx = kinds.includes("textColor") ? NOTE_COLORS.indexOf(active.textColor as NoteColor) : -1
+  const activeBgIdx = kinds.includes("backgroundColor") ? NOTE_COLORS.indexOf(active.backgroundColor as NoteColor) : -1
+  const initialFocusIndex = activeTextIdx > 0 ? activeTextIdx
+    : activeBgIdx > 0 || !kinds.includes("textColor") ? COLS + Math.max(0, activeBgIdx) : 0
 
   const [focusedIndex, setFocusedIndex] = useState(initialFocusIndex)
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
@@ -139,7 +141,7 @@ export function ColorSwatchGrid({
   }, [autoFocus, initialFocusIndex])
 
   const apply = useCallback((kind: "textColor" | "backgroundColor", color: NoteColor) => {
-    if (!editor.isEditable) return
+    if (!editor.isEditable || editor.prosemirrorView.composing) return
     if (scope.kind === "selection") {
       if (color === "default") editor.removeStyles({ [kind]: color })
       else editor.addStyles({ [kind]: color })
@@ -156,6 +158,10 @@ export function ColorSwatchGrid({
   }, [editor, onDone, scope])
 
   const onCellKeyDown = useCallback((index: number, event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (isComposingKey(event.nativeEvent, editor.prosemirrorView)) {
+      event.stopPropagation()
+      return
+    }
     if (event.key === "Escape") {
       event.preventDefault()
       event.stopPropagation()
@@ -165,14 +171,17 @@ export function ColorSwatchGrid({
     const coarse = typeof window !== "undefined"
       && typeof window.matchMedia === "function"
       && window.matchMedia("(pointer: coarse)").matches
-    const next = moveSwatchFocus(index, event.key, coarse ? 5 : COLS)
+    const rtl = getComputedStyle(event.currentTarget).direction === "rtl"
+    const next = moveSwatchFocus(index, event.key, coarse ? 5 : COLS, rtl)
     if (next === null) return
     event.preventDefault()
     event.stopPropagation()
-    setFocusedIndex(next)
-    setPreviewIndex(next)
-    cellRefs.current[next]?.focus()
-  }, [onDone])
+    // Keep the original row indices for labels even with a single supported row.
+    const target = cellRefs.current[next] ? next : (next + COLS) % TOTAL_CELLS
+    setFocusedIndex(target)
+    setPreviewIndex(target)
+    cellRefs.current[target]?.focus()
+  }, [editor, onDone])
 
   const statusText = describeCell(previewIndex ?? focusedIndex)
 
@@ -180,6 +189,7 @@ export function ColorSwatchGrid({
     <div className="one-swatches" role="group" aria-label="Colour">
       <div className="one-swatch-status" aria-live="polite">{statusText}</div>
       {COLOR_KINDS.map((kind, rowIndex) => {
+        if (!kinds.includes(kind)) return null
         const isText = kind === "textColor"
         const activeColor = isText ? active.textColor : active.backgroundColor
         const groupLabel = isText ? "Text" : "Highlight"

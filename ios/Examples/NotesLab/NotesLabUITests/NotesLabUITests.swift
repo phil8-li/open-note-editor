@@ -301,9 +301,13 @@ final class NotesLabUITests: XCTestCase {
 
         let commentsButton = waitForElement("mobile.command.comments", in: app)
         commentsButton.tap()
+        // The iPad can finish the tap before the sheet and its rows appear.
+        // Capture the sheet only once the first comment is ready for interaction.
+        _ = waitForElement("notes.comments.done", in: app, timeout: 15)
+        let commentMore = app.buttons["notes.comment.more.c-1"].firstMatch
+        XCTAssertTrue(commentMore.waitForExistence(timeout: 10), "Expected More on the first comment.")
         attachScreenshot("06-comments-sheet")
         // Verify More button on initial comment opens the shared action sheet.
-        let commentMore = waitForElement("notes.comment.more.c-1", in: app, timeout: 5)
         commentMore.tap()
         let replyFromMore = element("mobile.context.action.reply", in: app)
         let replyLabelMore = app.buttons["Reply"].firstMatch

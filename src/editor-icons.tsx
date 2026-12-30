@@ -28,6 +28,8 @@ function noteIcon(name: string, shapes: readonly Shape[], filled = false): NoteI
   return Icon
 }
 
+export const ClearIcon = noteIcon("clear-formatting", [["path", { d: "M4 5h15m-7 0L7 19m8-5 6 6m0-6-6 6" }]])
+
 const H = (tail: string): Shape[] => [["path", { d: "M4 12h8" }], ["path", { d: "M4 18V6" }], ["path", { d: "M12 18V6" }], ["path", { d: tail }]]
 
 /** Six-dot grip, filled so it reads at 16px (the dots are the drag affordance, not strokes). */

@@ -1,0 +1,601 @@
+/* The bar, menu panels and tooltip may each be mounted in a different portal.
+   Resolve host tokens on the surface itself. Never theme a host's .bn-root. */
+:is(.one-selection-bar, .one-link-toolbar, .one-menu-surface, .one-link-popover, .one-tooltip, .one-selection-bar .bn-tooltip) {
+  --_tb-panel: var(--one-popover, var(--popover, Canvas));
+  --_tb-text: var(--one-popover-foreground, var(--popover-foreground, var(--one-ink, var(--foreground, CanvasText))));
+  --_tb-ink: var(--one-ink, var(--foreground, var(--_tb-text)));
+  --_tb-muted: var(--one-ink-muted, var(--muted-foreground, color-mix(in srgb, var(--_tb-ink) 68%, var(--_tb-panel))));
+  --_tb-border: var(--one-border, var(--border, color-mix(in srgb, var(--_tb-ink) 15%, transparent)));
+  --_tb-rule: var(--one-rule-strong, color-mix(in srgb, var(--_tb-ink) 18%, transparent));
+  --_tb-selected: var(--one-tint-selected, color-mix(in srgb, var(--_tb-ink) 8%, transparent));
+  --_tb-font: var(--one-font-sans, var(--font-sans, ui-sans-serif, system-ui, sans-serif));
+  --_tb-ease: var(--one-ease-standard, cubic-bezier(.2, 0, 0, 1));
+  --_tb-pad: var(--one-menu-pad, 4px);
+  --_tb-radius: var(--radius-3xl, 22px);
+  /* The inset includes the panel border as well as its padding. */
+  --_tb-inner: calc(var(--_tb-radius) - var(--_tb-pad) - 1px);
+  box-sizing: border-box;
+  padding: var(--_tb-pad);
+  border: 1px solid var(--_tb-border);
+  border-radius: var(--_tb-radius);
+  background: var(--_tb-panel);
+  color: var(--_tb-text);
+  box-shadow: var(--one-shadow-popover, var(--elev-2, 0 4px 16px color-mix(in srgb, black 14%, transparent)));
+  font-family: var(--_tb-font);
+}
+:where(.dark, [data-color-scheme="dark"], [data-mantine-color-scheme="dark"])
+  :is(.one-selection-bar, .one-link-toolbar, .one-menu-surface, .one-link-popover, .one-tooltip) {
+  color-scheme: dark;
+}
+:where([data-mantine-color-scheme="light"])
+  :is(.one-selection-bar, .one-link-toolbar, .one-menu-surface, .one-link-popover, .one-tooltip) {
+  color-scheme: light;
+}
+
+/* Mantine normally supplies positioning. The standalone entry has no global reset. */
+:is(.one-turn-into-menu, .one-color-popover:where(:not(.one-block-submenu)), .one-selection-bar .mantine-Tooltip-tooltip) {
+  position: absolute;
+}
+:is(.one-turn-into-menu, .one-color-popover, .one-selection-bar .mantine-Tooltip-tooltip)[data-fixed] {
+  position: fixed;
+}
+
+.bn-toolbar:is(.one-selection-bar, .one-link-toolbar) {
+  --_tb-pad: 3px;
+  min-block-size: var(--one-toolbar-h, 36px);
+  block-size: var(--one-toolbar-h, 36px);
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  width: fit-content;
+  max-width: calc(100vw - 16px);
+  overflow: visible;
+}
+
+/* Shared menu rows (32px single-line, 16px icon, 14/20 label, no boxed icon) */
+.one-menu-surface :is(.bn-menu-item, .bn-suggestion-menu-item) {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: var(--one-menu-row, 32px);
+  block-size: var(--one-menu-row, 32px);
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--_tb-inner);
+  background: transparent;
+  color: var(--_tb-text);
+  font-family: var(--_tb-font);
+  font-size: var(--one-text-menu, .875rem);
+  line-height: var(--one-leading-menu, 1.25rem);
+  font-weight: 400;
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--one-dur-hover, 120ms) var(--_tb-ease), color var(--one-dur-hover, 120ms) var(--_tb-ease);
+}
+.one-menu-surface :is(.bn-menu-item, .bn-suggestion-menu-item) svg {
+  inline-size: var(--one-icon, 16px);
+  block-size: var(--one-icon, 16px);
+  flex: none;
+}
+.one-menu-surface .bn-menu-item .mantine-Menu-itemSection[data-position="left"] {
+  margin-inline-end: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--_tb-muted);
+}
+.one-menu-surface .bn-menu-item .mantine-Menu-itemSection[data-position="right"] {
+  margin-inline-start: 0;
+}
+.one-menu-surface .bn-menu-item .mantine-Menu-itemLabel {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+.one-menu-surface :is(.bn-menu-item, .bn-suggestion-menu-item):where([aria-selected="true"], [data-hovered], [data-menu-active], [aria-expanded="true"], :hover, :focus-visible):not(:disabled, [data-disabled], [aria-disabled="true"]) {
+  background: var(--_tb-selected);
+  color: var(--_tb-ink);
+}
+.one-menu-surface :is(.bn-menu-item, .bn-suggestion-menu-item):where([aria-selected="true"], [data-hovered], [data-menu-active], [aria-expanded="true"], :hover, :focus-visible):not(:disabled, [data-disabled], [aria-disabled="true"]) :is(.one-slash-icon, .one-block-menu-icon, .mantine-Menu-itemSection[data-position="left"]) {
+  color: var(--_tb-ink);
+}
+.one-menu-surface :is(.bn-menu-item, .bn-suggestion-menu-item):where(:disabled, [data-disabled], [aria-disabled="true"]) {
+  opacity: var(--one-disabled-opacity, .4);
+  color: var(--_tb-muted);
+  background: transparent;
+  cursor: default;
+}
+
+/* Group labels and space for the current check mark */
+.one-menu-surface :is(.bn-suggestion-menu-label, .mantine-Menu-label) {
+  padding: 6px 8px 2px;
+  background: transparent;
+  color: var(--_tb-muted);
+  font-family: var(--_tb-font);
+  font-size: var(--one-text-label, .6875rem);
+  font-weight: 600;
+  line-height: 1rem;
+}
+.one-menu-surface .bn-tick-space {
+  inline-size: 10px;
+}
+
+/* Shortcut kbd labels: --one-text-ui-sm muted, never uppercase */
+:is(.one-menu-surface, .one-tooltip) kbd {
+  flex: none;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--_tb-muted);
+  font-family: var(--_tb-font);
+  font-size: var(--one-text-ui-sm, .75rem);
+  font-weight: 400;
+  line-height: 1;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+/* Focus ring inside menus & toolbars: 1px offset */
+:is(.one-menu-surface, .one-selection-bar, .one-link-toolbar, .one-link-popover) :is(button, [role="option"], [role="menuitem"], input):focus-visible {
+  outline: var(--one-focus-width, 2px) solid var(--one-focus-ring, var(--ring, Highlight));
+  outline-offset: 1px;
+}
+
+/* MenuTooltip is portaled. BlockNote's built-in button tooltips stay in the bar. */
+.one-selection-bar .mantine-Tooltip-tooltip {
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: none;
+}
+.one-selection-bar .bn-tooltip,
+.one-tooltip.bn-tooltip {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: var(--one-text-ui-sm, .75rem);
+  line-height: 1rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.one-tooltip {
+  position: fixed;
+  z-index: var(--one-z-tooltip, 55);
+}
+.one-tooltip[data-placement="top"] { transform: translate(-50%, -100%); }
+.one-tooltip[data-placement="bottom"] { transform: translate(-50%, 0); }
+.one-tooltip[data-placement="right"] { transform: translate(0, -50%); }
+.one-tooltip[data-placement="left"] { transform: translate(-100%, -50%); }
+.one-selection-bar .bn-tooltip p {
+  margin: 0;
+  font-size: var(--one-text-ui-sm, .75rem);
+  line-height: 1rem;
+  color: var(--_tb-text);
+}
+.one-selection-bar .bn-tooltip p:nth-child(2),
+.one-tooltip .one-tooltip-shortcut {
+  color: var(--_tb-muted);
+  font-size: var(--one-text-ui-sm, .75rem);
+}
+:is(.one-selection-bar, .one-link-toolbar, .one-menu-surface) .one-tooltip-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+:is(.one-selection-bar, .one-link-toolbar, .one-menu-surface) .one-tooltip-wrap-block {
+  display: block;
+  inline-size: 100%;
+}
+
+.one-selection-bar .one-toolbar-sep {
+  align-self: stretch;
+  flex: none;
+  inline-size: 1px;
+  margin-block: 5px;
+  margin-inline: -1px;
+  background: var(--_tb-border);
+}
+.one-selection-bar .one-selection-format-btn svg {
+  color: var(--one-accent, var(--link, currentColor));
+}
+
+/* Selection bar and link toolbar buttons */
+.one-selection-bar .mantine-ActionIcon-icon {
+  display: inline-flex;
+  align-items: center;
+}
+.one-selection-bar .mantine-ActionIcon-icon svg {
+  inline-size: var(--one-icon, 16px);
+  block-size: var(--one-icon, 16px);
+}
+:is(.one-selection-bar, .one-link-toolbar, .one-link-popover, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root) {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-inline-size: var(--one-toolbar-btn, 28px);
+  inline-size: var(--one-toolbar-btn, 28px);
+  block-size: var(--one-toolbar-btn, 28px);
+  padding: 0;
+  border: none;
+  border-radius: var(--_tb-inner);
+  background: transparent;
+  color: var(--_tb-text);
+  font-family: var(--_tb-font);
+  font-size: var(--one-text-ui, .8125rem);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--one-dur-hover, 120ms) var(--_tb-ease), color var(--one-dur-hover, 120ms) var(--_tb-ease), scale var(--one-dur-press, 90ms) var(--_tb-ease);
+}
+:is(.one-selection-bar, .one-link-toolbar, .one-link-popover, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root) svg {
+  flex: none;
+}
+.one-selection-bar .one-tb-btn.one-tb-turn-into {
+  inline-size: 36px;
+  padding: 0 4px;
+  gap: 2px;
+}
+.one-selection-bar .one-tb-btn.one-tb-color {
+  inline-size: 28px;
+  padding: 0 1px;
+  gap: 0;
+}
+
+.one-selection-bar .one-tb-btn.one-selection-format-btn {
+  inline-size: auto;
+  gap: 3px;
+  padding-inline: 3px 5px;
+  white-space: nowrap;
+}
+.one-selection-bar .one-tb-chevron {
+  color: var(--_tb-muted);
+}
+.one-selection-bar .one-tb-color-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: var(--radius-xl, 16px);
+}
+.one-link-toolbar .one-tb-btn.one-link-edit-btn {
+  inline-size: auto;
+  padding-inline: 8px;
+  gap: 5px;
+}
+:is(.one-selection-bar, .one-link-toolbar, .one-link-popover, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root):hover:not(:disabled, [data-disabled], [aria-disabled="true"], [aria-pressed="true"], [data-selected]) {
+  background: var(--one-tint-hover, color-mix(in srgb, var(--_tb-ink) 6%, transparent));
+  color: var(--_tb-ink);
+}
+:is(.one-selection-bar, .one-link-toolbar, .one-link-popover, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root):active:not(:disabled, [data-disabled], [aria-disabled="true"]) {
+  background: var(--one-tint-press, color-mix(in srgb, var(--_tb-ink) 10%, transparent));
+  scale: var(--one-press-scale, .96);
+}
+:is(.one-selection-bar, .one-link-toolbar, .one-link-popover, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root):where([aria-pressed="true"], [data-selected]) {
+  background: var(--_tb-selected);
+  color: var(--_tb-ink);
+}
+:is(.one-selection-bar, .one-link-toolbar, .one-link-popover, .one-turn-into-menu) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root):where(:disabled, [data-disabled], [aria-disabled="true"]) {
+  background: transparent;
+  color: var(--_tb-text);
+  opacity: var(--one-disabled-opacity, .4);
+  cursor: default;
+}
+
+/* Turn-into dropdown menu */
+.one-turn-into-menu {
+  min-inline-size: 240px;
+  max-block-size: var(--one-menu-max-block, min(360px, 50vh));
+  overflow-y: auto;
+}
+.one-turn-into-menu .one-turn-into-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+}
+.one-turn-into-menu .one-turn-into-label {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+/* Shared range-based link form. */
+.one-link-popover.bn-form-popover {
+  --_tb-field-radius: min(var(--_tb-inner), var(--one-menu-row, 32px) / 2);
+  min-inline-size: 0;
+  inline-size: var(--one-link-field-w, 320px);
+  max-inline-size: min(var(--one-selection-width, 100vw), 100vw - 16px);
+}
+.one-link-popover .one-link-form {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.one-link-popover .one-link-form > button {
+  grid-area: 1 / 2;
+  align-self: center;
+  inline-size: var(--one-menu-row, 32px);
+  block-size: var(--one-menu-row, 32px);
+}
+.one-link-popover .one-link-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: var(--_tb-field-radius);
+}
+.one-link-popover .one-link-field-icon {
+  position: absolute;
+  inset-inline-start: 8px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--_tb-muted);
+  pointer-events: none;
+}
+.one-link-popover .one-link-input {
+  min-inline-size: 0;
+  box-sizing: border-box;
+  inline-size: 100%;
+  block-size: var(--one-menu-row, 32px);
+  padding-block: 0;
+  padding-inline: 30px 10px;
+  border: 1px solid var(--_tb-border);
+  border-radius: var(--_tb-field-radius);
+  background: var(--background, var(--_tb-panel));
+  color: var(--_tb-text);
+  font-family: var(--_tb-font);
+  font-size: var(--one-text-ui, .8125rem);
+  line-height: 1.25rem;
+}
+.one-link-popover .one-link-input::placeholder {
+  color: var(--_tb-muted);
+}
+.one-link-popover .one-link-error {
+  grid-column: 1 / -1;
+  padding-inline: 4px;
+  font-size: var(--one-text-ui-sm, .75rem);
+  line-height: 1rem;
+  color: var(--one-danger, var(--destructive, firebrick));
+}
+
+@media (pointer: coarse), (max-width: 560px) {
+  :is(.one-selection-bar, .one-link-toolbar, .one-menu-surface, .one-link-popover, .one-tooltip, .one-selection-bar .bn-tooltip) {
+    --_tb-radius: var(--one-radius-popover, var(--radius-3xl, 22px));
+  }
+}
+
+/* Bound the row without clipping the menus mounted inside it. Wrap only
+   when the available space cannot hold even the compact controls. */
+.one-selection-bar-wrap .bn-toolbar.one-selection-bar {
+  max-inline-size: inherit;
+  block-size: auto;
+  flex-wrap: wrap;
+}
+
+/* The desktop bar uses the existing popover and control tokens. */
+.one-selection-bar-wrap:not([data-layout="touch"]) .one-selection-bar {
+  --one-toolbar-btn: var(--one-control, 36px);
+  --one-toolbar-h: calc(var(--one-toolbar-btn) + 2 * (var(--_tb-pad) + 1px));
+  --_tb-pad: var(--one-menu-pad, 4px);
+  gap: 1px;
+  white-space: nowrap;
+}
+.one-selection-bar-wrap:is([data-layout="wide"], [data-layout="narrow"]) .one-tb-btn.one-tb-turn-into {
+  inline-size: auto;
+  gap: 6px;
+  padding-inline: 9px 6px;
+}
+.one-selection-bar-wrap:is([data-layout="wide"], [data-layout="narrow"]) .one-toolbar-sep {
+  margin: 8px 4px;
+}
+.one-selection-bar-wrap:not([data-layout="touch"]) .one-tb-underline {
+  padding-inline-start: 8px;
+}
+/* Keep desktop actions in a narrow pane, with icon-only style and Format. */
+.one-selection-bar-wrap[data-layout="small"] .one-selection-bar {
+  --one-toolbar-btn: 28px;
+}
+.one-selection-bar-wrap[data-layout="small"] .one-tb-btn {
+  block-size: var(--one-control, 36px);
+}
+.one-selection-bar-wrap[data-layout="small"] .one-selection-format-btn span { display: none; }
+.one-selection-bar .one-tb-more {
+  min-inline-size: 24px;
+  inline-size: 24px;
+  margin-inline-start: -1px;
+  justify-content: flex-start;
+}
+.one-selection-bar .one-tb-list[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--_tb-selected) 90%, var(--_tb-ink));
+  box-shadow: inset 0 0 0 1px var(--_tb-rule);
+}
+:is(.one-selection-bar, .one-turn-into-menu) .one-tb-host {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  max-inline-size: 30vw;
+  overflow-x: auto;
+  padding: 2px;
+  margin: -2px;
+}
+:is(.one-selection-bar, .one-turn-into-menu) .one-tb-host > * { flex: none; }
+.one-turn-into-menu .one-tb-host .one-tb-btn { inline-size: auto; justify-content: start; padding-inline: 8px; }
+.one-turn-into-menu .one-tb-host {
+  flex-direction: column;
+  align-items: stretch;
+  max-inline-size: none;
+  margin: 0;
+  border-block-start: 1px solid var(--_tb-border);
+  padding-block-start: 4px;
+}
+
+/* ColorSwatchGrid is shared with the block menu. */
+.one-color-popover.bn-menu-dropdown {
+  --_tb-cell: var(--one-swatch, 20px);
+  --_tb-gap: var(--one-swatch-gap, 4px);
+  min-inline-size: 0;
+  inline-size: max-content;
+  overflow: visible;
+}
+.one-color-popover .one-swatches {
+  display: grid;
+  gap: 6px;
+  inline-size: calc(var(--_tb-cell) * 10 + var(--_tb-gap) * 9);
+}
+.one-color-popover .one-swatch-status {
+  font-size: var(--one-text-ui-sm, .75rem);
+  font-weight: 500;
+  line-height: 16px;
+  min-block-size: 16px;
+  color: var(--_tb-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.one-color-popover .one-swatch-group {
+  display: grid;
+  gap: 2px;
+}
+.one-color-popover .one-swatch-label {
+  font-size: var(--one-text-label, .6875rem);
+  font-weight: 600;
+  line-height: 12px;
+  color: var(--_tb-muted);
+}
+.one-color-popover .one-swatch-row {
+  display: grid;
+  grid-template-columns: repeat(10, var(--_tb-cell));
+  gap: var(--_tb-gap);
+}
+.one-color-popover .one-swatch {
+  position: relative;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--_tb-cell);
+  block-size: var(--_tb-cell);
+  padding: 0;
+  border: 1px solid var(--_tb-border);
+  border-radius: var(--_tb-inner);
+  font-family: var(--_tb-font);
+  font-size: var(--one-text-ui-sm, .75rem);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: scale var(--one-dur-press, 90ms) var(--_tb-ease), border-color var(--one-dur-hover, 120ms) var(--_tb-ease);
+}
+.one-color-popover .one-swatch:where([data-text-color], [data-background-color="default"]) {
+  background-color: var(--one-tint-surface, color-mix(in srgb, var(--_tb-ink) 4%, var(--_tb-panel)));
+}
+.one-color-popover .one-swatch[data-text-color="default"] {
+  color: var(--_tb-ink);
+}
+.one-color-popover .one-swatch[data-background-color="default"][data-none]::after {
+  content: "";
+  position: absolute;
+  inline-size: 12px;
+  block-size: 1.5px;
+  background: var(--_tb-muted);
+  transform: rotate(-45deg);
+}
+.one-color-popover .one-swatch:hover {
+  border-color: var(--_tb-rule);
+}
+.one-color-popover .one-swatch:active {
+  scale: var(--one-press-scale, .96);
+}
+.one-color-popover .one-swatch[aria-pressed="true"]:not(:focus-visible) {
+  outline: 2px solid var(--_tb-ink);
+  outline-offset: -1px;
+}
+
+/* Keep BlockNote's palette when present, including a host's custom theme. */
+:is(.one-color-popover, .one-selection-bar) [data-text-color="gray"] { color: var(--bn-colors-highlights-gray-text, light-dark(slategray, silver)); }
+:is(.one-color-popover, .one-selection-bar) [data-background-color="gray"] { background-color: var(--bn-colors-highlights-gray-background, light-dark(lightgray, dimgray)); }
+:is(.one-color-popover, .one-selection-bar) [data-text-color="brown"] { color: var(--bn-colors-highlights-brown-text, light-dark(sienna, burlywood)); }
+:is(.one-color-popover, .one-selection-bar) [data-background-color="brown"] { background-color: var(--bn-colors-highlights-brown-background, light-dark(wheat, saddlebrown)); }
+:is(.one-color-popover, .one-selection-bar) [data-text-color="red"] { color: var(--bn-colors-highlights-red-text, light-dark(firebrick, salmon)); }
+:is(.one-color-popover, .one-selection-bar) [data-background-color="red"] { background-color: var(--bn-colors-highlights-red-background, light-dark(mistyrose, brown)); }
+:is(.one-color-popover, .one-selection-bar) [data-text-color="orange"] { color: var(--bn-colors-highlights-orange-text, light-dark(chocolate, sandybrown)); }
+:is(.one-color-popover, .one-selection-bar) [data-background-color="orange"] { background-color: var(--bn-colors-highlights-orange-background, light-dark(peachpuff, chocolate)); }
+:is(.one-color-popover, .one-selection-bar) [data-text-color="yellow"] { color: var(--bn-colors-highlights-yellow-text, light-dark(darkgoldenrod, gold)); }
+:is(.one-color-popover, .one-selection-bar) [data-background-color="yellow"] { background-color: var(--bn-colors-highlights-yellow-background, light-dark(lemonchiffon, darkgoldenrod)); }
+:is(.one-color-popover, .one-selection-bar) [data-text-color="green"] { color: var(--bn-colors-highlights-green-text, light-dark(seagreen, lightgreen)); }
+:is(.one-color-popover, .one-selection-bar) [data-background-color="green"] { background-color: var(--bn-colors-highlights-green-background, light-dark(honeydew, darkgreen)); }
+:is(.one-color-popover, .one-selection-bar) [data-text-color="blue"] { color: var(--bn-colors-highlights-blue-text, light-dark(steelblue, lightskyblue)); }
+:is(.one-color-popover, .one-selection-bar) [data-background-color="blue"] { background-color: var(--bn-colors-highlights-blue-background, light-dark(lightblue, steelblue)); }
+:is(.one-color-popover, .one-selection-bar) [data-text-color="purple"] { color: var(--bn-colors-highlights-purple-text, light-dark(mediumpurple, plum)); }
+:is(.one-color-popover, .one-selection-bar) [data-background-color="purple"] { background-color: var(--bn-colors-highlights-purple-background, light-dark(lavender, rebeccapurple)); }
+:is(.one-color-popover, .one-selection-bar) [data-text-color="pink"] { color: var(--bn-colors-highlights-pink-text, light-dark(deeppink, hotpink)); }
+:is(.one-color-popover, .one-selection-bar) [data-background-color="pink"] { background-color: var(--bn-colors-highlights-pink-background, light-dark(pink, mediumvioletred)); }
+
+@media (pointer: coarse) {
+  .one-color-popover.bn-menu-dropdown {
+    --_tb-cell: var(--one-touch-target, 44px);
+  }
+  .one-color-popover .one-swatches {
+    inline-size: calc(var(--_tb-cell) * 5 + var(--_tb-gap) * 4);
+  }
+  .one-color-popover .one-swatch-row {
+    grid-template-columns: repeat(5, var(--_tb-cell));
+  }
+  .bn-toolbar:is(.one-selection-bar, .one-link-toolbar) {
+    block-size: auto;
+    min-block-size: var(--one-touch-target, 44px);
+    max-inline-size: calc(100vw - 16px);
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    --_tb-pad: var(--one-menu-pad, 4px);
+  }
+  .one-selection-bar-wrap .bn-toolbar.one-selection-bar { flex-wrap: nowrap; }
+  .bn-toolbar:is(.one-selection-bar, .one-link-toolbar) :is(.one-tb-btn, .mantine-Button-root, .mantine-ActionIcon-root) {
+    min-inline-size: var(--one-touch-target, 44px);
+    inline-size: auto;
+    min-block-size: var(--one-touch-target, 44px);
+    block-size: var(--one-touch-target, 44px);
+    padding-inline: 10px;
+  }
+  .one-menu-surface :is(.bn-menu-item, .bn-suggestion-menu-item) {
+    min-block-size: var(--one-touch-target, 44px);
+    block-size: auto;
+    padding-block: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.one-menu-surface, .one-selection-bar, .one-link-toolbar, .one-tooltip, .one-link-popover),
+  :is(.one-menu-surface, .one-selection-bar, .one-link-toolbar, .one-link-popover) :is(button, .mantine-Tooltip-tooltip) {
+    --one-press-scale: 1;
+    transition: none !important;
+    animation: none !important;
+  }
+}
+@media (forced-colors: active) {
+  :is(.one-menu-surface, .one-selection-bar, .one-link-toolbar, .one-link-popover, .one-tooltip, .one-selection-bar .bn-tooltip),
+  .one-color-popover .one-swatch {
+    border: 1px solid CanvasText;
+  }
+  .one-color-popover .one-swatch[data-forced-code]::before {
+    content: attr(data-forced-code);
+    font-size: var(--one-text-label, .6875rem);
+    line-height: 1;
+    color: CanvasText;
+  }
+  .one-color-popover .one-swatch[data-text-color] > span {
+    display: none;
+  }
+  .one-color-popover .one-swatch[data-background-color="default"][data-none]::after {
+    content: none;
+  }
+  :is(.one-selection-bar, .one-link-toolbar, .one-menu-surface) :is(button, [role="option"]):where([aria-selected="true"], [aria-pressed="true"], [data-selected]) {
+    outline: 2px solid Highlight;
+  }
+}

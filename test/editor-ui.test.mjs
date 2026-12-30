@@ -2,10 +2,12 @@ import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
 import {
-  ariaKeyshortcuts, blockTypeOf, floatingTransition, formatShortcut, matchesBlockType, MOTION, NOTE_BLOCK_TYPES,
+  ariaKeyshortcuts, blockTypeOf, floatingTransition, formatShortcut, matchesBlockType, MOTION, NOTE_BLOCK_TYPES, NOTE_SHORTCUTS,
 } from "../dist/editor-ui.js"
 
 test("formatShortcut renders one label format per platform", () => {
+  assert.equal(formatShortcut(NOTE_SHORTCUTS.comment, true), "⌥⌘M")
+  assert.equal(formatShortcut(NOTE_SHORTCUTS.comment, false), "Ctrl+Alt+M")
   assert.equal(formatShortcut("Mod-Alt-1", true), "⌥⌘1")
   assert.equal(formatShortcut("Mod-Alt-1", false), "Ctrl+Alt+1")
   assert.equal(formatShortcut("Mod-Shift-f", true), "⇧⌘F")
@@ -17,6 +19,8 @@ test("formatShortcut renders one label format per platform", () => {
 })
 
 test("ariaKeyshortcuts matches the label", () => {
+  assert.equal(ariaKeyshortcuts(NOTE_SHORTCUTS.comment, true), "Meta+Alt+M")
+  assert.equal(ariaKeyshortcuts(NOTE_SHORTCUTS.comment, false), "Control+Alt+M")
   assert.equal(ariaKeyshortcuts("Mod-Shift-f", true), "Meta+Shift+F")
   assert.equal(ariaKeyshortcuts("Mod-Shift-f", false), "Control+Shift+F")
   assert.equal(ariaKeyshortcuts("Mod-Alt-1", false), "Control+Alt+1")

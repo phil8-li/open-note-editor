@@ -5,6 +5,9 @@
  * and tooltips always agree.
  */
 import type { FloatingUIOptions } from "@blocknote/react";
+export declare function isComposingKey(event: KeyboardEvent, view?: {
+    composing: boolean;
+}): boolean;
 export declare function isApplePlatform(): boolean;
 /**
  * The one human-readable shortcut label. Apple: "⌘⌥1", "⌘⇧↑", "⌘B". Elsewhere: "Ctrl+Alt+1".
@@ -66,6 +69,7 @@ export declare const NOTE_SHORTCUTS: {
     readonly duplicate: "Mod-d";
     readonly toggleCheck: "Mod-Enter";
     readonly link: "Mod-k";
+    readonly comment: "Mod-Alt-m";
     readonly undo: "Mod-z";
 };
 export declare const NOTE_ICON_SIZE = 16;

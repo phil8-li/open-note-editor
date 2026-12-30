@@ -4,6 +4,12 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 
 ## Unreleased
 
+- `NoteFormattingToolbarController` accepts an optional `boundary` element. Its visible area determines which controls fit and how far the bar can move beyond a narrow text column.
+
+- The selection toolbar fits the visible editor pane and leaves composing keys to the input method. List and block conversion are unavailable across tables or images. The CSS classes `one-turn-into-check` and `one-selection-bar-hint` have been removed.
+
+- The [desktop selection toolbar](docs/API.md#selection-toolbar-in-a-custom-surface) shows the current style, list and alignment controls, and a More menu. Pass `onComment` for Comment and Mod+Alt+M, or `toolbarItems` for custom controls before Comment on wide screens. Import `NoteFormattingToolbarController` from `./toolbar` and load `./toolbar.css` for a custom surface. The full editor already includes these styles. The bar hides while focus is elsewhere. Hosts draw their own draft highlight. Nested list conversion resolves the selected blocks once. Undo separates typing from the preceding block conversion. Mixed links open with an empty URL and a Remove link button. The form fits a 320 px pane. Color arrows follow the writing direction and More treats host buttons as menu items. The link button and Mod+K both ignore multi-cell selections. `./react` still needs neither UI package.
+
 - [Folders and note cards](docs/API.md#folders-and-note-cards) in `./library` and `./library.css`, with a [runnable example](examples/library.tsx). Drag, keyboard and menu moves share one host callback. The iOS collection uses native paper previews. No new package dependency.
 - **[Approve once](docs/ENGINE.md#approve-once).** `applyApprovedNoteProposal` applies each approved hunk whose block is still the same, also when it moved, and reports `applied`, `moved`, `changed`, `duplicate` or `deleted` for each one. A copy is never changed. One undo takes back only this batch.
 - The editor uses the same rules for a format of the note, a block or a selection. Before, a format in the review stopped when a level 2 heading had changed above a level 3 heading, a deleted block was not reported, and one changed block refused a whole selection.

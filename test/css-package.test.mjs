@@ -73,6 +73,18 @@ test("the packed stylesheet survives Tailwind before the host resolves BlockNote
     ]) {
       assert.ok(compiled.includes(selector), `Missing stylesheet family: ${selector}`)
     }
+    const toolbar = await readFile(join(packageRoot, metadata.exports["./toolbar.css"]), "utf8")
+    assert.equal(toolbar, await readFile(join(root, "src/toolbar.css"), "utf8"))
+    assert.match(toolbar, /--_tb-radius: var\(--radius-3xl, 22px\)/)
+    assert.match(toolbar, /--_tb-inner: calc\(var\(--_tb-radius\) - var\(--_tb-pad\) - 1px\)/)
+    assert.match(toolbar, /--_tb-field-radius: min\(var\(--_tb-inner\), var\(--one-menu-row, 32px\) \/ 2\)/)
+    assert.doesNotMatch(toolbar, /border-radius:\s*\d/)
+    const standalone = await bundle(toolbar)
+    assert.doesNotMatch(standalone, /@import\s|\.one-editor\b/)
+    for (const selector of [".one-selection-bar", ".one-turn-into-menu", ".one-color-popover", ".bn-form-popover", ".one-tooltip"]) {
+      assert.ok(standalone.includes(selector), selector)
+    }
+    assert.equal(compiled.split(".one-selection-bar .one-toolbar-sep {").length, 2, "one copy in the full editor")
     // Transitions are content-only: no container-level aura or wave layer rules survive the build.
     assert.doesNotMatch(compiled, /\.one-editor\s*>\s*\.one-(?:siri-aura|waves-layer)/)
     assert.doesNotMatch(compiled, /\.one-siri-aura|\.one-waves-fallback-(?:rim|band)/)

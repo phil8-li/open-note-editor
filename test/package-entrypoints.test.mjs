@@ -200,6 +200,9 @@ test("headless and hosted entries stay independent of the standalone UI peers", 
   }
   const core = await externalImports("./core")
   const hosted = await externalImports("./react")
+  assert.equal((await exportedNames("./react")).has("NoteFormattingToolbarController"), false)
+  assert.deepEqual([...(await exportedNames("./toolbar"))], ["NoteFormattingToolbarController"])
+  assert.ok((await externalImports("./toolbar")).includes("@phil8-li/open-icon-library/react"))
   const standalone = await externalImports(".")
   assert.ok(core.includes("@tiptap/pm/model"))
   assert.ok(hosted.includes("@blocknote/mantine"))
@@ -209,8 +212,10 @@ test("headless and hosted entries stay independent of the standalone UI peers", 
       assert.ok(imports.every(path => path !== peer && !path.startsWith(`${peer}/`)), peer)
     }
   }
-  const client = await readFile(resolve(root, manifest.exports["./react"].default), "utf8")
-  assert.match(client, /^"use client";/)
+  for (const entry of ["./react", "./toolbar"]) {
+    const client = await readFile(resolve(root, manifest.exports[entry].default), "utf8")
+    assert.match(client, /^"use client";/)
+  }
 })
 
 async function exportedNames(entry) {

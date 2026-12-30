@@ -2073,7 +2073,19 @@ function EditorSession(props) {
       }
     ),
     /* @__PURE__ */ jsxs("div", { ref: bodyRef, id: showRaw ? void 0 : viewId, className: "one-body", hidden: showRaw, children: [
-      /* @__PURE__ */ jsx("div", { className: "one-note-live", children: /* @__PURE__ */ jsx(NoteEditorSurfaceHost, { noteId, editor, editable, theme, noteActions, reportChange }) }),
+      /* @__PURE__ */ jsx("div", { className: "one-note-live", children: /* @__PURE__ */ jsx(
+        NoteEditorSurfaceHost,
+        {
+          noteId,
+          editor,
+          editable,
+          theme,
+          noteActions,
+          reportChange,
+          onComment: props.onComment,
+          toolbarItems: props.toolbarItems
+        }
+      ) }),
       selectionFormatOn && /* @__PURE__ */ jsx(
         FormatPillLayer,
         {
@@ -2157,7 +2169,7 @@ function EditorSession(props) {
     /* @__PURE__ */ jsx("div", { className: "one-sr-only", role: "alert", "aria-live": "assertive", "aria-atomic": "true", children: voiceAlert })
   ] });
 }
-var NoteEditorSurfaceHost = memo(function NoteEditorSurfaceHost2({ noteId, editor, editable, theme, noteActions, reportChange }) {
+var NoteEditorSurfaceHost = memo(function NoteEditorSurfaceHost2({ noteId, editor, editable, theme, noteActions, reportChange, onComment, toolbarItems }) {
   return /* @__PURE__ */ jsx(NoteActionsContext.Provider, { value: noteActions, children: /* @__PURE__ */ jsx(
     NoteEditorSurface,
     {
@@ -2172,7 +2184,7 @@ var NoteEditorSurfaceHost = memo(function NoteEditorSurfaceHost2({ noteId, edito
       sideMenu: false,
       tableHandles: false,
       children: /* @__PURE__ */ jsxs(Fragment, { children: [
-        /* @__PURE__ */ jsx(NoteFormattingToolbarController, {}),
+        /* @__PURE__ */ jsx(NoteFormattingToolbarController, { onComment, toolbarItems }),
         /* @__PURE__ */ jsx(NoteLinkToolbarController, {}),
         /* @__PURE__ */ jsx(NoteSlashMenuController, {}),
         /* @__PURE__ */ jsx(NoteSideMenuController, {}),
@@ -3117,7 +3129,7 @@ function FormatPillLayer({ editor, bodyRef, hidden, busyBlockId, preloadFormat, 
     if (body && resizeObserver) {
       resizeObserver.observe(body);
       const clip = horizontalClip(body);
-      if (clip) resizeObserver.observe(clip);
+      if (clip) resizeObserver.observe(clip, { box: "border-box" });
     }
     tiptap.on("transaction", onTransaction);
     dom?.addEventListener("keydown", onKeyDown, true);

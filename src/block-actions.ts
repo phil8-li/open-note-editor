@@ -6,6 +6,7 @@
 import {
   BlockNoteSchema,
   type BlockNoteEditor,
+  type PartialBlock,
 } from "@blocknote/core"
 import { closeHistory } from "@tiptap/pm/history"
 import { Fragment, Mark, type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model"
@@ -38,7 +39,7 @@ export type BlockAlignmentChoice = "justify" | "left" | "center" | "right"
 
 export type AlignmentMenuState = Record<BlockAlignmentChoice, boolean>
 
-const TURN_INTO_COMPATIBLE_TYPES = new Set([
+export const TURN_INTO_COMPATIBLE_TYPES = new Set([
   "paragraph",
   "heading",
   "bulletListItem",
@@ -214,47 +215,6 @@ export function createBlockAlignmentTransaction(
     }
   }
   return tr
-}
-
-/**
- * Shared Turn-into execution helper used by both the Selection bar and the Block actions menu.
- * Revalidates that all target IDs still exist in `state.doc` and remain compatible before editing.
- */
-export function executeTurnIntoBlocks(
-  editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
-  targetBlockIds: readonly string[],
-  update: { type: string; props?: Record<string, unknown> },
-): boolean {
-  if (!editor.isEditable) return false
-  const uniqueIds = Array.from(new Set(targetBlockIds.filter(Boolean)))
-  if (!uniqueIds.length) return false
-
-  const blocks = uniqueIds.map(id => {
-    try { return editor.getBlock(id) } catch { return undefined }
-  })
-  if (blocks.some(b => !b)) return false
-  const resolved = blocks as BlockLike[]
-  if (!canTurnIntoBlocks(resolved)) return false
-
-  let mutated = false
-  editor.transact(tr => {
-    closeHistory(tr)
-    for (const block of resolved) {
-      const current = editor.getBlock(block.id)
-      if (!current || !canTurnIntoBlock(current)) continue
-      editor.updateBlock(current, update as any) // eslint-disable-line @typescript-eslint/no-explicit-any
-      mutated = true
-    }
-  })
-  if (mutated) {
-    try {
-      const view = editor.prosemirrorView
-      view.dispatch(closeHistory(view.state.tr))
-    } catch {
-      // Ignore if editor unmounted.
-    }
-  }
-  return mutated
 }
 
 export function findBlockOpportunity(

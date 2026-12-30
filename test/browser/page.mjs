@@ -113,7 +113,7 @@ export async function openHost(source = HOST, modules = {}, limit = 180_000) {
     else response.writeHead(200, { "content-type": "text/html" }).end(
       '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/stdin.css"><div id="root" style="max-width:760px;margin:0 auto"></div><script type="module" src="/stdin.js"></script>')
   })
-  await new Promise(done => server.listen(0, "127.0.0.1", done))
+  await new Promise((done, reject) => server.once("error", reject).listen(0, "127.0.0.1", done))
 
   const profile = mkdtempSync(join(tmpdir(), "note-editor-test-"))
   const chrome = spawn(chromePath, [
@@ -170,6 +170,9 @@ export async function openHost(source = HOST, modules = {}, limit = 180_000) {
       if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
       return result.value
     }
+    // Find tests that only pass on a fast computer: NOTE_TEST_CPU_SLOWDOWN=8 node --test test/browser/*.test.mjs
+    const rate = Number(process.env.NOTE_TEST_CPU_SLOWDOWN)
+    if (rate > 1) await send("Emulation.setCPUThrottlingRate", { rate })
     await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` })
     for (const end = Date.now() + 60_000; !await run(() => Boolean(window.host?.ready)).catch(() => false);) {
       if (Date.now() > end) throw new Error("The host page did not start.")

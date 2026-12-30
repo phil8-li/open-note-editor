@@ -1,5 +1,8 @@
 // src/editor-ui.ts
 import { prefersReducedMotion } from "./reduced-motion.js";
+function isComposingKey(event, view) {
+  return event.isComposing || event.keyCode === 229 || !!view?.composing;
+}
 function isApplePlatform() {
   if (typeof navigator === "undefined") return false;
   const platform = navigator.userAgentData?.platform ?? navigator.platform ?? "";
@@ -101,6 +104,7 @@ var NOTE_SHORTCUTS = {
   duplicate: "Mod-d",
   toggleCheck: "Mod-Enter",
   link: "Mod-k",
+  comment: "Mod-Alt-m",
   undo: "Mod-z"
 };
 var NOTE_ICON_SIZE = 16;
@@ -157,5 +161,6 @@ export {
   formatShortcut,
   getAiCommandState,
   isApplePlatform,
+  isComposingKey,
   matchesBlockType
 };

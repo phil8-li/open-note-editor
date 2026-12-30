@@ -17,11 +17,7 @@ export type RectBox = {
 };
 export declare function intersectRects(a: RectBox, b: RectBox): RectBox;
 export declare function getViewportRect(padding?: number): RectBox;
-/**
- * Computes the safe boundary rectangle in viewport coordinates for any floating surface belonging
- * to `editor`: intersects visual viewport, `.one-body` (and any scrolling/clipping ancestors),
- * and pushes `top` below any visible `.one-toolbar` so menus/toolbars never collide with sticky chrome.
- */
+export declare function getSelectionBoundary(dom: HTMLElement | undefined, padding?: number, boundary?: HTMLElement | null): RectBox;
 export declare function getEditorSafeBoundaryRect(editor: BlockNoteEditor<any, any, any>, // eslint-disable-line @typescript-eslint/no-explicit-any
 padding?: number): RectBox | undefined;
 /**
@@ -33,6 +29,8 @@ export declare function noteToolbarMiddleware(editor: BlockNoteEditor<any, any, 
 distance?: number, padding?: number, options?: {
     maxBlockVar?: string;
     minHeight?: number;
+    selection?: boolean;
+    boundary?: HTMLElement | null;
 }): NonNullable<NonNullable<FloatingUIOptions["useFloatingOptions"]>["middleware"]>;
 /**
  * Floating UI middleware for the insert/slash menu: 6px offset, bottom-start preference with
