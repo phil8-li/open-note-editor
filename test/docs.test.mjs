@@ -183,9 +183,11 @@ test("every install address names one commit, and one command changes them all",
   }
 })
 
-test("install instructions identify unreleased entries", () => {
+test("install instructions match entries in the pinned archive", () => {
   for (const file of ["README.md", "site/setup.md"]) {
-    assert.match(read(file), /Unreleased[^\n]*\.\/library[^\n]*applyApprovedNoteProposal/, file)
+    const content = read(file)
+    assert.match(content, /Pinned commit[^\n]*\.\/library[^\n]*applyApprovedNoteProposal[^\n]*localHeadingPlan/, file)
+    assert.doesNotMatch(content, /predates them/i, file)
   }
 })
 

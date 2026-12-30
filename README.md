@@ -26,7 +26,7 @@ It has no backend, no accounts and no storage. It has no CRDT, no Yjs, no shared
 
 ## Install
 
-**Unreleased** — `./library`, `./library.css`, `./toolbar`, `./toolbar.css`, `./comments`, `./comments.css`, `applyApprovedNoteProposal`, `localHeadingPlan` and table row windowing require a source build. The pinned archive below predates them.
+**Pinned commit** — the pinned archive below includes `./library`, `./library.css`, `./toolbar`, `./toolbar.css`, `./comments`, `./comments.css`, `applyApprovedNoteProposal`, `localHeadingPlan` and table row windowing.
 
 `package.json` asks for Node.js 24 or later. The archive of one commit is the package.
 
@@ -34,7 +34,7 @@ For the full editor, install both UI packages. For the [selection toolbar](docs/
 
 ```sh
 npm install \
-  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/7ae96f1022b3369a7ba185bc09a980bdc260d791 \
+  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/5fa0f9c165daad214f34863acb88e1ef462ace26 \
   https://codeload.github.com/phil8-li/open-design-system/tar.gz/36762a7c54f5110339369ff8755e227009a12ee2 \
   https://codeload.github.com/phil8-li/open-icon-library/tar.gz/07d136d712383e7906f7e9004ca4657173cbf777
 ```
@@ -42,7 +42,7 @@ npm install \
 For `./engine`, `./sync`, `./core` or your own BlockNote interface with `./react`, install only the editor:
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/7ae96f1022b3369a7ba185bc09a980bdc260d791
+npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/5fa0f9c165daad214f34863acb88e1ef462ace26
 ```
 
 ## Quick start: the editor

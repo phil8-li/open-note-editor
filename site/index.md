@@ -114,7 +114,7 @@ Requires Node.js 24 or later (and React 19 for UI entry points). `@phil8-li/open
 
 ```sh
 npm install \
-  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/7ae96f1022b3369a7ba185bc09a980bdc260d791 \
+  https://codeload.github.com/phil8-li/open-note-editor/tar.gz/5fa0f9c165daad214f34863acb88e1ef462ace26 \
   https://codeload.github.com/phil8-li/open-design-system/tar.gz/36762a7c54f5110339369ff8755e227009a12ee2 \
   https://codeload.github.com/phil8-li/open-icon-library/tar.gz/07d136d712383e7906f7e9004ca4657173cbf777
 ```
@@ -122,7 +122,7 @@ npm install \
 ### Headless core or hosted React entry (without UI peers)
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/7ae96f1022b3369a7ba185bc09a980bdc260d791
+npm install https://codeload.github.com/phil8-li/open-note-editor/tar.gz/5fa0f9c165daad214f34863acb88e1ef462ace26
 ```
 
 ### Clone and verify locally
