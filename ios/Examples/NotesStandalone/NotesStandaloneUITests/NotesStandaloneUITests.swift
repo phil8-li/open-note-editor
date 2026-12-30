@@ -52,7 +52,7 @@ import XCTest
         openNote()
         any("notes.editor.body").tap()
         any("notes.editor.body").typeText("Zebra ")
-        XCTAssertTrue(text("notes.editor.body").contains("Zebra"))
+        waits(any("notes.editor.body"), "value CONTAINS %@", "Zebra")
         picture("detail-keyboard")
         // With a hardware keyboard there is nothing to hide.
         if any("notes.command.dismiss-keyboard").waitForExistence(timeout: 3) { tap("notes.command.dismiss-keyboard") }
@@ -65,7 +65,7 @@ import XCTest
         tap("notes.feedback.action")
         XCTAssertTrue(any("notes.card.1").waitForExistence(timeout: 10))
         openNote()
-        XCTAssertTrue(text("notes.editor.body").contains("Zebra"))
+        waits(any("notes.editor.body"), "value CONTAINS %@", "Zebra")
         XCTAssertEqual(text("notes.editor.body").components(separatedBy: "Zebra").count, 2)
     }
 
