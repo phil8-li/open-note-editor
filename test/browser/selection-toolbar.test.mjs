@@ -37,15 +37,20 @@ function Surface({ blocks, controls, theme, colors }) {
     </NoteEditorSurface>
   </div>
 }
-// Close the editor before its pane changes back. BlockNote's menus use Mantine's
-// size middleware, which caps an open menu inside Floating UI's own resize callback.
-// The browser reports that as a resize loop, and the next test would get the error.
-host.restore = (pane, style) => {
+// BlockNote's menus use Mantine's size middleware, which caps an open menu inside
+// Floating UI's own resize callback. If an editor goes or its pane changes while a
+// menu is open, the browser reports a resize loop. So close the editor on its own.
+host.close = async () => {
   flushSync(() => root.render(null))
+  await new Promise(resolve => requestAnimationFrame(resolve))
+}
+host.restore = async (pane, style) => {
+  await host.close()
   pane.style.cssText = style
 }
 let id = 0
 host.mount = async ({ theme = "light", type = "numberedListItem", surface = false, boundary, extra = true, styles = {}, colors, href, compose, initialBlocks, text = "Keep this sentence." } = {}) => {
+  await host.close()
   document.documentElement.classList.toggle("dark", theme === "dark")
   host.editor = null
   host.comments = []
@@ -166,7 +171,7 @@ test("a 640px column uses the wide toolbar and shifts within its 1100px boundary
       await host.wait(fits)
       return [...widths, document.querySelector(".one-selection-bar-wrap").dataset.layout,
         !!host.button("Align"), !!host.button("Pin")]
-    } finally { host.restore(pane, original) }
+    } finally { await host.restore(pane, original) }
   }), [640, 1100, "wide", true, true])
 })
 
@@ -222,7 +227,7 @@ test("a 320px split pane keeps desktop actions inside and moves host buttons int
         pin.click()
         observer.disconnect()
         return [names, host.pins, layouts.length]
-      } finally { host.restore(pane, original) }
+      } finally { await host.restore(pane, original) }
     }, surface), [["Turn into · Numbered list", "Bold", "Italic", "Underline", "More", "Colors", "List",
       "Create link", ...(surface ? [] : ["Format selection"]), "Comment"], ["Keep this"], 2])
   }
@@ -344,7 +349,7 @@ test("the selection bar fits above the first line and flips below all selected l
         await host.wait(() => inBounds() && bar().top >= last().bottom && bar().bottom <= bounds.bottom)
       } finally {
         port.scrollTop = 0
-        host.restore(port, original)
+        await host.restore(port, original)
       }
     }, surface)
   }
@@ -455,7 +460,7 @@ test("link form and input fit inside a 320px editor on a wide screen", async () 
           const r = el.getBoundingClientRect()
           return r.width > 0 && r.left >= bounds.left && r.right <= bounds.right
         }))
-      } finally { host.restore(pane, original) }
+      } finally { await host.restore(pane, original) }
     }, surface)
   }
 })

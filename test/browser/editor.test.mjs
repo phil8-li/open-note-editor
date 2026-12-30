@@ -176,7 +176,8 @@ test("a voice note lands after the words where it started, also when that paragr
     // As the Enter key does it: the new block gets its id from a plugin, in an appended transaction.
     const { state } = host.view(), { blockContainer, paragraph } = state.schema.nodes
     host.view().dispatch(state.tr.split(host.at("a") + 8, 2, [{ type: blockContainer }, { type: paragraph }]))
-    host.press("Insert raw text"); await host.pause(300)
+    host.press("Insert raw text")
+    for (let i = 0; i < 100 && !host.blocks().some(block => block.text === "Spoken words."); i++) await host.pause(50)
     return host.blocks().filter(block => block.text)
   })
   assert.deepEqual(blocks.map(block => block.text), ["Alpha ", "beta gamma.", "Spoken words.", "Last."])
