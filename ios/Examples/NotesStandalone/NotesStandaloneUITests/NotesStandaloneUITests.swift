@@ -179,7 +179,12 @@ import XCTest
         XCTAssertTrue(any("notes.comment.t1.c1").exists)
         tap("notes.comment.more.c1")
         item("delete", "Delete").tap()
-        app.alerts.buttons["Delete"].tap()
+        // Some runtimes expose the destructive button and its nested label
+        // as two buttons. Scope the tap to the confirmation, not the menu.
+        let confirm = app.alerts.firstMatch.buttons.matching(identifier: "notes.confirm").firstMatch
+        XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(confirm.label, "Delete")
+        confirm.tap()
         XCTAssertTrue(any("notes.comment.t1.c1").waitForNonExistence(timeout: 10))
     }
 
