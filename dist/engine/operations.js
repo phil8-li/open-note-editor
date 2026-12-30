@@ -236,15 +236,6 @@ function hasOperationBlocks(doc, operationId) {
   });
   return found;
 }
-function makeLedgerState(entries, limit) {
-  const set = /* @__PURE__ */ new Set();
-  for (let i = Math.max(0, entries.length - limit); i < entries.length; i++) {
-    if (entries[i]) set.add(entries[i]);
-  }
-  return { has: (id) => set.has(id), ids: () => Array.from(set), get size() {
-    return set.size;
-  } };
-}
 function appliedNoteOperations(state) {
   return findOperationLedgerState(state)?.ids() ?? [];
 }
@@ -323,7 +314,7 @@ function readRecord(record, entries, limit) {
 }
 function strictLedger(documentId, entries, limit, filter) {
   filter = evictOverflow(entries, limit, filter, true);
-  return {
+  const ledger = {
     has: (id) => entries.has(id),
     ids: () => Array.from(entries.keys()),
     get size() {
@@ -356,6 +347,12 @@ function strictLedger(documentId, entries, limit, filter) {
       return strictLedger(documentId, next, limit, filter);
     }
   };
+  if (!documentId) {
+    ledger.approvalJudge = ledger.judge;
+    delete ledger.judge;
+    delete ledger.record;
+  }
+  return ledger;
 }
 function createNoteOperationLedger(options) {
   const limit = options?.limit && Number.isInteger(options.limit) && options.limit > 0 ? options.limit : DEFAULT_LEDGER_LIMIT;
@@ -382,7 +379,7 @@ function createNoteOperationLedger(options) {
     initial = strictLedger(documentId, entries, limit, filter);
   } else {
     if (options?.record !== void 0) fail("invalid-operation", "A ledger record requires strict mode.");
-    initial = makeLedgerState(options?.applied ?? [], limit);
+    initial = strictLedger("", new Map(options?.applied?.slice(-limit).filter(Boolean).map((id) => [id, { documentId: "" }])), limit);
   }
   const spec = {
     noteOperationLedger: true,
@@ -393,7 +390,7 @@ function createNoteOperationLedger(options) {
         if (!meta) return value;
         const incoming = [...meta.operationId ? [meta.operationId] : [], ...meta.operationIds ?? []].filter((id) => id && !value.has(id));
         if (!incoming.length) return value;
-        return value.add ? value.add(incoming, meta.digests) : makeLedgerState([...value.ids(), ...incoming], limit);
+        return value.add(incoming, meta.digests);
       }
     }
   };
@@ -470,13 +467,13 @@ function applyUpdate(tr, schema, op, index) {
   const attrSpec = targetType.spec.attrs ?? {};
   const nextAttrs = {};
   for (const [k, def] of Object.entries(attrSpec)) nextAttrs[k] = k in body.attrs ? body.attrs[k] : def.default;
-  let preservedProps = {};
+  const preservedProps = /* @__PURE__ */ Object.create(null);
   let preservedKeys;
   if (typeof body.attrs[PRESERVED_PROPS_KEY] === "string" && body.attrs[PRESERVED_PROPS_KEY]) {
     try {
       const p = JSON.parse(body.attrs[PRESERVED_PROPS_KEY]);
       if (isPlainObject(p)) {
-        if (isPlainObject(p.props)) preservedProps = { ...p.props };
+        if (isPlainObject(p.props)) Object.assign(preservedProps, p.props);
         if (isPlainObject(p.keys)) preservedKeys = p.keys;
       }
     } catch {
@@ -487,7 +484,7 @@ function applyUpdate(tr, schema, op, index) {
   if (op.props) {
     for (const [k, v] of Object.entries(op.props)) {
       if (v === void 0 || k === PRESERVED_PROPS_KEY) continue;
-      if (k in attrSpec) {
+      if (Object.hasOwn(attrSpec, k)) {
         const propMeta = blockMeta?.propSchema[k];
         const defVal = attrSpec[k]?.default;
         const valid = propMeta ? isValidKnownPropValue(propMeta, v) : v !== null && typeof v !== "object" && (defVal === void 0 || (typeof defVal === "boolean" ? typeof v === "boolean" : typeof defVal === "number" ? typeof v === "number" && Number.isFinite(v) : typeof v === "string"));

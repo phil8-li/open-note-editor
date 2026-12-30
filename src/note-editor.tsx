@@ -146,6 +146,8 @@ export type NoteEditorProps = ({ initialBlocks?: PartialBlock[]; initialMarkdown
   editable?: boolean
   theme?: "light" | "dark"
   onChange?: (snapshot: NoteEditorSnapshot) => void
+  /** Per-block results after a format commit or when every planned edit was skipped. */
+  onFormatOutcomes?: (outcomes: Readonly<ApprovedNoteFormat["outcomes"]>) => void
   /**
    * Proposes a structure for the sources. Also powers the floating block pills and the selection
    * toolbar's Auto-format button, which send only the targeted block or selected text.
@@ -654,7 +656,7 @@ function FormatButtonTooltip({ children, label, style, button }: {
 
 function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLElement | null> }) {
   const {
-    noteId, label = "Note", initialBlocks, initialMarkdown, editable = true, theme = "light", onChange, requestFormat, dictation,
+    noteId, label = "Note", initialBlocks, initialMarkdown, editable = true, theme = "light", onChange, requestFormat, onFormatOutcomes, dictation,
     formatTransition = "siri-wave", textJustify = "fast-justify", formatReviewMode = "inline", formatHandleRef, onCanReplayChange,
     voice, voiceCapture, formatVoice, voiceServerUrl, voiceSamples, initialVoiceRecords, onVoiceRecordSave, voiceLanding = true,
     voiceHandleRef, editorRootRef, editorRef, collabHistory, windowing = "auto", extensions, uploadFile,
@@ -700,8 +702,13 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   const serverUrl = voiceServerUrl ?? voiceOptions.serverUrl
   // The records and queued voice commands belong to this note, not to the reusable view.
   const recordsRef = useMemo(() => ({ current: [...(initialVoiceRecords ?? voiceOptions.initialRecords ?? [])] }), [noteId])
-  const callbacks = useRef({ onChange, onVoiceRecordSave, onCanReplayChange })
-  callbacks.current = { onChange, onVoiceRecordSave, onCanReplayChange }
+  const callbacks = useRef({ onChange, onVoiceRecordSave, onCanReplayChange, onFormatOutcomes })
+  callbacks.current = { onChange, onVoiceRecordSave, onCanReplayChange, onFormatOutcomes }
+  const reportSkippedFormat = (error: unknown) => {
+    if (error instanceof Error && "outcomes" in error && Array.isArray(error.outcomes)) {
+      callbacks.current.onFormatOutcomes?.(error.outcomes)
+    }
+  }
   const keepsRecords = voiceOn || recordsRef.current.length > 0
   const selectionFormatOn = editable && Boolean(requestFormat)
 
@@ -1737,11 +1744,13 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       const committed = commitFormatWithTransition(candidate.transaction, rawTranscript, effectiveStyle, origin, pressure, handoff)
       setPhase({ kind: "idle" })
       if (!committed) return false
+      callbacks.current.onFormatOutcomes?.(candidate.outcomes)
       if (candidate.left.length) announce(leftBlocksMessage(candidate.left))
       else setNotice(null)
       return true
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted || pending.current !== controller) return false
+      reportSkippedFormat(error)
       announce(editor.prosemirrorState.doc.eq(original)
         ? "Could not format the note. Try again."
         : "The note changed. Request a new format.")
@@ -1825,12 +1834,14 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       }
       const committed = commitScopedFormat(current, target.kind, scoped, checked, style, origin, handoff)
       if (!committed) return false
+      callbacks.current.onFormatOutcomes?.(scoped.outcomes)
       if (scoped.left.length) announce(leftBlocksMessage(scoped.left))
       else setNotice(null)
       focusNote()
       return true
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted || pending.current !== controller) return false
+      reportSkippedFormat(error)
       const changed = !(getEditorView(editor)?.state.doc.eq(snapshotDoc) ?? false)
       announce(changed
         ? "The note changed. Try again."
@@ -1944,8 +1955,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     try {
       const candidate = createApprovedNoteFormat(view.state, phase.original, phase.plan)
       if (candidate) {
-        left = candidate.left
-        commitFormatWithTransition(
+        const committed = commitFormatWithTransition(
           candidate.transaction,
           ctx?.rawTranscript ?? noteFormatSources(phase.original).map(s => s.text).join("\n"),
           ctx?.style ?? transitionStyle,
@@ -1953,8 +1963,13 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
           ctx?.handoff?.pressure,
           ctx?.handoff,
         )
+        if (committed) {
+          left = candidate.left
+          callbacks.current.onFormatOutcomes?.(candidate.outcomes)
+        }
       }
-    } catch {
+    } catch (error) {
+      reportSkippedFormat(error)
       announce("The note changed. Request a new format.")
       dismiss()
       return

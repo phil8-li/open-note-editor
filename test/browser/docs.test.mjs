@@ -89,13 +89,20 @@ test("the first sample of the README falls back when localStorage holds invalid 
   try {
     for (const bad of ["{broken json", '{"not":"an array"}']) {
       await page.run(value => {
+        localStorage.removeItem("workshop.recovery")
         localStorage.setItem("workshop", value)
         return host.notes()
       }, bad)
       assert.deepEqual(await page.run(() => host.text()), ["Questions", "What should we test next?"])
+      await page.run(() => host.caretAtEnd("What should"))
+      await page.type(" Recovered.")
+      assert.ok(await page.run(() => host.until(() => localStorage.getItem("workshop.recovery")?.includes("Recovered."))))
+      assert.equal(await page.run(() => localStorage.getItem("workshop")), bad)
+      await page.run(() => host.notes())
+      assert.deepEqual(await page.run(() => host.text()), ["Questions", "What should we test next? Recovered."])
     }
   } finally {
-    await page.run(() => localStorage.removeItem("workshop"))
+    await page.run(() => { localStorage.removeItem("workshop"); localStorage.removeItem("workshop.recovery") })
   }
 })
 
@@ -120,6 +127,7 @@ test("the first sample of the README keeps editing when localStorage.setItem thr
     await page.type(" Still here.")
     assert.ok(await page.run(() => host.until(() => window.__quotaAttempts > 0)), "expected onChange to attempt localStorage.setItem")
     assert.deepEqual(await page.run(() => host.text()), ["Questions", "What should we test next? Still here."])
+    assert.ok(await page.run(() => host.until(() => document.body.textContent.includes("Changes not saved"))))
     await page.type(" Again.")
     assert.deepEqual(await page.run(() => host.text()), ["Questions", "What should we test next? Still here. Again."])
   } finally {

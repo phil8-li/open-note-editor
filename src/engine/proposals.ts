@@ -9,6 +9,7 @@ import {
   readNoteFormatSources,
 } from "../auto-format.ts"
 import { checkChangedRanges, locateBlocks, type LocatedBlockPosition } from "../block-actions.ts"
+import { operationsDigest } from "./digest.ts"
 import { decodeNoteBlock, extractBlockBodyText, type NoteBlock } from "./document.ts"
 import { hasOnlyKeys, isPlainObject, NoteOperationError, NoteProposalError } from "./errors.ts"
 import {
@@ -20,7 +21,6 @@ import {
   isGraphemeBoundary,
   isValidId,
   textPlace,
-  MAX_INSERTED_BLOCKS,
   MAX_OPERATION_CHARS,
   MAX_OPERATIONS,
   measureJsonChars,
@@ -78,7 +78,6 @@ const PROPOSAL_KEYS = new Set(["version", "id", "author", "sources", "status", "
 const HUNK_KEYS = new Set(["id", "operation", "base", "needs", "open", "status"])
 
 type SimCacheEntry = {
-  doc: ProseMirrorNode
   simState: EditorState
   touchedBy: Map<string, string>
   subtreeTouchedBy: Map<string, Set<string>>
@@ -117,13 +116,22 @@ function hash53(input: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
 }
 
-function canonicalJson(value: unknown): string {
+// Only schema-owned attributes encode JSON. Ordinary user strings stay opaque.
+function canonicalJson(value: unknown, node = false, attrsOf?: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value)
-  if (Array.isArray(value)) return `[${value.map(v => (v === undefined ? "null" : canonicalJson(v))).join(",")}]`
+  if (Array.isArray(value)) return `[${value.map(v => canonicalJson(v ?? null, node)).join(",")}]`
   const obj = value as Record<string, unknown>
   const parts: string[] = []
   for (const key of Object.keys(obj).sort()) {
-    if (obj[key] !== undefined) parts.push(`${JSON.stringify(key)}:${canonicalJson(obj[key])}`)
+    let item = obj[key]
+    if (item === undefined) continue
+    if (attrsOf && typeof item === "string" && item && (
+      key === "preservedProps" || (attrsOf === "preservedStyles" && key === "stringValue")
+      || ((attrsOf === "unknownBlock" || attrsOf === "unknownInline") && key === "payload")
+    )) {
+      try { item = canonicalJson(JSON.parse(item)) } catch { /* Keep malformed data verbatim. */ }
+    }
+    parts.push(`${JSON.stringify(key)}:${canonicalJson(item, node, node && key === "attrs" && obj.type)}`)
   }
   return `{${parts.join(",")}}`
 }
@@ -133,30 +141,43 @@ function blockCanonicalData(node: ProseMirrorNode, includeChildren: boolean, inc
   const out: Record<string, unknown> = {
     body: body ? { type: body.type.name, attrs: body.attrs, content: body.content.toJSON() ?? null } : null,
   }
-  if (includeId) out.id = node.attrs.id ?? ""
+  const { id, ...attrs } = node.attrs
+  if (Object.keys(attrs).length) out.attrs = attrs
+  if (node.marks.length) out.containerMarks = node.marks.map(mark => mark.toJSON())
+  if (body?.marks.length) out.marks = body.marks.map(mark => mark.toJSON())
+  if (includeId) out.id = id ?? ""
   if (includeChildren && node.childCount > 1) {
-    const children: unknown[] = []
-    for (let i = 1; i < node.childCount; i++) {
-      const g = node.child(i)
-      if (g.type.name === "blockGroup") g.forEach(c => children.push(blockCanonicalData(c, true, true)))
-    }
-    if (children.length) out.children = children
+    out.children = node.child(1).children.map(child => blockCanonicalData(child, true, true))
   }
   return out
 }
 
-function fingerprint(node: ProseMirrorNode, includeChildren: boolean): string {
-  return hash53(canonicalJson(blockCanonicalData(node, includeChildren, false)))
+export function sameNoteBlock(a: ProseMirrorNode, b: ProseMirrorNode): boolean {
+  return a === b || canonicalJson(a.toJSON(), true) === canonicalJson(b.toJSON(), true)
+}
+
+function fingerprint(node: ProseMirrorNode, includeChildren: boolean, normalize = true): string {
+  return hash53(canonicalJson(blockCanonicalData(node, includeChildren, false), normalize))
 }
 
 /** The fingerprint of what an operation reads in a block. For a table cell: the cell, and the labels that say which cell it is. */
-function readFingerprint(op: NoteOperation, block: ProseMirrorNode): string {
-  if (op.type !== "replaceText" || !op.cell) return fingerprint(block, includesChildren(op))
+function readFingerprint(op: NoteOperation, block: ProseMirrorNode, later?: NoteHunk[], normalize = true): string {
+  if (op.type !== "replaceText" || !op.cell) return fingerprint(block, includesChildren(op), normalize)
   const place = textPlace(block, op.cell)
   if (!place) return ""
   const [r, c] = op.cell, table = block.firstChild!, row = table.child(r)
-  const labels = [table.childCount, row.childCount, c ? row.firstChild!.textContent : "", r ? table.firstChild!.maybeChild(c)?.textContent ?? "" : ""]
-  return `${hash53(canonicalJson(place.body.toJSON()))}.${hash53(JSON.stringify(labels))}`
+  // The saved fingerprint predates any later edits to the identifying labels.
+  const label = (y: number, x: number) => {
+    let value = table.child(y).maybeChild(x)?.textContent ?? ""
+    for (const { operation: edit } of later ?? []) {
+      if (edit.type !== "replaceText" || edit.id !== op.id || edit.cell?.[0] !== y || edit.cell[1] !== x) continue
+      if (!value.startsWith(edit.text, edit.from)) return null
+      value = value.slice(0, edit.from) + edit.expect + value.slice(edit.from + edit.text.length)
+    }
+    return value
+  }
+  const labels = [table.childCount, row.childCount, c ? label(r, 0) : "", r ? label(0, c) : ""]
+  return `${hash53(canonicalJson(place.body.toJSON(), normalize))}.${hash53(canonicalJson(labels))}`
 }
 
 const cellKey = (id: string, cell: readonly number[] | string) => `${id}\n${cell}`
@@ -168,9 +189,17 @@ function referencedIds(op: NoteOperation): { readIds: string[]; anchorIds: strin
   return { readIds: "ids" in op ? [...new Set(op.ids)] : "id" in op ? [op.id] : [], anchorIds: a ? [a] : [] }
 }
 
+function invalidProposal(message: string, options?: { cause: unknown }): never {
+  throw new NoteProposalError("invalid-proposal", message, options)
+}
+
+function proposalAuthor(author: unknown): NoteAuthor {
+  try { return validateAuthor(author) } catch (cause) { invalidProposal("Invalid proposal author.", { cause }) }
+}
+
 function validateSources(sources: readonly NoteSource[] | undefined, counters?: { chars: number }): NoteSource[] {
   if (sources === undefined) return []
-  if (!Array.isArray(sources)) throw new NoteProposalError("invalid-proposal", "Proposal sources must be an array.")
+  if (!Array.isArray(sources)) invalidProposal("Invalid sources.")
   if (sources.length > MAX_PROPOSAL_SOURCES) {
     throw new NoteProposalError("too-large", `Proposal exceeds ${MAX_PROPOSAL_SOURCES} sources.`)
   }
@@ -179,7 +208,7 @@ function validateSources(sources: readonly NoteSource[] | undefined, counters?: 
       || (s.title !== undefined && typeof s.title !== "string")
       || (s.url !== undefined && typeof s.url !== "string")
       || (s.blockId !== undefined && !isValidId(s.blockId))) {
-      throw new NoteProposalError("invalid-proposal", `Invalid source at index ${i}.`)
+      invalidProposal(`Invalid source at index ${i}.`)
     }
     return { id: s.id, ...(s.title !== undefined ? { title: s.title } : {}), ...(s.url !== undefined ? { url: s.url } : {}), ...(s.blockId !== undefined ? { blockId: s.blockId } : {}) }
   })
@@ -195,13 +224,8 @@ function validateOpsAsProposal(ops: readonly NoteOperation[], counters: { blocks
   try {
     validateOperationsStatic(ops, counters)
   } catch (err) {
-    if (err instanceof NoteOperationError && err.code === "too-large") {
-      throw new NoteProposalError("too-large", err.message, { cause: err })
-    }
-    throw new NoteProposalError("invalid-proposal", err instanceof Error ? err.message : "Invalid operation.", { cause: err })
-  }
-  if (counters.blocks > MAX_INSERTED_BLOCKS || counters.chars > MAX_OPERATION_CHARS) {
-    throw new NoteProposalError("too-large", "Proposal exceeds block or character limit.")
+    const code = err instanceof NoteOperationError && err.code === "too-large" ? "too-large" : "invalid-proposal"
+    throw new NoteProposalError(code, err instanceof Error ? err.message : "Invalid operation.", { cause: err })
   }
 }
 
@@ -209,28 +233,35 @@ export function validateProposal(proposal: unknown, skipCachedOps = false): { pr
   if (!isPlainObject(proposal) || !hasOnlyKeys(proposal, PROPOSAL_KEYS) || proposal.version !== 1 || !isValidProposalId(proposal.id)
     || (proposal.status !== "streaming" && proposal.status !== "ready" && proposal.status !== "cancelled")
     || !Array.isArray(proposal.hunks)) {
-    throw new NoteProposalError("invalid-proposal", "Invalid NoteProposal object.")
+    invalidProposal("Invalid NoteProposal object.")
   }
-  try { validateAuthor(proposal.author) } catch (cause) { throw new NoteProposalError("invalid-proposal", "Invalid proposal author.", { cause }) }
+  proposalAuthor(proposal.author)
   const counters = { blocks: 0, chars: 0 }
   validateSources(proposal.sources as NoteSource[], counters)
   if (proposal.hunks.length > MAX_OPERATIONS) throw new NoteProposalError("too-large", `Proposal exceeds ${MAX_OPERATIONS} hunks.`)
 
   if (!skipCachedOps) {
-    const ops: NoteOperation[] = new Array(proposal.hunks.length)
+    const seen = new Set<string>()
+    const ops: NoteOperation[] = []
     for (let i = 0; i < proposal.hunks.length; i++) {
       const h = proposal.hunks[i]
-      if (!isPlainObject(h) || !hasOnlyKeys(h, HUNK_KEYS) || !isValidId(h.id) || !isPlainObject(h.base)
+      if (!isPlainObject(h) || !hasOnlyKeys(h, HUNK_KEYS) || !isValidId(h.id) || seen.has(h.id) || !isPlainObject(h.base)
         || !Object.values(h.base).every(v => typeof v === "string")
         || !Array.isArray(h.needs) || !h.needs.every(isValidId) || typeof h.open !== "boolean"
         || (h.status !== "pending" && h.status !== "accepted" && h.status !== "rejected")) {
-        throw new NoteProposalError("invalid-proposal", `Invalid hunk at index ${i}.`)
+        invalidProposal(`Invalid hunk at index ${i}.`)
       }
+      seen.add(h.id)
       ops[i] = h.operation as NoteOperation
     }
     validateOpsAsProposal(ops, counters)
   }
   return { proposal: proposal as NoteProposal, counters }
+}
+
+function simulate(state: EditorState, operation: NoteOperation): EditorState {
+  const result = applyNoteOperations(state, [operation])
+  return result.status === "applied" ? state.apply(result.transaction) : state
 }
 
 function addSubtreeTouch(map: Map<string, Set<string>>, ancestorId: string, hunkId: string): void {
@@ -288,13 +319,10 @@ function recordTouched(
       addSubtreeTouch(subtreeTouchedBy, cellKey(op.id, ""), hunkId)
     } else markTouch(op.id)
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
-  } else if (op.type === "remove") {
-    for (const id of op.ids) markTouch(id)
-    markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
   } else {
     for (const id of op.ids) markTouch(id)
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false)
-    const anchor = placeAnchor(op.place)
+    const anchor = op.type === "move" && placeAnchor(op.place)
     if (anchor && docAfter) {
       const destMatches = locateBlocks(docAfter, [anchor])
       markAncestors(destMatches, hunkId, subtreeTouchedBy, "inside" in op.place)
@@ -309,7 +337,8 @@ function collectNeeds(
 ): string[] {
   const { readIds, anchorIds } = referencedIds(op)
   const needsSet = new Set<string>()
-  for (const id of new Set([...readIds, ...anchorIds])) {
+  const ids = [...readIds, ...anchorIds]
+  for (const id of ids) {
     for (const dep of getDirect(id)) needsSet.add(dep)
   }
   if (op.type === "replaceText" && op.cell) {
@@ -318,7 +347,7 @@ function collectNeeds(
       for (const dep of getDirect(cellKey(op.id, cell))) needsSet.add(dep)
     }
   } else {
-    for (const id of readIds) {
+    for (const id of ids) {
       for (const dep of subtreeTouchedBy.get(cellKey(id, "")) ?? []) needsSet.add(dep)
     }
   }
@@ -355,10 +384,9 @@ export function acceptedNeedsForOperation(
 
 export function createNoteProposal(input: { id: string; author: NoteAuthor; sources?: readonly NoteSource[] }): NoteProposal {
   if (!isPlainObject(input) || !isValidProposalId(input.id)) {
-    throw new NoteProposalError("invalid-proposal", `Invalid proposal id: use 1..${MAX_PROPOSAL_ID_LENGTH} characters.`)
+    invalidProposal("Invalid proposal id.")
   }
-  let author: NoteAuthor
-  try { author = validateAuthor(input.author) } catch (cause) { throw new NoteProposalError("invalid-proposal", "Invalid proposal author.", { cause }) }
+  const author = proposalAuthor(input.author)
   return {
     version: 1,
     id: input.id,
@@ -375,31 +403,39 @@ export function extendNoteProposal(
   operations: readonly NoteOperation[],
   options?: { open?: boolean },
 ): NoteProposal {
-  const cached = isPlainObject(proposal) ? proposalSimCache.get(proposal as NoteProposal) : undefined
+  return extendProposal(proposal, doc, operations, options)
+}
+
+export function extendProposal(
+  proposal: NoteProposal,
+  doc: ProseMirrorNode,
+  operations: readonly NoteOperation[],
+  options?: { open?: boolean; moveBase?: NoteHunk["base"] },
+): NoteProposal {
+  doc = proposalRead.get(proposal) ?? doc
+  const cached = proposalSimCache.get(proposal)
   const canReuseCache = Boolean(
     cached
     && !cached.consumed
-    && cached.doc === doc
     && Array.isArray((proposal as NoteProposal).hunks)
     && (proposal as NoteProposal).hunks.length === cached.hunkCount,
   )
 
   const { proposal: valid, counters: baseCounters } = validateProposal(proposal, canReuseCache)
   if (valid.status !== "streaming") throw new NoteProposalError("proposal-closed", `Proposal '${valid.id}' is ${valid.status}.`)
-  if (!Array.isArray(operations)) throw new NoteProposalError("invalid-proposal", "Operations must be an array.")
+  if (!Array.isArray(operations)) invalidProposal("Operations must be an array.")
   if (!operations.length) return valid
   if (valid.hunks.length + operations.length > MAX_OPERATIONS) {
     throw new NoteProposalError("too-large", `Proposal exceeds ${MAX_OPERATIONS} hunks.`)
   }
 
-  const counters = canReuseCache ? { blocks: cached!.counters.blocks, chars: cached!.counters.chars } : baseCounters
+  const counters = canReuseCache ? { ...cached!.counters } : baseCounters
   validateOpsAsProposal(operations, counters)
 
   let simState: EditorState
   let touchedBy: Map<string, string>
   let subtreeTouchedBy: Map<string, Set<string>>
   let existingIds: Set<string>
-  const read = proposalRead.get(valid) ?? doc
 
   const caughtUp = canReuseCache ? addTails(cached!, valid) : null
   if (caughtUp) {
@@ -416,23 +452,19 @@ export function extendNoteProposal(
 
     for (const h of valid.hunks) {
       existingIds.add(h.id)
-      // Skip rejected and already-accepted hunks (accepted hunks are already present in `doc`).
-      if (h.status !== "pending") continue
+      // Replay the proposal on its first read, including edits already accepted.
+      if (h.status === "rejected") continue
       const { readIds, anchorIds } = referencedIds(h.operation)
       const beforeMatches = locateBlocks(simState.doc, [...readIds, ...anchorIds])
       try {
-        const applied = applyNoteOperations(simState, [h.operation])
-        if (applied.status === "applied") simState = simState.apply(applied.transaction)
+        simState = simulate(simState, h.operation)
         recordTouched(h.operation, h.id, key => touchedBy.set(key, h.id), subtreeTouchedBy, beforeMatches, simState.doc)
       } catch {
-        // Pending hunk no longer applies to the live document (user edited or removed its block);
-        // skip it here so new hunks for untouched blocks can still stream in.
+        // A rejected prerequisite can leave a pending hunk without its target.
       }
     }
   }
 
-  // The person or another device changed the note since the proposal began.
-  const changedByHunks = new Set(doc === read ? [] : valid.hunks.filter(h => h.status === "accepted").flatMap(h => referencedIds(h.operation).readIds))
   const nextHunks = [...valid.hunks]
   let seq = valid.hunks.length
   const openFlag = Boolean(options?.open)
@@ -452,40 +484,37 @@ export function extendNoteProposal(
         () => `${valid.id}/${hunkId}/n${nestedSeq++}`,
         rawOp.type === "replace" ? rawOp.id : undefined,
       )
-      preparedOp = rawOp.type === "insert"
-        ? { type: "insert", place: rawOp.place, blocks: prep.blocks }
-        : { type: "replace", id: rawOp.id, blocks: prep.blocks }
+      preparedOp = { ...rawOp, blocks: prep.blocks }
     }
 
     const { readIds, anchorIds } = referencedIds(preparedOp)
     const locatedMatches = locateBlocks(simState.doc, [...readIds, ...anchorIds])
     const byId = new Map(locatedMatches.map(m => [m.id, m]))
 
-    const base: Record<string, string> = {}
-    const withChildren = includesChildren(preparedOp)
-    for (const id of readIds) {
+    const base: Record<string, string> = Object.create(null)
+    for (const id of [...readIds, ...anchorIds]) {
       const found = byId.get(id)
       if (!found) throw new NoteOperationError("block-missing", `Block '${id}' not found.`, { index: i, blockId: id })
-      const first = doc === read || changedByHunks.has(id) || touchedBy.has(id) || subtreeTouchedBy.has(id) || subtreeTouchedBy.has(cellKey(id, "")) ? undefined : locateBlocks(read, [id])[0]
-      base[id] = readFingerprint(preparedOp, (first ?? found).node)
-    }
-    for (const id of anchorIds) {
-      if (!byId.has(id)) throw new NoteOperationError("block-missing", `Anchor '${id}' not found.`, { index: i, blockId: id })
-      if (!(id in base)) base[id] = ""
+      const node = found.node
+      const anchor = anchorIds.includes(id)
+      base[id] = anchor ? fingerprint(node, false) : readFingerprint(preparedOp, node)
+      // Relocation changes the destination only. Check the moved subtree here, after pending edits.
+      if (!anchor && options?.moveBase && options.moveBase[id] !== base[id]
+        && options.moveBase[id] !== readFingerprint(preparedOp, node, undefined, false)) {
+        throw new NoteOperationError("text-changed", "Moved block changed.")
+      }
     }
 
     const needs = collectNeeds(preparedOp, key => { const dep = touchedBy.get(key); return dep ? [dep] : [] }, subtreeTouchedBy)
 
-    const simResult = applyNoteOperations(simState, [preparedOp])
-    if (simResult.status === "applied") simState = simState.apply(simResult.transaction)
+    simState = simulate(simState, preparedOp)
     recordTouched(preparedOp, hunkId, key => touchedBy.set(key, hunkId), subtreeTouchedBy, locatedMatches, simState.doc)
 
-    nextHunks.push({ id: hunkId, operation: preparedOp, base, needs, open: openFlag, status: "pending" })
+    nextHunks.push({ id: hunkId, operation: preparedOp, base: { ...base }, needs, open: openFlag, status: "pending" })
   }
 
   const nextProposal: NoteProposal = { ...valid, hunks: nextHunks }
   proposalSimCache.set(nextProposal, {
-    doc,
     simState,
     touchedBy,
     subtreeTouchedBy,
@@ -495,7 +524,7 @@ export function extendNoteProposal(
     consumed: false,
     tails: new Map(),
   })
-  proposalRead.set(nextProposal, read)
+  proposalRead.set(nextProposal, doc)
   return nextProposal
 }
 
@@ -509,8 +538,7 @@ function addTails({ simState, tails, touchedBy }: SimCacheEntry, proposal: NoteP
       else if (op.type === "replaceText") { const at = op.from + op.text.length - text.length; next = { ...op, from: at, to: at, expect: "", text } }
       else return null
       if (touchedBy.get(op.type === "replaceText" && op.cell ? cellKey(op.id, op.cell) : next.id) !== hunkId) return null
-      const applied = applyNoteOperations(simState, [next])
-      if (applied.status === "applied") simState = simState.apply(applied.transaction)
+      simState = simulate(simState, next)
     }
     return simState
   } catch {
@@ -531,13 +559,13 @@ function appendTextToBlock(block: NoteBlock, chunk: string): NoteBlock {
     else copy.push({ type: "text", text: chunk, styles: {} })
     return { ...block, content: copy }
   }
-  throw new NoteProposalError("invalid-proposal", "Cannot stream text into non-text block.")
+  invalidProposal("Invalid stream target.")
 }
 
 export function appendNoteProposalText(proposal: NoteProposal, hunkId: string, text: string): NoteProposal {
   const { proposal: valid, counters } = validateProposal(proposal)
   if (valid.status !== "streaming") throw new NoteProposalError("proposal-closed", `Proposal '${valid.id}' is ${valid.status}.`)
-  if (typeof text !== "string") throw new NoteProposalError("invalid-proposal", "Streamed text must be a string.")
+  if (typeof text !== "string") invalidProposal("Invalid text.")
   const index = valid.hunks.findIndex(h => h.id === hunkId)
   if (index === -1) throw new NoteProposalError("hunk-missing", `Hunk '${hunkId}' not found.`)
   const hunk = valid.hunks[index]
@@ -559,7 +587,7 @@ export function appendNoteProposalText(proposal: NoteProposal, hunkId: string, t
   } else if (hunk.operation.type === "replaceText") {
     nextOp = { ...hunk.operation, text: hunk.operation.text + text }
   } else {
-    throw new NoteProposalError("invalid-proposal", `Cannot stream text into '${hunk.operation.type}' hunk.`)
+    invalidProposal("Invalid stream target.")
   }
 
   const nextHunks = valid.hunks.slice()
@@ -573,31 +601,29 @@ export function appendNoteProposalText(proposal: NoteProposal, hunkId: string, t
   return nextProposal
 }
 
-function assertCleanSurrogates(blocks: readonly unknown[], hunkId: string): void {
+function checkText(text: unknown, id: string): void {
+  if (typeof text === "string" && hasUnpairedSurrogate(text)) {
+    invalidProposal(`Hunk '${id}' has an incomplete UTF-16 surrogate.`)
+  }
+}
+
+function assertCleanSurrogates(blocks: readonly unknown[], id: string): void {
   for (const raw of blocks) {
     if (!isPlainObject(raw)) continue
-    if (typeof raw.content === "string" && hasUnpairedSurrogate(raw.content)) {
-      throw new NoteProposalError("invalid-proposal", `Hunk '${hunkId}' has an incomplete UTF-16 surrogate.`)
-    }
     if (Array.isArray(raw.content)) {
-      for (const item of raw.content) {
-        const str = typeof item === "string" ? item : isPlainObject(item) && typeof item.text === "string" ? item.text : ""
-        if (str && hasUnpairedSurrogate(str)) throw new NoteProposalError("invalid-proposal", `Hunk '${hunkId}' has an incomplete UTF-16 surrogate.`)
-      }
-    }
-    if (Array.isArray(raw.children)) assertCleanSurrogates(raw.children, hunkId)
+      for (const item of raw.content) checkText(isPlainObject(item) ? item.text : item, id)
+    } else checkText(raw.content, id)
+    if (Array.isArray(raw.children)) assertCleanSurrogates(raw.children, id)
   }
 }
 
 export function finishNoteProposal(proposal: NoteProposal, status: "ready" | "cancelled" = "ready"): NoteProposal {
   const { proposal: valid } = validateProposal(proposal)
-  if (status !== "ready" && status !== "cancelled") throw new NoteProposalError("invalid-proposal", "Status must be 'ready' or 'cancelled'.")
-  if (valid.status === "cancelled" && status === "ready") throw new NoteProposalError("proposal-closed", "Cancelled proposal cannot become ready.")
+  if (status !== "ready" && status !== "cancelled") invalidProposal("Invalid status.")
+  if (valid.status === "cancelled" && status === "ready") throw new NoteProposalError("proposal-closed", "Proposal cancelled.")
   if (status === "ready") {
     for (const h of valid.hunks) {
-      if (h.operation.type === "replaceText" && hasUnpairedSurrogate(h.operation.text)) {
-        throw new NoteProposalError("invalid-proposal", `Hunk '${h.id}' has an incomplete UTF-16 surrogate.`)
-      }
+      if (h.operation.type === "replaceText") checkText(h.operation.text, h.id)
       if (h.operation.type === "insert" || h.operation.type === "replace") assertCleanSurrogates(h.operation.blocks, h.id)
     }
   }
@@ -609,35 +635,71 @@ function alreadyContainsReplacement(text: string, first: number, expect: string,
   let pos = replacement.indexOf(expect)
   while (pos !== -1) {
     const start = first - pos
-    if (start >= 0 && text.slice(start, start + replacement.length) === replacement) return true
+    if (start >= 0 && text.startsWith(replacement, start)) return true
     pos = replacement.indexOf(expect, pos + 1)
   }
   return false
+}
+
+type Approval = {
+  read: ProseMirrorNode
+  was: Map<string, PlacedBlock>
+  is: Map<string, PlacedBlock>
 }
 
 function evaluateHunk(
   doc: ProseMirrorNode,
   hunk: NoteHunk,
   acceptedIds: ReadonlySet<string>,
-  exact?: boolean,
+  later: NoteHunk[],
+  approval?: Approval,
+  expected?: readonly EditorState[],
 ): { ready: true; operation: NoteOperation } | { ready: false; conflict: NoteHunkConflict } {
   for (const needed of hunk.needs) {
     if (!acceptedIds.has(needed)) return { ready: false, conflict: { hunkId: hunk.id, blockId: null, reason: "needs-hunk" } }
   }
-  const entries = Object.entries(hunk.base)
-  if (!entries.length) return { ready: true, operation: hunk.operation }
-
-  const byId = new Map(locateBlocks(doc, entries.map(([id]) => id)).map(m => [m.id, m]))
+  const { readIds, anchorIds } = referencedIds(hunk.operation)
+  const ids = [...readIds, ...anchorIds]
+  const byId = new Map(locateBlocks(doc, ids).map(m => [m.id, m.node]))
   let effectiveOp = hunk.operation
 
-  for (const [blockId, expectedFp] of entries) {
+  for (const blockId of ids) {
     const found = byId.get(blockId)
     if (!found) return { ready: false, conflict: { hunkId: hunk.id, blockId, reason: "block-missing" } }
-    const now = expectedFp && readFingerprint(hunk.operation, found.node)
-    if (now === expectedFp) continue
+    const expectedFp = Object.hasOwn(hunk.base, blockId) && hunk.base[blockId].split(":")[0]
+    const anchor = anchorIds.includes(blockId)
+    // Direct acceptance follows an existing anchor. Approval also checks its content.
+    if (anchor && !approval && expectedFp) continue
+    // Undo restores the labels without removing the ledger entry. Only
+    // reverse later edits if the live labels differ from the saved ones.
+    const cell = hunk.operation.type === "replaceText" && hunk.operation.cell
+    const live = cell && readFingerprint(hunk.operation, found)
+    const restored = live && expectedFp && live.split(".")[1] === expectedFp.split(".")[1]
+    const current = (normalize: boolean) => anchor
+      ? fingerprint(found, false, normalize)
+      : readFingerprint(hunk.operation, found, restored ? undefined : later, normalize)
+    const now = restored ? live : current(true)
+    // Older bases hashed embedded JSON strings verbatim. Only retry the encoding, never the content checks.
+    const matches = expectedFp && (now === expectedFp || current(false) === expectedFp)
+    if (approval && expectedFp && cell) {
+      // The reviewer may already see earlier edits. Replay is only needed
+      // to explain a difference between the reviewed cell and the live one.
+      const reviewed = approval.was.get(blockId)?.node
+      if (matches && restored && reviewed && readFingerprint(hunk.operation, reviewed) === live) continue
+      if (matches && expected?.some(state => {
+        const table = locateBlocks(state.doc, [blockId])[0]?.node
+        return table && readFingerprint(hunk.operation, table, restored ? later : undefined) === live
+      })) continue
+    } else if (matches) {
+      if (!approval || hunk.needs.length) continue
+      const original = approval.was.get(blockId)?.node
+      const initial = approval.is.get(blockId)?.node
+      const subtree = !anchor && includesChildren(hunk.operation)
+      if (original && initial && fingerprint(original, subtree) === fingerprint(initial, subtree)) continue
+    }
 
-    if (!exact && hunk.operation.type === "replaceText" && blockId === hunk.operation.id) {
-      const body = textPlace(found.node, hunk.operation.cell)?.body
+    if (expectedFp && !approval && hunk.operation.type === "replaceText" && blockId === hunk.operation.id) {
+      const body = textPlace(found, hunk.operation.cell)?.body
       // With other labels or another number of rows, the text can be in the wrong row.
       const isSameCell = !hunk.operation.cell || now.split(".")[1] === expectedFp.split(".")[1]
       if (body && isSameCell && hunk.operation.expect.length > 0) {
@@ -673,39 +735,15 @@ function errorToConflict(err: unknown, hunkId: string): NoteHunkConflict {
 
 function selectHunks(proposal: NoteProposal, hunkIds?: readonly string[]): NoteHunk[] {
   if (hunkIds === undefined) return proposal.hunks.filter(h => h.status === "pending")
-  if (!Array.isArray(hunkIds)) throw new NoteProposalError("invalid-proposal", "hunkIds must be an array.")
-  const chosen = new Set(hunkIds), unknown = new Set(hunkIds)
+  if (!Array.isArray(hunkIds)) invalidProposal("Invalid hunk ids.")
+  const chosen = new Set(hunkIds), unknown = new Set(chosen)
   for (const h of proposal.hunks) unknown.delete(h.id)
   for (const id of unknown) throw new NoteProposalError("hunk-missing", `Hunk '${String(id)}' not found.`)
   return proposal.hunks.filter(h => chosen.has(h.id))
 }
 
-function simulateHunks(
-  state: EditorState,
-  proposal: NoteProposal,
-  targets: readonly NoteHunk[],
-): { doc: ProseMirrorNode; conflicts: NoteHunkConflict[] } {
-  const accepted = new Set(proposal.hunks.filter(h => h.status === "accepted").map(h => h.id))
-  let working = EditorState.create({ schema: state.schema, doc: state.doc })
-  const conflicts: NoteHunkConflict[] = []
-  for (const hunk of targets) {
-    if (hunk.status !== "pending") continue
-    const ev = evaluateHunk(working.doc, hunk, accepted)
-    if (!ev.ready) { conflicts.push(ev.conflict); continue }
-    try {
-      const res = applyNoteOperations(working, [ev.operation])
-      if (res.status === "applied") working = working.apply(res.transaction)
-      accepted.add(hunk.id)
-    } catch (err) {
-      conflicts.push(errorToConflict(err, hunk.id))
-    }
-  }
-  return { doc: working.doc, conflicts }
-}
-
 export function checkNoteProposal(doc: ProseMirrorNode, proposal: NoteProposal): NoteHunkConflict[] {
-  const { proposal: valid } = validateProposal(proposal)
-  return simulateHunks(EditorState.create({ schema: doc.type.schema, doc }), valid, valid.hunks).conflicts
+  return acceptProposal(EditorState.create({ doc }), proposal, undefined, undefined, "check").conflicts
 }
 
 export function previewNoteProposal(
@@ -713,102 +751,135 @@ export function previewNoteProposal(
   proposal: NoteProposal,
   hunkIds?: readonly string[],
 ): { doc: ProseMirrorNode; conflicts: NoteHunkConflict[] } {
-  const { proposal: valid } = validateProposal(proposal)
-  const targets = selectHunks(valid, hunkIds)
-  if (valid.status === "cancelled" || !targets.length) return { doc: state.doc, conflicts: [] }
-  return simulateHunks(state, valid, targets)
+  const { transaction, conflicts } = acceptProposal(EditorState.create({ doc: state.doc }), proposal, hunkIds, undefined, "preview")
+  return { doc: transaction?.doc ?? state.doc, conflicts }
 }
 
 function acceptProposal(
   state: EditorState,
   proposal: NoteProposal,
   hunkIds?: readonly string[],
-  exact?: boolean,
+  approval?: Approval,
+  simulation?: "preview" | "check",
 ) {
   const { proposal: valid } = validateProposal(proposal)
-  if (valid.status === "cancelled") throw new NoteProposalError("proposal-closed", "Cannot accept a cancelled proposal.")
-  const targets = selectHunks(valid, hunkIds)
-  for (const h of targets) {
-    if (h.open) throw new NoteProposalError("proposal-closed", `Hunk '${h.id}' is open. Call finishNoteProposal first.`)
+  const targets = new Set(selectHunks(valid, hunkIds))
+  if (!simulation) {
+    if (valid.status === "cancelled") throw new NoteProposalError("proposal-closed", "Proposal cancelled.")
+    for (const h of targets) {
+      if (h.open) throw new NoteProposalError("proposal-closed", `Hunk '${h.id}' is open. Call finishNoteProposal first.`)
+    }
   }
 
   const ledger = findOperationLedgerState(state)
   const refused: ({ hunkId: string } & NoteOperationRefusal)[] = []
   const digests: Record<string, string> = {}
   const acceptedSet = new Set<string>()
-  if (ledger?.judge) {
-    // Never trust `h.status === "accepted"` blindly on a strict ledger: verify every prerequisite and its chain against local proof.
-    const byId = new Map<string, NoteHunk>()
-    for (const h of valid.hunks) {
-      if (byId.has(h.id)) throw new NoteProposalError("invalid-proposal", "Hunk ids must be unique.")
-      byId.set(h.id, h)
+  const read = approval?.read
+  const verify = ledger?.judge ?? ledger?.approvalJudge
+  const judge = read ? verify : ledger?.judge
+  // The empty key cannot name a block. Keep proof with accepted operations across JSON round trips.
+  const proof = (h: NoteHunk) => hash53(canonicalJson([valid.id, h.id, h.operation]))
+  const recorded = (h: NoteHunk) => h.status === "accepted" && h.base[""] === proof(h)
+  // Verify prerequisites before using a prior edit to explain a change of labels.
+  const byId = new Map(valid.hunks.map(h => [h.id, h]))
+  const checked = new Set<string>()
+  const isVerified = (id: string): boolean => {
+    if (checked.has(id)) return acceptedSet.has(id)
+    checked.add(id)
+    const h = byId.get(id), key = `${valid.id}/${id}`
+    if (!h || !h.needs.every(isVerified)) return false
+    const verdict = ledger?.has(key) ? verify?.(key, [h.operation], state.doc) : undefined
+    // Restored ids alone neither prove nor contradict the returned proposal.
+    if (!verdict || (verdict.status === "unknown" && verdict.reason === "legacy-id-only")) {
+      if ((!read && judge) || !recorded(h)) return false
+    } else if (verdict.status !== "duplicate") return false
+    acceptedSet.add(id)
+    return true
+  }
+  for (const h of valid.hunks) isVerified(h.id)
+  const proven = new Set(acceptedSet)
+  // Preserve direct acceptance's id-only behavior without turning an id into proof.
+  if (!read && !judge) for (const h of valid.hunks) {
+    if (h.status === "accepted" || ledger?.has(`${valid.id}/${h.id}`)) acceptedSet.add(h.id)
+  }
+  // The read may precede prior approvals or already include them. Keep both
+  // histories separate. A failed replay invalidates only its own history.
+  const baseline = read && [...targets].some(h => h.operation.type === "replaceText" && h.operation.cell)
+    ? EditorState.create({ doc: read }) : undefined
+  let expected = baseline ? [baseline] : []
+  function advance(operation: NoteOperation) {
+    expected = expected.flatMap(state => {
+      try { return [simulate(state, operation)] }
+      catch { return [] }
+    })
+  }
+  // Pop in proposal order so only later edits are undone when checking a saved label.
+  const later = valid.hunks.filter(h => proven.has(h.id)).reverse()
+  if (baseline && proven.size) {
+    for (const h of valid.hunks) if (proven.has(h.id)) {
+      const op = h.operation
+      // A replacement may start with its old text ("C" -> "Cash"). Replaying
+      // it on an intermediate read would silently expand "Cash" to "Cashash".
+      if (op.type === "replaceText" && op.cell) {
+        const table = locateBlocks(expected[0].doc, [op.id])[0]?.node
+        if (table && readFingerprint(op, table).split(".")[0] !== h.base[op.id]?.split(".")[0]) continue
+      }
+      // Earlier approvals may have landed out of order. An already removed
+      // block must not discard the labels reconstructed by prior steps.
+      try { expected[0] = simulate(expected[0], op) }
+      catch { /* Keep the last verified state. The target must still match both fingerprints. */ }
     }
-    const verified = new Map<string, boolean>()
-    const visiting = new Set<string>()
-    const isVerified = (id: string): boolean => {
-      const cached = verified.get(id)
-      if (cached !== undefined) return cached
-      if (visiting.has(id)) return false
-      const h = byId.get(id)
-      if (!h) return false
-      const opId = `${valid.id}/${h.id}`
-      if (!ledger.has(opId)) { verified.set(id, false); return false }
-      visiting.add(id)
-      const ok = h.needs.every(isVerified) && ledger.judge!(opId, [h.operation], state.doc).status === "duplicate"
-      visiting.delete(id)
-      verified.set(id, ok)
-      return ok
-    }
-    for (const h of valid.hunks) {
-      if (isVerified(h.id)) acceptedSet.add(h.id)
-    }
-  } else {
-    for (const h of valid.hunks) {
-      if (h.status === "accepted" || ledger?.has(`${valid.id}/${h.id}`)) acceptedSet.add(h.id)
-    }
+    if (!expected[0]?.doc.eq(baseline.doc)) expected.push(baseline)
   }
   const tr = closeHistory(state.tr).setTime(0)
   const acceptedNow: string[] = []
-  const alreadyDone = new Set<string>()
+  const markDone = new Set(proven)
   const conflicts: NoteHunkConflict[] = []
 
-  for (const hunk of targets) {
+  for (const hunk of valid.hunks) {
+    if (later.at(-1) === hunk) later.pop()
+    if (!targets.has(hunk)) continue
     const opId = `${valid.id}/${hunk.id}`
-    if (hunk.status === "accepted") {
-      if (ledger?.judge) {
-        const verdict = ledger.judge(opId, [hunk.operation], tr.doc)
-        if (verdict.status === "conflict" || verdict.status === "unknown") refused.push({ hunkId: hunk.id, ...verdict })
-      }
-      continue
-    }
-    if (hunk.status !== "pending") continue
+    if (hunk.status === "rejected" || simulation === "preview" && valid.status === "cancelled") continue
     const insertsBlocks = hunk.operation.type === "insert" || hunk.operation.type === "replace"
-    if (ledger?.judge && hunk.needs.some(dep => !acceptedSet.has(dep))) {
+    if (read && hunk.status === "accepted" && acceptedSet.has(hunk.id)) continue
+    if (hunk.status === "pending" && judge && hunk.needs.some(dep => !acceptedSet.has(dep))) {
       conflicts.push({ hunkId: hunk.id, blockId: null, reason: "needs-hunk" })
       continue
     }
     // Judge the saved operation, not a range shifted to account for another person's edit.
-    const verdict = ledger?.judge?.(opId, [hunk.operation], tr.doc)
+    const verdict = judge?.(opId, [hunk.operation], tr.doc)
     if (verdict?.status === "conflict" || verdict?.status === "unknown") {
       refused.push({ hunkId: hunk.id, ...verdict })
       continue
     }
-    if (verdict ? verdict.status === "duplicate" : ledger?.has(opId) || (insertsBlocks && hasOperationBlocks(tr.doc, opId))) {
-      alreadyDone.add(hunk.id)
+    if (hunk.status === "accepted") {
+      if (read) conflicts.push({ hunkId: hunk.id, blockId: null, reason: "block-changed" })
+      continue
+    }
+    if (verdict ? verdict.status === "duplicate" : ledger?.has(opId) || (!read && !simulation && insertsBlocks && hasOperationBlocks(tr.doc, opId))) {
+      markDone.add(hunk.id)
       acceptedSet.add(hunk.id)
       continue
     }
     const cleanHunk = verdict?.status === "new" ? { ...hunk, operation: verdict.operations[0] } : hunk
-    // An independent approved hunk must still match the live note before earlier hunks in this batch ran.
-    let ev = evaluateHunk(tr.doc, cleanHunk, acceptedSet, exact)
-    if (ev.ready && exact && !cleanHunk.needs.length && tr.docChanged) ev = evaluateHunk(state.doc, cleanHunk, acceptedSet, true)
+    if (read && !judge && insertsBlocks && hasOperationBlocks(tr.doc, opId)) {
+      conflicts.push({ hunkId: hunk.id, blockId: "id" in hunk.operation ? hunk.operation.id : null, reason: "block-changed" })
+      continue
+    }
+    const ev = evaluateHunk(tr.doc, cleanHunk, acceptedSet, later, approval, expected)
     if (!ev.ready) { conflicts.push(ev.conflict); continue }
     try {
+      if (verdict?.status === "new") digests[opId] = verdict.digest
+      else if (ledger?.approvalJudge) digests[opId] = operationsDigest([hunk.operation])
       const applied = applyNoteOperations(EditorState.create({ schema: state.schema, doc: tr.doc }), [ev.operation])
       if (applied.status === "applied") {
         for (const step of applied.transaction.steps) tr.step(step)
       }
-      if (verdict?.status === "new") digests[opId] = verdict.digest
+      markDone.add(hunk.id)
+      proven.add(hunk.id)
+      advance(ev.operation)
       acceptedNow.push(hunk.id)
       acceptedSet.add(hunk.id)
     } catch (err) {
@@ -816,20 +887,23 @@ function acceptProposal(
     }
   }
 
-  const markDone = new Set([...acceptedNow, ...alreadyDone])
   const nextProposal: NoteProposal = markDone.size
-    ? keepRead(valid, { ...valid, hunks: valid.hunks.map(h => (markDone.has(h.id) ? { ...h, status: "accepted" as const } : h)) })
+    ? keepRead(valid, { ...valid, hunks: valid.hunks.map(h => {
+      if (!markDone.has(h.id) || h.status !== "pending") return h
+      return { ...h, status: "accepted", base: proven.has(h.id) ? { ...h.base, "": proof(h) } : h.base }
+    }) })
     : valid
 
-  const result = { proposal: nextProposal, accepted: acceptedNow, conflicts, ...(ledger?.judge ? { refused } : {}) }
+  const result = { proposal: nextProposal, accepted: acceptedNow, conflicts, ...(judge ? { refused } : {}) }
   if (!acceptedNow.length || !tr.docChanged) return { transaction: null, ...result }
 
+  if (simulation) return { transaction: tr, ...result }
   checkChangedRanges(tr)
   const opIds = acceptedNow.map(id => `${valid.id}/${id}`)
   tr.setMeta(OPERATION_META_KEY, {
     operationId: opIds[0],
     ...(opIds.length > 1 ? { operationIds: opIds } : {}),
-    ...(ledger?.judge ? { digests } : {}),
+    ...(ledger ? { digests } : {}),
     author: valid.author,
   } satisfies NoteOperationMeta)
 
@@ -878,7 +952,7 @@ export function applyApprovedNoteProposal(
   hunkIds?: readonly string[],
 ): ReturnType<typeof acceptNoteProposal> & { outcomes: NoteHunkOutcome[] } {
   const { proposal: valid } = validateProposal(proposal)
-  const was = placeBlocks(read), is = placeBlocks(state.doc), ledger = findOperationLedgerState(state)
+  const was = placeBlocks(read), is = placeBlocks(state.doc)
 
   // A block stays when its parent is the same and it is in the longest run of siblings that keep their order.
   const runs = new Map<string, PlacedBlock[]>()
@@ -900,31 +974,32 @@ export function applyApprovedNoteProposal(
 
   const stopped = new Map<string, NoteHunkOutcome>()
   const targets = selectHunks(valid, hunkIds).filter(h => h.status !== "rejected")
-  for (const { id: hunkId, status, operation, base } of targets) {
-    if (status === "accepted" || ledger?.has(`${valid.id}/${hunkId}`)) continue
-    for (const blockId in base) {
+  for (const hunk of targets) {
+    const { id: hunkId, operation, base } = hunk
+    for (const blockId of Object.keys(base)) {
       const now = is.get(blockId)
-      let twice = now?.twice
+      const old = was.get(blockId)
+      const subtree = includesChildren(operation) && !("place" in operation && placeAnchor(operation.place) === blockId)
+      let twice = now?.twice || old?.twice
       // `replace`, `remove` and `move` touch nested blocks. An id that is also somewhere else does not say which one is meant.
-      if (base[blockId] && includesChildren(operation)) now?.node.descendants(node => { twice ||= is.get(node.attrs.id)?.twice })
-      if (twice) { stopped.set(hunkId, { hunkId, blockId, outcome: "duplicate" }); break }
+      if (subtree) now?.node.descendants(node => { twice ||= is.get(node.attrs.id)?.twice })
+      if (twice) { stopped.set(hunkId, { hunkId, blockId, outcome: "changed" }); break }
     }
   }
 
-  const result = acceptProposal(state, valid, targets.map(h => h.id).filter(id => !stopped.has(id)), true)
-  const copies = new Set(Array.from(is.values(), ({ id, node }) => was.has(id) ? "" : fingerprint(node, false)))
+  const result = acceptProposal(state, valid, targets.map(h => h.id).filter(id => !stopped.has(id)), { read, was, is })
   return {
     ...result,
     outcomes: targets.map(({ id: hunkId, base }) => {
-      const conflict = result.conflicts.find(c => c.hunkId === hunkId), ids = Object.keys(base)
+      const conflict = result.conflicts.find(c => c.hunkId === hunkId), ids = Object.keys(base).filter(Boolean)
       const moved = ids.find(id => was.has(id) && !is.get(id)?.stays)
-      const blockId = conflict ? conflict.blockId : moved ?? ids[0] ?? null, old = was.get(blockId!)
+      const blockId = conflict ? conflict.blockId : moved ?? ids[0] ?? null
       return stopped.get(hunkId) ?? {
         hunkId,
         blockId,
         outcome: conflict
-          ? conflict.reason !== "block-missing" ? "changed" : old && copies.has(fingerprint(old.node, false)) ? "duplicate" : "deleted"
-          : !result.accepted.includes(hunkId) ? "duplicate" : moved ? "moved" : "applied",
+          ? conflict.reason !== "block-missing" ? "changed" : "deleted"
+          : result.refused?.some(r => r.hunkId === hunkId) ? "changed" : !result.accepted.includes(hunkId) ? "duplicate" : moved ? "moved" : "applied",
       }
     }),
   }
@@ -947,7 +1022,7 @@ export function createNoteFormatProposal(
   try {
     checked = readNoteFormatPlan(plan, readNoteFormatSources(noteFormatSources(doc)))
   } catch (cause) {
-    throw new NoteProposalError("invalid-proposal", cause instanceof Error ? cause.message : "Invalid format plan.", { cause })
+    invalidProposal(cause instanceof Error ? cause.message : "Invalid format plan.", { cause })
   }
 
   const byId = new Map(locateBlocks(doc, checked.blocks.map(b => b.id)).map(m => [m.id, m.node]))
@@ -957,7 +1032,7 @@ export function createNoteFormatProposal(
     const node = byId.get(entry.id)
     if (!node) continue
     const nextNodes = formatNoteBlockSegments(doc.type.schema, node, entry.segments, () => `${base.id}/fmt/${++seq}`)
-    if (nextNodes.length === 1 && nextNodes[0].eq(node)) continue
+    if (nextNodes.length === 1 && sameNoteBlock(nextNodes[0], node)) continue
     ops.push({
       type: "replace",
       id: entry.id,

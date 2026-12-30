@@ -60,7 +60,7 @@ export function createNoteSession(
   const strict = options?.strict === undefined ? undefined : validateStrictScope(options.strict)
   let record: unknown
   const source = input ?? []
-  const extraFileKeys: Record<string, unknown> = {}
+  const extraFileKeys: Record<string, unknown> = Object.create(null)
   let initialApplied: readonly string[] | undefined
 
   if (!Array.isArray(source) && source && typeof source === "object") {

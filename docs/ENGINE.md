@@ -244,7 +244,7 @@ console.log(noteBlocks(session.state.doc).map(block => `${block.id}: ${block.typ
 water applied
 weeds moved
 tools changed
-seeds duplicate
+seeds deleted
 fence deleted
 water: heading, tools: paragraph, weeds: heading, copy: paragraph
 ```
@@ -253,10 +253,13 @@ water: heading, tools: paragraph, weeds: heading, copy: paragraph
 | --- | --- | --- |
 | `applied` | Yes | The block has the same id, type, text, formatting and place |
 | `moved` | Yes, in the new place | Only the place is different: another parent, or another order among its old neighbours. An insert or a delete near it is not a move. After a swap of two neighbours, one of them has this label |
-| `changed` | No | The type, the text, a style or a property is different. For `replace`, `remove` and `move` a block below it counts too, because the hunk would lose that edit. Also a hunk that needs one that was not applied: see `conflicts` |
-| `duplicate` | No | The hunk was applied before, the id is in the note twice, or the block is gone and a new block has the same content. A copy is never changed, because equal text does not prove the same paragraph |
+| `changed` | No | The id is ambiguous, the ledger lost the evidence, or the type, text, style or a property differs. For `replace`, `remove` and `move` a block below it counts too, because the hunk would lose that edit. Also a hunk that needs one that was not applied: see `conflicts` |
+| `duplicate` | No | The ledger or returned proposal records the same hunk id and payload. Equal content alone cannot prove this |
 | `deleted` | No | The block, or the block that gives an `insert` its place, is gone |
 
+- Hunk ids must be unique across the entire proposal. A repeated id raises `invalid-proposal` before selection.
+- Approval checks insertion and move anchors against the original note with earlier approvals included. A whole-table change checks every cell. A single-cell edit checks the cell, its row and column labels, and the table dimensions. Keep the returned proposal across calls. The default ledger keeps payloads as digests in memory only. Missing or empty fingerprints cannot authorize a change. A strict ledger refusal reports `changed` with the specific reason in `refused`.
+- Older versions saved some insertion proposals with an empty base fingerprint (for example, `base: { a: "" }`) and some moves with an empty anchor fingerprint. These are refused with `block-changed` even by `acceptNoteProposal` on an unchanged note. Recreate them from the original note.
 - All applied hunks are one undo step. It takes back nothing else.
 - The result also has everything that `acceptNoteProposal` returns. The difference: `acceptNoteProposal` finds the words of a `replaceText` again in a paragraph that was edited, and this function does not.
 - To leave out hunks with an old source, pass the ids that `reviewNoteProposal` calls `valid` as the last argument.
