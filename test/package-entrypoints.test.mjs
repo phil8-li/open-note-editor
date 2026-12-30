@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { readFile } from "node:fs/promises"
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve, sep } from "node:path"
 import test from "node:test"
@@ -66,6 +66,25 @@ test("the demo bundles just one Tiptap core for BlockNote core and React", async
   })
   const copies = Object.keys(metafile.inputs).filter(path => /@tiptap\/core\/dist\/index\.js$/.test(path))
   assert.equal(copies.length, 1, copies.join(", "))
+})
+
+test("a rebuild never truncates a module already open in a sample process", async t => {
+  const cwd = await mkdtemp(resolve(tmpdir(), "note-build-"))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  await mkdir(resolve(cwd, "src"))
+  await mkdir(resolve(cwd, "dist"))
+  const file = resolve(cwd, "dist/block-actions.js")
+  const original = "export const getNoteBlockSchema = () => 1"
+  await writeFile(file, original)
+  await writeFile(resolve(cwd, "src/block-actions.ts"), "export const getNoteBlockSchema = () => 2")
+  const reader = await open(file)
+  try {
+    execFileSync(process.execPath, [resolve(root, "scripts/build-js.mjs")], { cwd })
+    assert.match(await readFile(file, "utf8"), /=> 2/)
+    assert.equal(await reader.readFile("utf8"), original)
+  } finally {
+    await reader.close()
+  }
 })
 
 test("the consumer tarball includes every declared entry point", () => {

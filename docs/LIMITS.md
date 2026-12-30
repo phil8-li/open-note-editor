@@ -66,6 +66,13 @@ On coarse pointers and at window widths up to 560 px the compact controls stay i
 
 **iOS.** `NotesUI` edits text, lists, headings and table cells. It has no sync client, and shows images as cards: [what is not supported](../ios/README.md#not-supported). Its operation errors have the codes of the engine below.
 
+### Comments
+
+- [Version 1 ranges](COMMENTS.md#versioned-storage-format) require exact offsets, quote, unique block ids and an endpoint fingerprint. Save range updates with the note. Missing or detached blocks disable Replace, as do changed ranges. Local undo history ends at unmount. Without a saved detachment, identical text under a reused id is indistinguishable on reload.
+- The host bounds thread, entry and saved draft lists. Tests cover 500 highlights in 10,000 blocks, 100 card positions and 4,000-character bodies. The picker shows the first 20 matches. Enter submits a nonblank draft, Shift+Enter inserts a line, and composition does neither. A rejected action or a false replacement result offers a retry.
+- Drafts last for the lifetime of the controller by default. Use a host store per note for note switches and reserve the id `"new"` for the single unfinished selection comment. Closing preserves text. Discard or a successful send clears it.
+- Use a host list for detached threads on narrow screens. The host supplies a sheet if desired. The package has no comment storage, notification delivery or assistant service.
+
 ## Bounds
 
 | What | Bound | Then |

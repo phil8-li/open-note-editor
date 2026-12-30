@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { createRoot } from "react-dom/client"
 import { Button } from "@phil8-li/open-design-system/react/button"
 import { Moon, Play, RotateCcw, Sun, UploadCloudIcon } from "@phil8-li/open-icon-library/react"
+import { useDemoComments } from "./demo-comments.tsx"
+import { createNoteComments } from "../src/comments.tsx"
 import { NoteEditor } from "../src/note-editor.tsx"
 import {
   type FormatTransitionOrigin, type FormatTransitionStyle, type NoteEditorFormatHandle, type NoteEditorSnapshot,
@@ -662,6 +664,7 @@ function Demo() {
     if (typeof document !== "undefined") document.documentElement.classList.toggle("dark", initial)
     return initial
   })
+  const [comments] = useState(createNoteComments)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [mode, setMode] = useState<"stream" | "instant">("stream")
   const [formatter, setFormatter] = useState<"model" | "rules">("model")
@@ -720,12 +723,14 @@ function Demo() {
 
   // Capture a new seed only on a note switch or reset. Normal edits need no React work.
   const initialBlocks = useMemo(() => drafts.current.get(note.id) ?? note.blocks, [note.id, resetVersion])
+  const { layer, saveRanges } = useDemoComments(comments, note.id)
   const save = useCallback((snapshot: NoteEditorSnapshot) => {
+    saveRanges()
     drafts.current.set(note.id, snapshot.blocks)
     const records = snapshot.voiceRecords
     if (!records || (records.length === note.records.length && records.every((record, i) => record === note.records[i]))) return
     setNotes(current => current.map(entry => entry.id === note.id ? { ...entry, records } : entry))
-  }, [note])
+  }, [note, saveRanges])
 
   const resetCurrentNote = () => {
     clearReplayAnticipation()
@@ -961,8 +966,9 @@ function Demo() {
         </select>}
       </div>
       {isVoiceTab && !mobile && voiceBar}
-      <div ref={editorHostRef}>
+      <div ref={editorHostRef} style={{ position: "relative" }}>
         <NoteEditor noteId={`${note.id}-${resetVersion}`} label={note.title}
+          extensions={[comments.extension]}
           initialBlocks={initialBlocks}
           initialVoiceRecords={note.records}
           theme={theme}
@@ -975,8 +981,9 @@ function Demo() {
           voice={voice} voiceServerUrl={VOICE_SERVER} voiceHandleRef={voiceHandle}
           formatVoice={formatter === "rules" ? rulesFormatter : undefined}
           editorRef={editorRef}
-          onComment={mobile ? undefined : () => window.alert("Comment requested for the selection. This demo saves no comments.")}
+          onComment={mobile ? undefined : comments.start}
           onChange={save} />
+        {layer}
       </div>
       {!isVoiceTab && !mobile && voiceBar}
     </article>
