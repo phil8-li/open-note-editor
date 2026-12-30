@@ -38,6 +38,7 @@ struct NotesLabRootView: View {
     @State private var destinationIssueCount: Int = 0
     @State private var recentEvents: [LabHarnessEvent] = []
     @State private var didApplyLaunchPreset = false
+    @State private var didHandleInitialNote = false
     @State private var formatConsent = LabFormatConsent()
     @State private var flowEpoch: Int = 0
 
@@ -48,10 +49,7 @@ struct NotesLabRootView: View {
             : LabAccount.all[0]
         let initialScope = account.scope
 
-        var initialNav = NotesNavigationState(root: .allNotes, path: [])
-        if let openID = config.openInitialNoteID {
-            initialNav.path = [.note(id: openID, parentFolderID: "1")]
-        }
+        let initialNav = NotesNavigationState(root: .allNotes, path: [])
 
         let layers = MobileLayerCoordinator()
         let presenter = MobileContextActionPresenter(layers: layers)
@@ -78,7 +76,6 @@ struct NotesLabRootView: View {
         _drafts = State(initialValue: NoteOfflineDraftStore(directory: draftDir))
         _useMobileUIChrome = State(initialValue: config.useMobileUIChrome)
         _faults = State(initialValue: config.initialFaults)
-        _activeNoteID = State(initialValue: config.openInitialNoteID)
     }
 
     private static func makeDraftDirectory() -> URL {
@@ -121,6 +118,15 @@ struct NotesLabRootView: View {
                 await configureHostConsentHandler()
                 syncToastEnvironment()
                 await reloadLibraryDestinations()
+                // A prefilled stack can open a blank destination on iOS 18.
+                // Push once after the root has registered its destinations.
+                if !Task.isCancelled && !didHandleInitialNote {
+                    didHandleInitialNote = true
+                    if let id = config.openInitialNoteID, scopeGeneration == 0, flowEpoch == 0,
+                       navigation.root == .allNotes, navigation.path.isEmpty {
+                        navigation.path.append(.note(id: id, parentFolderID: "1"))
+                    }
+                }
                 applyLaunchToastPresetIfNeeded()
             }
             .onChange(of: navigation.current) { _, newRoute in
