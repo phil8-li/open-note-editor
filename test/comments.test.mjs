@@ -1,8 +1,11 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { createHash } from "node:crypto"
+import { noteSyncPlugin } from "../dist/sync.js"
 import { EditorState, TextSelection } from "@tiptap/pm/state"
-import { history, undo, undoDepth } from "@tiptap/pm/history"
-import { openNote, applyNoteOperations } from "../dist/engine/index.js"
+import { closeHistory, history, redo, undo, undoDepth } from "@tiptap/pm/history"
+import { random } from "./sync-rounds.mjs"
+import { openNote, noteBlocks, applyNoteOperations } from "../dist/engine/index.js"
 import {
   commentParts, editCommentDraft, insertCommentMention, layoutCommentCards,
   commentRange, locateComment, mapComment, innermostComment, commentPopover,
@@ -69,7 +72,7 @@ test("undo restores the original endpoints even if the mapped span does not grow
   apply(state.tr.insertText("X", 3))
   apply(state.tr.delete(3, 4))
   apply(state.tr.insertText("abcde", 3))
-  assert.deepEqual(anchor, original)
+  assert.equal(anchor.status, "changed")
 
   // A later copy can land at the exact old offsets as a result of deletion.
   state = note("abcdefgcde")
@@ -162,22 +165,23 @@ test("a fully deleted quote retains both endpoints through undo", () => {
   }
 })
 
-test("load requires unique context or a unique quote in the same block", () => {
+test("load requires exact offsets, endpoint text, unique ids and the complete quote", () => {
   const { doc } = note("猫 abc 猫", "狗")
   const range = commentRange(note("猫 ab 猫").doc, 8, 9)
   assert.equal(locateComment(doc, range).status, "changed")
   const precise = commentRange(note("猫 abc 猫").doc, 9, 10)
   assert.equal(locateComment(doc, precise).from, 9)
-  assert.equal(locateComment(note("前猫 abc 猫").doc, precise).from, 10)
+  assert.equal(locateComment(note("前猫 abc 猫").doc, precise).status, "changed")
   assert.equal(locateComment(note("猫 abc 猫 猫 abc 猫").doc, precise).status, "changed")
-  assert.equal(locateComment(doc, { ...range, quote: "狗" }).status, "changed")
+  assert.equal(locateComment(doc, { ...precise, quote: "狗" }).status, "changed")
+  assert.equal(locateComment(doc, { ...precise, start: point(-1) }).status, "changed")
   assert.equal(locateComment(doc, { ...range, start: point(0, "gone") }).status, "detached")
   assert.equal(locateComment(doc, null).status, "detached")
   assert.equal(commentRange(doc, 3, 3), null)
   assert.equal(locateComment(doc, { ...range, end: point(0, "gone") }).status, "detached")
   const spanning = commentRange(doc, 9, 15)
   assert.equal(spanning.quote, "猫\n狗")
-  assert.deepEqual(locateComment(doc, spanning).range, spanning)
+  assert.equal(locateComment(doc, spanning).status, "attached")
 })
 
 test("live anchors follow Chinese text, surrogate pairs, typing at boundaries, split, join, delete and undo", () => {
@@ -193,9 +197,9 @@ test("live anchors follow Chinese text, surrogate pairs, typing at boundaries, s
   assert.equal(anchor.status, "attached")
   apply(state.tr.join(anchor.from - 2, 2))
   assert.deepEqual(commentRange(state.doc, anchor.from, anchor.to).start, point(4))
-  apply(state.tr.split(anchor.from + 1, 2, [{ type: blockContainer, attrs: { id: "inside" } }, { type: paragraph }]))
+  apply(closeHistory(state.tr).split(anchor.from + 1, 2, [{ type: blockContainer, attrs: { id: "inside" } }, { type: paragraph }]))
   assert.equal(anchor.status, "changed")
-  apply(state.tr.join(anchor.from + 3, 2))
+  assert.ok(undo(state, apply))
   assert.equal(anchor.status, "attached")
   apply(state.tr.delete(anchor.from, anchor.to))
   assert.equal(anchor.status, "changed")
@@ -221,7 +225,7 @@ async function mount(doc = note("alpha beta").doc) {
   const [plugin] = comments.extension({}).prosemirrorPlugins
   const view = {
     editable: true, composing: false, focus() {},
-    state: EditorState.create({ doc, selection: TextSelection.create(doc, 8, 3), plugins: [history(), plugin] }),
+    state: EditorState.create({ doc, selection: TextSelection.create(doc, Math.min(8, 3 + doc.firstChild.firstChild.firstChild.content.size), 3), plugins: [history(), plugin] }),
     dispatch(tr) {
       const old = this.state
       this.state = old.apply(tr)
@@ -490,34 +494,109 @@ test("typing in 10,000 blocks with 500 highlights stays close to the editor alon
   assert.ok(tracked < plain + 12)
 })
 
-test("versioned storage keeps full quotes, whole surrogate pairs and overlapping uniqueness", () => {
-  const quote = "文".repeat(3000), flank = "x".repeat(63)
-  const { doc } = note("🙂" + flank + quote + flank + "🙂")
-  const range = commentRange(doc, 68, 68 + quote.length, "saved")
-  assert.deepEqual(range, { version: 1, start: point(65), end: point(3065), quote, before: flank, after: flank,
-    unique: true, revision: "saved" })
+test("version 1 fingerprints UTF-8 inline text of just the endpoints", t => {
+  const digest = text => createHash("sha256").update(text).digest("hex").slice(0, 32)
+  const quote = "文".repeat(3000), text = "🙂" + quote
+  const { doc } = note(text)
+  const reads = t.mock.method(doc.nodeAt(2), "textBetween")
+  assert.deepEqual(commentRange(doc, 5, 5 + quote.length), {
+    version: 1, start: point(2), end: point(3002), quote, fingerprint: digest(text),
+  })
+  assert.equal(locateComment(doc, commentRange(doc, 5, 6)).from, 5)
+  assert.equal(reads.mock.callCount(), 1, "one fingerprint per immutable block")
   assert.equal(locateComment(doc, { version: 2 }).status, "changed")
-  assert.equal(commentRange(note("aaa").doc, 3, 5).unique, false)
-  assert.equal(locateComment(note("prefix" + quote).doc, range).from, 9)
+  const rich = note(["A\nB", { type: "synthetic" }]).doc
+  const inline = commentRange(rich, 3, 7)
+  assert.equal(inline.quote, "A\nB\ufffc")
+  assert.equal(inline.fingerprint, digest(inline.quote))
   const multi = commentRange(note("a", "b", "c").doc, 3, 14)
+  assert.equal(multi.fingerprint, digest("a\nc"))
   assert.equal(locateComment(note("a", "z", "c").doc, multi).status, "changed")
+  assert.equal(locateComment(note("a", "b", "cd").doc, multi).status, "changed")
 })
 
-test("an older revision arriving late cannot approve stale offsets, even if the quote still matches", async () => {
+test("late comments never pick an earlier cat, and saving keeps the live occurrence", async () => {
   const { doc, view, comments, mounted } = await mount(note("cat / cat").doc)
-  const range = commentRange(doc, 9, 12, "r1")
-  const thread = { id: "remote", range, comments: [], resolved: false }
-  comments.connect([], true, undefined, "r1")
-  view.dispatch(view.state.tr.insertText("dog", 3, 6))
-  comments.connect([thread], true, undefined, "r2")
-  assert.equal(comments.getSnapshot().anchors.get("remote").status, "changed")
-  assert.equal(locateComment(view.state.doc, { ...range, revision: undefined }).status, "changed")
-  assert.equal(locateComment(view.state.doc, { ...range, revision: "r2" }, "r2").status, "attached")
-  comments.connect([{ ...thread, range: { ...range, revision: "r2" } }], true, undefined, undefined)
-  assert.equal(comments.getSnapshot().anchors.get("remote").status, "changed")
-  comments.connect([{ ...thread, range: { ...range, revision: "r2" } }], true, undefined, "r2")
-  assert.equal(comments.getSnapshot().anchors.get("remote").status, "attached")
+  const range = commentRange(doc, 9, 12)
+  const thread = { id: "live", range, comments: [], resolved: true }
+  comments.connect([thread], true)
+  view.dispatch(view.state.tr.insertText("cat / dog / ", 3))
+  const late = { ...thread, id: "late" }
+  comments.connect([thread, late], true)
+  const anchors = () => comments.getSnapshot().anchors
+  assert.equal(anchors().get("late").status, "changed")
+  assert.equal(anchors().get("live").from, 21)
+  assert.equal(locateComment(view.state.doc, range).status, "changed")
+  const [saved] = comments.savedRanges(view.state.doc)
+  assert.equal(saved.range.start.offset, 18)
+  assert.equal(locateComment(view.state.doc, saved.range).from, 21)
+  assert.deepEqual(comments.savedRanges(doc), [])
+  for (const incoming of [saved.range, range, commentRange(view.state.doc, 9, 12)]) {
+    comments.connect([{ ...thread, range: incoming }], true)
+    assert.equal(anchors().get("live").from, 21)
+    assert.equal(comments.savedRanges(view.state.doc).length, incoming === saved.range ? 0 : 1)
+  }
+  for (let i = 0; i < 20; i++) {
+    view.dispatch(view.state.tr.insertText("x", 3))
+    view.dispatch(view.state.tr.insertText("!", anchors().get("live").to))
+  }
+  const snapshot = openNote(noteBlocks(view.state.doc)).doc
+  const [latest] = comments.savedRanges(view.state.doc)
   mounted.destroy()
+  const fresh = await mount(snapshot)
+  fresh.comments.connect([{ ...thread, ...latest }, late], true)
+  assert.equal(fresh.comments.getSnapshot().anchors.get("live").from, 41)
+  assert.equal(fresh.comments.getSnapshot().anchors.get("late").status, "changed")
+  fresh.mounted.destroy()
+})
+
+test("a deleted block stays detached across id reuse, save and reload, unless undone", async () => {
+  for (const text of ["cat NEW", "cat"]) {
+    const { doc, view, comments, mounted } = await mount(note("cat", "tail").doc)
+    const range = commentRange(doc, 3, 6), thread = { id: "a", range, resolved: false, comments: [] }
+    comments.connect([thread], true)
+    comments.start()
+    comments.drafts.set("new", { body: "review", range })
+    const dispatch = tr => view.dispatch(tr)
+    const status = () => comments.getSnapshot().anchors.get("a").status
+    dispatch(view.state.tr.delete(1, 8))
+    assert.equal(status(), "detached")
+    assert.ok(undo(view.state, dispatch))
+    assert.equal(status(), "attached")
+    assert.deepEqual(comments.savedRanges(view.state.doc), [])
+    assert.ok(redo(view.state, dispatch))
+    const [saved] = comments.savedRanges(view.state.doc)
+    assert.deepEqual(saved, { id: "a", range: { ...range, detached: true } })
+    comments.connect([{ ...thread, ...saved }], true)
+    assert.ok(undo(view.state, dispatch))
+    assert.equal(status(), "attached")
+    assert.deepEqual(comments.savedRanges(view.state.doc), [{ id: "a", range }])
+    comments.connect([thread], true)
+    assert.ok(redo(view.state, dispatch))
+    dispatch(closeHistory(view.state.tr).insert(1, note(text).doc.firstChild.firstChild))
+    dispatch(closeHistory(view.state.tr).insertText("!", 6))
+    assert.ok(undo(view.state, dispatch))
+    assert.equal(status(), "detached", "undoing typing on a reused id cannot restore a deleted block")
+    dispatch(closeHistory(view.state.tr).delete(1, 1 + view.state.doc.firstChild.firstChild.nodeSize))
+    assert.ok(undo(view.state, dispatch))
+    assert.equal(status(), "detached", "undoing a second deletion restores only the replacement")
+    assert.ok(undo(view.state, dispatch))
+    assert.equal(status(), "detached")
+    assert.ok(undo(view.state, dispatch))
+    assert.equal(status(), "attached")
+    assert.ok(redo(view.state, dispatch))
+    assert.ok(redo(view.state, dispatch))
+    assert.equal(status(), "detached")
+    assert.deepEqual(comments.savedRanges(view.state.doc), [saved])
+    assert.equal(locateComment(view.state.doc, saved.range).status, "detached")
+    assert.equal(locateComment(view.state.doc, comments.drafts.get("new").range).status, "detached")
+    comments.disconnect()
+    comments.connect([{ ...thread, ...saved }], true)
+    assert.equal(status(), "detached")
+    assert.equal(comments.getSnapshot().parked.status, "detached")
+    assert.deepEqual(comments.savedRanges(view.state.doc), [])
+    mounted.destroy()
+  }
 })
 
 test("a move with a prefix, reused ids and duplicate ids never redirect a comment", async () => {
@@ -525,35 +604,31 @@ test("a move with a prefix, reused ids and duplicate ids never redirect a commen
   const range = commentRange(doc, 9, 12)
   const first = doc.firstChild.firstChild
   const original = locateComment(doc, range)
+  assert.equal(mapComment(original, view.state.tr.delete(9, 12).insertText("cat", 9)).status, "attached")
+  assert.equal(mapComment(original, view.state.tr.insertText("cat / cat", 3, 12)).status, "attached")
   const move = view.state.tr.insertText("cat / ", 3)
   const block = move.doc.firstChild.firstChild
   move.delete(1, 1 + block.nodeSize)
   move.insert(move.doc.content.size - 1, block)
   assert.equal(mapComment(original, move).status, "changed")
+  for (const rename of [view.state.tr.setNodeAttribute(1, "id", "new"), view.state.tr.setNodeMarkup(1, null, { id: "new" })]) {
+    assert.equal(mapComment(original, rename).status, "detached")
+  }
   const duplicate = view.state.tr.setNodeAttribute(1 + first.nodeSize, "id", "0")
   assert.equal(mapComment(original, duplicate).status, "changed")
   const unchanged = view.state.tr.delete(1, 1 + first.nodeSize)
   unchanged.insert(unchanged.doc.content.size - 1, first)
   assert.equal(mapComment(original, unchanged).status, "attached")
+  assert.equal(mapComment(original, view.state.tr.replaceWith(1, 1 + first.nodeSize, first)).from, 9)
   comments.connect([{ id: "a", range, resolved: false, comments: [] }], true)
   const status = () => comments.getSnapshot().anchors.get("a").status
-  view.dispatch(view.state.tr.delete(1, 1 + first.nodeSize))
-  assert.equal(status(), "detached")
-  view.dispatch(view.state.tr.insert(1, note("dog / cat").doc.firstChild.firstChild))
+  view.dispatch(duplicate)
   assert.equal(status(), "changed")
-  view.dispatch(view.state.tr.insertText("!", 12))
-  assert.equal(status(), "changed")
-  view.dispatch(view.state.tr.insert(1, first))
-  assert.equal(status(), "changed")
-  assert.equal(locateComment(view.state.doc, range).status, "changed")
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 9, 12)))
   assert.ok(comments.start())
   assert.equal(comments.getSnapshot().draft.status, "changed")
-  comments.close()
-  view.dispatch(view.state.tr.delete(1 + first.nodeSize, 1 + first.nodeSize + 14))
+  assert.ok(undo(view.state, tr => view.dispatch(tr)))
   assert.equal(status(), "attached")
-  view.dispatch(view.state.tr.insert(1, first))
-  assert.equal(status(), "changed")
   mounted.destroy()
 })
 
@@ -581,4 +656,177 @@ test("an unfinished comment maps while closed, switches threads and survives a n
   comments.discard(comments.getSnapshot().draft.id)
   assert.equal(comments.getSnapshot().parked, null)
   mounted.destroy()
+})
+
+test("ranges and a replacement document can arrive in either order", async () => {
+  for (const first of [true, false]) {
+    const { doc, comments, view, mounted } = await mount(note("cat / cat").doc)
+    const other = note("cat / dog / cat / cat").doc
+    const old = { id: "a", range: commentRange(doc, 9, 12), resolved: false, comments: [] }
+    const next = { ...old, range: commentRange(other, 21, 24) }
+    comments.connect([old], true, undefined, "a")
+    const refresh = () => comments.connect([next, { ...next, id: "b" }], true, undefined, "b")
+    if (first) refresh()
+    view.dispatch(view.state.tr.replaceWith(0, doc.content.size, other.content))
+    if (!first) refresh()
+    assert.deepEqual([...comments.getSnapshot().anchors.values()].map(a => a.from), [21, 21])
+    assert.deepEqual(comments.savedRanges(view.state.doc), [])
+    mounted.destroy()
+  }
+})
+
+test("a revision retries an unlocated range but cannot restore retyped words", async () => {
+  const { comments, view, mounted } = await mount(note("dog / cat").doc)
+  const range = commentRange(note("cat / cat").doc, 9, 12)
+  const threads = [{ id: "a", range, resolved: false, comments: [] }]
+  const refresh = revision => comments.connect(threads, true, undefined, revision)
+  const status = () => comments.getSnapshot().anchors.get("a").status
+  refresh("first")
+  view.dispatch(view.state.tr.insertText("cat", 3, 6))
+  refresh("first")
+  assert.equal(status(), "changed")
+  refresh("second")
+  assert.equal(status(), "attached")
+  view.dispatch(view.state.tr.insertText("dog", 9, 12))
+  view.dispatch(view.state.tr.insertText("cat", 9, 12))
+  refresh("third")
+  assert.equal(status(), "changed")
+  assert.deepEqual(comments.savedRanges(view.state.doc), [])
+  mounted.destroy()
+})
+
+test("only history can recover local edits, including collaboration and sync undo", () => {
+  const { doc } = note("cat / cat", "tail")
+  const range = commentRange(doc, 9, 12)
+  for (const block of [false, true]) {
+    let state = EditorState.create({ doc, plugins: [history(), noteSyncPlugin({ clientId: "test", version: 0 })] })
+    let anchor = locateComment(doc, range)
+    const apply = tr => { anchor = mapComment(anchor, tr); state = state.apply(tr) }
+    apply(block ? state.tr.delete(1, 14) : state.tr.insertText("dog", 9, 12))
+    const status = block ? "detached" : "changed"
+    assert.equal(anchor.status, status)
+    for (const isUndoRedoOperation of [false, true]) {
+      const tr = state.tr.replaceWith(0, state.doc.content.size, doc.content)
+        .setMeta("y-sync$", { isChangeOrigin: true, isUndoRedoOperation })
+      assert.equal(mapComment(anchor, tr).status, isUndoRedoOperation ? "attached" : status)
+    }
+    if (block) {
+      const copy = note("cat / cat", "tail").doc
+      const restore = state.tr.replaceWith(0, state.doc.content.size, copy.content)
+        .setMeta("y-sync$", { isChangeOrigin: true, isUndoRedoOperation: true })
+      assert.equal(mapComment(anchor, restore).status, "attached")
+      const reused = state.apply(state.tr.replaceWith(0, state.doc.content.size, copy.content))
+      const unrelated = reused.tr.replaceWith(0, reused.doc.content.size, doc.content)
+        .setMeta("y-sync$", { isChangeOrigin: true, isUndoRedoOperation: true })
+      assert.equal(mapComment(anchor, unrelated).status, "detached")
+    }
+    assert.ok(undo(state, apply))
+    assert.equal(anchor.from, 9)
+    assert.ok(redo(state, apply))
+    assert.equal(anchor.status, status)
+  }
+})
+
+test("saved ranges follow a split, join, move, list conversion and both ends of a quote", async () => {
+  const { doc, comments, view, mounted } = await mount(note("one cat", "two tail", "last").doc)
+  const threads = [10, 17].map((to, i) => ({ id: String(i), range: commentRange(doc, 7, to), resolved: false, comments: [] }))
+  comments.connect(threads, true)
+  function edit(tr, start, count) {
+    view.dispatch(tr)
+    const changes = comments.savedRanges(view.state.doc)
+    assert.equal(changes.length, count)
+    for (const { id, range } of changes) threads[id] = { ...threads[id], range }
+    const fresh = openNote(noteBlocks(view.state.doc)).doc
+    for (const { id, range } of threads) {
+      const a = locateComment(fresh, range)
+      assert.equal(a.status, "attached")
+      assert.deepEqual(range.start, start)
+      assert.equal(a.from, comments.getSnapshot().anchors.get(id).from)
+    }
+    comments.connect(threads, true)
+    assert.deepEqual(comments.savedRanges(view.state.doc), [])
+  }
+  const { blockContainer, paragraph, numberedListItem } = view.state.schema.nodes
+  edit(view.state.tr.split(7, 2, [{ type: blockContainer, attrs: { id: "new" } }, { type: paragraph }]), point(0, "new"), 2)
+  edit(view.state.tr.join(9, 2), point(4), 2)
+  edit(view.state.tr.setNodeMarkup(2, numberedListItem), point(4), 0)
+  edit(view.state.tr.insertText("!", 20), point(4), 1)
+  const tr = view.state.tr, last = tr.doc.firstChild.lastChild
+  edit(tr.delete(tr.doc.content.size - last.nodeSize - 1, tr.doc.content.size - 1).insert(1, last), point(4), 0)
+  mounted.destroy()
+})
+
+test("random saves and fresh editors keep the selected character identities among repeated words", async () => {
+  const next = random(1234)
+  const chars = text => [...text].map(letter => ({ letter }))
+  let followed = 0, changed = 0
+  for (let round = 0; round < 24; round++) {
+    const model = chars("cat / cat / cat"), target = model.slice(6, 9)
+    let editor = await mount(note("cat / cat / cat").doc)
+    let thread = { id: "a", range: commentRange(editor.doc, 9, 12), resolved: false, comments: [] }
+    editor.comments.connect([thread], true)
+    for (let i = 0; i < 15; i++) {
+      const { comments, view, mounted } = editor
+      const at = Math.floor(next() * (model.length + 1))
+      const remove = next() < 0.4 ? Math.min(model.length - at, 1 + Math.floor(next() * 5)) : 0
+      const insert = remove ? "" : next() < 0.5 ? "cat / " : "dog"
+      model.splice(at, remove, ...chars(insert))
+      view.dispatch(view.state.tr.insertText(insert, 3 + at, 3 + at + remove))
+      const snapshot = noteBlocks(view.state.doc)
+      const [update] = comments.savedRanges(view.state.doc)
+      const offset = model.indexOf(target[0])
+      const intact = target.every((c, j) => model[offset + j] === c)
+      if (intact) {
+        assert.equal(locateComment(view.state.doc, thread.range).status, "changed")
+        assert.equal(update.range.start.offset, offset)
+        thread = { ...thread, ...update }
+        followed++
+      } else {
+        assert.equal(update, undefined)
+        changed++
+      }
+      mounted.destroy()
+      editor = await mount(openNote(snapshot).doc)
+      editor.comments.connect([structuredClone(thread)], true)
+      const anchor = editor.comments.getSnapshot().anchors.get("a")
+      assert.equal(anchor.status, intact ? "attached" : "changed")
+      if (!intact) break
+      assert.equal(anchor.from, offset + 3)
+    }
+    editor.mounted.destroy()
+  }
+  assert.ok(followed > 100 && changed > 0)
+})
+
+test("a late save acknowledgement cannot undo a subsequent deletion or lose its undo history", async () => {
+  const { doc, view, comments, mounted } = await mount(note("cat", "tail").doc)
+  const thread = { id: "a", range: commentRange(doc, 3, 6), resolved: false, comments: [] }
+  comments.connect([thread], true)
+  const dispatch = tr => view.dispatch(tr)
+  dispatch(view.state.tr.insertText("!", 6))
+  const [pending] = comments.savedRanges(view.state.doc)
+  const block = view.state.doc.firstChild.firstChild
+  dispatch(closeHistory(view.state.tr).delete(1, 1 + block.nodeSize))
+  dispatch(closeHistory(view.state.tr).insert(1, block))
+  comments.connect([{ ...thread, ...structuredClone(pending) }], true)
+  const anchor = () => comments.getSnapshot().anchors.get("a")
+  assert.equal(anchor().status, "detached")
+  assert.deepEqual(comments.savedRanges(view.state.doc), [{ id: "a", range: { ...pending.range, detached: true } }])
+  assert.ok(undo(view.state, dispatch))
+  assert.equal(anchor().status, "detached")
+  assert.ok(undo(view.state, dispatch))
+  assert.equal(anchor().status, "attached")
+  assert.deepEqual(comments.savedRanges(view.state.doc), [])
+  mounted.destroy()
+})
+
+test("undo of unrelated typing cannot restore a manually retyped quote", () => {
+  let state = note("cat tail")
+  let anchor = locateComment(state.doc, commentRange(state.doc, 3, 6))
+  const apply = tr => { anchor = mapComment(anchor, tr); state = state.apply(tr) }
+  apply(state.tr.insertText("dog", 3, 6))
+  apply(closeHistory(state.tr).insertText("cat", 3, 6))
+  apply(closeHistory(state.tr).insertText("!", 11))
+  assert.ok(undo(state, apply))
+  assert.equal(anchor.status, "changed")
 })

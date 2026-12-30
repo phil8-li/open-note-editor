@@ -7,19 +7,19 @@ import {
   commentChanges,
   commentLookup,
   commentRange,
+  equalRange,
   innermostComment,
   locateComment,
   mapComment
 } from "./comment-model.js";
 var empty = () => ({ anchors: /* @__PURE__ */ new Map(), active: null, draft: null, parked: null, ui: {}, decorations: DecorationSet.empty });
-var equalRange = (a, b) => a === b || !!a && !!b && a.version === 1 && b.version === 1 && a.revision === b.revision && a.unique === b.unique && a.before === b.before && a.after === b.after && a.quote === b.quote && a.start.blockId === b.start.blockId && a.start.offset === b.start.offset && a.end.blockId === b.end.blockId && a.end.offset === b.end.offset;
 function createNoteComments() {
   const key = new PluginKey("one-comments");
   let view = null;
   let canComment = false;
   let nextId = 0;
   let revision;
-  let previousRevision;
+  const proposed = /* @__PURE__ */ new Map();
   const local = /* @__PURE__ */ new Map();
   const drafts = {
     get: (id) => local.get(id),
@@ -84,11 +84,9 @@ function createNoteComments() {
     const { selection: { from, to }, doc } = view.state;
     if (from === to) return openAt(from);
     if (reopenDraft()) return true;
-    const range = canComment && commentRange(doc, from, to, revision);
+    const range = canComment && commentRange(doc, from, to);
     if (!range) return false;
-    const lookup = commentLookup(doc);
-    const location = lookup(range.start.blockId) && lookup(range.end.blockId) ? { status: "attached", range, from, to } : locateComment(doc, range, revision, lookup);
-    return send({ open: { id: ++nextId, ...location, backward: view.state.selection.anchor === to } });
+    return send({ open: { id: ++nextId, ...locateComment(doc, range), backward: view.state.selection.anchor === to } });
   }
   function reopenDraft() {
     const parked = read()?.parked;
@@ -96,16 +94,30 @@ function createNoteComments() {
   }
   const activate = (id) => !!view && !view.composing && !reset && !!read()?.anchors.has(id) && (!store.get("new") && resume() || send({ open: id }));
   const close = () => send({ open: null }, true);
-  function draftRange() {
-    const draft = read()?.draft;
-    return view && draft?.status === "attached" ? commentRange(view.state.doc, draft.from, draft.to, revision) : null;
+  const liveRange = (item) => view && item?.status === "attached" ? commentRange(view.state.doc, item.from, item.to) : null;
+  function updateRange(item, stored) {
+    if (item.status === "detached" && item.remembered && stored && !stored.detached) return { ...stored, detached: true };
+    const range = liveRange(item);
+    if (range && !equalRange(range, stored)) return range;
   }
   function saveDraftRange() {
-    const item = read()?.draft ?? read()?.parked;
-    const saved = store.get("new");
-    if (!saved || !view || item?.status !== "attached") return;
-    const range = commentRange(view.state.doc, item.from, item.to, revision);
-    if (range) store.set("new", { ...saved, range });
+    const item = read()?.draft ?? read()?.parked, saved = store.get("new");
+    const range = saved && item && updateRange(item, saved.range ?? null);
+    if (saved && range) store.set("new", { ...saved, range });
+  }
+  function savedRanges(doc) {
+    const state = read(), changes = [];
+    if (reset || !state || view?.state.doc !== doc) return changes;
+    proposed.clear();
+    for (const [id, item] of state.anchors) {
+      const range = updateRange(item, item.stored);
+      if (range) {
+        proposed.set(id, range);
+        changes.push({ id, range });
+      }
+    }
+    saveDraftRange();
+    return changes;
   }
   function discard(id) {
     const state = read();
@@ -113,10 +125,6 @@ function createNoteComments() {
     store.set("new", void 0);
     if (state.draft) close();
     else send({ discard: true });
-  }
-  function reuse(old, range) {
-    const newlyVerified = revision !== void 0 && revision !== previousRevision && range?.revision === revision;
-    return equalRange(old.range, range) && !(newlyVerified && old.status !== "attached" && !old.remembered);
   }
   const plugin = new Plugin({
     key,
@@ -135,7 +143,11 @@ function createNoteComments() {
         }
         if (tr.docChanged) {
           let map2 = function(old, id) {
-            const next = mapComment(old, tr, change);
+            let next = mapComment(old, tr, change);
+            if (change.replaced && "stored" in old && old.status === "attached" && next.status !== "attached" && !equalRange(old.stored, old.range)) {
+              const incoming = locateComment(tr.doc, old.stored, change.lookup);
+              if (incoming.status === "attached") next = incoming;
+            }
             if (next.status !== old.status) {
               ui = {};
               repair.add(id);
@@ -149,7 +161,7 @@ function createNoteComments() {
           anchors = /* @__PURE__ */ new Map();
           for (const [id, old] of prev.anchors) {
             const next = map2(old, id);
-            anchors.set(id, next === old ? old : { ...next, resolved: old.resolved });
+            anchors.set(id, next === old ? old : { ...next, resolved: old.resolved, stored: old.stored });
           }
           if (draft) draft = { ...map2(draft), id: draft.id, backward: draft.backward };
           if (parked) parked = { ...map2(parked), id: parked.id, backward: parked.backward };
@@ -177,14 +189,8 @@ function createNoteComments() {
             edited: change.identities.size ? void 0 : new Set(change.edited.keys())
           };
         }
-        if (action && "threads" in action) {
-          const lookup = commentLookup(tr.doc);
-          anchors = new Map(action.threads.map(({ id, range, resolved }) => {
-            const old = anchors.get(id);
-            const location = old && reuse(old, range) ? old : locateComment(tr.doc, range, revision, lookup);
-            return [id, { ...location, resolved }];
-          }));
-          if (action.restore) parked = { ...locateComment(tr.doc, action.restore, revision, lookup), id: ++nextId };
+        if (action && "anchors" in action) {
+          ({ anchors, draft, parked } = action);
           if (active !== null && !anchors.has(active)) {
             active = null;
             bookmark = void 0;
@@ -255,16 +261,35 @@ function createNoteComments() {
       reset = false;
       send({ reset: true });
     }
-    const threads = pending, anchors = read()?.anchors;
+    const state = read();
+    if (!pending || !state) return;
+    const { threads, revision: next } = pending, { doc } = view.state, lookup = commentLookup(doc);
     pending = void 0;
-    if (!threads || !anchors) return;
-    const restore = !read()?.draft && !read()?.parked ? store.get("new")?.range : void 0;
-    const unchanged = !restore && anchors.size === threads.length && threads.every((t) => {
-      const old = anchors.get(t.id);
-      return old && old.resolved === t.resolved && reuse(old, t.range);
-    });
-    if (!unchanged) send({ threads, restore });
-    previousRevision = revision;
+    const unlocated = (old) => old.status !== "attached" && !old.remembered;
+    let { draft, parked } = state;
+    const current = draft ?? parked, saved = store.get("new")?.range;
+    if (saved && (!current || unlocated(current) && (revision !== next || !equalRange(current.range, saved)))) {
+      const item = { ...current, ...locateComment(doc, saved, lookup), id: current?.id ?? ++nextId };
+      if (draft) draft = item;
+      else parked = item;
+    }
+    let changed = draft !== state.draft || parked !== state.parked || threads.length !== state.anchors.size;
+    const anchors = /* @__PURE__ */ new Map();
+    for (const { id, range, resolved } of threads) {
+      const old = state.anchors.get(id);
+      const same = old && equalRange(old.stored, range) && (revision === next || !unlocated(old));
+      if (same && old.resolved === resolved) {
+        anchors.set(id, old);
+        continue;
+      }
+      changed = true;
+      const acknowledged = range && equalRange(proposed.get(id) ?? null, range);
+      if (acknowledged) proposed.delete(id);
+      const keep = same || old?.status === "attached" || old?.status === "detached" && range?.detached || old?.remembered && acknowledged;
+      anchors.set(id, { ...keep ? old : locateComment(doc, range, lookup), resolved, stored: range });
+    }
+    revision = next;
+    if (changed) send({ anchors, draft, parked });
   }
   return {
     extension: createExtension({ key: "one-comments", prosemirrorPlugins: [plugin] }),
@@ -273,7 +298,8 @@ function createNoteComments() {
     close,
     discard,
     drafts,
-    draftRange,
+    draftRange: () => liveRange(read()?.draft),
+    savedRanges,
     resumeDraft: reopenDraft,
     getSnapshot: () => reset ? null : read(),
     subscribe(listener) {
@@ -287,6 +313,7 @@ function createNoteComments() {
     },
     disconnect() {
       saveDraftRange();
+      proposed.clear();
       canComment = false;
       resumeDraft = pending = void 0;
       reset = !!view;
@@ -295,10 +322,9 @@ function createNoteComments() {
     },
     connect(threads, allowed, focusDraft, savedRevision, draftStore = drafts) {
       store = draftStore;
-      revision = savedRevision;
       canComment = allowed;
       resumeDraft = focusDraft;
-      pending = threads;
+      pending = { threads, revision: savedRevision };
       sync();
       return () => {
         pending = void 0;

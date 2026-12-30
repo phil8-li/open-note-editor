@@ -1,13 +1,14 @@
+import type { Node } from "@tiptap/pm/model"
 import { createExtension } from "@blocknote/core"
 import { Plugin, PluginKey, TextSelection, type SelectionBookmark } from "@tiptap/pm/state"
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view"
 import { isCommentShortcut } from "./selection-commands.ts"
 import {
-  commentChanges, commentLookup, commentRange, innermostComment, locateComment, mapComment,
+  commentChanges, commentLookup, commentRange, equalRange, innermostComment, locateComment, mapComment,
   type StoredDraft, type NoteCommentDraftStore, type LocatedComment, type NoteCommentRange, type NoteCommentThread,
 } from "./comment-model.ts"
 
-type Tracked = LocatedComment & { resolved: boolean }
+type Tracked = LocatedComment & { resolved: boolean; stored: NoteCommentRange | null }
 type Creation = LocatedComment & { id: number; backward?: boolean }
 type Snapshot = {
   anchors: Map<string, Tracked>
@@ -19,22 +20,19 @@ type Snapshot = {
   bookmark?: SelectionBookmark
   decorations: DecorationSet
 }
-type Action = { reset: true } | { discard: true } | { threads: readonly NoteCommentThread[]; restore?: NoteCommentRange } | { open: string | Creation | null }
+type Action = { reset: true } | { discard: true } | { open: string | Creation | null } | Pick<Snapshot, "anchors" | "draft" | "parked">
 
 const empty = (): Snapshot => ({ anchors: new Map(), active: null, draft: null, parked: null, ui: {}, decorations: DecorationSet.empty })
-const equalRange = (a: NoteCommentRange | null, b: NoteCommentRange | null) => a === b || !!a && !!b &&
-  a.version === 1 && b.version === 1 && a.revision === b.revision && a.unique === b.unique &&
-  a.before === b.before && a.after === b.after && a.quote === b.quote && a.start.blockId === b.start.blockId && a.start.offset === b.start.offset &&
-  a.end.blockId === b.end.blockId && a.end.offset === b.end.offset
 
-/** One controller per editor. Pass its extension at mount and call start() from a selection action. */
+/** Install one controller per editor and call savedRanges(doc) with each snapshot. */
 export function createNoteComments() {
   const key = new PluginKey<Snapshot>("one-comments")
   let view: EditorView | null = null
   let canComment = false
   let nextId = 0
   let revision: string | undefined
-  let previousRevision: string | undefined
+  // An acknowledgement of the last snapshot can arrive after a later edit.
+  const proposed = new Map<string, NoteCommentRange>()
   const local = new Map<string, StoredDraft>()
   const drafts: NoteCommentDraftStore = {
     get: id => local.get(id),
@@ -44,7 +42,7 @@ export function createNoteComments() {
   let resumeDraft: (() => boolean) | undefined
   let reset = false
   let timer: ReturnType<typeof setTimeout> | undefined
-  let pending: readonly NoteCommentThread[] | undefined
+  let pending: { threads: readonly NoteCommentThread[]; revision?: string } | undefined
   const listeners = new Set<() => void>()
   const notify = () => listeners.forEach(fn => fn())
   const read = () => view && key.getState(view.state)
@@ -98,12 +96,9 @@ export function createNoteComments() {
     const { selection: { from, to }, doc } = view.state
     if (from === to) return openAt(from)
     if (reopenDraft()) return true
-    const range = canComment && commentRange(doc, from, to, revision)
+    const range = canComment && commentRange(doc, from, to)
     if (!range) return false
-    const lookup = commentLookup(doc)
-    const location = lookup(range.start.blockId) && lookup(range.end.blockId)
-      ? { status: "attached" as const, range, from, to } : locateComment(doc, range, revision, lookup)
-    return send({ open: { id: ++nextId, ...location, backward: view.state.selection.anchor === to } })
+    return send({ open: { id: ++nextId, ...locateComment(doc, range), backward: view.state.selection.anchor === to } })
   }
   function reopenDraft() {
     const parked = read()?.parked
@@ -113,16 +108,32 @@ export function createNoteComments() {
     ((!store.get("new") && resume()) || send({ open: id }))
   const close = () => send({ open: null }, true)
 
-  function draftRange() {
-    const draft = read()?.draft
-    return view && draft?.status === "attached" ? commentRange(view.state.doc, draft.from, draft.to, revision) : null
+  const liveRange = (item?: LocatedComment | null) => view && item?.status === "attached"
+    ? commentRange(view.state.doc, item.from, item.to) : null
+  function updateRange(item: LocatedComment, stored: NoteCommentRange | null) {
+    if (item.status === "detached" && item.remembered && stored && !stored.detached) return { ...stored, detached: true as const }
+    const range = liveRange(item)
+    if (range && !equalRange(range, stored)) return range
   }
   function saveDraftRange() {
-    const item = read()?.draft ?? read()?.parked
-    const saved = store.get("new")
-    if (!saved || !view || item?.status !== "attached") return
-    const range = commentRange(view.state.doc, item.from, item.to, revision)
-    if (range) store.set("new", { ...saved, range })
+    const item = read()?.draft ?? read()?.parked, saved = store.get("new")
+    const range = saved && item && updateRange(item, saved.range ?? null)
+    if (saved && range) store.set("new", { ...saved, range })
+  }
+  /** Save alongside this exact editor snapshot. Stale documents yield no updates. */
+  function savedRanges(doc: Node) {
+    const state = read(), changes: { id: string; range: NoteCommentRange }[] = []
+    if (reset || !state || view?.state.doc !== doc) return changes
+    proposed.clear()
+    for (const [id, item] of state.anchors) {
+      const range = updateRange(item, item.stored)
+      if (range) {
+        proposed.set(id, range)
+        changes.push({ id, range })
+      }
+    }
+    saveDraftRange()
+    return changes
   }
   function discard(id: number) {
     const state = read()
@@ -130,11 +141,6 @@ export function createNoteComments() {
     store.set("new", undefined)
     if (state.draft) close()
     else send({ discard: true })
-  }
-
-  function reuse(old: Tracked, range: NoteCommentRange | null) {
-    const newlyVerified = revision !== undefined && revision !== previousRevision && range?.revision === revision
-    return equalRange(old.range, range) && !(newlyVerified && old.status !== "attached" && !old.remembered)
   }
 
   const plugin = new Plugin<Snapshot>({
@@ -157,7 +163,13 @@ export function createNoteComments() {
           const repair = new Set<string | undefined>()
           decorations = decorations.map(tr.mapping, tr.doc, { onRemove: spec => repair.add(spec.id) })
           function map(old: Tracked | Creation, id?: string) {
-            const next = mapComment(old, tr, change)
+            let next = mapComment(old, tr, change)
+            // The host may deliver the new ranges before replacing the document.
+            if (change.replaced && "stored" in old && old.status === "attached" &&
+                next.status !== "attached" && !equalRange(old.stored, old.range)) {
+              const incoming = locateComment(tr.doc, old.stored, change.lookup)
+              if (incoming.status === "attached") next = incoming
+            }
             if (next.status !== old.status) {
               ui = {}
               repair.add(id)
@@ -167,7 +179,7 @@ export function createNoteComments() {
           anchors = new Map()
           for (const [id, old] of prev.anchors) {
             const next = map(old, id)
-            anchors.set(id, next === old ? old : { ...next, resolved: old.resolved })
+            anchors.set(id, next === old ? old : { ...next, resolved: old.resolved, stored: old.stored })
           }
           if (draft) draft = { ...map(draft), id: draft.id, backward: draft.backward }
           if (parked) parked = { ...map(parked), id: parked.id, backward: parked.backward }
@@ -188,14 +200,8 @@ export function createNoteComments() {
           return { anchors, active, draft, parked, bookmark, decorations, ui,
             edited: change.identities.size ? undefined : new Set(change.edited.keys()) }
         }
-        if (action && "threads" in action) {
-          const lookup = commentLookup(tr.doc)
-          anchors = new Map(action.threads.map(({ id, range, resolved }) => {
-            const old = anchors.get(id)
-            const location = old && reuse(old, range) ? old : locateComment(tr.doc, range, revision, lookup)
-            return [id, { ...location, resolved }]
-          }))
-          if (action.restore) parked = { ...locateComment(tr.doc, action.restore, revision, lookup), id: ++nextId }
+        if (action && "anchors" in action) {
+          ({ anchors, draft, parked } = action)
           if (active !== null && !anchors.has(active)) { active = null; bookmark = undefined }
         }
         if (action && "open" in action) {
@@ -256,34 +262,49 @@ export function createNoteComments() {
   function sync() {
     clearTimeout(timer)
     if (!view || view.isDestroyed) return
-    if (view.composing) {
-      timer = setTimeout(sync, 40)
-      return
-    }
+    if (view.composing) { timer = setTimeout(sync, 40); return }
     if (reset) {
       reset = false
       send({ reset: true })
     }
-    const threads = pending, anchors = read()?.anchors
+    const state = read()
+    if (!pending || !state) return
+    const { threads, revision: next } = pending, { doc } = view.state, lookup = commentLookup(doc)
     pending = undefined
-    if (!threads || !anchors) return
-    const restore = !read()?.draft && !read()?.parked ? store.get("new")?.range : undefined
-    const unchanged = !restore && anchors.size === threads.length && threads.every(t => {
-      const old = anchors.get(t.id)
-      return old && old.resolved === t.resolved && reuse(old, t.range)
-    })
-    if (!unchanged) send({ threads, restore })
-    previousRevision = revision
+    const unlocated = (old: LocatedComment) => old.status !== "attached" && !old.remembered
+    let { draft, parked } = state
+    const current = draft ?? parked, saved = store.get("new")?.range
+    if (saved && (!current || unlocated(current) && (revision !== next || !equalRange(current.range, saved)))) {
+      const item = { ...current, ...locateComment(doc, saved, lookup), id: current?.id ?? ++nextId }
+      if (draft) draft = item
+      else parked = item
+    }
+    let changed = draft !== state.draft || parked !== state.parked || threads.length !== state.anchors.size
+    const anchors = new Map<string, Tracked>()
+    for (const { id, range, resolved } of threads) {
+      const old = state.anchors.get(id)
+      const same = old && equalRange(old.stored, range) && (revision === next || !unlocated(old))
+      if (same && old.resolved === resolved) { anchors.set(id, old); continue }
+      changed = true
+      const acknowledged = range && equalRange(proposed.get(id) ?? null, range)
+      if (acknowledged) proposed.delete(id)
+      const keep = same || old?.status === "attached" || old?.status === "detached" && range?.detached ||
+        old?.remembered && acknowledged
+      anchors.set(id, { ...(keep ? old : locateComment(doc, range, lookup)), resolved, stored: range })
+    }
+    revision = next
+    if (changed) send({ anchors, draft, parked })
   }
   return {
     extension: createExtension({ key: "one-comments", prosemirrorPlugins: [plugin] }),
-    start, activate, close, discard, drafts, draftRange,
+    start, activate, close, discard, drafts, draftRange: () => liveRange(read()?.draft), savedRanges,
     resumeDraft: reopenDraft,
     getSnapshot: () => reset ? null : read(),
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     get view() { return view },
     disconnect() {
       saveDraftRange()
+      proposed.clear()
       canComment = false
       resumeDraft = pending = undefined
       reset = !!view
@@ -293,10 +314,9 @@ export function createNoteComments() {
     connect(threads: readonly NoteCommentThread[], allowed: boolean, focusDraft?: () => boolean,
       savedRevision?: string, draftStore: NoteCommentDraftStore = drafts) {
       store = draftStore
-      revision = savedRevision
       canComment = allowed
       resumeDraft = focusDraft
-      pending = threads
+      pending = { threads, revision: savedRevision }
       sync()
       return () => { pending = undefined }
     },

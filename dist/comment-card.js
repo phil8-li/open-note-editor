@@ -383,7 +383,7 @@ function Card(props) {
   }
   function change(next) {
     setDraft(next);
-    const value = composing && thread.range ? { ...next, range: thread.range } : next;
+    const value = composing && thread.range ? { ...next, range: drafts?.get(draftId)?.range ?? thread.range } : next;
     drafts?.set(draftId, next.body.trim() ? value : void 0);
     if (failed?.kind === "send") setFailed(void 0);
   }

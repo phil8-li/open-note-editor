@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { createRoot } from "react-dom/client"
 import { Button } from "@phil8-li/open-design-system/react/button"
 import { Moon, Play, RotateCcw, Sun, UploadCloudIcon } from "@phil8-li/open-icon-library/react"
-import { DemoComments } from "./demo-comments.tsx"
+import { useDemoComments } from "./demo-comments.tsx"
 import { createNoteComments } from "../src/comments.tsx"
 import { NoteEditor } from "../src/note-editor.tsx"
 import {
@@ -723,12 +723,14 @@ function Demo() {
 
   // Capture a new seed only on a note switch or reset. Normal edits need no React work.
   const initialBlocks = useMemo(() => drafts.current.get(note.id) ?? note.blocks, [note.id, resetVersion])
+  const { layer, saveRanges } = useDemoComments(comments, note.id)
   const save = useCallback((snapshot: NoteEditorSnapshot) => {
+    saveRanges()
     drafts.current.set(note.id, snapshot.blocks)
     const records = snapshot.voiceRecords
     if (!records || (records.length === note.records.length && records.every((record, i) => record === note.records[i]))) return
     setNotes(current => current.map(entry => entry.id === note.id ? { ...entry, records } : entry))
-  }, [note])
+  }, [note, saveRanges])
 
   const resetCurrentNote = () => {
     clearReplayAnticipation()
@@ -981,7 +983,7 @@ function Demo() {
           editorRef={editorRef}
           onComment={mobile ? undefined : comments.start}
           onChange={save} />
-        <DemoComments controller={comments} noteId={note.id} />
+        {layer}
       </div>
       {!isVoiceTab && !mobile && voiceBar}
     </article>

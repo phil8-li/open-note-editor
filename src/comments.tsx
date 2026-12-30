@@ -16,7 +16,7 @@ export type NoteCommentsProps = NoteCommentOptions & {
   controller: NoteCommentsController
   threads: readonly NoteCommentThread[]
   margin?: HTMLElement | null
-  /** The saved revision matching this document. Omit while edits are unsaved. */
+  /** Change when loading another saved document to retry unlocated ranges. */
   revision?: string
   labels?: Partial<NoteCommentLabels>
 }

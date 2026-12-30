@@ -1,7 +1,9 @@
 import type { ReactNode } from "react"
 import type { Node } from "@tiptap/pm/model"
 import type { Transaction } from "@tiptap/pm/state"
+import { isHistoryTransaction } from "@tiptap/pm/history"
 import { AttrStep } from "@tiptap/pm/transform"
+import { sha256 } from "./engine/digest.ts"
 import type { NoteAnchor } from "./engine/anchors.ts"
 
 type Point = Pick<NoteAnchor, "blockId" | "offset">
@@ -11,10 +13,8 @@ export type NoteCommentRange = {
   start: Point
   end: Point
   quote: string
-  before: string
-  after: string
-  unique: boolean
-  revision?: string
+  fingerprint: string
+  detached?: true
 }
 export type NoteCommentPerson = { id: string; name: string; kind: "person" | "assistant"; avatar?: ReactNode }
 export type NoteCommentDraft = { body: string; mentions?: { start: number; end: number; id: string }[] }
@@ -93,11 +93,6 @@ export function insertCommentMention(draft: NoteCommentDraft, start: number, end
 
 const leaf = (node: Node) => node.type.name === "hardBreak" ? "\n" : "\ufffc"
 const quoteAt = (doc: Node, from: number, to: number) => doc.textBetween(from, to, "\n", leaf)
-const only = (text: string, part: string) => {
-  const index = text.indexOf(part)
-  return index >= 0 && text.indexOf(part, index + 1) < 0 ? index : -1
-}
-
 type Block = { node: Node; pos: number }
 function blockAt(doc: Node, pos: number): Block | null {
   const p = doc.resolve(pos)
@@ -111,21 +106,30 @@ function blockAt(doc: Node, pos: number): Block | null {
 const point = (block: Block, pos: number): Point => ({ blockId: block.node.attrs.id, offset: pos - block.pos })
 const body = ({ node }: Block) => quoteAt(node.firstChild!, 0, node.firstChild!.content.size)
 
-/** Capture a complete storage range at creation or when saving mapped positions. */
-export function commentRange(doc: Node, from: number, to: number, revision?: string): NoteCommentRange | null {
+const fingerprints = new WeakMap<Node, WeakMap<Node, string>>()
+function fingerprint(a: Block, b: Block) {
+  let ends = fingerprints.get(a.node)
+  if (!ends) fingerprints.set(a.node, ends = new WeakMap())
+  let hash = ends.get(b.node)
+  if (!hash) {
+    const text = a.pos === b.pos ? body(a) : body(a) + "\n" + body(b)
+    hash = Array.from(sha256(text).subarray(0, 4), word => word.toString(16).padStart(8, "0")).join("")
+    ends.set(b.node, hash)
+  }
+  return hash
+}
+
+/** Capture a quote and the SHA-256 fingerprint of its endpoint text. */
+export function commentRange(doc: Node, from: number, to: number): NoteCommentRange | null {
   if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from >= to || to > doc.content.size) return null
   const a = blockAt(doc, from), b = blockAt(doc, to)
   if (!a || !b) return null
   const quote = quoteAt(doc, from, to)
   if (!quote) return null
-  const start = point(a, from), end = point(b, to)
-  const before = quoteAt(doc, a.pos, from).slice(-64).replace(/^[\uDC00-\uDFFF]/, "")
-  const after = quoteAt(doc, to, b.pos + b.node.firstChild!.content.size).slice(0, 64).replace(/[\uD800-\uDBFF]$/, "")
-  return { version: 1, start, end, quote, before, after, unique: a.pos === b.pos && only(body(a), quote) >= 0,
-    ...(revision !== undefined && { revision }) }
+  return { version: 1, start: point(a, from), end: point(b, to), quote, fingerprint: fingerprint(a, b) }
 }
 
-type Endpoint = Point & { content: Node["content"] }
+type Endpoint = Point & { content: Node["content"]; removed?: true }
 export type LocatedComment = {
   status: "attached" | "changed" | "detached"
   from: number
@@ -164,23 +168,19 @@ function attached(range: NoteCommentRange, from: number, to: number,
   return result
 }
 
-export function locateComment(doc: Node, range: NoteCommentRange | null, revision?: string, lookup = commentLookup(doc)): LocatedComment {
-  if (!range || range.version !== 1) return missing(range, !range)
-  const { start, end, quote, before, after, unique } = range
+export const equalRange = (a: NoteCommentRange | null, b: NoteCommentRange | null) => a === b || !!a && !!b &&
+  a.version === 1 && b.version === 1 && a.fingerprint === b.fingerprint && a.detached === b.detached &&
+  a.quote === b.quote && a.start.blockId === b.start.blockId && a.start.offset === b.start.offset &&
+  a.end.blockId === b.end.blockId && a.end.offset === b.end.offset
+
+export function locateComment(doc: Node, range: NoteCommentRange | null, lookup = commentLookup(doc)): LocatedComment {
+  if (!range || range.detached) return missing(range, true)
+  if (range.version !== 1) return missing(range, false)
+  const { start, end } = range
   const a = lookup(start.blockId), b = lookup(end.blockId)
   if (!a || !b) return missing(range, a === undefined || b === undefined)
-  if (!quote || a.pos > b.pos || !Number.isInteger(start.offset) || !Number.isInteger(end.offset)) return missing(range, false)
   const from = a.pos + start.offset, to = b.pos + end.offset
-  const exact = start.offset >= 0 && end.offset >= 0 && start.offset <= a.node.firstChild!.content.size &&
-    end.offset <= b.node.firstChild!.content.size && from < to && quoteAt(doc, from, to) === quote
-  if (exact && (a !== b || revision !== undefined && revision === range.revision)) return attached(range, from, to)
-  if (a === b && a.node.firstChild!.inlineContent) {
-    const text = body(a)
-    const context = only(text, before + quote + after)
-    const offset = context >= 0 ? context + before.length : unique ? only(text, quote) : -1
-    if (offset >= 0) return attached(range, a.pos + offset, a.pos + offset + quote.length)
-  }
-  return missing(range, false)
+  return equalRange(range, commentRange(doc, from, to)) ? attached(range, from, to) : missing(range, false)
 }
 
 // Use the original coordinate space for the fast path, even for multiple steps.
@@ -217,7 +217,11 @@ export function commentChanges(tr: Transaction) {
       } else if (!edited.has(b.node.attrs.id)) edited.set(b.node.attrs.id, b.node)
     })
   }
-  return { from, to, identities, edited, delta: tr.doc.content.size - tr.before.content.size, lookup: commentLookup(tr.doc) }
+  const origin: Transaction = tr.getMeta("appendedTransaction") ?? tr
+  const collaborativeUndo = origin.getMeta("y-sync$")?.isUndoRedoOperation === true
+  const history = isHistoryTransaction(origin) || collaborativeUndo
+  const replaced = from <= 1 && to >= tr.before.content.size - 1
+  return { from, to, identities, edited, history, replaced, collaborativeUndo, before: commentLookup(tr.before), delta: tr.doc.content.size - tr.before.content.size, lookup: commentLookup(tr.doc) }
 }
 
 function remember(doc: Node, pos: number): Endpoint {
@@ -226,49 +230,57 @@ function remember(doc: Node, pos: number): Endpoint {
 }
 
 export function mapComment(old: LocatedComment, tr: Transaction, change = commentChanges(tr)): LocatedComment {
-  const { range } = old
+  const { range, remembered: memory, status } = old
   if (!range || !tr.docChanged || range.version !== 1) return old
-  const { identities, edited, lookup } = change
-  const memory = old.remembered
-  const structural = identities.has(old.moved?.[0] ?? range.start.blockId) ||
-    identities.has(old.moved?.[1] ?? range.end.blockId)
-  const retry = memory?.some(p => identities.has(p.blockId) || edited.get(p.blockId)?.content.eq(p.content))
-  if (old.from < 0 && !retry) {
-    // A range that never loaded has no live span or block contents to restore.
-    if (structural && !memory) return missing(range, lookup(range.start.blockId) === undefined || lookup(range.end.blockId) === undefined)
-    return old
+  const { identities, lookup, history, delta } = change
+  if (!memory && status !== "attached") return change.replaced ? locateComment(tr.doc, range, lookup) : old
+  if (status === "detached" && memory) {
+    // A history transaction may undo an edit on a *different* paragraph
+    // with the same id and text. Local undo restores the removed fragment.
+    // Collaborative undo can rebuild it, but must bring back a missing id.
+    if (!history || memory.some(p => p.removed && (
+      !identities.has(p.blockId) || change.before(p.blockId) !== undefined ||
+      (!change.collaborativeUndo && lookup(p.blockId)?.node.content !== p.content)
+    ))) return old
   }
-  if (!structural && !retry) {
+  const first = old.moved?.[0] ?? range.start.blockId, last = old.moved?.[1] ?? range.end.blockId
+  if (!memory && !identities.has(first) && !identities.has(last)) {
     if (old.to < change.from) return old
-    if (old.from > change.to) {
-      const { delta } = change
-      return delta ? { ...old, from: old.from + delta, to: old.to + delta } : old
-    }
+    if (old.from > change.to) return delta ? { ...old, from: old.from + delta, to: old.to + delta } : old
   }
-  const side = old.status === "attached" ? 1 : -1
-  let from = old.from < 0 ? -1 : tr.mapping.map(old.from, side)
-  let to = old.to < 0 ? -1 : tr.mapping.map(old.to, -side)
-  if (from > to) [from, to] = [to, from]
-  // A lost block has no mapped text span. Its replacement must prove identity.
-  const left = from >= 0 && blockAt(tr.doc, from), right = to >= 0 && blockAt(tr.doc, to)
-  if (left && right && from < to && quoteAt(tr.doc, from, to) === range.quote) {
-    const first = left.node.attrs.id, last = right.node.attrs.id
-    if ((!identities.has(first) || lookup(first)) && (!identities.has(last) || lookup(last))) {
-      return attached(range, from, to, first, last)
-    }
+
+  // A join removes the opening tokens of the old block. An id change alone does not.
+  function mappedId(pos: number, previous: number, id: string) {
+    const next = blockAt(tr.doc, pos)?.node.attrs.id
+    if (!next || identities.has(next) && !lookup(next)) return
+    if (next === id || lookup(id)) return next
+    const before = blockAt(tr.before, previous)
+    if (before && tr.mapping.mapResult(before.pos - 1).deletedAcross) return next
   }
+  const side = memory ? -1 : 1
+  const from = old.from < 0 ? -1 : tr.mapping.map(old.from, side)
+  const to = old.to < 0 ? -1 : tr.mapping.map(old.to, -side)
+  const recover = !memory || history && (old.from < 0 || old.from <= change.to && old.to >= change.from)
+  if (recover && from >= 0 && from < to &&
+      quoteAt(tr.doc, from, to) === range.quote) {
+    const a = mappedId(from, old.from, first), b = mappedId(to, old.to, last)
+    if (a && b) return attached(range, from, to, a, b)
+  }
+
   const remembered = memory ?? [remember(tr.before, old.from), remember(tr.before, old.to)]
   const [start, end] = remembered
-  if (identities.size || retry) {
+  if (remembered.some(p => identities.has(p.blockId) || recover && change.edited.get(p.blockId)?.content.eq(p.content))) {
     const a = lookup(start.blockId), b = lookup(end.blockId)
-    if (!a || !b) return { ...missing(range, a === undefined || b === undefined), remembered }
-    if (a.node.content.eq(start.content) && b.node.content.eq(end.content)) {
-      const first = a.pos + start.offset, last = b.pos + end.offset
-      if (first < last && quoteAt(tr.doc, first, last) === range.quote) return attached(range, first, last, start.blockId, end.blockId)
+    if (!a || !b) return {
+      ...missing(range, a === undefined || b === undefined),
+      remembered: [a === undefined ? { ...start, removed: true } : start, b === undefined ? { ...end, removed: true } : end],
+    }
+    if (recover && a.node.content.eq(start.content) && b.node.content.eq(end.content)) {
+      const left = a.pos + start.offset, right = b.pos + end.offset
+      if (left < right && quoteAt(tr.doc, left, right) === range.quote) return attached(range, left, right, start.blockId, end.blockId)
     }
   }
-  if (!left || !right) from = to = -1
-  return { status: "changed", range, from, to, remembered }
+  return { status: status === "detached" ? status : "changed", range, from, to, remembered }
 }
 
 export function innermostComment(spans: Map<string, { from: number; to: number }>, pos: number) {

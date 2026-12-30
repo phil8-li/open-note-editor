@@ -126,7 +126,7 @@ node --input-type=module -e 'import * as core from "@phil8-li/open-note-editor/c
 
 Expected output: `function function`.
 
-- **In a cloned repository (Option C):** run the build and all JavaScript tests (`45` files, `638` test cases):
+- **In a cloned repository (Option C):** run the build and all JavaScript tests (`45` files, `646` test cases):
 
 ```sh
 npm test

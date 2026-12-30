@@ -56,22 +56,23 @@ A `NoteCommentThread` has a stable string `id`, a nullable `range`, a boolean `r
   "start": { "blockId": "a", "offset": 6 },
   "end": { "blockId": "a", "offset": 9 },
   "quote": "cat",
-  "before": "cat / ",
-  "after": "",
-  "unique": false,
-  "revision": "r7"
+  "fingerprint": "71376052213718ade5cb6d630005bc25"
 }
 ```
 
-Offsets are ProseMirror content offsets, end exclusive. Text uses UTF-16 units. `quote` is complete, with newlines for block and hard breaks and one object replacement character per other inline leaf. `before` and `after` hold up to 64 UTF-16 units within the respective endpoint blocks, without splitting a surrogate pair. `unique` records whether the quote occurred just once in its block at creation.
+Offsets count ProseMirror content units from the start of each block, end exclusive. Text uses UTF-16 units. The full `quote` uses LF for block boundaries and hard breaks, and U+FFFC for every other inline atom.
 
-The host may supply an opaque `revision` string. Pass it to `NoteComments` only while the document equals that saved revision. Use `undefined` while edits are unsaved. Two absent revisions never prove a match.
+For `fingerprint`, take the entire inline text of the start block, ignoring marks and child blocks. Use LF (U+000A) for a hard break and U+FFFC for any other inline atom. If the end block differs, append one LF and the entire inline text of the end block. Include no intervening blocks, ids or extra separators. Without trimming or normalizing, encode as UTF-8, compute SHA-256 and keep the first 32 lowercase hexadecimal characters.
 
-On load, both block ids must occur exactly once. In one block the editor accepts exact offsets and text at the same revision, a single occurrence of the full context and quote, or a quote that was unique and still occurs once. A range crossing blocks must match the full quote between its endpoints, including intervening blocks. A missing block or null range is detached. Ambiguity, unknown versions and mismatches show “The original text changed” and disable Replace. Deleting “ / cat” in the example leaves the comment changed on reload.
+On load, `detached: true`, a null range or a missing block means detached. Attachment requires unique endpoint ids, the matching fingerprint and the exact quote at the stored offsets. All other cases are changed. The editor never searches for a match.
 
-During editing, the editor maps the span and checks its text. If it changes, the editor waits for the quote to return in the mapped span or for the uniquely identified endpoint blocks to regain their exact content and the quote at the last attached offsets. Moving an unchanged block and undoing a deletion can both restore a highlight. The editor never searches for another copy during typing.
+## Saving a snapshot
 
-Read live `from`, `to` and `status` from `controller.getSnapshot()?.anchors.get(id)`. The stored `range` stays at its original capture. At save time, use `commentRange(doc, from, to, revision)` on that same document for attached threads and preserve the original `unique` flag. Retain the previous range and its revision for changed or detached threads. A host can subscribe with `controller.subscribe(listener)`.
+Call `controller.savedRanges(doc)` synchronously with the snapshot, using the same `controller.view.state.doc` object. A stale document returns an empty array. Merge the returned `{ id, range }` updates into the threads, save both together and pass the updated threads back. Include resolved threads. Send one snapshot at a time and pass the acknowledged ranges back before taking the next snapshot. A late acknowledgement preserves edits made during the save. Even an edit after the quote can change its fingerprint. The call also updates the new draft in its store.
+
+Live highlights follow edits, including splits, joins and moves. Deleting a block saves its old range with `detached: true`. Editing the quote marks it changed and produces no update. Only undo or redo can restore a locally lost highlight. For a deleted paragraph the history transaction must bring back a missing id. Local history must restore the original content fragment, while collaborative undo may reconstruct it. Saving a restored range clears the flag. Read positions and status from `controller.getSnapshot()?.anchors.get(id)` or subscribe with `controller.subscribe(listener)`.
+
+Incoming ranges never displace a live highlight. When loading another saved document, change the optional `revision` prop to retry unresolved ranges without local history. The document and ranges may arrive in either order.
 
 ## Drafts
 

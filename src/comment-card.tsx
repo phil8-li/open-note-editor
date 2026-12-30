@@ -337,7 +337,7 @@ function Card(props: NoteCommentCardProps) {
   }
   function change(next: NoteCommentDraft) {
     setDraft(next)
-    const value = composing && thread.range ? { ...next, range: thread.range } : next
+    const value = composing && thread.range ? { ...next, range: drafts?.get(draftId)?.range ?? thread.range } : next
     drafts?.set(draftId, next.body.trim() ? value : undefined)
     if (failed?.kind === "send") setFailed(undefined)
   }

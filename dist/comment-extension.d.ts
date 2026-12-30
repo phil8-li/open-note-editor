@@ -1,8 +1,10 @@
+import type { Node } from "@tiptap/pm/model";
 import { Plugin, type SelectionBookmark } from "@tiptap/pm/state";
 import { DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { type NoteCommentDraftStore, type LocatedComment, type NoteCommentRange, type NoteCommentThread } from "./comment-model.ts";
 type Tracked = LocatedComment & {
     resolved: boolean;
+    stored: NoteCommentRange | null;
 };
 type Creation = LocatedComment & {
     id: number;
@@ -18,7 +20,7 @@ type Snapshot = {
     bookmark?: SelectionBookmark;
     decorations: DecorationSet;
 };
-/** One controller per editor. Pass its extension at mount and call start() from a selection action. */
+/** Install one controller per editor and call savedRanges(doc) with each snapshot. */
 export declare function createNoteComments(): {
     extension: import("@blocknote/core").ExtensionFactoryInstance<{
         readonly key: "one-comments";
@@ -30,6 +32,10 @@ export declare function createNoteComments(): {
     discard: (id: number) => void;
     drafts: NoteCommentDraftStore;
     draftRange: () => NoteCommentRange | null;
+    savedRanges: (doc: Node) => {
+        id: string;
+        range: NoteCommentRange;
+    }[];
     resumeDraft: () => boolean;
     getSnapshot: () => Snapshot | null | undefined;
     subscribe(listener: () => void): () => void;

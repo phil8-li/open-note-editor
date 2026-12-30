@@ -104,7 +104,7 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 
 | Name | Kind | Entries | About |
 | --- | --- | --- | --- |
-| `createNoteComments` | function | `./comments` | One controller per editor. |
+| `createNoteComments` | function | `./comments` | Install one controller per editor and call savedRanges(doc) with each snapshot. |
 | `NoteCommentsController` | type | `./comments` |  |
 
 ## src/comment-model
@@ -112,7 +112,7 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | Name | Kind | Entries | About |
 | --- | --- | --- | --- |
 | `commentParts` | function | `./comments` | Split plain text into literal and mentioned runs. |
-| `commentRange` | function | `./comments` | Capture a complete storage range at creation or when saving mapped positions. |
+| `commentRange` | function | `./comments` | Capture a quote and the SHA-256 fingerprint of its endpoint text. |
 | `layoutCommentCards` | function | `./comments` | Place cards around the active line, shifting overflowing predecessors below it. |
 | `NoteCommentDraft` | type | `./comments` |  |
 | `NoteCommentDraftStore` | type | `./comments` |  |

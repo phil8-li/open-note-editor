@@ -1,5 +1,7 @@
 // src/comment-model.ts
+import { isHistoryTransaction } from "@tiptap/pm/history";
 import { AttrStep } from "@tiptap/pm/transform";
+import { sha256 } from "./engine/digest.js";
 function commentParts({ body: body2, mentions }) {
   const runs = [];
   let cursor = 0;
@@ -33,10 +35,6 @@ function insertCommentMention(draft, start, end, person) {
 }
 var leaf = (node) => node.type.name === "hardBreak" ? "\n" : "\uFFFC";
 var quoteAt = (doc, from, to) => doc.textBetween(from, to, "\n", leaf);
-var only = (text, part) => {
-  const index = text.indexOf(part);
-  return index >= 0 && text.indexOf(part, index + 1) < 0 ? index : -1;
-};
 function blockAt(doc, pos) {
   const p = doc.resolve(pos);
   if (!p.parent.inlineContent) return null;
@@ -48,25 +46,25 @@ function blockAt(doc, pos) {
 }
 var point = (block, pos) => ({ blockId: block.node.attrs.id, offset: pos - block.pos });
 var body = ({ node }) => quoteAt(node.firstChild, 0, node.firstChild.content.size);
-function commentRange(doc, from, to, revision) {
+var fingerprints = /* @__PURE__ */ new WeakMap();
+function fingerprint(a, b) {
+  let ends = fingerprints.get(a.node);
+  if (!ends) fingerprints.set(a.node, ends = /* @__PURE__ */ new WeakMap());
+  let hash = ends.get(b.node);
+  if (!hash) {
+    const text = a.pos === b.pos ? body(a) : body(a) + "\n" + body(b);
+    hash = Array.from(sha256(text).subarray(0, 4), (word) => word.toString(16).padStart(8, "0")).join("");
+    ends.set(b.node, hash);
+  }
+  return hash;
+}
+function commentRange(doc, from, to) {
   if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from >= to || to > doc.content.size) return null;
   const a = blockAt(doc, from), b = blockAt(doc, to);
   if (!a || !b) return null;
   const quote = quoteAt(doc, from, to);
   if (!quote) return null;
-  const start = point(a, from), end = point(b, to);
-  const before = quoteAt(doc, a.pos, from).slice(-64).replace(/^[\uDC00-\uDFFF]/, "");
-  const after = quoteAt(doc, to, b.pos + b.node.firstChild.content.size).slice(0, 64).replace(/[\uD800-\uDBFF]$/, "");
-  return {
-    version: 1,
-    start,
-    end,
-    quote,
-    before,
-    after,
-    unique: a.pos === b.pos && only(body(a), quote) >= 0,
-    ...revision !== void 0 && { revision }
-  };
+  return { version: 1, start: point(a, from), end: point(b, to), quote, fingerprint: fingerprint(a, b) };
 }
 function commentLookup(doc) {
   let blocks;
@@ -91,22 +89,15 @@ function attached(range, from, to, first = range.start.blockId, last = range.end
   if (first !== range.start.blockId || last !== range.end.blockId) result.moved = [first, last];
   return result;
 }
-function locateComment(doc, range, revision, lookup = commentLookup(doc)) {
-  if (!range || range.version !== 1) return missing(range, !range);
-  const { start, end, quote, before, after, unique } = range;
+var equalRange = (a, b) => a === b || !!a && !!b && a.version === 1 && b.version === 1 && a.fingerprint === b.fingerprint && a.detached === b.detached && a.quote === b.quote && a.start.blockId === b.start.blockId && a.start.offset === b.start.offset && a.end.blockId === b.end.blockId && a.end.offset === b.end.offset;
+function locateComment(doc, range, lookup = commentLookup(doc)) {
+  if (!range || range.detached) return missing(range, true);
+  if (range.version !== 1) return missing(range, false);
+  const { start, end } = range;
   const a = lookup(start.blockId), b = lookup(end.blockId);
   if (!a || !b) return missing(range, a === void 0 || b === void 0);
-  if (!quote || a.pos > b.pos || !Number.isInteger(start.offset) || !Number.isInteger(end.offset)) return missing(range, false);
   const from = a.pos + start.offset, to = b.pos + end.offset;
-  const exact = start.offset >= 0 && end.offset >= 0 && start.offset <= a.node.firstChild.content.size && end.offset <= b.node.firstChild.content.size && from < to && quoteAt(doc, from, to) === quote;
-  if (exact && (a !== b || revision !== void 0 && revision === range.revision)) return attached(range, from, to);
-  if (a === b && a.node.firstChild.inlineContent) {
-    const text = body(a);
-    const context = only(text, before + quote + after);
-    const offset = context >= 0 ? context + before.length : unique ? only(text, quote) : -1;
-    if (offset >= 0) return attached(range, a.pos + offset, a.pos + offset + quote.length);
-  }
-  return missing(range, false);
+  return equalRange(range, commentRange(doc, from, to)) ? attached(range, from, to) : missing(range, false);
 }
 function commentChanges(tr) {
   let from = Infinity, to = -1;
@@ -140,53 +131,58 @@ function commentChanges(tr) {
       } else if (!edited.has(b.node.attrs.id)) edited.set(b.node.attrs.id, b.node);
     });
   }
-  return { from, to, identities, edited, delta: tr.doc.content.size - tr.before.content.size, lookup: commentLookup(tr.doc) };
+  const origin = tr.getMeta("appendedTransaction") ?? tr;
+  const collaborativeUndo = origin.getMeta("y-sync$")?.isUndoRedoOperation === true;
+  const history = isHistoryTransaction(origin) || collaborativeUndo;
+  const replaced = from <= 1 && to >= tr.before.content.size - 1;
+  return { from, to, identities, edited, history, replaced, collaborativeUndo, before: commentLookup(tr.before), delta: tr.doc.content.size - tr.before.content.size, lookup: commentLookup(tr.doc) };
 }
 function remember(doc, pos) {
   const block = blockAt(doc, pos);
   return { ...point(block, pos), content: block.node.content };
 }
 function mapComment(old, tr, change = commentChanges(tr)) {
-  const { range } = old;
+  const { range, remembered: memory, status } = old;
   if (!range || !tr.docChanged || range.version !== 1) return old;
-  const { identities, edited, lookup } = change;
-  const memory = old.remembered;
-  const structural = identities.has(old.moved?.[0] ?? range.start.blockId) || identities.has(old.moved?.[1] ?? range.end.blockId);
-  const retry = memory?.some((p) => identities.has(p.blockId) || edited.get(p.blockId)?.content.eq(p.content));
-  if (old.from < 0 && !retry) {
-    if (structural && !memory) return missing(range, lookup(range.start.blockId) === void 0 || lookup(range.end.blockId) === void 0);
-    return old;
+  const { identities, lookup, history, delta } = change;
+  if (!memory && status !== "attached") return change.replaced ? locateComment(tr.doc, range, lookup) : old;
+  if (status === "detached" && memory) {
+    if (!history || memory.some((p) => p.removed && (!identities.has(p.blockId) || change.before(p.blockId) !== void 0 || !change.collaborativeUndo && lookup(p.blockId)?.node.content !== p.content))) return old;
   }
-  if (!structural && !retry) {
+  const first = old.moved?.[0] ?? range.start.blockId, last = old.moved?.[1] ?? range.end.blockId;
+  if (!memory && !identities.has(first) && !identities.has(last)) {
     if (old.to < change.from) return old;
-    if (old.from > change.to) {
-      const { delta } = change;
-      return delta ? { ...old, from: old.from + delta, to: old.to + delta } : old;
-    }
+    if (old.from > change.to) return delta ? { ...old, from: old.from + delta, to: old.to + delta } : old;
   }
-  const side = old.status === "attached" ? 1 : -1;
-  let from = old.from < 0 ? -1 : tr.mapping.map(old.from, side);
-  let to = old.to < 0 ? -1 : tr.mapping.map(old.to, -side);
-  if (from > to) [from, to] = [to, from];
-  const left = from >= 0 && blockAt(tr.doc, from), right = to >= 0 && blockAt(tr.doc, to);
-  if (left && right && from < to && quoteAt(tr.doc, from, to) === range.quote) {
-    const first = left.node.attrs.id, last = right.node.attrs.id;
-    if ((!identities.has(first) || lookup(first)) && (!identities.has(last) || lookup(last))) {
-      return attached(range, from, to, first, last);
-    }
+  function mappedId(pos, previous, id) {
+    const next = blockAt(tr.doc, pos)?.node.attrs.id;
+    if (!next || identities.has(next) && !lookup(next)) return;
+    if (next === id || lookup(id)) return next;
+    const before = blockAt(tr.before, previous);
+    if (before && tr.mapping.mapResult(before.pos - 1).deletedAcross) return next;
+  }
+  const side = memory ? -1 : 1;
+  const from = old.from < 0 ? -1 : tr.mapping.map(old.from, side);
+  const to = old.to < 0 ? -1 : tr.mapping.map(old.to, -side);
+  const recover = !memory || history && (old.from < 0 || old.from <= change.to && old.to >= change.from);
+  if (recover && from >= 0 && from < to && quoteAt(tr.doc, from, to) === range.quote) {
+    const a = mappedId(from, old.from, first), b = mappedId(to, old.to, last);
+    if (a && b) return attached(range, from, to, a, b);
   }
   const remembered = memory ?? [remember(tr.before, old.from), remember(tr.before, old.to)];
   const [start, end] = remembered;
-  if (identities.size || retry) {
+  if (remembered.some((p) => identities.has(p.blockId) || recover && change.edited.get(p.blockId)?.content.eq(p.content))) {
     const a = lookup(start.blockId), b = lookup(end.blockId);
-    if (!a || !b) return { ...missing(range, a === void 0 || b === void 0), remembered };
-    if (a.node.content.eq(start.content) && b.node.content.eq(end.content)) {
-      const first = a.pos + start.offset, last = b.pos + end.offset;
-      if (first < last && quoteAt(tr.doc, first, last) === range.quote) return attached(range, first, last, start.blockId, end.blockId);
+    if (!a || !b) return {
+      ...missing(range, a === void 0 || b === void 0),
+      remembered: [a === void 0 ? { ...start, removed: true } : start, b === void 0 ? { ...end, removed: true } : end]
+    };
+    if (recover && a.node.content.eq(start.content) && b.node.content.eq(end.content)) {
+      const left = a.pos + start.offset, right = b.pos + end.offset;
+      if (left < right && quoteAt(tr.doc, left, right) === range.quote) return attached(range, left, right, start.blockId, end.blockId);
     }
   }
-  if (!left || !right) from = to = -1;
-  return { status: "changed", range, from, to, remembered };
+  return { status: status === "detached" ? status : "changed", range, from, to, remembered };
 }
 function innermostComment(spans, pos) {
   let id = null, length = Infinity;
@@ -230,6 +226,7 @@ export {
   commentPopover,
   commentRange,
   editCommentDraft,
+  equalRange,
   innermostComment,
   insertCommentMention,
   layoutCommentCards,

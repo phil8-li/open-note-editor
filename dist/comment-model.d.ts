@@ -9,10 +9,8 @@ export type NoteCommentRange = {
     start: Point;
     end: Point;
     quote: string;
-    before: string;
-    after: string;
-    unique: boolean;
-    revision?: string;
+    fingerprint: string;
+    detached?: true;
 };
 export type NoteCommentPerson = {
     id: string;
@@ -89,10 +87,11 @@ type Block = {
     node: Node;
     pos: number;
 };
-/** Capture a complete storage range at creation or when saving mapped positions. */
-export declare function commentRange(doc: Node, from: number, to: number, revision?: string): NoteCommentRange | null;
+/** Capture a quote and the SHA-256 fingerprint of its endpoint text. */
+export declare function commentRange(doc: Node, from: number, to: number): NoteCommentRange | null;
 type Endpoint = Point & {
     content: Node["content"];
+    removed?: true;
 };
 export type LocatedComment = {
     status: "attached" | "changed" | "detached";
@@ -104,12 +103,17 @@ export type LocatedComment = {
     moved?: [string, string];
 };
 export declare function commentLookup(doc: Node): (id: string) => Block | null | undefined;
-export declare function locateComment(doc: Node, range: NoteCommentRange | null, revision?: string, lookup?: (id: string) => Block | null | undefined): LocatedComment;
+export declare const equalRange: (a: NoteCommentRange | null, b: NoteCommentRange | null) => boolean;
+export declare function locateComment(doc: Node, range: NoteCommentRange | null, lookup?: (id: string) => Block | null | undefined): LocatedComment;
 export declare function commentChanges(tr: Transaction): {
     from: number;
     to: number;
     identities: Set<string>;
     edited: Map<string, Node>;
+    history: boolean;
+    replaced: boolean;
+    collaborativeUndo: boolean;
+    before: (id: string) => Block | null | undefined;
     delta: number;
     lookup: (id: string) => Block | null | undefined;
 };
@@ -118,6 +122,10 @@ export declare function mapComment(old: LocatedComment, tr: Transaction, change?
     to: number;
     identities: Set<string>;
     edited: Map<string, Node>;
+    history: boolean;
+    replaced: boolean;
+    collaborativeUndo: boolean;
+    before: (id: string) => Block | null | undefined;
     delta: number;
     lookup: (id: string) => Block | null | undefined;
 }): LocatedComment;

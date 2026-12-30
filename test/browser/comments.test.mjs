@@ -12,10 +12,10 @@ import { TextSelection } from "@tiptap/pm/state"
 import { undoDepth, undo } from "@tiptap/pm/history"
 import { NoteEditor } from "@phil8-li/open-note-editor"
 import { NoteEditorSurface, useCreateNoteEditor } from "@phil8-li/open-note-editor/react"
-import { createNoteComments, NoteComments } from "@phil8-li/open-note-editor/comments"
+import { commentRange, createNoteComments, NoteComments } from "@phil8-li/open-note-editor/comments"
 
 const controller = createNoteComments()
-const host = window.host = { controller, errors: [], ready: false, reject: true, calls: 0 }
+const host = window.host = { controller, commentRange, errors: [], ready: false, reject: true, calls: 0 }
 window.addEventListener("error", e => host.errors.push(e.message))
 const extensions = [controller.extension]
 const initialBlocks = [{ id: "p", type: "paragraph", content: "Plan tomorrow" }]
@@ -279,6 +279,32 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
   assert.equal(await page.run(() => document.activeElement.id), "outside")
 })
 
+test("the highlight follows the live cat, rejects stale ranges and stays gone after id reuse", async t => {
+  const page = await openHost('import "sample:comments.tsx"', { "sample:comments.tsx": sample })
+  t.after(page.close)
+  assert.deepEqual(await page.run(async () => {
+    const { controller, commentRange, wait } = host, view = controller.view
+    view.dispatch(view.state.tr.insertText("cat / cat", 3, 16))
+    const range = commentRange(view.state.doc, 9, 12)
+    const thread = { id: "live", range, resolved: false, comments: [] }
+    const anchors = () => controller.getSnapshot().anchors
+    host.replaceThreads([thread])
+    await wait(() => anchors().has("live"))
+    view.dispatch(view.state.tr.insertText("cat / dog / ", 3))
+    host.replaceThreads([thread, { ...thread, id: "late" }])
+    await wait(() => anchors().has("late"))
+    const marks = () => [...view.dom.querySelectorAll(".one-comment-highlight")]
+    const [saved] = controller.savedRanges(view.state.doc)
+    const result = [marks().map(mark => view.posAtDOM(mark, 0)), anchors().get("late").status, saved.range.start.offset]
+    host.replaceThreads([{ ...thread, ...saved }])
+    await wait(() => !anchors().has("late"))
+    const block = view.state.doc.nodeAt(1)
+    view.dispatch(view.state.tr.delete(1, 1 + block.nodeSize))
+    view.dispatch(view.state.tr.insert(1, block))
+    return [...result, anchors().get("live").status, marks().length, controller.savedRanges(view.state.doc)[0].range.detached]
+  }), [[21], "changed", 18, "detached", 0, true])
+})
+
 test("demo retains mapped ranges across notes, refuses stale Replace and undoes one suggestion", async t => {
   const page = await openHost('import "sample:demo-comments.tsx"', { "sample:demo-comments.tsx": `
 import "@phil8-li/open-design-system/compiled-tailwind.css"
@@ -289,29 +315,29 @@ import { undo } from "@tiptap/pm/history"
 import { NoteEditor } from "@phil8-li/open-note-editor"
 import { createNoteComments } from "@phil8-li/open-note-editor/comments"
 import { noteBlocks } from "@phil8-li/open-note-editor/engine"
-import { DemoComments } from "./examples/demo-comments.tsx"
+import { useDemoComments } from "./examples/demo-comments.tsx"
+import { INITIAL_NOTES } from "./examples/demo.tsx"
 import "./examples/demo.css"
 
 const controller = createNoteComments()
 const extensions = [controller.extension]
-const initialBlocks = [
-  { id: "ed-p1", type: "paragraph", content: "“The eye tracks horizontal rhythm before decoding." },
-  { id: "ed-h3", type: "paragraph", content: "Open questions" },
-]
+const initialBlocks = INITIAL_NOTES[0].blocks.filter(b => ["ed-p1", "ed-h3"].includes(b.id))
 const host = window.host = { controller, ready: false, undo: () => {
   const view = controller.view
   undo(view.state, tr => view.dispatch(tr))
 } }
 function App() {
   const [note, setNote] = useState("editorial-essay")
+  const { layer, saveRanges } = useDemoComments(controller, note)
   host.switch = id => {
+    saveRanges()
     if (note === "editorial-essay") host.saved = noteBlocks(controller.view.state.doc)
     setNote(id)
   }
   return <>
     <NoteEditor noteId={note} extensions={extensions}
       initialBlocks={note === "other" ? [{ id: "other", type: "paragraph", content: "Other note" }] : host.saved ?? initialBlocks} />
-    <DemoComments controller={controller} noteId={note} />
+    {layer}
   </>
 }
 controller.subscribe(() => { if (controller.getSnapshot()?.anchors.size) host.ready = true })

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { applyNoteOperations } from "../src/engine/operations.ts"
 import {
   NoteComments, commentRange, type NoteCommentRange, type NoteCommentsController, type NoteCommentThread,
@@ -12,7 +12,7 @@ const lin: NoteCommentPerson = { id: "3", name: "林雨", kind: "person" }
 const now = () => new Date().toISOString()
 const seed: NoteCommentThread = {
   id: "rhythm", resolved: false,
-  range: { version: 1, before: "“The eye tracks ", after: " before it decodes", unique: true,
+  range: { version: 1, fingerprint: "491a50c3516b7437a6f15c5c3a1ac1fb",
     start: { blockId: "ed-p1", offset: 16 }, end: { blockId: "ed-p1", offset: 33 }, quote: "horizontal rhythm" },
   comments: [
     { id: "question", author: lin, createdAt: new Date(Date.now() - 180000).toISOString(),
@@ -23,7 +23,7 @@ const seed: NoteCommentThread = {
 }
 const failed: NoteCommentThread = {
   id: "questions", resolved: false,
-  range: { version: 1, before: "", after: "", unique: true,
+  range: { version: 1, fingerprint: "5e0a96ef86c219c391afd5f0a25827cf",
     start: { blockId: "ed-h3", offset: 0 }, end: { blockId: "ed-h3", offset: 14 }, quote: "Open questions" },
   comments: [
     { id: "example", author: me, createdAt: now(), body: "@Assistant What would you add?",
@@ -32,35 +32,20 @@ const failed: NoteCommentThread = {
   ],
 }
 
-export function DemoComments({ controller, noteId }: { controller: NoteCommentsController; noteId: string }) {
+export function useDemoComments(controller: NoteCommentsController, noteId: string) {
   const [margin, setMargin] = useState<HTMLElement | null>(null)
   const [notes, setNotes] = useState<Record<string, NoteCommentThread[]>>({ "editorial-essay": [seed, failed] })
   const [drafts] = useState(() => new Map<string, Map<string, (NoteCommentDraft & { range?: NoteCommentRange }) | undefined>>())
   if (!drafts.has(noteId)) drafts.set(noteId, new Map())
   const jobs = useRef(new Map<string, number>())
-  const update = (change: (threads: NoteCommentThread[]) => NoteCommentThread[]) =>
-    setNotes(all => ({ ...all, [noteId]: change(all[noteId] ?? []) }))
-  useLayoutEffect(() => {
-    // Keep the last mapped ranges even if the editor disconnects before cleanup.
-    let anchors = controller.getSnapshot()?.anchors, doc = controller.view?.state.doc
-    const unsubscribe = controller.subscribe(() => {
-      const current = controller.getSnapshot()?.anchors
-      if (current?.size) {
-        anchors = current
-        doc = controller.view?.state.doc
-      }
-    })
-    return () => {
-      unsubscribe()
-      if (anchors?.size) update(threads => threads.map(thread => {
-        const anchor = anchors?.get(thread.id)
-        if (!doc || anchor?.status !== "attached") return thread
-        const range = commentRange(doc, anchor.from, anchor.to)
-        if (!range || !thread.range) return thread
-        return { ...thread, range: { ...range, unique: thread.range.unique } }
-      }))
-    }
-  }, [controller, noteId])
+  const update = useCallback((change: (threads: NoteCommentThread[]) => NoteCommentThread[]) =>
+    setNotes(all => ({ ...all, [noteId]: change(all[noteId] ?? []) })), [noteId])
+  const saveRanges = useCallback(() => {
+    const doc = controller.view?.state.doc
+    if (!doc) return
+    const ranges = new Map(controller.savedRanges(doc).map(({ id, range }) => [id, range]))
+    if (ranges.size) update(threads => threads.map(t => ranges.has(t.id) ? { ...t, range: ranges.get(t.id)! } : t))
+  }, [controller, update])
   useEffect(() => {
     const timers = jobs.current
     return () => {
@@ -106,7 +91,7 @@ export function DemoComments({ controller, noteId }: { controller: NoteCommentsC
     return list
   }
   const resolve = (id: string, resolved: boolean) => update(threads => threads.map(t => t.id === id ? { ...t, resolved } : t))
-  return <>
+  const layer = <>
     <aside className="demo-comment-margin" ref={setMargin} aria-label="Comments" />
     <NoteComments key={noteId} controller={controller} drafts={drafts.get(noteId)} margin={margin} threads={notes[noteId] ?? []}
       mentions={[assistant, me, lin]} capabilities={{ comment: true, resolve: true, delete: true, applySuggestion: true }}
@@ -131,4 +116,5 @@ export function DemoComments({ controller, noteId }: { controller: NoteCommentsC
         answer(id)
       }} />
   </>
+  return { layer, saveRanges }
 }
