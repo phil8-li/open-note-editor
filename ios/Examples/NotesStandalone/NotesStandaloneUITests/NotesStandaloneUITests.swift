@@ -251,9 +251,9 @@ import XCTest
         // Without this, a swipe that never began would pass too.
         waits(any("demo.pop"), "label == %@", "canceled 1, finished 0")
         XCTAssertTrue(body.exists)
-        XCTAssertTrue(text("notes.editor.body").contains("Draft"))
+        waits(body, "value CONTAINS %@", "Draft")
         body.typeText("more ")
-        XCTAssertTrue(text("notes.editor.body").contains("Draft more"))
+        waits(body, "value CONTAINS %@", "Draft more")
         picture("canceled-swipe")
     }
 
