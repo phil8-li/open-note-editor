@@ -46,6 +46,7 @@ import XCTest
     }
 
     func testEditArchiveUndoReopen() {
+        app.launchEnvironment["NOTES_STANDALONE_UITEST_HOLD_UNDO"] = "1"
         launch()
         picture("library")
         openNote()
@@ -183,6 +184,7 @@ import XCTest
     }
 
     func testFormatReviewAndUndo() {
+        app.launchEnvironment["NOTES_STANDALONE_UITEST_HOLD_UNDO"] = "1"
         launch()
         openNote("2")
         tap("notes.command.auto-format")
@@ -249,9 +251,9 @@ import XCTest
         // Without this, a swipe that never began would pass too.
         waits(any("demo.pop"), "label == %@", "canceled 1, finished 0")
         XCTAssertTrue(body.exists)
-        XCTAssertTrue(text("notes.editor.body").contains("Draft"))
+        waits(body, "value CONTAINS %@", "Draft")
         body.typeText("more ")
-        XCTAssertTrue(text("notes.editor.body").contains("Draft more"))
+        waits(body, "value CONTAINS %@", "Draft more")
         picture("canceled-swipe")
     }
 

@@ -96,7 +96,7 @@ public struct NoteEditorSelection {
     /// Supply a keyboard replacement, or nil to return to system input.
     public func setInputView(_ panel: UIView?) {
         guard let controller, let view = controller.textView, view.inputView !== panel,
-              panel == nil || (view.isEditable && controller.session.isEditable && !controller.session.composition.isComposing) else { return }
+              panel == nil || (view.isEditable && controller.acceptsEdits && !controller.session.composition.isComposing) else { return }
         view.inputView = panel
         if view.isFirstResponder { view.reloadInputViews() }
     }
@@ -308,9 +308,12 @@ final class NoteTextView: UITextView {
         if textView.isFirstResponder { textView.reloadInputViews() }
     }
 
+    // Hosts can lock this editor while the underlying session remains writable.
+    fileprivate var acceptsEdits: Bool { !isEnded && renderer.isEditable && session.isEditable }
+
     private var canBookmark: Bool {
         guard let textView else { return false }
-        return !isEnded && !isApplying && dirty == nil && textView.isEditable && session.isEditable
+        return acceptsEdits && !isApplying && dirty == nil && textView.isEditable
             && !session.composition.isComposing && textView.markedTextRange == nil
             && textView.textStorage.length == projection.length
     }
@@ -411,8 +414,29 @@ final class NoteTextView: UITextView {
         guard let textView else { return }
         if renderer.isEditable != isEditable {
             renderer.isEditable = isEditable
-            if !isEditable { clearPanel() }
-            textView.isEditable = isEditable
+            if !isEditable {
+                // Drain composition against the locked renderer before a quick
+                // unlock or a rebind can accept provisional text as an edit.
+                if textView.markedTextRange != nil { textView.unmarkText() }
+                readBack()
+            }
+            if !isEditable && textView.isFirstResponder {
+                // Setting isEditable resigns the keyboard. Its layout callbacks can
+                // reenter SwiftUI during updateUIView. Reject edits immediately,
+                // then let UIKit dismiss the keyboard after this transaction.
+                DispatchQueue.main.async { [weak self, weak textView] in
+                    guard let self, let textView, !self.isEnded,
+                          self.textView === textView, !self.renderer.isEditable else { return }
+                    let binding = self.binding
+                    self.clearPanel() // reloadInputViews can synchronously rebind the controller.
+                    guard !self.isEnded, self.binding == binding, self.textView === textView,
+                          !self.renderer.isEditable else { return }
+                    textView.isEditable = false
+                }
+            } else {
+                if !isEditable { clearPanel() }
+                textView.isEditable = isEditable
+            }
             session.composition.whenSettled { [weak self] in self?.restyle() }
         }
     }
@@ -651,8 +675,8 @@ final class NoteTextView: UITextView {
 
     public func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         guard !isApplying else { return true }
+        guard acceptsEdits else { return false }
         if view.markedTextRange != nil { return true }   // Read when the composition ends.
-        guard session.isEditable else { return false }
         guard allowsEdit(range) else { return false }
         if projection.isSimple(from: range.location, to: range.location + range.length, text: text) {
             typed = range.location..<(range.location + range.length)
@@ -664,6 +688,7 @@ final class NoteTextView: UITextView {
     }
 
     fileprivate func allowsEdit(_ range: NSRange) -> Bool {
+        guard acceptsEdits else { return false }
         if needsSync { sync() }
         readBack()
         if projection.protectedLine(from: range.location, to: NSMaxRange(range)) != nil {
@@ -704,7 +729,7 @@ final class NoteTextView: UITextView {
 
     /// The old selection covers more than one block: take it out first, so that the composition stays in one paragraph.
     func willCompose() -> Bool {
-        guard let textView, session.isEditable else { return false }
+        guard let textView, acceptsEdits else { return false }
         if textView.markedTextRange != nil { return true }
         let range = textView.selectedRange
         guard allowsEdit(range) else { return false }
@@ -729,6 +754,9 @@ final class NoteTextView: UITextView {
     /// Reads the paragraphs that the text view changed. The storage is right, and only the note is behind.
     private func readBack() {
         guard let textView, let dirty, textView.markedTextRange == nil else { return }
+        // A keyboard may commit marked text without consulting the delegate.
+        // Restore the projection even if both strings have the same length.
+        guard acceptsEdits else { reset(); return }
         let typed = typed
         self.dirty = nil
         self.typed = nil
@@ -822,7 +850,7 @@ final class NoteTextView: UITextView {
 
     func apply(_ operations: @escaping @MainActor (NoteFile, NoteSelection) -> [NoteOperation]) {
         session.composition.whenSettled { [weak self] in
-            guard let self, !self.isEnded, self.session.isEditable else { return }
+            guard let self, self.acceptsEdits else { return }
             self.readBack()
             guard let selection = self.selection else { return }
             let list = operations(self.session.file, selection)
@@ -851,7 +879,7 @@ final class NoteTextView: UITextView {
     }
 
     private func togglePending(_ flag: NoteStyles.Flag) {
-        guard session.isEditable, let commands, let position = selection?.head else { return }
+        guard acceptsEdits, let commands, let position = selection?.head else { return }
         var styles = commands.pendingStyles ?? NoteEditing.styles(at: position, in: session.file)
         let isOn = !styles[flag]
         if flag == .code, isOn { styles = NoteStyles() }
@@ -863,7 +891,7 @@ final class NoteTextView: UITextView {
 
     private func travel(_ step: @escaping @MainActor (NoteDocumentSession) -> Void) {
         session.composition.whenSettled { [weak self] in
-            guard let self, !self.isEnded else { return }
+            guard let self, self.acceptsEdits else { return }
             self.readBack()
             step(self.session)
             self.sync(selection: self.session.selection)
@@ -873,7 +901,7 @@ final class NoteTextView: UITextView {
 
     func insert(_ blocks: [NoteBlock]) {
         session.composition.whenSettled { [weak self] in
-            guard let self, !self.isEnded else { return }
+            guard let self, self.acceptsEdits else { return }
             self.readBack()
             do {
                 try self.session.apply(NoteEditing.insertion(of: blocks, in: self.session.file, selection: self.session.selection))
@@ -885,7 +913,7 @@ final class NoteTextView: UITextView {
 
     /// The same commands in the menu of a text selection.
     public func textView(_ view: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-        guard range.length > 0, session.isEditable else { return UIMenu(children: suggestedActions) }
+        guard range.length > 0, acceptsEdits else { return UIMenu(children: suggestedActions) }
         let states = NoteEditing.states(in: session.file, selection: selection)
         let strings = renderer.strings
         let items: [(String, String, String)] = [
@@ -924,7 +952,7 @@ final class NoteTextView: UITextView {
     public func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard let textView else { return false }
         let point = touch.location(in: textView)
-        guard session.isEditable, session.composition.isComposing == false, let index = lineIndex(at: point) else { return false }
+        guard acceptsEdits, session.composition.isComposing == false, let index = lineIndex(at: point) else { return false }
         let line = projection.lines[index]
         return !line.isProtected && (isMarker(point, index) || line.block.access == .table)
     }
@@ -943,7 +971,7 @@ final class NoteTextView: UITextView {
     }
 
     func accessibilityActions() -> [UIAccessibilityCustomAction] {
-        guard let textView, session.isEditable else { return [] }
+        guard let textView, acceptsEdits else { return [] }
         let line = projection.lines[projection.lineIndex(at: textView.selectedRange.location)]
         if line.isProtected { return [] }
         if line.block.type == "checkListItem" {

@@ -9,6 +9,7 @@ import {
   readNoteFormatSources
 } from "../auto-format.js";
 import { checkChangedRanges, locateBlocks } from "../block-actions.js";
+import { operationsDigest } from "./digest.js";
 import { decodeNoteBlock, extractBlockBodyText } from "./document.js";
 import { hasOnlyKeys, isPlainObject, NoteOperationError, NoteProposalError } from "./errors.js";
 import {
@@ -20,7 +21,6 @@ import {
   isGraphemeBoundary,
   isValidId,
   textPlace,
-  MAX_INSERTED_BLOCKS,
   MAX_OPERATION_CHARS,
   MAX_OPERATIONS,
   measureJsonChars,
@@ -55,13 +55,21 @@ function hash53(input) {
   h2 = Math.imul(h2 ^ h2 >>> 16, 2246822507) ^ Math.imul(h1 ^ h1 >>> 13, 3266489909);
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
-function canonicalJson(value) {
+function canonicalJson(value, node = false, attrsOf) {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map((v) => v === void 0 ? "null" : canonicalJson(v)).join(",")}]`;
+  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v ?? null, node)).join(",")}]`;
   const obj = value;
   const parts = [];
   for (const key of Object.keys(obj).sort()) {
-    if (obj[key] !== void 0) parts.push(`${JSON.stringify(key)}:${canonicalJson(obj[key])}`);
+    let item = obj[key];
+    if (item === void 0) continue;
+    if (attrsOf && typeof item === "string" && item && (key === "preservedProps" || attrsOf === "preservedStyles" && key === "stringValue" || (attrsOf === "unknownBlock" || attrsOf === "unknownInline") && key === "payload")) {
+      try {
+        item = canonicalJson(JSON.parse(item));
+      } catch {
+      }
+    }
+    parts.push(`${JSON.stringify(key)}:${canonicalJson(item, node, node && key === "attrs" && obj.type)}`);
   }
   return `{${parts.join(",")}}`;
 }
@@ -70,27 +78,38 @@ function blockCanonicalData(node, includeChildren, includeId) {
   const out = {
     body: body ? { type: body.type.name, attrs: body.attrs, content: body.content.toJSON() ?? null } : null
   };
-  if (includeId) out.id = node.attrs.id ?? "";
+  const { id, ...attrs } = node.attrs;
+  if (Object.keys(attrs).length) out.attrs = attrs;
+  if (node.marks.length) out.containerMarks = node.marks.map((mark) => mark.toJSON());
+  if (body?.marks.length) out.marks = body.marks.map((mark) => mark.toJSON());
+  if (includeId) out.id = id ?? "";
   if (includeChildren && node.childCount > 1) {
-    const children = [];
-    for (let i = 1; i < node.childCount; i++) {
-      const g = node.child(i);
-      if (g.type.name === "blockGroup") g.forEach((c) => children.push(blockCanonicalData(c, true, true)));
-    }
-    if (children.length) out.children = children;
+    out.children = node.child(1).children.map((child) => blockCanonicalData(child, true, true));
   }
   return out;
 }
-function fingerprint(node, includeChildren) {
-  return hash53(canonicalJson(blockCanonicalData(node, includeChildren, false)));
+function sameNoteBlock(a, b) {
+  return a === b || canonicalJson(a.toJSON(), true) === canonicalJson(b.toJSON(), true);
 }
-function readFingerprint(op, block) {
-  if (op.type !== "replaceText" || !op.cell) return fingerprint(block, includesChildren(op));
+function fingerprint(node, includeChildren, normalize = true) {
+  return hash53(canonicalJson(blockCanonicalData(node, includeChildren, false), normalize));
+}
+function readFingerprint(op, block, later, normalize = true) {
+  if (op.type !== "replaceText" || !op.cell) return fingerprint(block, includesChildren(op), normalize);
   const place = textPlace(block, op.cell);
   if (!place) return "";
   const [r, c] = op.cell, table = block.firstChild, row = table.child(r);
-  const labels = [table.childCount, row.childCount, c ? row.firstChild.textContent : "", r ? table.firstChild.maybeChild(c)?.textContent ?? "" : ""];
-  return `${hash53(canonicalJson(place.body.toJSON()))}.${hash53(JSON.stringify(labels))}`;
+  const label = (y, x) => {
+    let value = table.child(y).maybeChild(x)?.textContent ?? "";
+    for (const { operation: edit } of later ?? []) {
+      if (edit.type !== "replaceText" || edit.id !== op.id || edit.cell?.[0] !== y || edit.cell[1] !== x) continue;
+      if (!value.startsWith(edit.text, edit.from)) return null;
+      value = value.slice(0, edit.from) + edit.expect + value.slice(edit.from + edit.text.length);
+    }
+    return value;
+  };
+  const labels = [table.childCount, row.childCount, c ? label(r, 0) : "", r ? label(0, c) : ""];
+  return `${hash53(canonicalJson(place.body.toJSON(), normalize))}.${hash53(canonicalJson(labels))}`;
 }
 var cellKey = (id, cell) => `${id}
 ${cell}`;
@@ -100,15 +119,25 @@ function referencedIds(op) {
   const a = "place" in op ? placeAnchor(op.place) : null;
   return { readIds: "ids" in op ? [...new Set(op.ids)] : "id" in op ? [op.id] : [], anchorIds: a ? [a] : [] };
 }
+function invalidProposal(message, options) {
+  throw new NoteProposalError("invalid-proposal", message, options);
+}
+function proposalAuthor(author) {
+  try {
+    return validateAuthor(author);
+  } catch (cause) {
+    invalidProposal("Invalid proposal author.", { cause });
+  }
+}
 function validateSources(sources, counters) {
   if (sources === void 0) return [];
-  if (!Array.isArray(sources)) throw new NoteProposalError("invalid-proposal", "Proposal sources must be an array.");
+  if (!Array.isArray(sources)) invalidProposal("Invalid sources.");
   if (sources.length > MAX_PROPOSAL_SOURCES) {
     throw new NoteProposalError("too-large", `Proposal exceeds ${MAX_PROPOSAL_SOURCES} sources.`);
   }
   const out = sources.map((s, i) => {
     if (!isPlainObject(s) || !hasOnlyKeys(s, SOURCE_KEYS) || !isValidId(s.id) || s.title !== void 0 && typeof s.title !== "string" || s.url !== void 0 && typeof s.url !== "string" || s.blockId !== void 0 && !isValidId(s.blockId)) {
-      throw new NoteProposalError("invalid-proposal", `Invalid source at index ${i}.`);
+      invalidProposal(`Invalid source at index ${i}.`);
     }
     return { id: s.id, ...s.title !== void 0 ? { title: s.title } : {}, ...s.url !== void 0 ? { url: s.url } : {}, ...s.blockId !== void 0 ? { blockId: s.blockId } : {} };
   });
@@ -123,39 +152,36 @@ function validateOpsAsProposal(ops, counters) {
   try {
     validateOperationsStatic(ops, counters);
   } catch (err) {
-    if (err instanceof NoteOperationError && err.code === "too-large") {
-      throw new NoteProposalError("too-large", err.message, { cause: err });
-    }
-    throw new NoteProposalError("invalid-proposal", err instanceof Error ? err.message : "Invalid operation.", { cause: err });
-  }
-  if (counters.blocks > MAX_INSERTED_BLOCKS || counters.chars > MAX_OPERATION_CHARS) {
-    throw new NoteProposalError("too-large", "Proposal exceeds block or character limit.");
+    const code = err instanceof NoteOperationError && err.code === "too-large" ? "too-large" : "invalid-proposal";
+    throw new NoteProposalError(code, err instanceof Error ? err.message : "Invalid operation.", { cause: err });
   }
 }
 function validateProposal(proposal, skipCachedOps = false) {
   if (!isPlainObject(proposal) || !hasOnlyKeys(proposal, PROPOSAL_KEYS) || proposal.version !== 1 || !isValidProposalId(proposal.id) || proposal.status !== "streaming" && proposal.status !== "ready" && proposal.status !== "cancelled" || !Array.isArray(proposal.hunks)) {
-    throw new NoteProposalError("invalid-proposal", "Invalid NoteProposal object.");
+    invalidProposal("Invalid NoteProposal object.");
   }
-  try {
-    validateAuthor(proposal.author);
-  } catch (cause) {
-    throw new NoteProposalError("invalid-proposal", "Invalid proposal author.", { cause });
-  }
+  proposalAuthor(proposal.author);
   const counters = { blocks: 0, chars: 0 };
   validateSources(proposal.sources, counters);
   if (proposal.hunks.length > MAX_OPERATIONS) throw new NoteProposalError("too-large", `Proposal exceeds ${MAX_OPERATIONS} hunks.`);
   if (!skipCachedOps) {
-    const ops = new Array(proposal.hunks.length);
+    const seen = /* @__PURE__ */ new Set();
+    const ops = [];
     for (let i = 0; i < proposal.hunks.length; i++) {
       const h = proposal.hunks[i];
-      if (!isPlainObject(h) || !hasOnlyKeys(h, HUNK_KEYS) || !isValidId(h.id) || !isPlainObject(h.base) || !Object.values(h.base).every((v) => typeof v === "string") || !Array.isArray(h.needs) || !h.needs.every(isValidId) || typeof h.open !== "boolean" || h.status !== "pending" && h.status !== "accepted" && h.status !== "rejected") {
-        throw new NoteProposalError("invalid-proposal", `Invalid hunk at index ${i}.`);
+      if (!isPlainObject(h) || !hasOnlyKeys(h, HUNK_KEYS) || !isValidId(h.id) || seen.has(h.id) || !isPlainObject(h.base) || !Object.values(h.base).every((v) => typeof v === "string") || !Array.isArray(h.needs) || !h.needs.every(isValidId) || typeof h.open !== "boolean" || h.status !== "pending" && h.status !== "accepted" && h.status !== "rejected") {
+        invalidProposal(`Invalid hunk at index ${i}.`);
       }
+      seen.add(h.id);
       ops[i] = h.operation;
     }
     validateOpsAsProposal(ops, counters);
   }
   return { proposal, counters };
+}
+function simulate(state, operation) {
+  const result = applyNoteOperations(state, [operation]);
+  return result.status === "applied" ? state.apply(result.transaction) : state;
 }
 function addSubtreeTouch(map, ancestorId, hunkId) {
   if (!ancestorId) return;
@@ -205,13 +231,10 @@ function recordTouched(op, hunkId, markTouch, subtreeTouchedBy, beforeMatches, d
       addSubtreeTouch(subtreeTouchedBy, cellKey(op.id, ""), hunkId);
     } else markTouch(op.id);
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false);
-  } else if (op.type === "remove") {
-    for (const id of op.ids) markTouch(id);
-    markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false);
   } else {
     for (const id of op.ids) markTouch(id);
     markAncestors(beforeMatches, hunkId, subtreeTouchedBy, false);
-    const anchor = placeAnchor(op.place);
+    const anchor = op.type === "move" && placeAnchor(op.place);
     if (anchor && docAfter) {
       const destMatches = locateBlocks(docAfter, [anchor]);
       markAncestors(destMatches, hunkId, subtreeTouchedBy, "inside" in op.place);
@@ -221,7 +244,8 @@ function recordTouched(op, hunkId, markTouch, subtreeTouchedBy, beforeMatches, d
 function collectNeeds(op, getDirect, subtreeTouchedBy) {
   const { readIds, anchorIds } = referencedIds(op);
   const needsSet = /* @__PURE__ */ new Set();
-  for (const id of /* @__PURE__ */ new Set([...readIds, ...anchorIds])) {
+  const ids = [...readIds, ...anchorIds];
+  for (const id of ids) {
     for (const dep of getDirect(id)) needsSet.add(dep);
   }
   if (op.type === "replaceText" && op.cell) {
@@ -230,7 +254,7 @@ function collectNeeds(op, getDirect, subtreeTouchedBy) {
       for (const dep of getDirect(cellKey(op.id, cell))) needsSet.add(dep);
     }
   } else {
-    for (const id of readIds) {
+    for (const id of ids) {
       for (const dep of subtreeTouchedBy.get(cellKey(id, "")) ?? []) needsSet.add(dep);
     }
   }
@@ -260,14 +284,9 @@ function acceptedNeedsForOperation(doc, earlierHunks, op) {
 }
 function createNoteProposal(input) {
   if (!isPlainObject(input) || !isValidProposalId(input.id)) {
-    throw new NoteProposalError("invalid-proposal", `Invalid proposal id: use 1..${MAX_PROPOSAL_ID_LENGTH} characters.`);
+    invalidProposal("Invalid proposal id.");
   }
-  let author;
-  try {
-    author = validateAuthor(input.author);
-  } catch (cause) {
-    throw new NoteProposalError("invalid-proposal", "Invalid proposal author.", { cause });
-  }
+  const author = proposalAuthor(input.author);
   return {
     version: 1,
     id: input.id,
@@ -278,24 +297,27 @@ function createNoteProposal(input) {
   };
 }
 function extendNoteProposal(proposal, doc, operations, options) {
-  const cached = isPlainObject(proposal) ? proposalSimCache.get(proposal) : void 0;
+  return extendProposal(proposal, doc, operations, options);
+}
+function extendProposal(proposal, doc, operations, options) {
+  doc = proposalRead.get(proposal) ?? doc;
+  const cached = proposalSimCache.get(proposal);
   const canReuseCache = Boolean(
-    cached && !cached.consumed && cached.doc === doc && Array.isArray(proposal.hunks) && proposal.hunks.length === cached.hunkCount
+    cached && !cached.consumed && Array.isArray(proposal.hunks) && proposal.hunks.length === cached.hunkCount
   );
   const { proposal: valid, counters: baseCounters } = validateProposal(proposal, canReuseCache);
   if (valid.status !== "streaming") throw new NoteProposalError("proposal-closed", `Proposal '${valid.id}' is ${valid.status}.`);
-  if (!Array.isArray(operations)) throw new NoteProposalError("invalid-proposal", "Operations must be an array.");
+  if (!Array.isArray(operations)) invalidProposal("Operations must be an array.");
   if (!operations.length) return valid;
   if (valid.hunks.length + operations.length > MAX_OPERATIONS) {
     throw new NoteProposalError("too-large", `Proposal exceeds ${MAX_OPERATIONS} hunks.`);
   }
-  const counters = canReuseCache ? { blocks: cached.counters.blocks, chars: cached.counters.chars } : baseCounters;
+  const counters = canReuseCache ? { ...cached.counters } : baseCounters;
   validateOpsAsProposal(operations, counters);
   let simState;
   let touchedBy;
   let subtreeTouchedBy;
   let existingIds;
-  const read = proposalRead.get(valid) ?? doc;
   const caughtUp = canReuseCache ? addTails(cached, valid) : null;
   if (caughtUp) {
     cached.consumed = true;
@@ -310,18 +332,16 @@ function extendNoteProposal(proposal, doc, operations, options) {
     existingIds = /* @__PURE__ */ new Set();
     for (const h of valid.hunks) {
       existingIds.add(h.id);
-      if (h.status !== "pending") continue;
+      if (h.status === "rejected") continue;
       const { readIds, anchorIds } = referencedIds(h.operation);
       const beforeMatches = locateBlocks(simState.doc, [...readIds, ...anchorIds]);
       try {
-        const applied = applyNoteOperations(simState, [h.operation]);
-        if (applied.status === "applied") simState = simState.apply(applied.transaction);
+        simState = simulate(simState, h.operation);
         recordTouched(h.operation, h.id, (key) => touchedBy.set(key, h.id), subtreeTouchedBy, beforeMatches, simState.doc);
       } catch {
       }
     }
   }
-  const changedByHunks = new Set(doc === read ? [] : valid.hunks.filter((h) => h.status === "accepted").flatMap((h) => referencedIds(h.operation).readIds));
   const nextHunks = [...valid.hunks];
   let seq = valid.hunks.length;
   const openFlag = Boolean(options?.open);
@@ -339,35 +359,32 @@ function extendNoteProposal(proposal, doc, operations, options) {
         () => `${valid.id}/${hunkId}/n${nestedSeq++}`,
         rawOp.type === "replace" ? rawOp.id : void 0
       );
-      preparedOp = rawOp.type === "insert" ? { type: "insert", place: rawOp.place, blocks: prep.blocks } : { type: "replace", id: rawOp.id, blocks: prep.blocks };
+      preparedOp = { ...rawOp, blocks: prep.blocks };
     }
     const { readIds, anchorIds } = referencedIds(preparedOp);
     const locatedMatches = locateBlocks(simState.doc, [...readIds, ...anchorIds]);
     const byId = new Map(locatedMatches.map((m) => [m.id, m]));
-    const base = {};
-    const withChildren = includesChildren(preparedOp);
-    for (const id of readIds) {
+    const base = /* @__PURE__ */ Object.create(null);
+    for (const id of [...readIds, ...anchorIds]) {
       const found = byId.get(id);
       if (!found) throw new NoteOperationError("block-missing", `Block '${id}' not found.`, { index: i, blockId: id });
-      const first = doc === read || changedByHunks.has(id) || touchedBy.has(id) || subtreeTouchedBy.has(id) || subtreeTouchedBy.has(cellKey(id, "")) ? void 0 : locateBlocks(read, [id])[0];
-      base[id] = readFingerprint(preparedOp, (first ?? found).node);
-    }
-    for (const id of anchorIds) {
-      if (!byId.has(id)) throw new NoteOperationError("block-missing", `Anchor '${id}' not found.`, { index: i, blockId: id });
-      if (!(id in base)) base[id] = "";
+      const node = found.node;
+      const anchor = anchorIds.includes(id);
+      base[id] = anchor ? fingerprint(node, false) : readFingerprint(preparedOp, node);
+      if (!anchor && options?.moveBase && options.moveBase[id] !== base[id] && options.moveBase[id] !== readFingerprint(preparedOp, node, void 0, false)) {
+        throw new NoteOperationError("text-changed", "Moved block changed.");
+      }
     }
     const needs = collectNeeds(preparedOp, (key) => {
       const dep = touchedBy.get(key);
       return dep ? [dep] : [];
     }, subtreeTouchedBy);
-    const simResult = applyNoteOperations(simState, [preparedOp]);
-    if (simResult.status === "applied") simState = simState.apply(simResult.transaction);
+    simState = simulate(simState, preparedOp);
     recordTouched(preparedOp, hunkId, (key) => touchedBy.set(key, hunkId), subtreeTouchedBy, locatedMatches, simState.doc);
-    nextHunks.push({ id: hunkId, operation: preparedOp, base, needs, open: openFlag, status: "pending" });
+    nextHunks.push({ id: hunkId, operation: preparedOp, base: { ...base }, needs, open: openFlag, status: "pending" });
   }
   const nextProposal = { ...valid, hunks: nextHunks };
   proposalSimCache.set(nextProposal, {
-    doc,
     simState,
     touchedBy,
     subtreeTouchedBy,
@@ -377,7 +394,7 @@ function extendNoteProposal(proposal, doc, operations, options) {
     consumed: false,
     tails: /* @__PURE__ */ new Map()
   });
-  proposalRead.set(nextProposal, read);
+  proposalRead.set(nextProposal, doc);
   return nextProposal;
 }
 function addTails({ simState, tails, touchedBy }, proposal) {
@@ -391,8 +408,7 @@ function addTails({ simState, tails, touchedBy }, proposal) {
         next = { ...op, from: at, to: at, expect: "", text };
       } else return null;
       if (touchedBy.get(op.type === "replaceText" && op.cell ? cellKey(op.id, op.cell) : next.id) !== hunkId) return null;
-      const applied = applyNoteOperations(simState, [next]);
-      if (applied.status === "applied") simState = simState.apply(applied.transaction);
+      simState = simulate(simState, next);
     }
     return simState;
   } catch {
@@ -411,12 +427,12 @@ function appendTextToBlock(block, chunk) {
     else copy.push({ type: "text", text: chunk, styles: {} });
     return { ...block, content: copy };
   }
-  throw new NoteProposalError("invalid-proposal", "Cannot stream text into non-text block.");
+  invalidProposal("Invalid stream target.");
 }
 function appendNoteProposalText(proposal, hunkId, text) {
   const { proposal: valid, counters } = validateProposal(proposal);
   if (valid.status !== "streaming") throw new NoteProposalError("proposal-closed", `Proposal '${valid.id}' is ${valid.status}.`);
-  if (typeof text !== "string") throw new NoteProposalError("invalid-proposal", "Streamed text must be a string.");
+  if (typeof text !== "string") invalidProposal("Invalid text.");
   const index = valid.hunks.findIndex((h) => h.id === hunkId);
   if (index === -1) throw new NoteProposalError("hunk-missing", `Hunk '${hunkId}' not found.`);
   const hunk = valid.hunks[index];
@@ -437,7 +453,7 @@ function appendNoteProposalText(proposal, hunkId, text) {
   } else if (hunk.operation.type === "replaceText") {
     nextOp = { ...hunk.operation, text: hunk.operation.text + text };
   } else {
-    throw new NoteProposalError("invalid-proposal", `Cannot stream text into '${hunk.operation.type}' hunk.`);
+    invalidProposal("Invalid stream target.");
   }
   const nextHunks = valid.hunks.slice();
   nextHunks[index] = { ...hunk, operation: nextOp };
@@ -449,30 +465,27 @@ function appendNoteProposalText(proposal, hunkId, text) {
   }
   return nextProposal;
 }
-function assertCleanSurrogates(blocks, hunkId) {
+function checkText(text, id) {
+  if (typeof text === "string" && hasUnpairedSurrogate(text)) {
+    invalidProposal(`Hunk '${id}' has an incomplete UTF-16 surrogate.`);
+  }
+}
+function assertCleanSurrogates(blocks, id) {
   for (const raw of blocks) {
     if (!isPlainObject(raw)) continue;
-    if (typeof raw.content === "string" && hasUnpairedSurrogate(raw.content)) {
-      throw new NoteProposalError("invalid-proposal", `Hunk '${hunkId}' has an incomplete UTF-16 surrogate.`);
-    }
     if (Array.isArray(raw.content)) {
-      for (const item of raw.content) {
-        const str = typeof item === "string" ? item : isPlainObject(item) && typeof item.text === "string" ? item.text : "";
-        if (str && hasUnpairedSurrogate(str)) throw new NoteProposalError("invalid-proposal", `Hunk '${hunkId}' has an incomplete UTF-16 surrogate.`);
-      }
-    }
-    if (Array.isArray(raw.children)) assertCleanSurrogates(raw.children, hunkId);
+      for (const item of raw.content) checkText(isPlainObject(item) ? item.text : item, id);
+    } else checkText(raw.content, id);
+    if (Array.isArray(raw.children)) assertCleanSurrogates(raw.children, id);
   }
 }
 function finishNoteProposal(proposal, status = "ready") {
   const { proposal: valid } = validateProposal(proposal);
-  if (status !== "ready" && status !== "cancelled") throw new NoteProposalError("invalid-proposal", "Status must be 'ready' or 'cancelled'.");
-  if (valid.status === "cancelled" && status === "ready") throw new NoteProposalError("proposal-closed", "Cancelled proposal cannot become ready.");
+  if (status !== "ready" && status !== "cancelled") invalidProposal("Invalid status.");
+  if (valid.status === "cancelled" && status === "ready") throw new NoteProposalError("proposal-closed", "Proposal cancelled.");
   if (status === "ready") {
     for (const h of valid.hunks) {
-      if (h.operation.type === "replaceText" && hasUnpairedSurrogate(h.operation.text)) {
-        throw new NoteProposalError("invalid-proposal", `Hunk '${h.id}' has an incomplete UTF-16 surrogate.`);
-      }
+      if (h.operation.type === "replaceText") checkText(h.operation.text, h.id);
       if (h.operation.type === "insert" || h.operation.type === "replace") assertCleanSurrogates(h.operation.blocks, h.id);
     }
   }
@@ -483,26 +496,47 @@ function alreadyContainsReplacement(text, first, expect, replacement) {
   let pos = replacement.indexOf(expect);
   while (pos !== -1) {
     const start = first - pos;
-    if (start >= 0 && text.slice(start, start + replacement.length) === replacement) return true;
+    if (start >= 0 && text.startsWith(replacement, start)) return true;
     pos = replacement.indexOf(expect, pos + 1);
   }
   return false;
 }
-function evaluateHunk(doc, hunk, acceptedIds, exact) {
+function evaluateHunk(doc, hunk, acceptedIds, later, approval, expected) {
   for (const needed of hunk.needs) {
     if (!acceptedIds.has(needed)) return { ready: false, conflict: { hunkId: hunk.id, blockId: null, reason: "needs-hunk" } };
   }
-  const entries = Object.entries(hunk.base);
-  if (!entries.length) return { ready: true, operation: hunk.operation };
-  const byId = new Map(locateBlocks(doc, entries.map(([id]) => id)).map((m) => [m.id, m]));
+  const { readIds, anchorIds } = referencedIds(hunk.operation);
+  const ids = [...readIds, ...anchorIds];
+  const byId = new Map(locateBlocks(doc, ids).map((m) => [m.id, m.node]));
   let effectiveOp = hunk.operation;
-  for (const [blockId, expectedFp] of entries) {
+  for (const blockId of ids) {
     const found = byId.get(blockId);
     if (!found) return { ready: false, conflict: { hunkId: hunk.id, blockId, reason: "block-missing" } };
-    const now = expectedFp && readFingerprint(hunk.operation, found.node);
-    if (now === expectedFp) continue;
-    if (!exact && hunk.operation.type === "replaceText" && blockId === hunk.operation.id) {
-      const body = textPlace(found.node, hunk.operation.cell)?.body;
+    const expectedFp = Object.hasOwn(hunk.base, blockId) && hunk.base[blockId].split(":")[0];
+    const anchor = anchorIds.includes(blockId);
+    if (anchor && !approval && expectedFp) continue;
+    const cell = hunk.operation.type === "replaceText" && hunk.operation.cell;
+    const live = cell && readFingerprint(hunk.operation, found);
+    const restored = live && expectedFp && live.split(".")[1] === expectedFp.split(".")[1];
+    const current = (normalize) => anchor ? fingerprint(found, false, normalize) : readFingerprint(hunk.operation, found, restored ? void 0 : later, normalize);
+    const now = restored ? live : current(true);
+    const matches = expectedFp && (now === expectedFp || current(false) === expectedFp);
+    if (approval && expectedFp && cell) {
+      const reviewed = approval.was.get(blockId)?.node;
+      if (matches && restored && reviewed && readFingerprint(hunk.operation, reviewed) === live) continue;
+      if (matches && expected?.some((state) => {
+        const table = locateBlocks(state.doc, [blockId])[0]?.node;
+        return table && readFingerprint(hunk.operation, table, restored ? later : void 0) === live;
+      })) continue;
+    } else if (matches) {
+      if (!approval || hunk.needs.length) continue;
+      const original = approval.was.get(blockId)?.node;
+      const initial = approval.is.get(blockId)?.node;
+      const subtree = !anchor && includesChildren(hunk.operation);
+      if (original && initial && fingerprint(original, subtree) === fingerprint(initial, subtree)) continue;
+    }
+    if (expectedFp && !approval && hunk.operation.type === "replaceText" && blockId === hunk.operation.id) {
+      const body = textPlace(found, hunk.operation.cell)?.body;
       const isSameCell = !hunk.operation.cell || now.split(".")[1] === expectedFp.split(".")[1];
       if (body && isSameCell && hunk.operation.expect.length > 0) {
         const text = extractBlockBodyText(body);
@@ -526,145 +560,150 @@ function errorToConflict(err, hunkId) {
 }
 function selectHunks(proposal, hunkIds) {
   if (hunkIds === void 0) return proposal.hunks.filter((h) => h.status === "pending");
-  if (!Array.isArray(hunkIds)) throw new NoteProposalError("invalid-proposal", "hunkIds must be an array.");
-  const chosen = new Set(hunkIds), unknown = new Set(hunkIds);
+  if (!Array.isArray(hunkIds)) invalidProposal("Invalid hunk ids.");
+  const chosen = new Set(hunkIds), unknown = new Set(chosen);
   for (const h of proposal.hunks) unknown.delete(h.id);
   for (const id of unknown) throw new NoteProposalError("hunk-missing", `Hunk '${String(id)}' not found.`);
   return proposal.hunks.filter((h) => chosen.has(h.id));
 }
-function simulateHunks(state, proposal, targets) {
-  const accepted = new Set(proposal.hunks.filter((h) => h.status === "accepted").map((h) => h.id));
-  let working = EditorState.create({ schema: state.schema, doc: state.doc });
-  const conflicts = [];
-  for (const hunk of targets) {
-    if (hunk.status !== "pending") continue;
-    const ev = evaluateHunk(working.doc, hunk, accepted);
-    if (!ev.ready) {
-      conflicts.push(ev.conflict);
-      continue;
-    }
-    try {
-      const res = applyNoteOperations(working, [ev.operation]);
-      if (res.status === "applied") working = working.apply(res.transaction);
-      accepted.add(hunk.id);
-    } catch (err) {
-      conflicts.push(errorToConflict(err, hunk.id));
-    }
-  }
-  return { doc: working.doc, conflicts };
-}
 function checkNoteProposal(doc, proposal) {
-  const { proposal: valid } = validateProposal(proposal);
-  return simulateHunks(EditorState.create({ schema: doc.type.schema, doc }), valid, valid.hunks).conflicts;
+  return acceptProposal(EditorState.create({ doc }), proposal, void 0, void 0, "check").conflicts;
 }
 function previewNoteProposal(state, proposal, hunkIds) {
-  const { proposal: valid } = validateProposal(proposal);
-  const targets = selectHunks(valid, hunkIds);
-  if (valid.status === "cancelled" || !targets.length) return { doc: state.doc, conflicts: [] };
-  return simulateHunks(state, valid, targets);
+  const { transaction, conflicts } = acceptProposal(EditorState.create({ doc: state.doc }), proposal, hunkIds, void 0, "preview");
+  return { doc: transaction?.doc ?? state.doc, conflicts };
 }
-function acceptProposal(state, proposal, hunkIds, exact) {
+function acceptProposal(state, proposal, hunkIds, approval, simulation) {
   const { proposal: valid } = validateProposal(proposal);
-  if (valid.status === "cancelled") throw new NoteProposalError("proposal-closed", "Cannot accept a cancelled proposal.");
-  const targets = selectHunks(valid, hunkIds);
-  for (const h of targets) {
-    if (h.open) throw new NoteProposalError("proposal-closed", `Hunk '${h.id}' is open. Call finishNoteProposal first.`);
+  const targets = new Set(selectHunks(valid, hunkIds));
+  if (!simulation) {
+    if (valid.status === "cancelled") throw new NoteProposalError("proposal-closed", "Proposal cancelled.");
+    for (const h of targets) {
+      if (h.open) throw new NoteProposalError("proposal-closed", `Hunk '${h.id}' is open. Call finishNoteProposal first.`);
+    }
   }
   const ledger = findOperationLedgerState(state);
   const refused = [];
   const digests = {};
   const acceptedSet = /* @__PURE__ */ new Set();
-  if (ledger?.judge) {
-    const byId = /* @__PURE__ */ new Map();
-    for (const h of valid.hunks) {
-      if (byId.has(h.id)) throw new NoteProposalError("invalid-proposal", "Hunk ids must be unique.");
-      byId.set(h.id, h);
-    }
-    const verified = /* @__PURE__ */ new Map();
-    const visiting = /* @__PURE__ */ new Set();
-    const isVerified = (id) => {
-      const cached = verified.get(id);
-      if (cached !== void 0) return cached;
-      if (visiting.has(id)) return false;
-      const h = byId.get(id);
-      if (!h) return false;
-      const opId = `${valid.id}/${h.id}`;
-      if (!ledger.has(opId)) {
-        verified.set(id, false);
-        return false;
+  const read = approval?.read;
+  const verify = ledger?.judge ?? ledger?.approvalJudge;
+  const judge = read ? verify : ledger?.judge;
+  const proof = (h) => hash53(canonicalJson([valid.id, h.id, h.operation]));
+  const recorded = (h) => h.status === "accepted" && h.base[""] === proof(h);
+  const byId = new Map(valid.hunks.map((h) => [h.id, h]));
+  const checked = /* @__PURE__ */ new Set();
+  const isVerified = (id) => {
+    if (checked.has(id)) return acceptedSet.has(id);
+    checked.add(id);
+    const h = byId.get(id), key = `${valid.id}/${id}`;
+    if (!h || !h.needs.every(isVerified)) return false;
+    const verdict = ledger?.has(key) ? verify?.(key, [h.operation], state.doc) : void 0;
+    if (!verdict || verdict.status === "unknown" && verdict.reason === "legacy-id-only") {
+      if (!read && judge || !recorded(h)) return false;
+    } else if (verdict.status !== "duplicate") return false;
+    acceptedSet.add(id);
+    return true;
+  };
+  for (const h of valid.hunks) isVerified(h.id);
+  const proven = new Set(acceptedSet);
+  if (!read && !judge) for (const h of valid.hunks) {
+    if (h.status === "accepted" || ledger?.has(`${valid.id}/${h.id}`)) acceptedSet.add(h.id);
+  }
+  const baseline = read && [...targets].some((h) => h.operation.type === "replaceText" && h.operation.cell) ? EditorState.create({ doc: read }) : void 0;
+  let expected = baseline ? [baseline] : [];
+  function advance(operation) {
+    expected = expected.flatMap((state2) => {
+      try {
+        return [simulate(state2, operation)];
+      } catch {
+        return [];
       }
-      visiting.add(id);
-      const ok = h.needs.every(isVerified) && ledger.judge(opId, [h.operation], state.doc).status === "duplicate";
-      visiting.delete(id);
-      verified.set(id, ok);
-      return ok;
-    };
-    for (const h of valid.hunks) {
-      if (isVerified(h.id)) acceptedSet.add(h.id);
+    });
+  }
+  const later = valid.hunks.filter((h) => proven.has(h.id)).reverse();
+  if (baseline && proven.size) {
+    for (const h of valid.hunks) if (proven.has(h.id)) {
+      const op = h.operation;
+      if (op.type === "replaceText" && op.cell) {
+        const table = locateBlocks(expected[0].doc, [op.id])[0]?.node;
+        if (table && readFingerprint(op, table).split(".")[0] !== h.base[op.id]?.split(".")[0]) continue;
+      }
+      try {
+        expected[0] = simulate(expected[0], op);
+      } catch {
+      }
     }
-  } else {
-    for (const h of valid.hunks) {
-      if (h.status === "accepted" || ledger?.has(`${valid.id}/${h.id}`)) acceptedSet.add(h.id);
-    }
+    if (!expected[0]?.doc.eq(baseline.doc)) expected.push(baseline);
   }
   const tr = closeHistory(state.tr).setTime(0);
   const acceptedNow = [];
-  const alreadyDone = /* @__PURE__ */ new Set();
+  const markDone = new Set(proven);
   const conflicts = [];
-  for (const hunk of targets) {
+  for (const hunk of valid.hunks) {
+    if (later.at(-1) === hunk) later.pop();
+    if (!targets.has(hunk)) continue;
     const opId = `${valid.id}/${hunk.id}`;
-    if (hunk.status === "accepted") {
-      if (ledger?.judge) {
-        const verdict2 = ledger.judge(opId, [hunk.operation], tr.doc);
-        if (verdict2.status === "conflict" || verdict2.status === "unknown") refused.push({ hunkId: hunk.id, ...verdict2 });
-      }
-      continue;
-    }
-    if (hunk.status !== "pending") continue;
+    if (hunk.status === "rejected" || simulation === "preview" && valid.status === "cancelled") continue;
     const insertsBlocks = hunk.operation.type === "insert" || hunk.operation.type === "replace";
-    if (ledger?.judge && hunk.needs.some((dep) => !acceptedSet.has(dep))) {
+    if (read && hunk.status === "accepted" && acceptedSet.has(hunk.id)) continue;
+    if (hunk.status === "pending" && judge && hunk.needs.some((dep) => !acceptedSet.has(dep))) {
       conflicts.push({ hunkId: hunk.id, blockId: null, reason: "needs-hunk" });
       continue;
     }
-    const verdict = ledger?.judge?.(opId, [hunk.operation], tr.doc);
+    const verdict = judge?.(opId, [hunk.operation], tr.doc);
     if (verdict?.status === "conflict" || verdict?.status === "unknown") {
       refused.push({ hunkId: hunk.id, ...verdict });
       continue;
     }
-    if (verdict ? verdict.status === "duplicate" : ledger?.has(opId) || insertsBlocks && hasOperationBlocks(tr.doc, opId)) {
-      alreadyDone.add(hunk.id);
+    if (hunk.status === "accepted") {
+      if (read) conflicts.push({ hunkId: hunk.id, blockId: null, reason: "block-changed" });
+      continue;
+    }
+    if (verdict ? verdict.status === "duplicate" : ledger?.has(opId) || !read && !simulation && insertsBlocks && hasOperationBlocks(tr.doc, opId)) {
+      markDone.add(hunk.id);
       acceptedSet.add(hunk.id);
       continue;
     }
     const cleanHunk = verdict?.status === "new" ? { ...hunk, operation: verdict.operations[0] } : hunk;
-    let ev = evaluateHunk(tr.doc, cleanHunk, acceptedSet, exact);
-    if (ev.ready && exact && !cleanHunk.needs.length && tr.docChanged) ev = evaluateHunk(state.doc, cleanHunk, acceptedSet, true);
+    if (read && !judge && insertsBlocks && hasOperationBlocks(tr.doc, opId)) {
+      conflicts.push({ hunkId: hunk.id, blockId: "id" in hunk.operation ? hunk.operation.id : null, reason: "block-changed" });
+      continue;
+    }
+    const ev = evaluateHunk(tr.doc, cleanHunk, acceptedSet, later, approval, expected);
     if (!ev.ready) {
       conflicts.push(ev.conflict);
       continue;
     }
     try {
+      if (verdict?.status === "new") digests[opId] = verdict.digest;
+      else if (ledger?.approvalJudge) digests[opId] = operationsDigest([hunk.operation]);
       const applied = applyNoteOperations(EditorState.create({ schema: state.schema, doc: tr.doc }), [ev.operation]);
       if (applied.status === "applied") {
         for (const step of applied.transaction.steps) tr.step(step);
       }
-      if (verdict?.status === "new") digests[opId] = verdict.digest;
+      markDone.add(hunk.id);
+      proven.add(hunk.id);
+      advance(ev.operation);
       acceptedNow.push(hunk.id);
       acceptedSet.add(hunk.id);
     } catch (err) {
       conflicts.push(errorToConflict(err, hunk.id));
     }
   }
-  const markDone = /* @__PURE__ */ new Set([...acceptedNow, ...alreadyDone]);
-  const nextProposal = markDone.size ? keepRead(valid, { ...valid, hunks: valid.hunks.map((h) => markDone.has(h.id) ? { ...h, status: "accepted" } : h) }) : valid;
-  const result = { proposal: nextProposal, accepted: acceptedNow, conflicts, ...ledger?.judge ? { refused } : {} };
+  const nextProposal = markDone.size ? keepRead(valid, { ...valid, hunks: valid.hunks.map((h) => {
+    if (!markDone.has(h.id) || h.status !== "pending") return h;
+    return { ...h, status: "accepted", base: proven.has(h.id) ? { ...h.base, "": proof(h) } : h.base };
+  }) }) : valid;
+  const result = { proposal: nextProposal, accepted: acceptedNow, conflicts, ...judge ? { refused } : {} };
   if (!acceptedNow.length || !tr.docChanged) return { transaction: null, ...result };
+  if (simulation) return { transaction: tr, ...result };
   checkChangedRanges(tr);
   const opIds = acceptedNow.map((id) => `${valid.id}/${id}`);
   tr.setMeta(OPERATION_META_KEY, {
     operationId: opIds[0],
     ...opIds.length > 1 ? { operationIds: opIds } : {},
-    ...ledger?.judge ? { digests } : {},
+    ...ledger ? { digests } : {},
     author: valid.author
   });
   return { transaction: tr, ...result };
@@ -683,7 +722,7 @@ function placeBlocks(node, parent = "", out = /* @__PURE__ */ new Map()) {
 }
 function applyApprovedNoteProposal(state, read, proposal, hunkIds) {
   const { proposal: valid } = validateProposal(proposal);
-  const was = placeBlocks(read), is = placeBlocks(state.doc), ledger = findOperationLedgerState(state);
+  const was = placeBlocks(read), is = placeBlocks(state.doc);
   const runs = /* @__PURE__ */ new Map();
   for (const { id, parent } of was.values()) {
     const now = is.get(id);
@@ -702,32 +741,33 @@ function applyApprovedNoteProposal(state, read, proposal, hunkIds) {
   for (const run of runs.values()) for (let block = run.at(-1); block; block = block.before) block.stays = true;
   const stopped = /* @__PURE__ */ new Map();
   const targets = selectHunks(valid, hunkIds).filter((h) => h.status !== "rejected");
-  for (const { id: hunkId, status, operation, base } of targets) {
-    if (status === "accepted" || ledger?.has(`${valid.id}/${hunkId}`)) continue;
-    for (const blockId in base) {
+  for (const hunk of targets) {
+    const { id: hunkId, operation, base } = hunk;
+    for (const blockId of Object.keys(base)) {
       const now = is.get(blockId);
-      let twice = now?.twice;
-      if (base[blockId] && includesChildren(operation)) now?.node.descendants((node) => {
+      const old = was.get(blockId);
+      const subtree = includesChildren(operation) && !("place" in operation && placeAnchor(operation.place) === blockId);
+      let twice = now?.twice || old?.twice;
+      if (subtree) now?.node.descendants((node) => {
         twice ||= is.get(node.attrs.id)?.twice;
       });
       if (twice) {
-        stopped.set(hunkId, { hunkId, blockId, outcome: "duplicate" });
+        stopped.set(hunkId, { hunkId, blockId, outcome: "changed" });
         break;
       }
     }
   }
-  const result = acceptProposal(state, valid, targets.map((h) => h.id).filter((id) => !stopped.has(id)), true);
-  const copies = new Set(Array.from(is.values(), ({ id, node }) => was.has(id) ? "" : fingerprint(node, false)));
+  const result = acceptProposal(state, valid, targets.map((h) => h.id).filter((id) => !stopped.has(id)), { read, was, is });
   return {
     ...result,
     outcomes: targets.map(({ id: hunkId, base }) => {
-      const conflict = result.conflicts.find((c) => c.hunkId === hunkId), ids = Object.keys(base);
+      const conflict = result.conflicts.find((c) => c.hunkId === hunkId), ids = Object.keys(base).filter(Boolean);
       const moved = ids.find((id) => was.has(id) && !is.get(id)?.stays);
-      const blockId = conflict ? conflict.blockId : moved ?? ids[0] ?? null, old = was.get(blockId);
+      const blockId = conflict ? conflict.blockId : moved ?? ids[0] ?? null;
       return stopped.get(hunkId) ?? {
         hunkId,
         blockId,
-        outcome: conflict ? conflict.reason !== "block-missing" ? "changed" : old && copies.has(fingerprint(old.node, false)) ? "duplicate" : "deleted" : !result.accepted.includes(hunkId) ? "duplicate" : moved ? "moved" : "applied"
+        outcome: conflict ? conflict.reason !== "block-missing" ? "changed" : "deleted" : result.refused?.some((r) => r.hunkId === hunkId) ? "changed" : !result.accepted.includes(hunkId) ? "duplicate" : moved ? "moved" : "applied"
       };
     })
   };
@@ -744,7 +784,7 @@ function createNoteFormatProposal(doc, plan, input) {
   try {
     checked = readNoteFormatPlan(plan, readNoteFormatSources(noteFormatSources(doc)));
   } catch (cause) {
-    throw new NoteProposalError("invalid-proposal", cause instanceof Error ? cause.message : "Invalid format plan.", { cause });
+    invalidProposal(cause instanceof Error ? cause.message : "Invalid format plan.", { cause });
   }
   const byId = new Map(locateBlocks(doc, checked.blocks.map((b) => b.id)).map((m) => [m.id, m.node]));
   const ops = [];
@@ -753,7 +793,7 @@ function createNoteFormatProposal(doc, plan, input) {
     const node = byId.get(entry.id);
     if (!node) continue;
     const nextNodes = formatNoteBlockSegments(doc.type.schema, node, entry.segments, () => `${base.id}/fmt/${++seq}`);
-    if (nextNodes.length === 1 && nextNodes[0].eq(node)) continue;
+    if (nextNodes.length === 1 && sameNoteBlock(nextNodes[0], node)) continue;
     ops.push({
       type: "replace",
       id: entry.id,
@@ -772,8 +812,10 @@ export {
   createNoteFormatProposal,
   createNoteProposal,
   extendNoteProposal,
+  extendProposal,
   finishNoteProposal,
   previewNoteProposal,
   rejectNoteProposal,
+  sameNoteBlock,
   validateProposal
 };

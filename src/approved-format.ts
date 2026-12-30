@@ -1,6 +1,6 @@
 import { nodeToBlock } from "@blocknote/core"
 import { closeHistory } from "@tiptap/pm/history"
-import { Fragment, type Node as ProseMirrorNode } from "@tiptap/pm/model"
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model"
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state"
 import {
   formatNoteBlockPartialSelection, formatNoteBlockSegments, noteFormatSources, noteSelectionFormatSources, readNoteFormatPlan,
@@ -9,7 +9,7 @@ import {
 import { defaultBlockId, locateBlocks } from "./block-actions.ts"
 import { decodeNoteBlock } from "./engine/document.ts"
 import {
-  applyApprovedNoteProposal, createNoteProposal, extendNoteProposal, finishNoteProposal, type NoteHunkOutcome,
+  applyApprovedNoteProposal, createNoteProposal, extendNoteProposal, finishNoteProposal, sameNoteBlock, type NoteHunkOutcome,
 } from "./engine/proposals.ts"
 import {
   createNoteFormatTransaction, createScopedNoteFormatTransaction, createSelectionNoteFormatTransaction, type SelectionRange,
@@ -22,20 +22,9 @@ export type ApprovedNoteFormat = {
   transaction: Transaction
   sourceBlockIds: string[]
   resultBlockIds: string[]
+  outcomes: NoteHunkOutcome[]
   /** The planned blocks that are not in the transaction: `changed`, `duplicate` or `deleted`. */
   left: NoteHunkOutcome[]
-}
-
-function blockIdsIn(node: ProseMirrorNode, ids = new Set<string>()): Set<string> {
-  if (node.attrs.id) ids.add(node.attrs.id)
-  node.descendants(child => { if (child.attrs.id) ids.add(child.attrs.id); return !child.isTextblock })
-  return ids
-}
-
-/** The note with only the top-level blocks that have an id for which `keep` is true. */
-function onlyBlocks(doc: ProseMirrorNode, keep: (id: string) => boolean): ProseMirrorNode {
-  const group = doc.firstChild!
-  return doc.copy(Fragment.from(group.copy(Fragment.from(group.children.filter(block => [...blockIdsIn(block)].some(keep))))))
 }
 
 /**
@@ -49,13 +38,6 @@ export function createApprovedNoteFormat(
   input: unknown,
   { blockIds, range }: NoteFormatTarget = {},
 ): ApprovedNoteFormat | null {
-  if (state.doc.eq(read)) {
-    const direct = range ? createSelectionNoteFormatTransaction(state, read, range, input)
-      : blockIds ? createScopedNoteFormatTransaction(state, read, blockIds, input)
-        : { transaction: createNoteFormatTransaction(state, read, input), sourceBlockIds: [], resultBlockIds: [] }
-    return direct?.transaction ? { ...direct, transaction: direct.transaction, left: [] } : null
-  }
-
   const target: NoteSelectionFormatSources = range
     ? noteSelectionFormatSources(read, range.from, range.to)
     : { sources: noteFormatSources(read, blockIds && { blockIds }), isPartialBlock: false }
@@ -68,31 +50,38 @@ export function createApprovedNoteFormat(
     const part = target.isPartialBlock ? { relStart: target.relStart!, relEnd: target.relEnd! } : target.partialBlocks?.[id]
     if (!part) {
       const nodes = formatNoteBlockSegments(state.schema, node, segments, defaultBlockId)
-      return nodes.length === 1 && nodes[0].eq(node) ? [] : [{ id, node, nodes, last: nodes.length - 1 }]
+      return nodes.length === 1 && sameNoteBlock(nodes[0], node) ? [] : [{ id, node, nodes, last: nodes.length - 1 }]
     }
     // A selected part that keeps its type needs no blocks of its own.
     if (segments.length === 1 && !first.headingBefore && first.kind === body.type.name && (first.level ?? body.attrs.level) === body.attrs.level) return []
     const { nodes, lastFormattedIndex } = formatNoteBlockPartialSelection(state.schema, node, part.relStart, part.relEnd, segments, defaultBlockId)
     return [{ id, node, nodes, last: lastFormattedIndex }]
   })
-  if (!edits.length) return null
 
+  if (state.doc.eq(read)) {
+    const direct = range ? createSelectionNoteFormatTransaction(state, read, range, input)
+      : blockIds ? createScopedNoteFormatTransaction(state, read, blockIds, input)
+        : { transaction: createNoteFormatTransaction(state, read, input), sourceBlockIds: [], resultBlockIds: [] }
+    if (!direct?.transaction) return null
+    const outcomes = edits.map(({ id: blockId }, i) => ({ blockId, hunkId: `h${i + 1}`, outcome: "applied" as const }))
+    return { ...direct, transaction: direct.transaction, outcomes, left: [] }
+  }
+
+  if (!edits.length) return null
   // One hunk for each block. The engine decides, but the nodes below come from the note itself: block JSON has no comment marks.
-  // It reads only the planned blocks, their other copies, and blocks that are new. A hunk costs one walk through the note.
-  const planned = new Set(edits.flatMap(edit => [...blockIdsIn(edit.node)])), known = blockIdsIn(read)
-  const before = onlyBlocks(read, id => planned.has(id)), after = onlyBlocks(state.doc, id => planned.has(id) || !known.has(id))
-  const proposal = extendNoteProposal(createNoteProposal({ id: defaultBlockId(), author: { kind: "agent", id: "format" } }), before, edits.map(edit => ({
+  // Unchanged siblings establish the order used to distinguish moved blocks.
+  const proposal = extendNoteProposal(createNoteProposal({ id: defaultBlockId(), author: { kind: "agent", id: "format" } }), read, edits.map(edit => ({
     type: "replace" as const,
     id: edit.id,
     blocks: edit.nodes.map(node => decodeNoteBlock(nodeToBlock(node, read as any))), // eslint-disable-line @typescript-eslint/no-explicit-any
   })))
-  const { outcomes } = applyApprovedNoteProposal(EditorState.create({ doc: after }), before, finishNoteProposal(proposal))
+  const { outcomes } = applyApprovedNoteProposal(EditorState.create({ doc: state.doc }), read, finishNoteProposal(proposal))
   const now = new Map(locateBlocks(state.doc, edits.map(edit => edit.id)).map(found => [found.id, found]))
   const left: NoteHunkOutcome[] = []
   const ready = edits.flatMap((edit, index) => {
     const outcome = outcomes[index], found = now.get(edit.id)
     if (outcome.outcome === "applied" || outcome.outcome === "moved") {
-      if (found?.node.eq(edit.node)) return [{ ...edit, from: found.pos, to: found.pos + found.node.nodeSize }]
+      if (found && sameNoteBlock(found.node, edit.node)) return [{ ...edit, from: found.pos, to: found.pos + found.node.nodeSize }]
       // Only a mark of the whole block differs.
       outcome.outcome = "changed"
     }
@@ -100,7 +89,7 @@ export function createApprovedNoteFormat(
     return []
   })
   const caret = ready.at(-1)
-  if (!caret) throw new Error("The note changed. Request a new format.")
+  if (!caret) throw Object.assign(new Error("The note changed. Request a new format."), { outcomes })
 
   // Neighbours go into one step: each step copies the list of all blocks.
   const runs: { from: number; to: number; nodes: ProseMirrorNode[] }[] = []
@@ -119,7 +108,7 @@ export function createApprovedNoteFormat(
     transaction,
     sourceBlockIds: ready.map(edit => edit.id),
     resultBlockIds: ready.flatMap(edit => edit.nodes.map(node => String(node.attrs.id))),
-    left,
+    outcomes, left,
   }
 }
 

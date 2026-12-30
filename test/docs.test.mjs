@@ -76,6 +76,8 @@ test("the limits page has each error code", () => {
   const described = new Set([...read("docs/LIMITS.md").matchAll(/^\| `([\w-]+)` \|/gm)].map(match => match[1]))
   assert.deepEqual([...new Set(codes)].filter(code => !described.has(code)), [])
   const reasons = [...read("src/engine/proposals.ts").match(/reason: (.*)/)[1].matchAll(/"([\w-]+)"/g)].map(match => match[1])
+  assert.match(read("docs/ENGINE.md"), /older.*move.*empty anchor.*refused.*recreate/i)
+  assert.match(read("docs/ENGINE.md"), /older.*insertion proposals.*empty base.*refused.*recreate/i)
   for (const reason of reasons) assert.ok(read("docs/ENGINE.md").includes(`| \`${reason}\` |`), reason)
   for (const [, reason] of read("src/sync.ts").match(/ {2}reason: (.*)/)[1].matchAll(/"([\w-]+)"/g)) assert.ok(read("docs/SYNC.md").includes(`| \`${reason}\` |`), reason)
 })
@@ -174,5 +176,47 @@ test("every install address names one commit, and one command changes them all",
     assert.equal(setPins(after, entity.pins.openNoteEditor.sha), before, file)
     // The two UI packages keep their own commits.
     for (const pin of [entity.pins.openDesignSystem, entity.pins.openIconLibrary]) assert.ok(after.replaceAll("<wbr>", "").includes(pin.sha), file)
+  }
+})
+
+test("install instructions identify unreleased entries", () => {
+  for (const file of ["README.md", "site/setup.md"]) {
+    assert.match(read(file), /Unreleased[^\n]*\.\/library[^\n]*applyApprovedNoteProposal/, file)
+  }
+})
+
+test("README storage keeps unreadable data and reports failed saves", async () => {
+  const sample = codeBlocks(read("README.md")).find(b => b.language === "tsx").text
+  const { outputFiles } = await build({
+    stdin: { contents: sample, loader: "tsx" }, jsx: "automatic", format: "cjs", write: false,
+  })
+  const block = { type: "paragraph", content: "Keep" }
+  const invalid = [null, false, 0, "text", [], {}, { type: null }, { type: true }, { type: 1 }, { type: [] }, { type: {} }]
+  const malformed = invalid.flatMap(item => [[item], [item, block], [block, item]]).map(value => JSON.stringify(value))
+  const valid = [[], [block], ...["custom", "paragraph", "heading", "quote", "table", "image", "video", "file", "audio", "codeBlock"]
+    .map(type => [block, { type }])].map(value => JSON.stringify(value))
+  for (const raw of ["{bad", "{}", "", null, ...malformed, ...valid]) {
+    const data = new Map([["workshop", raw]])
+    const storage = {
+      getItem: key => data.get(key) ?? null,
+      setItem(key, value) { if (raw === null) throw new Error("full"); data.set(key, value) },
+    }
+    let change, message
+    const jsx = (_, props) => { if (props.onChange) change = props.onChange; return props }
+    const exports = {}
+    const load = name => name === "react/jsx-runtime" ? { jsx, jsxs: jsx } : {
+      useState: init => [typeof init === "function" ? init() : init, value => { message = value }],
+    }
+    new Function("module", "require", "window", "localStorage", outputFiles[0].text)(exports, load, {}, storage)
+    exports.exports.Notes()
+    change({ blocks: [{ id: "a" }] })
+    if (valid.includes(raw)) {
+      assert.equal(data.get("workshop"), '[{"id":"a"}]')
+      assert.ok(!data.has("workshop.recovery"))
+      continue
+    }
+    assert.equal(data.get("workshop"), raw)
+    if (raw === null) assert.match(message, /not saved/i)
+    else assert.equal(data.get("workshop.recovery"), '[{"id":"a"}]')
   }
 })

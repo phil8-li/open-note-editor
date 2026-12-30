@@ -97,18 +97,18 @@ function canonicalize(value: unknown, seen: Set<object>): { json: string; data: 
 
     if (!isPlainObject(obj)) invalidData()
     const descs = Object.getOwnPropertyDescriptors(obj)
-    const keys = Object.keys(descs).sort()
-    const parts: string[] = []
+    // Sort only the digest. Saved hunks may fingerprint the preceding edit's original key order.
+    const parts: Record<string, string> = Object.create(null)
     const data: Record<string, unknown> = {}
-    for (const key of keys) {
+    for (const key of Object.keys(descs)) {
       const d = descs[key]
       if (!d.enumerable || d.get || d.set) invalidData()
       if (d.value === undefined) continue
       const entry = canonicalize(d.value, seen)
-      parts.push(`${JSON.stringify(key)}:${entry.json}`)
+      parts[key] = `${JSON.stringify(key)}:${entry.json}`
       Object.defineProperty(data, key, { value: entry.data, enumerable: true, writable: true, configurable: true })
     }
-    return { json: `{${parts.join(",")}}`, data }
+    return { json: `{${Object.keys(parts).sort().map(key => parts[key]).join(",")}}`, data }
   } finally {
     seen.delete(obj)
   }

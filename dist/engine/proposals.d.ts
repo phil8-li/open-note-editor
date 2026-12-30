@@ -37,6 +37,7 @@ export type NoteHunkOutcome = {
     blockId: string | null;
     outcome: "applied" | "moved" | "changed" | "duplicate" | "deleted";
 };
+export declare function sameNoteBlock(a: ProseMirrorNode, b: ProseMirrorNode): boolean;
 export declare function validateProposal(proposal: unknown, skipCachedOps?: boolean): {
     proposal: NoteProposal;
     counters: {
@@ -53,6 +54,10 @@ export declare function createNoteProposal(input: {
 }): NoteProposal;
 export declare function extendNoteProposal(proposal: NoteProposal, doc: ProseMirrorNode, operations: readonly NoteOperation[], options?: {
     open?: boolean;
+}): NoteProposal;
+export declare function extendProposal(proposal: NoteProposal, doc: ProseMirrorNode, operations: readonly NoteOperation[], options?: {
+    open?: boolean;
+    moveBase?: NoteHunk["base"];
 }): NoteProposal;
 export declare function appendNoteProposalText(proposal: NoteProposal, hunkId: string, text: string): NoteProposal;
 export declare function finishNoteProposal(proposal: NoteProposal, status?: "ready" | "cancelled"): NoteProposal;

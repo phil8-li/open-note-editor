@@ -225,6 +225,58 @@ import XCTest
         check(bench)
     }
 
+    func testReadOnlyDuringCompositionDiscardsMarkedTextAndQueuedEdits() async {
+        let b = await bench([paragraph("a", "one")])
+        let original = b.session.file, revision = b.session.revision
+        XCTAssertTrue(b.view.becomeFirstResponder())
+        b.view.selectedRange = NSRange(location: 1, length: 1)
+        b.view.setMarkedText("你", selectedRange: NSRange(location: 1, length: 0))
+        XCTAssertNotNil(b.view.markedTextRange)
+        XCTAssertTrue(b.session.composition.isComposing)
+        b.commands.perform(NotesCommandID.heading2)
+        b.controller.updateLook(theme: NotesTheme(), strings: NotesStrings(), isEditable: false)
+        XCTAssertTrue(b.session.isEditable)
+        XCTAssertNil(b.view.markedTextRange)
+        XCTAssertFalse(b.session.composition.isComposing)
+        XCTAssertFalse(b.controller.willCompose())
+        XCTAssertFalse(b.controller.textView(b.view, shouldChangeTextIn: b.view.selectedRange, replacementText: "字"))
+        b.view.setMarkedText("字", selectedRange: NSRange(location: 1, length: 0))
+        b.view.unmarkText()
+        XCTAssertFalse(b.session.composition.isComposing)
+        XCTAssertNil(b.view.markedTextRange)
+        XCTAssertEqual(b.session.file, original)
+        XCTAssertEqual(b.session.revision, revision)
+        check(b)
+        // A native service may write directly without consulting the delegate.
+        b.view.textStorage.replaceCharacters(in: NSRange(location: 0, length: 1), with: "X")
+        b.controller.textViewDidChange(b.view)
+        XCTAssertEqual(b.session.file, original)
+        XCTAssertEqual(b.session.revision, revision)
+        check(b)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertFalse(b.view.isEditable)
+    }
+
+    func testPendingKeyboardDismissalDoesNotDisableReboundEditor() async {
+        let b = await bench([paragraph("a", "one")])
+        let next = await bench([paragraph("b", "two")])
+        b.window.makeKeyAndVisible()
+        XCTAssertTrue(b.view.becomeFirstResponder())
+        b.controller.updateLook(theme: NotesTheme(), strings: NotesStrings(), isEditable: false)
+        b.controller.rebind(next.session)
+        b.controller.updateLook(theme: NotesTheme(), strings: NotesStrings(), isEditable: true)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertTrue(b.view.isEditable)
+        b.view.selectedRange = NSRange(location: 3, length: 0)
+        type("!", b)
+        XCTAssertEqual(next.session.file.block(id: "b")?.plainText, "two!")
+        XCTAssertEqual(b.session.file.block(id: "a")?.plainText, "one")
+    }
+
     func testCompositionIsNotSavedOrOverwritten() async throws {
         let bench = await bench([paragraph("a", "one"), paragraph("b", "two")])
         _ = bench.view.becomeFirstResponder()

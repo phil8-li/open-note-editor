@@ -81,7 +81,7 @@
     "coreRuntimeExports": 145,
     "reactRuntimeExports": 178,
     "jsTestFiles": 44,
-    "jsTestCases": 597,
+    "jsTestCases": 632,
     "pythonTestFunctions": 51,
     "pythonTestCases": 61,
     "demoSampleNotes": 4,
@@ -510,7 +510,7 @@
     },
     {
       "q": "How can I verify changes or contribute to the repository?",
-      "a": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 44 JavaScript test files / 597 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
+      "a": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 44 JavaScript test files / 632 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
     }
   ]
 }

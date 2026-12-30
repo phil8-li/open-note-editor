@@ -130,7 +130,7 @@ export function noteSelectionFormatSources(doc: ProseMirrorNode, from: number, t
       }
     }
   } else {
-    const partialBlocks: Record<string, { relStart: number; relEnd: number }> = {}
+    const partialBlocks: Record<string, { relStart: number; relEnd: number }> = Object.create(null)
     for (const item of matched) {
       if (item.relStart > 0 || item.relEnd < item.contentSize) {
         partialBlocks[item.id] = { relStart: item.relStart, relEnd: item.relEnd }

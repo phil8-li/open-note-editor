@@ -81,7 +81,7 @@ test("the consumer tarball includes every declared entry point", () => {
   }
 })
 
-test("installing the packed tarball in a fresh directory outside the repo runs the README Node.js quick-start verbatim", async () => {
+test("installing the packed tarball outside the repo runs the README React and Node.js quick-starts verbatim", async () => {
   const readme = await readFile(resolve(root, "README.md"), "utf8")
   const section = readme.split(/^## Quick start: a note in Node\.js\r?$/m)[1]?.split(/^## /m)[0]
   assert.ok(section, "README must have a Node.js quick-start section")
@@ -106,6 +106,43 @@ test("installing the packed tarball in a fresh directory outside the repo runs t
       "pack", "--pack-destination", packDir, "--json", "--offline", "--ignore-scripts",
     ], root))
     const tarball = join(packDir, pack.filename)
+
+    // The first example must work in an empty app, before the separate headless check.
+    const ui = join(sandbox, "ui")
+    mkdirSync(ui)
+    const install = codeBlocks(readme).find(block => block.language === "sh" && block.text.includes("npm install"))
+    const [, ...peers] = install.text.match(/https:\/\/[^\s]+/g)
+    // Seed only version resolution so the offline install uses tarballs cached by npm ci.
+    const lock = JSON.parse(await readFile(join(root, "package-lock.json"), "utf8"))
+    const archive = `file:../pack/${pack.filename}`
+    const dependencies = {
+      [manifest.name]: archive,
+      react: manifest.devDependencies.react, "react-dom": manifest.devDependencies["react-dom"],
+      ...Object.fromEntries(uiPeers.map((name, i) => [name, peers[i]])),
+    }
+    lock.packages[`node_modules/${manifest.name}`] = {
+      version: pack.version, resolved: archive, integrity: pack.integrity, dependencies: manifest.dependencies,
+      peerDependencies: manifest.peerDependencies, peerDependenciesMeta: manifest.peerDependenciesMeta,
+    }
+    lock.packages[""] = { dependencies }
+    writeFileSync(join(ui, "package.json"), JSON.stringify({ dependencies }))
+    writeFileSync(join(ui, "package-lock.json"), JSON.stringify(lock))
+    // The repository lock marks the UI peers and their dependencies as dev-only.
+    // Recalculate their roles against the consumer manifest before a production install.
+    runNpm(["install", "--package-lock-only", "--offline", "--no-audit", "--no-fund", "--ignore-scripts"], ui)
+    runNpm(["ci", "--offline", "--no-audit", "--no-fund", "--ignore-scripts", "--omit=dev"], ui)
+    for (const peer of uiPeers) {
+      assert.ok(existsSync(join(ui, "node_modules", peer, "package.json")), `README install must include ${peer}`)
+    }
+    assert.ok(!existsSync(join(ui, "node_modules", "esbuild")))
+    const sample = codeBlocks(readme).find(block => block.language === "tsx")
+    assert.match(sample.text, /export function Notes\(\)/)
+    writeFileSync(join(ui, "notes.tsx"), sample.text)
+    await build({
+      stdin: { contents: 'import { Notes } from "./notes"; import { renderToString } from "react-dom/server"; console.log(renderToString(<Notes />))', resolveDir: ui, loader: "tsx" },
+      bundle: true, platform: "node", conditions: ["style"], jsx: "automatic", outfile: join(ui, "render.cjs"), loader: { ".woff2": "file", ".woff": "file" },
+    })
+    assert.match(execFileSync(process.execPath, ["render.cjs"], { cwd: ui, encoding: "utf8" }), /<main/)
 
     // Pre-link only declared runtime dependencies and required peers from the workspace
     // (excluding devDependencies and optional @phil8-li UI peers) so npm install --offline
