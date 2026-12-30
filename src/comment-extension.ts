@@ -173,6 +173,10 @@ export function createNoteComments() {
             if (next.status !== old.status) {
               ui = {}
               repair.add(id)
+            } else if (change.identities.size && next.status === "attached" &&
+                (tr.mapping.map(old.from, 1) !== next.from || tr.mapping.map(old.to, -1) !== next.to)) {
+              // A replaced end block shortens the mapped decoration although the comment stays.
+              repair.add(id)
             }
             return next
           }

@@ -727,6 +727,50 @@ test("only history can recover local edits, including collaboration and sync und
   }
 })
 
+test("turning commented paragraphs into headings keeps every comment and its whole highlight", async () => {
+  const { localHeadingPlan, noteFormatSources, createNoteFormatTransaction, createScopedNoteFormatTransaction } = await import("../dist/core.js")
+  const source = note("One:", "Two:", "Body text is longer.").doc
+  const sources = noteFormatSources(source), plan = localHeadingPlan(sources)
+  assert.deepEqual(plan.blocks.map(block => block.id), ["0", "1"])
+  const whole = { blocks: sources.map(({ id, text, kind }) => plan.blocks.find(block => block.id === id) ?? { id, segments: [{ text, kind }] }) }
+  const heading = (content, id = "0") => openNote([{ id, type: "heading", props: { level: 2 }, content }]).doc.firstChild.firstChild
+  const at = []
+  source.descendants((node, pos) => { if (node.isText) at.push(pos) })
+  const ranges = [[at[0], at[0] + 3], [at[0], at[0] + 4], [at[0], at[1] + 4], [at[1], at[2] + 4], [at[0] + 1, at[2] + 4]]
+  for (const build of [
+    state => createScopedNoteFormatTransaction(state, source, ["0", "1"], plan).transaction,
+    state => createNoteFormatTransaction(state, source, whole),
+    state => applyNoteOperations(state, [{ type: "replace", id: "0", blocks: [{ id: "0", type: "heading", props: { level: 2 }, content: "One:" }] }]).transaction,
+  ]) for (const [from, to] of ranges) {
+    const { view, comments, mounted } = await mount(source)
+    comments.connect([{ id: "a", range: commentRange(source, from, to), resolved: false, comments: [] }], true)
+    const check = () => {
+      const { anchors, decorations } = comments.getSnapshot(), { status, from: a, to: b } = anchors.get("a")
+      assert.deepEqual([status, a, b, decorations.find().map(d => [d.from, d.to])], ["attached", from, to, [[from, to]]])
+    }
+    check()
+    view.dispatch(build(view.state))
+    assert.equal(view.state.doc.firstChild.firstChild.firstChild.type.name, "heading")
+    check()
+    assert.equal(undoDepth(view.state), 1)
+    assert.ok(undo(view.state, tr => view.dispatch(tr)))
+    assert.ok(view.state.doc.eq(source))
+    check()
+    assert.ok(redo(view.state, tr => view.dispatch(tr)))
+    check()
+    mounted.destroy()
+  }
+  // The words, their marks and the id must be the same, and an earlier deletion is not forgotten.
+  const state = EditorState.create({ doc: source }), size = source.firstChild.firstChild.nodeSize
+  const located = locateComment(source, commentRange(source, at[0], at[0] + 3))
+  const replaced = node => mapComment(located, state.tr.replaceWith(1, 1 + size, node)).status
+  assert.equal(replaced(heading("One!")), "changed")
+  assert.equal(replaced(heading([{ type: "text", text: "One:", styles: { bold: true } }])), "changed")
+  assert.equal(replaced(heading("One:", "new")), "detached")
+  const remove = state.tr.delete(1, 1 + size), gone = mapComment(located, remove)
+  assert.equal(mapComment(gone, state.apply(remove).tr.insert(1, heading("One:"))).status, "detached")
+})
+
 test("saved ranges follow a split, join, move, list conversion and both ends of a quote", async () => {
   const { doc, comments, view, mounted } = await mount(note("one cat", "two tail", "last").doc)
   const threads = [10, 17].map((to, i) => ({ id: String(i), range: commentRange(doc, 7, to), resolved: false, comments: [] }))

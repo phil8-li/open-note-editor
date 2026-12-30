@@ -177,7 +177,8 @@ function mapComment(old, tr, change = commentChanges(tr)) {
       ...missing(range, a === void 0 || b === void 0),
       remembered: [a === void 0 ? { ...start, removed: true } : start, b === void 0 ? { ...end, removed: true } : end]
     };
-    if (recover && a.node.content.eq(start.content) && b.node.content.eq(end.content)) {
+    const same = (now, was) => now.node.content.eq(was.content) || !memory && !!now.node.firstChild?.isTextblock && !!was.content.firstChild?.isTextblock && now.node.firstChild.content.eq(was.content.firstChild.content);
+    if (recover && same(a, start) && same(b, end)) {
       const left = a.pos + start.offset, right = b.pos + end.offset;
       if (left < right && quoteAt(tr.doc, left, right) === range.quote) return attached(range, left, right, start.blockId, end.blockId);
     }
