@@ -19,7 +19,7 @@ function createNoteSession(input, options) {
   const strict = options?.strict === void 0 ? void 0 : validateStrictScope(options.strict);
   let record;
   const source = input ?? [];
-  const extraFileKeys = {};
+  const extraFileKeys = /* @__PURE__ */ Object.create(null);
   let initialApplied;
   if (!Array.isArray(source) && source && typeof source === "object") {
     const file = source;

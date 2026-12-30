@@ -124,17 +124,9 @@ function restoreInlineItem(item: unknown): unknown {
     return parsed !== undefined ? parsed : item
   }
   if (item.type === "text" && isPlainObject(item.styles) && PRESERVED_STYLES_KEY in item.styles) {
-    const nextStyles: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(item.styles)) {
-      if (k !== PRESERVED_STYLES_KEY) nextStyles[k] = v
-    }
-    const parsed = parseJson(item.styles[PRESERVED_STYLES_KEY])
-    if (isPlainObject(parsed)) {
-      for (const [k, v] of Object.entries(parsed)) {
-        if (!(k in nextStyles)) nextStyles[k] = v
-      }
-    }
-    return { ...item, styles: nextStyles }
+    const { [PRESERVED_STYLES_KEY]: payload, ...styles } = item.styles
+    const parsed = parseJson(payload)
+    return { ...item, styles: isPlainObject(parsed) ? { ...parsed, ...styles } : styles }
   }
   if (item.type === "link" && Array.isArray(item.content)) {
     const next = mapChanged(item.content, restoreInlineItem)
@@ -182,20 +174,17 @@ export function decodeNoteBlock(raw: unknown): NoteBlock {
   let emptyMeta: Record<string, unknown> | null = null
   const spec = typeof raw.type === "string" ? getSchemaMeta(getNoteBlockSchema()).blocks.get(raw.type) : undefined
   if (isPlainObject(raw.props) && PRESERVED_PROPS_KEY in raw.props) {
-    nextProps = {}
-    for (const [k, v] of Object.entries(raw.props)) {
-      if (k !== PRESERVED_PROPS_KEY) nextProps[k] = v
-    }
-    const parsed = parseJson(raw.props[PRESERVED_PROPS_KEY])
+    const { [PRESERVED_PROPS_KEY]: payload, ...live } = raw.props
+    nextProps = live
+    const parsed = parseJson(payload)
     if (isPlainObject(parsed)) {
       if (isPlainObject(parsed.props)) {
+        nextProps = { ...parsed.props, ...live }
         for (const [k, v] of Object.entries(parsed.props)) {
           if (spec && spec.knownProps.has(k)) {
             const def = spec.propSchema[k]?.default
             const unchanged = nextProps[k] === def && (k !== "textAlignment" || nextProps.textAlignOverride !== true)
             if (unchanged) nextProps[k] = v
-          } else {
-            nextProps[k] = v
           }
         }
       }
@@ -240,8 +229,7 @@ export function decodeNoteBlock(raw: unknown): NoteBlock {
   if (restoredProps !== raw.props) out.props = restoredProps
   if (nextContent !== raw.content) out.content = nextContent
   if (nextChildren !== raw.children) out.children = nextChildren
-  if (extraKeys) Object.assign(out, extraKeys)
-  return out as NoteBlock
+  return (extraKeys ? { ...out, ...extraKeys } : out) as NoteBlock
 }
 
 export function isValidKnownPropValue(spec: PropSpecMeta | undefined, value: unknown): boolean {
@@ -285,7 +273,7 @@ function encodeTextItem(item: Record<string, unknown>, meta: SchemaMeta, report:
   if (!hasExtra) return item
 
   const knownStyles: Record<string, unknown> = {}
-  const extraStyles: Record<string, unknown> = {}
+  const extraStyles: Record<string, unknown> = Object.create(null)
   for (const [k, v] of Object.entries(styles)) {
     if (v === undefined) continue
     if ((!hasCode || k === "code") && isKnownStyleValid(meta, k, v)) knownStyles[k] = v
@@ -407,7 +395,7 @@ function wrapAsUnknownBlock(
   const hasValidId = typeof restored.id === "string" && restored.id.length > 0
   const id = hasValidId ? (restored.id as string) : newId()
   const hasArrayChildren = Array.isArray(restored.children)
-  const payloadObj: Record<string, unknown> = {}
+  const payloadObj: Record<string, unknown> = Object.create(null)
   for (const [key, value] of Object.entries(restored)) {
     if (key === "id" && (hasValidId || value === undefined)) continue
     if (key === "children" && (hasArrayChildren || value === undefined)) continue
@@ -525,7 +513,7 @@ function encodeOneBlock(
 
   const id = hasId ? (restored.id as string) : newId()
   const knownProps: Record<string, unknown> = {}
-  const extraProps: Record<string, unknown> = {}
+  const extraProps: Record<string, unknown> = Object.create(null)
   if (rawProps) {
     for (const [k, v] of Object.entries(rawProps)) {
       if (v === undefined) continue
@@ -533,7 +521,7 @@ function encodeOneBlock(
       else extraProps[k] = v
     }
   }
-  const extraKeys: Record<string, unknown> = {}
+  const extraKeys: Record<string, unknown> = Object.create(null)
   if (hasExtraKeys) {
     for (const [k, v] of Object.entries(restored)) {
       if (!STANDARD_BLOCK_KEYS.has(k) && v !== undefined) extraKeys[k] = v

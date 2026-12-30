@@ -28,6 +28,26 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 - **Optional [strict operation ledger](docs/ENGINE.md#strict-operation-ids).** Detect a changed payload or destination under one id. Report missing proof as `unknown` and refused proposal hunks in `refused`. Sessions save bounded evidence; editors can save `noteOperationLedgerRecord(state)`. The default id-only behavior and sync storage format are unchanged.
 - **Companion [per-hunk proposal provenance and relocation](docs/ENGINE.md#per-hunk-provenance-and-relocation).** `bindNoteProvenance`, `readNoteProvenance`, `reviewNoteProposal`, and `relocateNoteHunk` track source versions per hunk and transitive `needs` dependencies beside an unchanged `NoteProposal`, keep missing proof strictly `unknown`, and relocate pending `replaceText`/`insert`/`move` hunks explicitly without guessing duplicates or overwriting user edits.
 
+### Fixed
+
+- Approving a table cell after accepting an unrelated paragraph edit now works when the reviewer reads the updated note.
+
+- Undoing a proposed row or column rename no longer blocks a pending edit to a cell whose original labels are restored.
+
+- Older proposals keep property order across dependent edits. Saved moves can be redirected when the moved blocks still match their original fingerprints.
+
+- Saved proposals can again match unchanged blocks and table cells after reopening a session. New fingerprints still ignore the order of keys in preserved JSON.
+
+- Proposal checks and approved formats ignore key order in preserved JSON, including nested properties and styles. The folder caption mask follows the configured caption delay.
+
+- Direct acceptance records proof for later approvals. Cell edits recognize row and column labels changed by the same proposal. A returned proposal still proves prior approvals after reopening a note with an id-only ledger. Streams keep the original read, including parent and container attributes.
+- Whole-note formatting removes empty spacers even when paragraph types stay the same. Format outcomes retain the plan’s hunk ids, including inserted headings. Folder captions use the theme’s speed and duration bounds.
+- Duplicate hunk ids and incomplete approvals can no longer authorize changes. Checks cover anchors, formatting, properties and the cells an edit reads. Special document keys survive round trips. The editor reports each outcome. Strict ledger refusals no longer look like successful duplicates.
+- Table shortcuts stay inside windowed tables. The README example preserves drafts with malformed block entries and reports failed saves.
+- Native paper colors, card metrics and animation times accept theme overrides. iOS shards verify executed tests against Xcode’s inventory.
+- Cell approvals ignore edits outside the cell and its identifying labels. Format reviews use unchanged siblings to recognize moved blocks. Recreate older insertions and moves saved with empty anchor fingerprints.
+- On Node 26.8.2, gzip size changed from 28,878 to 29,237 bytes for `./engine` (+359 including approval replay, label checks and fingerprint compatibility) and from 97,293 to 97,301 bytes for `./core` (+8). The extra 8 bytes keep partial selections keyed by document ids such as `__proto__` in a null-prototype object. The full engine and core limits are 29,291 and 98,274 bytes.
+
 ## 0.3.0
 
 A document engine without a page, optional sync, and long notes. Apps for 0.2.0 run without a change. [How to upgrade and go back](docs/MIGRATION.md)

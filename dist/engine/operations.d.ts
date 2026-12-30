@@ -114,6 +114,7 @@ export type NoteOperationLedgerState = {
     ids(): string[];
     readonly size: number;
     judge?(id: string, operations: readonly NoteOperation[], doc: ProseMirrorNode, target?: string): Verdict;
+    approvalJudge?: NoteOperationLedgerState["judge"];
     record?(): NoteOperationLedgerRecord;
     add?(ids: readonly string[], digests?: Digests): NoteOperationLedgerState;
 };

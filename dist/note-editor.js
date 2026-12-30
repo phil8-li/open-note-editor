@@ -446,6 +446,7 @@ function EditorSession(props) {
     theme = "light",
     onChange,
     requestFormat,
+    onFormatOutcomes,
     dictation,
     formatTransition = "siri-wave",
     textJustify = "fast-justify",
@@ -510,8 +511,13 @@ function EditorSession(props) {
   const voiceOptions = voice && typeof voice === "object" && !isVoiceProvider(voice) ? voice : {};
   const serverUrl = voiceServerUrl ?? voiceOptions.serverUrl;
   const recordsRef = useMemo(() => ({ current: [...initialVoiceRecords ?? voiceOptions.initialRecords ?? []] }), [noteId]);
-  const callbacks = useRef({ onChange, onVoiceRecordSave, onCanReplayChange });
-  callbacks.current = { onChange, onVoiceRecordSave, onCanReplayChange };
+  const callbacks = useRef({ onChange, onVoiceRecordSave, onCanReplayChange, onFormatOutcomes });
+  callbacks.current = { onChange, onVoiceRecordSave, onCanReplayChange, onFormatOutcomes };
+  const reportSkippedFormat = (error) => {
+    if (error instanceof Error && "outcomes" in error && Array.isArray(error.outcomes)) {
+      callbacks.current.onFormatOutcomes?.(error.outcomes);
+    }
+  };
   const keepsRecords = voiceOn || recordsRef.current.length > 0;
   const selectionFormatOn = editable && Boolean(requestFormat);
   const lastDocument = useRef(editor.prosemirrorState.doc);
@@ -1459,11 +1465,13 @@ function EditorSession(props) {
       const committed = commitFormatWithTransition(candidate.transaction, rawTranscript, effectiveStyle, origin, pressure, handoff);
       setPhase({ kind: "idle" });
       if (!committed) return false;
+      callbacks.current.onFormatOutcomes?.(candidate.outcomes);
       if (candidate.left.length) announce(leftBlocksMessage(candidate.left));
       else setNotice(null);
       return true;
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted || pending.current !== controller) return false;
+      reportSkippedFormat(error);
       announce(editor.prosemirrorState.doc.eq(original) ? "Could not format the note. Try again." : "The note changed. Request a new format.");
       setPhase({ kind: "idle" });
       return false;
@@ -1539,12 +1547,14 @@ function EditorSession(props) {
       }
       const committed = commitScopedFormat(current, target.kind, scoped, checked, style, origin, handoff);
       if (!committed) return false;
+      callbacks.current.onFormatOutcomes?.(scoped.outcomes);
       if (scoped.left.length) announce(leftBlocksMessage(scoped.left));
       else setNotice(null);
       focusNote();
       return true;
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted || pending.current !== controller) return false;
+      reportSkippedFormat(error);
       const changed = !(getEditorView(editor)?.state.doc.eq(snapshotDoc) ?? false);
       announce(changed ? "The note changed. Try again." : target.kind === "selection" ? "Could not format the selection. Try again." : "Could not format this block. Try again.");
       return false;
@@ -1665,8 +1675,7 @@ function EditorSession(props) {
     try {
       const candidate = createApprovedNoteFormat(view.state, phase.original, phase.plan);
       if (candidate) {
-        left = candidate.left;
-        commitFormatWithTransition(
+        const committed = commitFormatWithTransition(
           candidate.transaction,
           ctx?.rawTranscript ?? noteFormatSources(phase.original).map((s) => s.text).join("\n"),
           ctx?.style ?? transitionStyle,
@@ -1674,8 +1683,13 @@ function EditorSession(props) {
           ctx?.handoff?.pressure,
           ctx?.handoff
         );
+        if (committed) {
+          left = candidate.left;
+          callbacks.current.onFormatOutcomes?.(candidate.outcomes);
+        }
       }
-    } catch {
+    } catch (error) {
+      reportSkippedFormat(error);
       announce("The note changed. Request a new format.");
       dismiss();
       return;

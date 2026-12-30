@@ -87,7 +87,7 @@ function noteSelectionFormatSources(doc, from, to) {
       };
     }
   } else {
-    const partialBlocks = {};
+    const partialBlocks = /* @__PURE__ */ Object.create(null);
     for (const item of matched) {
       if (item.relStart > 0 || item.relEnd < item.contentSize) {
         partialBlocks[item.id] = { relStart: item.relStart, relEnd: item.relEnd };

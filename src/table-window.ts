@@ -121,7 +121,11 @@ export function createTableWindowPlugin(): Plugin<WindowState> {
     },
     props: {
       decorations: state => TABLE_WINDOW_KEY.getState(state)?.decorations,
-      handleKeyDown: (view, event) => Boolean(TABLE_WINDOW_KEY.getState(view.state)?.tables.length) && jumpToNoteEdge(view, event),
+      handleKeyDown: (view, event) => {
+        const { head } = view.state.selection
+        return !!TABLE_WINDOW_KEY.getState(view.state)?.tables.some(({ pos, node }) => head > pos && head < pos + node.nodeSize)
+          && jumpToNoteEdge(view, event)
+      },
       nodeViews: { tableRow: (node, view, _getPos, _outer, inner) => rowView(node, view, inner) },
     },
     view: view => trackRows(view, heights),

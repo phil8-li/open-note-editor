@@ -58,7 +58,7 @@ On coarse pointers and at window widths up to 560 px the compact controls stay i
 
 **Tables.** An operation can change the text of one cell. For a row, a column or a merge it must replace the table, and then an edit of another person in any cell is a conflict.
 
-**Proposals and provenance.** `NoteProposal` JSON stays strict and stores sources at the proposal level. Keep per-hunk source versions beside it as a companion `NoteProvenance` record via `bindNoteProvenance` and `readNoteProvenance`. Missing provenance (`null`), omitted hunk entries, or missing current source versions stay `unknown` and are never guessed. `acceptNoteProposal` does not check provenance automatically; filter candidates using `reviewNoteProposal`. `relocateNoteHunk` requires an explicit target, never guesses among duplicate sentences, and refuses `replace`, `update`, and `remove` hunks.
+**Proposals and provenance.** Repeated hunk ids invalidate a proposal. Approvals require a fingerprint for every referenced block, including insertion anchors. Recreate older proposals with empty anchor fingerprints from the original note. `NoteProposal` JSON stays strict and stores sources at the proposal level. Keep per-hunk source versions beside it as a companion `NoteProvenance` record via `bindNoteProvenance` and `readNoteProvenance`. Missing provenance (`null`), omitted hunk entries, or missing current source versions stay `unknown` and are never guessed. `acceptNoteProposal` does not check provenance automatically; filter candidates using `reviewNoteProposal`. `relocateNoteHunk` requires an explicit target, never guesses among duplicate sentences, and refuses `replace`, `update`, and `remove` hunks.
 
 **Voice.** A recording that waits for a second try is only in memory.
 

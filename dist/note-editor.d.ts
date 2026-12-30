@@ -4,6 +4,7 @@ import type { EditorState, Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { type Ref } from "react";
 import { type NoteFormatSource } from "./auto-format.ts";
+import { type ApprovedNoteFormat } from "./approved-format.ts";
 import { type TextJustifyMode } from "./fast-justify.ts";
 import { type FormatOpportunityReason } from "./format-detector.ts";
 import { type FormatTransitionOrigin, type FormatTransitionStyleInput, type SiriWaveHandoff, type WavesHandoff } from "./format-transition.ts";
@@ -80,6 +81,8 @@ export type NoteEditorProps = ({
     editable?: boolean;
     theme?: "light" | "dark";
     onChange?: (snapshot: NoteEditorSnapshot) => void;
+    /** Per-block results after a format commit or when every planned edit was skipped. */
+    onFormatOutcomes?: (outcomes: Readonly<ApprovedNoteFormat["outcomes"]>) => void;
     /**
      * Proposes a structure for the sources. Also powers the floating block pills and the selection
      * toolbar's Auto-format button, which send only the targeted block or selected text.
