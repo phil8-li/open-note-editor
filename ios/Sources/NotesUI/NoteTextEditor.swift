@@ -599,11 +599,11 @@ final class NoteTextView: UITextView {
     }
 
     func scheduleHeadingHighlight(for blockIDs: [String], revision: UInt64) {
+        let synced = lastSyncedPromotions
         cancelHeadingHighlight(clearPending: true)
         guard !blockIDs.isEmpty, !isEnded, renderer.isEditable, !isReduceMotionEnabled() else { return }
         if lastRevision == revision {
-            guard let synced = lastSyncedPromotions, synced.revision == revision else { return }
-            lastSyncedPromotions = nil
+            guard let synced, synced.revision == revision else { return }
             let confirmed = NoteHeadingTransition.filter(blockIDs, confirmedIn: synced.ids)
             playHeadingHighlight(for: confirmed)
         } else if lastRevision == .max || lastRevision < revision {
