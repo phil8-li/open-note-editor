@@ -411,8 +411,20 @@ final class NoteTextView: UITextView {
         guard let textView else { return }
         if renderer.isEditable != isEditable {
             renderer.isEditable = isEditable
-            if !isEditable { clearPanel() }
-            textView.isEditable = isEditable
+            if !isEditable && textView.isFirstResponder {
+                // Setting isEditable resigns the keyboard. Its layout callbacks can
+                // reenter SwiftUI during updateUIView. Reject edits immediately,
+                // then let UIKit dismiss the keyboard after this transaction.
+                DispatchQueue.main.async { [weak self, weak textView] in
+                    guard let self, let textView, !self.isEnded,
+                          self.textView === textView, !self.renderer.isEditable else { return }
+                    self.clearPanel()
+                    textView.isEditable = false
+                }
+            } else {
+                if !isEditable { clearPanel() }
+                textView.isEditable = isEditable
+            }
             session.composition.whenSettled { [weak self] in self?.restyle() }
         }
     }
@@ -664,6 +676,7 @@ final class NoteTextView: UITextView {
     }
 
     fileprivate func allowsEdit(_ range: NSRange) -> Bool {
+        guard renderer.isEditable else { return false }
         if needsSync { sync() }
         readBack()
         if projection.protectedLine(from: range.location, to: NSMaxRange(range)) != nil {
