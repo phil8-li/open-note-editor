@@ -74,11 +74,11 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | Runtime dependencies | 4 (`@blocknote/core`, `@blocknote/mantine`, `@blocknote/react` 0.54.0, `@tiptap/pm` 3.31.3; zero Yjs/CRDT deps) |
 | Block types | 16 featured (10 convertible via Turn into) + 7 extra slash-menu entries + 1 AI action |
 | Package exports | 33 total (21 JS/TS, 11 CSS, 1 `./package.json`) |
-| Runtime exports (main entries) | 127 in root `.`, 178 in `./react`, 145 in `./core` |
+| Runtime exports (main entries) | 127 in root `.`, 178 in `./react`, 146 in `./core` |
 | Format transitions | 3 canonical (`siri-wave`, `gemini`, `blueprint`) + 2 aliases (`siri`, `waves`); 160 ms reduced motion |
 | Format opportunity detectors | 4 (`ordinal-steps`, `parallel-list`, `dense-paragraph`, `section-heading`) |
 | Formatting request limits | 300 blocks, 60,000 chars, 600 output segments, 200,000-char response |
-| JavaScript tests | 45 files, 646 test cases (`npm test`) |
+| JavaScript tests | 46 files, 690 test cases (`npm test`) |
 | Python voice-server tests | 1 file, 51 functions, 61 static cases (`pytest`) |
 
 ## Package entry points
@@ -89,7 +89,7 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | `@phil8-li/open-note-editor/react` | JS/TS (client) | 178 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
 | `@phil8-li/open-note-editor/comments` | JS/TS (client) | 8 | React 19, ODS, OIL | Optional selection comments, mentions and reusable thread cards |
 | `@phil8-li/open-note-editor/toolbar` | JS/TS (client) | 1 | React 19, OIL | Optional selection toolbar for a hosted BlockNote surface |
-| `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 145 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
+| `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 146 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
 | `@phil8-li/open-note-editor/engine` | JS/TS (Node/SSR) | 36 | None | Notes without a page: checked operations, proposals with partial acceptance and per-hunk provenance, schema versions, search, and Markdown export |
 | `@phil8-li/open-note-editor/sync` | JS/TS (Node/browser) | 8 | None | Optional offline edits and several devices, with a server that you provide |
 | `@phil8-li/open-note-editor/browser-speech` | JS/TS (browser) | 1 | None | browserDictation adapter for the Web Speech API |
