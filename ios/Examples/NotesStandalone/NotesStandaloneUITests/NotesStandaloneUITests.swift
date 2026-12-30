@@ -46,6 +46,7 @@ import XCTest
     }
 
     func testEditArchiveUndoReopen() {
+        app.launchEnvironment["NOTES_STANDALONE_UITEST_HOLD_UNDO"] = "1"
         launch()
         picture("library")
         openNote()
@@ -183,6 +184,7 @@ import XCTest
     }
 
     func testFormatReviewAndUndo() {
+        app.launchEnvironment["NOTES_STANDALONE_UITEST_HOLD_UNDO"] = "1"
         launch()
         openNote("2")
         tap("notes.command.auto-format")
