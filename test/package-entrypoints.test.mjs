@@ -127,7 +127,13 @@ test("installing the packed tarball outside the repo runs the README React and N
     lock.packages[""] = { dependencies }
     writeFileSync(join(ui, "package.json"), JSON.stringify({ dependencies }))
     writeFileSync(join(ui, "package-lock.json"), JSON.stringify(lock))
+    // The repository lock marks the UI peers and their dependencies as dev-only.
+    // Recalculate their roles against the consumer manifest before a production install.
+    runNpm(["install", "--package-lock-only", "--offline", "--no-audit", "--no-fund", "--ignore-scripts"], ui)
     runNpm(["ci", "--offline", "--no-audit", "--no-fund", "--ignore-scripts", "--omit=dev"], ui)
+    for (const peer of uiPeers) {
+      assert.ok(existsSync(join(ui, "node_modules", peer, "package.json")), `README install must include ${peer}`)
+    }
     assert.ok(!existsSync(join(ui, "node_modules", "esbuild")))
     const sample = codeBlocks(readme).find(block => block.language === "tsx")
     assert.match(sample.text, /export function Notes\(\)/)
