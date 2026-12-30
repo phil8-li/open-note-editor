@@ -234,6 +234,12 @@ export function createNoteComments() {
           event.preventDefault()
           return true
         },
+        // ProseMirror skips this event once the view is read-only and stays in
+        // composition, which would block every action here. Stored marks end it.
+        compositionend(editor) {
+          const { tr, storedMarks, selection } = editor.state
+          if (!editor.editable && editor.composing) editor.dispatch(tr.setStoredMarks(storedMarks ?? selection.$from.marks()))
+        },
       },
       handleKeyDown(_, event) {
         const state = read()

@@ -8,6 +8,8 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 
 - Optional [selection comments](docs/COMMENTS.md) for both React editors. The new `./comments` and `./comments.css` entries provide mapped highlights, margin cards, a scrollable popover and a reusable thread view. Mod+Alt+M starts a comment or opens a highlighted thread at the caret. Version 1 ranges verify exact offsets, the full quote and a fingerprint of the endpoint text. Save `controller.savedRanges(doc)` with the note to preserve mapped positions and deletions through reload. A late save response or an undo elsewhere in the paragraph cannot restore a deleted highlight. Drafts survive closing and can use a per-note store. The page-level composer supports mentions. Stop remains available during a send, and a failed replacement shows an error.
 
+- Fixes in the new comments and selection toolbar. Choosing a person while an input method composes no longer blocks Enter and Send. The menu of an entry in a scrolled thread opens beside its button. Comments keep working when `editor.isEditable = false` interrupts a composition. The items of More are marked as disabled in a read-only note, and Clear formatting no longer moves the focus there.
+
 - `NoteFormattingToolbarController` accepts an optional `boundary` element. Its visible area determines which controls fit and how far the bar can move beyond a narrow text column.
 
 - The selection toolbar fits the visible editor pane and leaves composing keys to the input method. List and block conversion are unavailable across tables or images. The CSS classes `one-turn-into-check` and `one-selection-bar-hint` have been removed.

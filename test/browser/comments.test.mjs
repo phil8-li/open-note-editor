@@ -179,7 +179,7 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
     document.querySelector(".one-comment-mention").textContent]), ["Plan", 2, "@Assistant"])
   assert.ok(await page.run(() => Math.abs(document.querySelector(".one-comment-card").getBoundingClientRect().top -
     host.controller.view.coordsAtPos(3).top) < 1))
-  for (const [width, layout] of [[339, "popover"], [340, "margin"]]) {
+  for (const [width, layout] of [[339, "popover"], [340, "margin"], [339, "popover"], [341, "margin"]]) {
     await page.run(async (width, layout) => {
       document.querySelector("aside").style.width = width + "px"
       await host.wait(() => document.querySelector(".one-comment-layer").dataset.layout === layout)
@@ -277,6 +277,164 @@ test("select, comment, retry, mention, reply and resolve leave document and undo
   await page.run(() => { document.querySelector("#outside").focus(); host.replaceThreads([]) })
   await tick()
   assert.equal(await page.run(() => document.activeElement.id), "outside")
+})
+
+test("choosing a person during composition can still send, and closing or losing permission never sends", async t => {
+  const source = sample.replace("host.replaceThreads = set", "host.replaceThreads = set\n  const [allowed, allow] = useState(true)\n  host.allow = allow")
+    .replace("capabilities={{ comment: true,", "capabilities={{ comment: allowed,")
+  const page = await openHost('import "sample:comments.tsx"', { "sample:comments.tsx": source })
+  t.after(page.close)
+  const tick = () => page.run(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))))
+  const click = async selector => {
+    const point = await page.run(selector => {
+      const rect = document.querySelector(selector).getBoundingClientRect()
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+    }, selector)
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await page.send("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 })
+    }
+    await tick()
+  }
+  const enter = async () => {
+    const event = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", ...event, text: "\r" })
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...event })
+    await tick()
+  }
+  const bodies = () => page.run(() => host.threads.map(t => t.comments.map(c => c.body)))
+  const open = async () => { await page.run(() => { host.select(); host.controller.start() }); await tick() }
+  await page.run(() => { host.reject = false })
+  await open()
+  await page.compose("ni")
+  await tick()
+  await page.run(() => document.querySelector(".one-comment-send").click())
+  await tick()
+  assert.deepEqual(await bodies(), [], "Send waits for the input method")
+  await click('.one-comment-field [aria-label="Close"]')
+  // The browser ends the composition as focus leaves, so the words stay in the unsent draft.
+  assert.deepEqual(await page.run(() => [host.controller.drafts.get("new").body, host.threads.length,
+    host.controller.view.state.doc.textContent]), ["ni", 0, "Plan tomorrow"])
+  await page.run(() => host.controller.resumeDraft())
+  await tick()
+  await page.compose("hao")
+  await tick()
+  await page.run(() => host.allow(false))
+  await tick()
+  await page.type("好")
+  await enter()
+  assert.deepEqual(await page.run(() => [document.querySelector("textarea"), host.threads.length,
+    host.controller.view.state.doc.textContent]), [null, 0, "Plan tomorrow"])
+  await page.run(() => host.allow(true))
+  await tick()
+  await page.run(() => document.querySelector('[aria-label="Discard"]').click())
+  await tick()
+
+  await open()
+  await page.type("First")
+  await enter()
+  for (const send of ["key", "button"]) {
+    await page.compose("@ass")
+    await tick()
+    await click('[role="option"]')
+    await page.type(send)
+    if (send === "key") await enter()
+    else await click(".one-comment-send")
+  }
+  assert.deepEqual(await bodies(), [["First", "@Assistant key", "@Assistant button"]])
+  assert.deepEqual(await page.run(() => host.check()), { same: true, depth: 0, original: 0, undone: "Plan tomorrow" })
+  assert.deepEqual(await page.run(() => host.errors), [])
+})
+
+test("comments keep working when the note becomes read-only during composition", async t => {
+  const source = sample.replace("host.replaceThreads = set", "host.replaceThreads = set\n  const [locked, lock] = useState(false)\n  host.lock = lock")
+    .replace('<NoteEditor noteId="sample"', '<NoteEditor noteId="sample" editable={!locked} editorRef={editor => { host.editor = editor }}')
+  const page = await openHost('import "sample:comments.tsx"', { "sample:comments.tsx": source })
+  t.after(page.close)
+  for (const way of ["prop", "editor"]) {
+    await page.run(() => host.select(false, 7, 7))
+    await page.compose("ni")
+    const text = await page.run(async way => {
+      const { controller, editor, wait } = host, view = controller.view
+      await wait(() => view.composing && view.state.doc.textContent.includes("ni"))
+      if (way === "prop") host.lock(true)
+      else editor.isEditable = false
+      // The prop mounts a new view. The setter locks this one.
+      await wait(() => controller.view && !controller.view.editable)
+      return controller.view.state.doc.textContent
+    }, way)
+    await page.type("你")
+    assert.deepEqual(await page.run(async () => {
+      const { controller, commentRange, editor, wait } = host, view = controller.view
+      const range = commentRange(view.state.doc, 3, 7)
+      host.replaceThreads([{ id: "late", range, resolved: false, comments: [] }])
+      await wait(() => controller.getSnapshot().anchors.has("late"))
+      const opened = controller.activate("late")
+      controller.close()
+      host.select(false, 3, 7)
+      const result = [view.state.doc.textContent, view.dom.textContent, opened, controller.start(), host.errors]
+      controller.close()
+      host.replaceThreads([])
+      host.lock(false)
+      editor.isEditable = true
+      await wait(() => controller.view?.editable && !controller.getSnapshot().anchors.size)
+      return result
+    }), [text, text, true, true, []], way)
+  }
+})
+
+test("a long thread keeps its field above a soft keyboard and the menu of a scrolled entry in reach", async t => {
+  const page = await openHost('import "sample:comments.tsx"', { "sample:comments.tsx": sample })
+  t.after(page.close)
+  const settle = () => page.run(() => new Promise(done => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(() => done(true))), 40)))
+  await page.run(async () => {
+    const range = host.commentRange(host.controller.view.state.doc, 3, 7)
+    host.replaceThreads([{ id: "long", range, resolved: false, comments: Array.from({ length: 30 }, (_, i) => ({
+      id: "e" + i, body: "Entry " + i, author: { id: "lin", name: "林雨", kind: "person" }, createdAt: "", canDelete: true,
+    })) }])
+    await host.wait(() => host.controller.getSnapshot().anchors.has("long"))
+    host.controller.activate("long")
+  })
+  await settle()
+  const menus = () => page.run(async () => {
+    const card = document.querySelector("[data-open] .one-comment-card"), box = card.getBoundingClientRect(), all = []
+    const { offsetTop, height } = visualViewport, popover = document.querySelector(".one-comment-layer").dataset.layout === "popover"
+    for (const at of [0, 15, 29]) {
+      const button = card.querySelectorAll('[aria-label="More actions"]')[at], list = card.querySelector(".one-comment-entries")
+      list.scrollTop += button.getBoundingClientRect().top - list.getBoundingClientRect().top - (at === 29 ? list.clientHeight : 8)
+      button.click()
+      await new Promise(done => requestAnimationFrame(done))
+      const near = button.getBoundingClientRect(), menu = card.querySelector('[role="menu"]').getBoundingClientRect()
+      all.push([...card.querySelectorAll('[role="menuitem"]')].every(item => {
+        const r = item.getBoundingClientRect()
+        return item.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+      }) && Math.min(Math.abs(menu.top - near.bottom), Math.abs(near.top - menu.bottom)) <= (height < 200 ? height : 8)
+        && (!popover || menu.top >= box.top && menu.bottom <= Math.min(box.bottom, offsetTop + height)))
+      button.click()
+      await new Promise(done => requestAnimationFrame(done))
+    }
+    return all
+  })
+  assert.deepEqual(await menus(), [true, true, true], "margin")
+  await page.run(() => { document.querySelector("aside").style.width = "339px" })
+  await settle()
+  assert.deepEqual(await menus(), [true, true, true], "popover")
+  for (const [height, offsetTop] of [[420, 0], [300, 120], [220, 200], [150, 68]]) {
+    await page.run((height, offsetTop) => {
+      for (const [key, value] of Object.entries({ width: 360, height, offsetTop })) {
+        Object.defineProperty(visualViewport, key, { configurable: true, value })
+      }
+      visualViewport.dispatchEvent(new Event("resize"))
+    }, height, offsetTop)
+    await settle()
+    assert.ok(await page.run((height, offsetTop) => {
+      const card = document.querySelector("[data-open] .one-comment-card").getBoundingClientRect()
+      const field = document.querySelector("[data-open] .one-comment-field").getBoundingClientRect()
+      return card.top >= offsetTop && card.bottom <= offsetTop + height && card.right <= 360 &&
+        field.top >= card.top && field.bottom <= card.bottom
+    }, height, offsetTop), `the card and its field fit ${height}px`)
+    assert.deepEqual(await menus(), [true, true, true], `${height}px`)
+  }
+  assert.deepEqual(await page.run(() => host.errors), [])
 })
 
 test("the highlight follows the live cat, rejects stale ranges and stays gone after id reuse", async t => {
