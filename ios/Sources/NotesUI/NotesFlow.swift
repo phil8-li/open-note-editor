@@ -58,6 +58,12 @@ extension NotesRoute {
         banner = feedback
         UIAccessibility.post(notification: .announcement, argument: feedback.message)
         guard !UIAccessibility.isVoiceOverRunning else { return }   // Stays until it is closed.
+        #if DEBUG && targetEnvironment(simulator)
+        // Standalone UI tests capture the banner before tapping Undo. A slow
+        // screenshot must not dismiss it before the real button can be tapped.
+        if feedback.undoOperation != nil,
+           ProcessInfo.processInfo.environment["NOTES_STANDALONE_UITEST_HOLD_UNDO"] == "1" { return }
+        #endif
         let isLarge = UITraitCollection.current.preferredContentSizeCategory.isAccessibilityCategory
         let seconds = feedback.undoOperation != nil || isLarge ? 8 : feedback.kind == .error ? 6 : 4
         bannerTimer = Task { [weak self] in
