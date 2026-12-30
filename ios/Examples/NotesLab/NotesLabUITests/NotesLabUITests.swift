@@ -94,7 +94,8 @@ final class NotesLabUITests: XCTestCase {
     /// taps native MobileToast Undo once, reopens note 1 to confirm the edit survived once,
     /// and verifies the unknown custom block stayed byte-identical to its baseline.
     func testPrimaryVerticalSliceAndUnknownBlockRoundTrip() {
-        let app = launch()
+        // A slow screenshot can outlast Undo. Only the tap should dismiss it.
+        let app = launch(arguments: ["toast-hold"])
         let card1 = waitForElement("notes.card.1", in: app, timeout: 15)
         // Note cards combine accessibility children, so verify the title via the card's label.
         assertLabel(card1, contains: "Alpha Field Log")
@@ -338,31 +339,34 @@ final class NotesLabUITests: XCTestCase {
     // MARK: - Toast launch presets & appearance / layout matrix
 
     func testToastLaunchPresets() {
-        let standard = launch(arguments: ["toast"])
+        // Keep the presets visible through launch and accessibility snapshots.
+        let standard = launch(arguments: ["toast-hold", "toast"])
         XCTAssertTrue(waitForElement("mobile.toast", in: standard).exists)
         XCTAssertTrue(waitForElement("mobile.toast.action", in: standard).exists)
         XCTAssertTrue(waitForElement("mobile.toast.close", in: standard).exists)
         attachScreenshot("09-preset-toast")
+        element("mobile.toast.action", in: standard).tap()
+        XCTAssertTrue(element("mobile.toast", in: standard).waitForNonExistence(timeout: 5))
 
-        let errorApp = launch(arguments: ["toast-error"])
+        let errorApp = launch(arguments: ["toast-hold", "toast-error"])
         XCTAssertTrue(waitForElement("mobile.toast", in: errorApp).exists)
         attachScreenshot("10-preset-toast-error")
 
-        let largeApp = launch(arguments: ["toast-large", "ax5"])
+        let largeApp = launch(arguments: ["toast-hold", "toast-large", "ax5"])
         XCTAssertTrue(waitForElement("mobile.toast", in: largeApp).exists)
         attachScreenshot("11-preset-toast-large-ax5")
     }
 
     func testAppearanceAndLayoutScreenshots() {
-        let dark = launch(arguments: ["dark", "toast"])
+        let dark = launch(arguments: ["toast-hold", "dark", "toast"])
         XCTAssertTrue(waitForElement("notes.card.1", in: dark).exists)
         attachScreenshot("12-dark-light-check")
 
-        let rtl = launch(arguments: ["rtl", "toast"])
+        let rtl = launch(arguments: ["toast-hold", "rtl", "toast"])
         XCTAssertTrue(waitForElement("notes.card.1", in: rtl).exists)
         attachScreenshot("13-rtl-layout")
 
-        let compact320 = launch(arguments: ["width-320", "toast-large"])
+        let compact320 = launch(arguments: ["toast-hold", "width-320", "toast-large"])
         XCTAssertTrue(waitForElement("mobile.toast", in: compact320).exists)
         attachScreenshot("14-fixed-width-320")
 
@@ -378,7 +382,7 @@ final class NotesLabUITests: XCTestCase {
         XCTAssertTrue(waitForElement("notes.card.1", in: wide).exists)
         attachScreenshot("15-wide-layout")
 
-        let reduced = launch(arguments: ["reduce-motion", "reduce-transparency", "toast"])
+        let reduced = launch(arguments: ["toast-hold", "reduce-motion", "reduce-transparency", "toast"])
         XCTAssertTrue(waitForElement("mobile.toast", in: reduced).exists)
         attachScreenshot("16-reduced-motion-transparency")
     }
