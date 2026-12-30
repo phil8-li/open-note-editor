@@ -711,6 +711,55 @@ test("cell approvals follow their own row and column label edits in either order
   }
   assert.deepEqual(failures, [])
 
+  // Undo only the second of two label approvals. The first still identifies the same cell.
+  for (const replacement of ["Row", ""]) {
+    const start = open([table("D")], [history(), createNoteOperationLedger()])
+    const plan = propose(start.doc, [cellEdit(1, "D", "Paid"),
+      { ...cellEdit(0, "B", "Total"), cell: [0, 1] }, { ...cellEdit(0, "C", replacement), cell: [1, 0] }])
+    const first = applyApprovedNoteProposal(start, start.doc, plan, ["h2"])
+    const renamed = start.apply(first.transaction)
+    const second = applyApprovedNoteProposal(renamed, start.doc, first.proposal, ["h3"])
+    const live = undone(renamed.apply(second.transaction))
+    assert.equal(live.doc.textContent, "ATotalCD")
+    const saved = JSON.parse(JSON.stringify(second.proposal))
+    // Only label text identifies a cell. A bold label must still match after one or both undos.
+    for (const state of [live, undone(live)]) for (const bold of [false, true]) {
+      let label
+      state.doc.descendants((node, pos) => { if (node.isText && node.text === "C") label = pos })
+      const current = bold ? state.apply(state.tr.addMark(label, label + 1, state.schema.marks.bold.create())) : state
+      for (const result of [acceptNoteProposal(current, saved, ["h1"]), applyApprovedNoteProposal(current, start.doc, saved, ["h1"])]) {
+        assert.deepEqual(result.accepted, ["h1"])
+        assert.equal(result.transaction.doc.textContent, state === live ? "ATotalCPaid" : "ABCPaid")
+        assert.equal(result.transaction.doc.nodeAt(label).marks.length, Number(bold))
+        assert.ok(undone(current.apply(result.transaction)).doc.eq(current.doc))
+      }
+    }
+    const changed = edit(live, { ...cellEdit(0, "C", "Peer"), cell: [1, 0] })
+    assert.deepEqual(outcomes(applyApprovedNoteProposal(changed, start.doc, saved, ["h1"])), { h1: "changed" })
+  }
+
+  // The final rename shortens the label to a prefix. Undo restores the intermediate label.
+  const original = open([table("D")])
+  const chain = propose(original.doc, [cellEdit(1, "D", "Paid"),
+    { ...cellEdit(0, "C", "Cash"), cell: [1, 0] }, { ...cellEdit(0, "Cash", "C"), cell: [1, 0] }])
+  const one = acceptNoteProposal(original, chain, ["h2"]), mid = original.apply(one.transaction)
+  const two = acceptNoteProposal(mid, one.proposal, ["h3"]), restored = undone(mid.apply(two.transaction))
+  const remaining = applyApprovedNoteProposal(restored, original.doc, structuredClone(two.proposal), ["h1"])
+  assert.equal(remaining.transaction?.doc.textContent, "ABCashPaid")
+
+  // AB → XB → XY. A peer's AY is not an intermediate state of this label.
+  const grid = table("D")
+  grid.content.rows[0].cells[1] = "AB"
+  const base = open([grid])
+  const label = (from, expect, text) => ({ ...cellEdit(0, expect, text), cell: [0, 1], from, to: from + 1 })
+  const renamed = propose(base.doc, [cellEdit(1, "D", "Paid"), label(0, "A", "X"), label(1, "B", "Y")])
+  const both = acceptNoteProposal(base, renamed, ["h2", "h3"])
+  for (const change of [label(0, "X", "A"), label(1, "Y", "Z")]) {
+    const peer = edit(base.apply(both.transaction), change)
+    assert.equal(acceptNoteProposal(peer, both.proposal, ["h1"]).transaction, null)
+    assert.deepEqual(outcomes(applyApprovedNoteProposal(peer, base.doc, both.proposal, ["h1"])), { h1: "changed" })
+  }
+
   for (const word of samples) for (const [r, c, label] of [[0, 1, "B"], [1, 0, "C"]]) {
     const start = open([table(word)])
     const plan = propose(start.doc, [cellEdit(1, word, "Q"), { ...cellEdit(0, label, "Z"), cell: [r, c] }])
