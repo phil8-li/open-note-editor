@@ -504,6 +504,7 @@ function SelectionFormattingToolbar(_props) {
       Menu.Item,
       {
         className: "bn-menu-item",
+        "aria-disabled": !editor.isEditable || void 0,
         checked: alignment[choice],
         icon: /* @__PURE__ */ jsx(Icon, {}),
         onClick: () => {
@@ -559,6 +560,7 @@ function SelectionFormattingToolbar(_props) {
                   Menu.Item,
                   {
                     className: "bn-menu-item",
+                    "aria-disabled": !editor.isEditable || void 0,
                     icon: /* @__PURE__ */ jsx(Icon, { size: NOTE_ICON_SIZE, strokeWidth: NOTE_ICON_STROKE, "aria-hidden": "true" }),
                     checked: snapshot.styles[style],
                     onClick: () => toggleStyle(editor, style),
@@ -569,8 +571,8 @@ function SelectionFormattingToolbar(_props) {
                   },
                   style
                 )),
-                /* @__PURE__ */ jsx(Menu.Item, { className: "bn-menu-item", icon: /* @__PURE__ */ jsx(ClearIcon, {}), onClick: () => {
-                  if (editor.prosemirrorView.composing) return;
+                /* @__PURE__ */ jsx(Menu.Item, { className: "bn-menu-item", "aria-disabled": !editor.isEditable || void 0, icon: /* @__PURE__ */ jsx(ClearIcon, {}), onClick: () => {
+                  if (!editor.isEditable || editor.prosemirrorView.composing) return;
                   dispatchEditableTransaction(editor, clearSelectionFormatting(editor.prosemirrorState));
                   editor.focus();
                 }, children: "Clear formatting" }),

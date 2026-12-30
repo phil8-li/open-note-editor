@@ -280,7 +280,22 @@ struct NoteDetailView: View {
                 .presentationDetents([.medium, .large])
         case .format:
             NavigationStack {
-                FormatReview(model: detail.format, onConfirm: { Task { if await detail.confirmFormat() { self.sheet = nil } } }, onClose: { self.sheet = nil })
+                FormatReview(model: detail.format, onConfirm: {
+                    let promoted: [String]
+                    if case .reviewing(let proposal) = detail.format.phase {
+                        promoted = NoteHeadingTransition.promotedBlockIDs(in: proposal)
+                    } else {
+                        promoted = []
+                    }
+                    Task {
+                        if await detail.confirmFormat() {
+                            if !promoted.isEmpty {
+                                commands.highlightPromotedHeadings(promoted, revision: detail.session.revision)
+                            }
+                            self.sheet = nil
+                        }
+                    }
+                }, onClose: { self.sheet = nil })
                     .navigationTitle(strings.formatReview)
                     .navigationBarTitleDisplayMode(.inline)
             }

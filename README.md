@@ -13,6 +13,7 @@ It is built on BlockNote and ProseMirror. MIT, version 0.3.0. By [Phil Li](https
 ## What it does
 
 - **Edit.** Headings, lists, to-dos, toggles, quotes, tables, code, media, colors and links. Slash menu, block menu, keyboard shortcuts, phone layout.
+- **Comment on a selection.** The optional [comments entry](docs/COMMENTS.md) puts threads beside the text. Mention a person or an assistant and show the reply in the same thread. Your app handles accounts, storage and replies.
 - **Change notes from code.** `./engine` opens a note without a DOM, applies checked operations once, keeps blocks that it does not know, and streams proposals. [Engine](docs/ENGINE.md)
 - **Format and keep every word.** A model proposes headings, lists and splits. Your text must stay the same, character by character, or the plan is refused. Only a short section heading can be new. [Formatting](INTEGRATION.md#ai-formatting)
 - **Sync, if you want it.** `./sync` keeps offline edits, rebases them, and reports each text that lost its place. You bring the server. [Sync](docs/SYNC.md)
@@ -25,7 +26,7 @@ It has no backend, no accounts and no storage. It has no CRDT, no Yjs, no shared
 
 ## Install
 
-**Unreleased** — `./library`, `./library.css`, `applyApprovedNoteProposal` and table row windowing require a source build. The pinned archive below predates them.
+**Unreleased** — `./library`, `./library.css`, `./toolbar`, `./toolbar.css`, `./comments`, `./comments.css`, `applyApprovedNoteProposal`, `localHeadingPlan` and table row windowing require a source build. The pinned archive below predates them.
 
 `package.json` asks for Node.js 24 or later. The archive of one commit is the package.
 

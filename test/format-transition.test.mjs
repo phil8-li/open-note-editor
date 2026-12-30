@@ -684,16 +684,16 @@ async function loadDemoExports() {
             path: args.path,
             namespace: "stub-pkg",
           }))
+          // Stub the installed UI exports so new icons and hooks work without a hand-maintained list.
+          pluginBuild.onLoad({ filter: /^(react|react-dom|@phil8-li\/open-icon-library\/react)$/, namespace: "stub-pkg" }, async ({ path }) => ({
+            contents: "const stub = () => null; export { " + Object.keys(await import(path))
+              .map(name => "stub as " + JSON.stringify(name)).join(", ") + " }",
+          }))
           pluginBuild.onLoad({ filter: /.*/, namespace: "stub-pkg" }, () => ({
             contents: `
               export default {};
               export const createRoot = () => ({ render() {} });
               export const Button = () => null;
-              export const Moon = () => null;
-              export const Play = () => null;
-              export const RotateCcw = () => null;
-              export const Sun = () => null;
-              export const UploadCloudIcon = () => null;
               export const NoteEditor = () => null;
               export const startSiriWaveAnticipation = () => null;
               export const browserDictation = () => null;
@@ -701,11 +701,6 @@ async function loadDemoExports() {
               export const createLocalVoiceProvider = () => ({});
               export const formatVoiceTranscriptHeuristic = () => ({});
               export const shortVoiceModel = () => "";
-              export const useCallback = value => value;
-              export const useMemo = fn => fn();
-              export const useEffect = () => {};
-              export const useRef = () => ({ current: null });
-              export const useState = v => [typeof v === "function" ? v() : v, () => {}];
               export const jsx = () => null;
               export const jsxs = () => null;
               export const Fragment = () => null;

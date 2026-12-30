@@ -120,6 +120,46 @@ test("the review dialog keeps space around its buttons on a phone", async () => 
   }
 })
 
+test("a pending format stops when the live editor becomes read-only", async () => {
+  for (const scope of ["note", "selection"]) {
+    const result = await page.run(async scope => {
+      let editor, answer, requested, outcomes
+      const content = "First paragraph. Another sentence."
+      await host.mount({
+        initialBlocks: [{ id: "a", type: "paragraph", content }, { id: "b", type: "paragraph", content: "Last." }],
+        editorRef: value => { editor = value },
+        onFormatOutcomes: value => { outcomes = value },
+        requestFormat: async (sources, signal, context) => {
+          if (!requested) {
+            requested = context.scope
+            await new Promise(done => { answer = done })
+          }
+          return host.bullets(sources)
+        },
+      })
+      const view = editor.prosemirrorView, before = view.state.doc
+      let done
+      if (scope === "note") done = host.format.format()
+      else {
+        view.focus()
+        editor.setSelection("a", "b")
+        const apple = /mac|iphone|ipad|ipod/i.test(navigator.platform)
+        view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", ctrlKey: !apple, metaKey: apple, shiftKey: true, bubbles: true }))
+      }
+      await host.pause(100)
+      editor.isEditable = false
+      answer()
+      await done
+      await host.pause(300)
+      const changed = !view.state.doc.eq(before), reported = Boolean(outcomes)
+      const stage = Boolean(document.querySelector(".one-format-stage, .one-body[data-format-scope]"))
+      editor.isEditable = true
+      return { requested, changed, reported, stage, undo: editor.undo(), retry: await host.format.format() }
+    }, scope)
+    assert.deepEqual(result, { requested: scope, changed: false, reported: false, stage: false, undo: false, retry: true })
+  }
+})
+
 test("an edit in one block during a whole-note format keeps that block and formats the others", async () => {
   const result = await page.run(async () => {
     let answer

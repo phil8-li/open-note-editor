@@ -320,6 +320,46 @@ test("IME keys leave the bar, open menus, color grid and link draft alone, and R
   })
 })
 
+test("one bar turns every formatting control off when the note becomes read-only, and late text is refused", async () => {
+  for (const width of [1024, 700]) {
+    await resize(width)
+    const result = await page.run(async () => {
+      await host.mount({ surface: true, styles: { bold: true } })
+      const { editor } = host, view = editor.prosemirrorView, doc = view.state.doc
+      const count = document.querySelectorAll(".bn-formatting-toolbar").length
+      host.button("More").click()
+      const items = () => [...document.querySelectorAll(".bn-menu-dropdown .bn-menu-item")]
+      await host.wait(() => items().length)
+      const before = items().map(item => item.getAttribute("aria-disabled"))
+      editor.isEditable = false
+      host.select(11)
+      await host.wait(() => items().length && items().every(item => item.getAttribute("aria-disabled") === "true"))
+      const clear = items().find(item => item.textContent === "Clear formatting")
+      let calls = 0
+      const original = editor.focus
+      editor.focus = () => { calls++ }
+      clear.click()
+      editor.focus = original
+      return [count, before.every(value => value === null), items().some(item => item.textContent === "Left") === (innerWidth < 720),
+        calls, view.state.doc.eq(doc), host.comments]
+    })
+    assert.deepEqual(result, [1, true, true, 0, true, []])
+  }
+  await page.run(() => host.mount({ surface: true }).then(() => host.select(12, 12)))
+  await page.compose("ni")
+  const text = await page.run(async () => {
+    await host.wait(() => host.editor.prosemirrorView.composing && host.editor.prosemirrorState.doc.textContent.includes("ni"))
+    host.editor.isEditable = false
+    return host.editor.prosemirrorState.doc.textContent
+  })
+  await page.type("你")
+  await page.compose("hao")
+  assert.deepEqual(await page.run(async () => {
+    await new Promise(done => setTimeout(done, 100))
+    return [host.editor.prosemirrorState.doc.textContent, host.editor.domElement.textContent]
+  }), [text, text])
+})
+
 test("the selection bar fits above the first line and flips below all selected lines when scrolled", async () => {
   await resize(1024)
   for (const surface of [false, true]) {

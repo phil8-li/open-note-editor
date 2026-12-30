@@ -10,6 +10,18 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
     padding-inline: clamp(1.25rem, 5vw, 3rem);
   }
 }
+
+#app { container: demo / inline-size; }
+.demo-comment-margin {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: calc(100% + 20px);
+  width: 0;
+}
+@container demo (min-width: 1200px) {
+  .demo-comment-margin { width: 340px; }
+  .demo:has(.demo-comment-margin) { margin-inline-start: max(0px, (100% - 1172px) / 2); }
+}
 .demo-header {
   display: grid;
   padding-block: calc(var(--spacing) * 2.5);

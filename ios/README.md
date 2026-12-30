@@ -104,6 +104,8 @@ Capabilities decide what is shown: `.read`, `.edit`, `.create`, `.move`, `.archi
 
 If the device cannot keep a draft either, the note says so and stays open in memory. A damaged draft file is put aside with the ending `.damaged`.
 
+For offline heading previews, call `NoteFormatEngine.localHeadingCandidates(in:selection:protection:)` with the current block protection. A caret considers the whole note. A selection restricts the proposed headings and keeps surrounding text as context. Confirm before applying, then check the document revision, permission and composition again.
+
 A save, a format, an undo and a change from elsewhere wait while an input method composes a word.
 
 ## From the web editor

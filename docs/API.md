@@ -4,16 +4,17 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 
 ## Entries
 
-`package.json` has 31 entries: 20 with JavaScript, 10 stylesheets, and `./package.json`.
+`package.json` has 33 entries: 21 with JavaScript, 11 stylesheets, and `./package.json`.
 
 | Entry | Names | Use | Needs |
 | --- | ---: | --- | --- |
 | `.` | 127 | `NoteEditor` with its interface, voice panel, hooks | React 19, both UI packages |
 | `./react` | 178 | Your BlockNote interface: `NoteEditorSurface`, `NoteEditorBody`, `useCreateNoteEditor`, `useVoiceNote`, `useDictationDraft`, and all animations | React 19 |
+| `./comments` | 8 | [Anchored comments](COMMENTS.md), mentions, margin layout and thread cards | React 19, icon library and design tokens |
 | `./toolbar` | 1 | `NoteFormattingToolbarController` for a custom surface | React 19, Open Icon Library |
 | `./engine` | 36 | Notes without a page: operations, proposals that are approved once, provenance, versions, search | |
 | `./sync` | 8 | Offline edits and several devices | |
-| `./core` | 145 | Format checks, format and voice transactions, transcript formatter, suggestions, Fast-justify | |
+| `./core` | 146 | Format checks, format and voice transactions, transcript formatter, suggestions, Fast-justify | |
 | `./local-voice` | 9 | Client of the local speech server | |
 | `./browser-speech` | 1 | `browserDictation` | A browser |
 | `./format-detector` | 6 | Suggestions: `ordinal-steps`, `parallel-list`, `dense-paragraph`, `section-heading` | |
@@ -26,9 +27,9 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 | `./siri`, `./waves` | 11, 21 | Old names. Both run `siri-wave` | A browser |
 | `./content-transform` | 45 | The shared parts of the animations | A browser |
 
-Stylesheets: `./style.css` for the editor. Alone, if you use only that part: `./toolbar.css`, `./fast-justify.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./siri.css`, `./waves.css`, `./mobile-glass.css`, `./library.css`.
+Stylesheets: `./style.css` for the editor and `./comments.css` for optional comment cards and highlights. Alone, if you use only that part: `./toolbar.css`, `./fast-justify.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./siri.css`, `./waves.css`, `./mobile-glass.css`, `./library.css`.
 
-`.`, `./react` and `./toolbar` start with `"use client"`. Import `./mobile-posture` from a client component of yours. Every entry can be imported on a server; those that need a browser use it only when you call them.
+`.`, `./react`, `./toolbar` and `./comments` start with `"use client"`. Import `./mobile-posture` from a client component of yours. Every entry can be imported on a server; those that need a browser use it only when you call them.
 
 ## Folders and note cards
 
@@ -123,6 +124,7 @@ The link form shows a URL only when all selected text shares it. Clear that URL 
 | Function | Contract |
 | --- | --- |
 | `noteFormatSources(doc)`, `noteSelectionFormatSources(doc, from, to)` | The text that a model may see, with block ids |
+| `localHeadingPlan(sources, selected?)` | Offline level 2 heading suggestions. Supply all eligible sources in order and an optional set of selected block IDs. An empty set selects none. Only suggested blocks appear in the plan. |
 | `proposeNoteFormat(sources, run)` | Calls your model once and returns a checked plan. Throws a sentence for the person. |
 | `readNoteFormatSources(value)`, `readNoteFormatPlan(value, sources)` | The checks alone, for untrusted JSON |
 | `createNoteFormatTransaction(state, snapshot, plan)` | Formats the whole note. The note must not have changed since `snapshot`. |
@@ -130,6 +132,8 @@ The link form shows a URL only when all selected text shares it. Clear that URL 
 | `detectFormatOpportunities(doc)` | Blocks that look like steps, lists, headings or long paragraphs, found without a model |
 | `captureVoiceInsertionAnchor`, `mapVoiceInsertionAnchor`, `resolveVoiceInsertionAnchor` | The place of a voice note while others edit |
 | `dispatchWithCollabIsolation` | Dispatches, and says if the document really changed |
+
+For a local preview, show the suggested blocks before applying them. Pass only approved IDs and their matching plan entries to `createScopedNoteFormatTransaction` with the original snapshot. The next source can give context without being selected. The helper sends no text and preserves the original spacing and punctuation.
 
 A builder returns `null` when nothing would change. Voice builders: [VOICE.md](VOICE.md#insert-from-code).
 

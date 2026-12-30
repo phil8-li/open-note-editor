@@ -36,16 +36,17 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 | Engine | `engine-document`, `engine-operations`, `engine-proposals`, `approved-edits`, `engine-hosts`, `block-actions` |
 | Opening and saving in the editor | `note-state`, `note-snapshot`, `compatibility` |
 | Sync | `sync` with `sync-rounds.mjs`, the random edits and their check; `collab-and-long-audio` |
-| Formats | `auto-format`, `agent`, `format-detector`, `format-undo`, `note-commits` |
+| Formats | `auto-format`, `local-headings`, `agent`, `format-detector`, `format-undo`, `note-commits` |
 | Long notes, large tables, line breaking | `block-window`, `table-window`, `fast-justify` |
 | Voice | `voice-anchor`, `voice-format`, `voice-recovery`, `server-lock` |
 | Library previews, geometry, drag, menu and keyboard moves | `library`, `browser/library` |
+| Comment anchors, layout, mentions and state | `comments` |
 | Interface parts | `menus`, `block-controls`, `editor-ui`, `floating-position`, `inert-editor-shell`, `mobile-posture`, `table-layout` |
 | Animations | `format-transition`, `content-transform`, `siri-transition`, `siri-wave-transition`, `gemini-transition`, `waves-transition`, `blueprint-transition` |
 | Package | `package-entrypoints`, `package-size`, `css-package` |
 | Fixed defects | `hardening-regressions`, `polish2-regressions` |
 | Documents and site facts | `docs` |
-| The mounted editor in Chrome | `browser/editor`, `browser/table-window`, `browser/docs`, `browser/selection-toolbar` |
+| The mounted editor in Chrome | `browser/editor`, `browser/comments`, `browser/table-window`, `browser/docs`, `browser/selection-toolbar`, `browser/local-headings` |
 
 ## Rules for tests
 

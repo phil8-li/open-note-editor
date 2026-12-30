@@ -112,6 +112,77 @@ public enum NoteFormatEngine {
         return result
     }
 
+    /// Offline preview of existing paragraphs that could become level-two headings.
+    /// Keep the next eligible source as context even when only the title is selected.
+    public static func localHeadingCandidates(in file: NoteFile, selection: NoteSelection? = nil,
+                                              protection: NoteBlockProtection = .init()) -> [NoteFormatSource] {
+        let all = sources(in: file, selection: nil, protection: protection)
+        let selected = selection.flatMap { selection in
+            selection.isCollapsed ? nil : Set(sources(in: file, selection: selection, protection: protection).map { ByteKey($0.id) })
+        }
+        return localHeadingCandidates(in: all, selectedKeys: selected)
+    }
+
+    /// Source-level rule shared with TypeScript `localHeadingPlan`.
+    /// `selected` preserves raw byte identity (distinguishing NFC/NFD ids); `nil` inspects all sources.
+    static func localHeadingCandidates(in sources: [NoteFormatSource], selected: [String]? = nil) -> [NoteFormatSource] {
+        localHeadingCandidates(in: sources, selectedKeys: selected.map { Set($0.map(ByteKey.init)) })
+    }
+
+    private static func localHeadingCandidates(in sources: [NoteFormatSource], selectedKeys: Set<ByteKey>?) -> [NoteFormatSource] {
+        var seen = Set<ByteKey>()
+        var result: [NoteFormatSource] = []
+        for (index, source) in sources.enumerated() {
+            let id = ByteKey(source.id)
+            guard !source.id.isEmpty, seen.insert(id).inserted else { return [] }
+            guard source.kind == "paragraph", selectedKeys?.contains(id) != false else { continue }
+            let units = source.text.utf16
+            var start = units.startIndex
+            var end = units.endIndex
+            while start < end, isJSWhitespace(units[start]) { units.formIndex(after: &start) }
+            while end > start, isJSWhitespace(units[units.index(before: end)]) { units.formIndex(before: &end) }
+            let trimmed = units[start..<end]
+            let count = trimmed.count
+            guard let last = trimmed.last, count <= 64, !trimmed.contains(where: isHeadingLineBreak) else { continue }
+            if isHeadingColon(last) || (count <= 32 && !isHeadingSentenceEnd(last)
+                && index + 1 < sources.count && sources[index + 1].text.utf16.count > count * 2) {
+                result.append(source)
+            }
+        }
+        return result
+    }
+
+    /// Exact ECMAScript `String.prototype.trim` whitespace and line terminator set (excludes U+0085 and U+200B, includes U+FEFF).
+    private static func isJSWhitespace(_ unit: UInt16) -> Bool {
+        switch unit {
+        case 0x0009...0x000D, 0x0020, 0x00A0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF:
+            true
+        default:
+            false
+        }
+    }
+
+    /// Matches `/[\r\n\v\f\u0085\u2028\u2029]/u` on UTF-16 code units.
+    private static func isHeadingLineBreak(_ unit: UInt16) -> Bool {
+        switch unit {
+        case 0x000A...0x000D, 0x0085, 0x2028, 0x2029: true
+        default: false
+        }
+    }
+
+    /// Matches `/[:：]$/u` on the final UTF-16 code unit (avoids grapheme clustering such as U+0600 + `:`).
+    private static func isHeadingColon(_ unit: UInt16) -> Bool {
+        unit == 0x003A || unit == 0xFF1A
+    }
+
+    /// Matches `/[.!?。！？;；,，]$/u` on the final UTF-16 code unit (avoids canonical equivalence such as U+037E with `;`).
+    private static func isHeadingSentenceEnd(_ unit: UInt16) -> Bool {
+        switch unit {
+        case 0x002E, 0x0021, 0x003F, 0x3002, 0xFF01, 0xFF1F, 0x003B, 0xFF1B, 0x002C, 0xFF0C: true
+        default: false
+        }
+    }
+
     private static func collect(_ blocks: [NoteBlock], _ allowed: Set<ByteKey>?, _ result: inout [NoteFormatSource], _ protection: NoteBlockProtection = .init()) {
         for block in blocks {
             if protection.protects(block) { continue }

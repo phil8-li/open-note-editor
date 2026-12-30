@@ -58,13 +58,20 @@ On coarse pointers and at window widths up to 560 px the compact controls stay i
 
 **Tables.** An operation can change the text of one cell. For a row, a column or a merge it must replace the table, and then an edit of another person in any cell is a conflict.
 
-**Proposals and provenance.** Repeated hunk ids invalidate a proposal. Approvals require a fingerprint for every referenced block, including insertion anchors. Recreate older proposals with empty anchor fingerprints from the original note. `NoteProposal` JSON stays strict and stores sources at the proposal level. Keep per-hunk source versions beside it as a companion `NoteProvenance` record via `bindNoteProvenance` and `readNoteProvenance`. Missing provenance (`null`), omitted hunk entries, or missing current source versions stay `unknown` and are never guessed. `acceptNoteProposal` does not check provenance automatically; filter candidates using `reviewNoteProposal`. `relocateNoteHunk` requires an explicit target, never guesses among duplicate sentences, and refuses `replace`, `update`, and `remove` hunks.
+**Proposals and provenance.** Repeated hunk ids invalidate a proposal. Approvals require a fingerprint for every referenced block, including insertion anchors. Recreate older proposals with empty anchor fingerprints from the original note. `NoteProposal` JSON stays strict and stores sources at the proposal level. Keep per-hunk source versions beside it as a companion `NoteProvenance` record via `bindNoteProvenance` and `readNoteProvenance`. Missing provenance (`null`), omitted hunk entries, or missing current source versions stay `unknown` and are never guessed. `acceptNoteProposal` does not check provenance automatically; filter candidates using `reviewNoteProposal`. `relocateNoteHunk` requires an explicit target, never guesses among duplicate sentences, and refuses `replace`, `update`, and `remove` hunks. Partial-undo reconciliation of repeated edits on a single table label checks at most four candidate histories per label; greater ambiguity conservatively conflicts without writing.
 
 **Voice.** A recording that waits for a second try is only in memory.
 
 **Access.** `editable={false}`, a valid operation and a valid batch are no permission.
 
 **iOS.** `NotesUI` edits text, lists, headings and table cells. It has no sync client, and shows images as cards: [what is not supported](../ios/README.md#not-supported). Its operation errors have the codes of the engine below.
+
+### Comments
+
+- [Version 1 ranges](COMMENTS.md#versioned-storage-format) require exact offsets, quote, unique block ids and an endpoint fingerprint. Save range updates with the note. Missing or detached blocks disable Replace, as do changed ranges. Local undo history ends at unmount. Without a saved detachment, identical text under a reused id is indistinguishable on reload. If a deletion and an identical block with the same id arrive in one sync transaction, they look like a move: the comment stays (also when only the block type differs while inline content and marks stay identical), and the next save clears a detachment that another peer stored. A host with its own loop can apply each batch separately with `receiveNoteBatches(state, [batch])`, which keeps the deletion visible when the two edits are in different batches. A format that splits a block or changes its words can still mark live comments changed. With sync, undoing a deletion that crossed a quote edge after a concurrent remote edit in the same block can leave the comment marked changed even though the words returned; it never attaches to the wrong text.
+- The host bounds thread, entry and saved draft lists. Tests cover 500 highlights in 10,000 blocks, 100 card positions and 4,000-character bodies. The picker shows the first 20 matches. Enter submits a nonblank draft, Shift+Enter inserts a line, and composition does neither. A rejected action or a false replacement result offers a retry.
+- Drafts last for the lifetime of the controller by default. Use a host store per note for note switches and reserve the id `"new"` for the single unfinished selection comment. Closing preserves text. Discard or a successful send clears it.
+- Use a host list for detached threads on narrow screens. The host supplies a sheet if desired. The package has no comment storage, notification delivery or assistant service.
 
 ## Bounds
 
@@ -154,6 +161,10 @@ From `onError` of a provider, and in `useVoiceNote().error`:
 | `insert-failed` | The insert was refused, for example by a plugin | The draft is kept. Try again. |
 
 `LocalVoiceServerError` has `server-unreachable` or `transcription-failed`, and `loading: true` while the models load. `VoiceAnchorStaleError` has the code `anchor-stale`.
+
+## Local headings
+
+The preview scans eligible sources once. It skips non-paragraphs and multi-line labels. Trimming uses the ECMAScript `String.prototype.trim` whitespace and line terminator set in both TypeScript and Swift (including `U+FEFF`, excluding `U+0085` and `U+200B`), and checks the final UTF-16 code unit without canonical equivalence or grapheme clustering. A trimmed label ending in `:` or `：` can have up to 64 UTF-16 units. Other labels need at most 32 trimmed UTF-16 units, no final sentence punctuation, and a following source whose raw UTF-16 length is strictly greater than twice the trimmed label length. Missing or duplicate IDs produce no suggestions. Apply sparse plans with `createScopedNoteFormatTransaction` (not padded to a whole-note plan, which cannot represent existing level-1 headings) and apply the usual format limits before committing a batch. Source extraction (`noteFormatSources` vs Swift `NoteFormatEngine.sources`) retains its existing blank-block filter behavior for `U+0085` and `U+FEFF`.
 
 ## Format errors
 
