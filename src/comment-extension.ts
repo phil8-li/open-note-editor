@@ -173,6 +173,10 @@ export function createNoteComments() {
             if (next.status !== old.status) {
               ui = {}
               repair.add(id)
+            } else if (change.identities.size && next.status === "attached" &&
+                (tr.mapping.map(old.from, 1) !== next.from || tr.mapping.map(old.to, -1) !== next.to)) {
+              // A replaced end block shortens the mapped decoration although the comment stays.
+              repair.add(id)
             }
             return next
           }
@@ -233,6 +237,12 @@ export function createNoteComments() {
           if (event.keyCode === 229 || !isCommentShortcut(event) || !start()) return false
           event.preventDefault()
           return true
+        },
+        // ProseMirror skips this event once the view is read-only and stays in
+        // composition, which would block every action here. Stored marks end it.
+        compositionend(editor) {
+          const { tr, storedMarks, selection } = editor.state
+          if (!editor.editable && editor.composing) editor.dispatch(tr.setStoredMarks(storedMarks ?? selection.$from.marks()))
         },
       },
       handleKeyDown(_, event) {

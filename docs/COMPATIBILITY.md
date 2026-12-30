@@ -43,10 +43,15 @@ Not tested on any browser: a real input method such as Pinyin (Chromium's compos
 | `./engine`, `./sync`, `./core`, `./table-layout`, `./format-detector` | Yes | Yes | No | No |
 | `./react`, `./mobile-posture` | Import only | Yes | 19 | No |
 | `./toolbar` | Import only | Yes | 19 | Open Icon Library |
+| `./comments` | Import only | Yes | 19 | Both |
 | `.` | Import and server rendering | Yes | 19 | Both |
 | Speech server in `server/` | | | | A Mac with Apple Silicon, Python 3.12, `uv` |
 
 npm installs React also for a project that uses only `./engine`, because it is a peer dependency. The code does not load it.
+
+### Optional UI peer versions
+
+This repository's `devDependencies`, lockfile, and browser CI suite pin and test `@phil8-li/open-design-system` `0.1.0` (`36762a7`) and `@phil8-li/open-icon-library` `0.1.0` (`07d136d`). Optional `peerDependencies` also accept `open-design-system` `^0.2.0` and `open-icon-library` `^0.2.0 || ^0.3.0`, verified in an isolated consumer install (TypeScript, esbuild browser bundle, SSR, and a mounted Chrome check in light and dark mode). `open-design-system` `0.2.0` (`833e919`) depends on `open-icon-library` `0.2.0` (`5c5d40e`): pairing it with `open-icon-library` `0.2.0` (`5c5d40e`) installs one icon copy, whereas pairing it with `open-icon-library` `0.3.0` (`3c4d038`) installs two copies (`0.3.0` at the root and `0.2.0` nested under the design system, adding 508 bytes gzip / 1,153 bytes raw JS in the test bundle) until the design system updates its own dependency.
 
 ## Data
 

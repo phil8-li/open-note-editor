@@ -508,7 +508,7 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
   const alignItems = alignment && <>
     <Menu.Label>Align</Menu.Label>
     {ALIGNMENTS.filter(({ choice }) => choice !== "justify" || justify !== "left").map(({ choice, label, Icon }) => (
-      <Menu.Item key={choice} className="bn-menu-item" checked={alignment[choice]} icon={<Icon />}
+      <Menu.Item key={choice} className="bn-menu-item" aria-disabled={!editor.isEditable || undefined} checked={alignment[choice]} icon={<Icon />}
         onClick={() => {
           if (!editor.isEditable || editor.prosemirrorView.composing) return
           const tr = createBlockAlignmentTransaction(editor.prosemirrorState, snapshot.selectedBlocks.map(b => b.id), choice, justify)
@@ -557,7 +557,7 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
                 onSubOpenChange={onSubOpenChange}>
                 {TEXT_STYLES.slice(3).map(({ style, label, Icon, shortcut }) => (
                   editor.schema.styleSchema[style]?.propSchema === "boolean" && (
-                    <Menu.Item key={style} className="bn-menu-item" icon={<Icon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />}
+                    <Menu.Item key={style} className="bn-menu-item" aria-disabled={!editor.isEditable || undefined} icon={<Icon size={NOTE_ICON_SIZE} strokeWidth={NOTE_ICON_STROKE} aria-hidden="true" />}
                       checked={snapshot.styles[style]} onClick={() => toggleStyle(editor, style)}>
                       <span className="one-turn-into-row">
                         <span className="one-turn-into-label">{label}</span>
@@ -566,8 +566,8 @@ function SelectionFormattingToolbar(_props: FormattingToolbarProps) {
                     </Menu.Item>
                   )
                 ))}
-                <Menu.Item className="bn-menu-item" icon={<ClearIcon />} onClick={() => {
-                  if (editor.prosemirrorView.composing) return
+                <Menu.Item className="bn-menu-item" aria-disabled={!editor.isEditable || undefined} icon={<ClearIcon />} onClick={() => {
+                  if (!editor.isEditable || editor.prosemirrorView.composing) return
                   dispatchEditableTransaction(editor, clearSelectionFormatting(editor.prosemirrorState))
                   editor.focus()
                 }}>Clear formatting</Menu.Item>

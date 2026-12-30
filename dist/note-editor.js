@@ -1449,6 +1449,10 @@ function EditorSession(props) {
       const [result] = await Promise.all([requestFormat(sources, controller.signal, { scope: "note" }), loadTransition(effectiveStyle)]);
       await compositionSettled(editor.prosemirrorView, controller.signal);
       if (controller.signal.aborted || pending.current !== controller) return false;
+      if (!editor.isEditable) {
+        setPhase({ kind: "idle" });
+        return false;
+      }
       const plan = readNoteFormatPlan(result, sources);
       const candidate = createApprovedNoteFormat(editor.prosemirrorState, original, plan);
       if (!candidate) {
@@ -1532,7 +1536,7 @@ function EditorSession(props) {
       const checked = readNoteFormatSources(sources);
       const [result] = await Promise.all([requestFormat(checked, controller.signal, context), loadTransition(style)]);
       await compositionSettled(view, controller.signal);
-      if (controller.signal.aborted || pending.current !== controller) return false;
+      if (controller.signal.aborted || pending.current !== controller || !editor.isEditable) return false;
       const current = getEditorView(editor);
       if (!current) return false;
       const scoped = createApprovedNoteFormat(

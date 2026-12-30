@@ -188,7 +188,6 @@
   padding: var(--one-menu-pad, 4px);
 }
 .one-comment-menu[role="menu"] {
-  margin-block-start: var(--one-menu-row, 32px);
   min-inline-size: min(10rem, 90%);
 }
 .one-comment-menu button[role="menuitem"],
@@ -260,7 +259,6 @@
   .one-comment-card .one-comment-head button, .one-comment-card .one-comment-field button {
     min-inline-size: var(--one-touch-target, 44px);
   }
-  .one-comment-menu[role="menu"] { margin-block-start: var(--one-touch-target, 44px); }
   .one-comment-field { align-items: center; }
   .one-comment-field textarea { font-size: var(--one-text-body, 1rem); }
 }

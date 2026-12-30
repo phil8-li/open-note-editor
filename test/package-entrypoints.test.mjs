@@ -212,6 +212,8 @@ async function externalImports(entry) {
 }
 
 test("headless and hosted entries stay independent of the standalone UI peers", async () => {
+  assert.equal(manifest.peerDependencies["@phil8-li/open-design-system"], "^0.1.0 || ^0.2.0")
+  assert.equal(manifest.peerDependencies["@phil8-li/open-icon-library"], "^0.1.0 || ^0.2.0 || ^0.3.0")
   for (const peer of uiPeers) {
     assert.ok(manifest.peerDependencies[peer])
     assert.equal(manifest.peerDependenciesMeta[peer].optional, true, peer)

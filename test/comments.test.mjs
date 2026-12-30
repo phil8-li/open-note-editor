@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { createHash } from "node:crypto"
-import { noteSyncPlugin } from "../dist/sync.js"
+import { createNoteAuthority, nextNoteBatch, noteSyncPlugin, receiveNoteBatches } from "../dist/sync.js"
 import { EditorState, TextSelection } from "@tiptap/pm/state"
 import { closeHistory, history, redo, undo, undoDepth } from "@tiptap/pm/history"
 import { random } from "./sync-rounds.mjs"
@@ -219,13 +219,13 @@ test("overlapping decorations choose the shortest containing range and exclude t
   assert.equal(innermostComment(spans, 12), null)
 })
 
-async function mount(doc = note("alpha beta").doc) {
+async function mount(doc = note("alpha beta").doc, plugins = []) {
   const { createNoteComments } = await import("@phil8-li/open-note-editor/comments")
   const comments = createNoteComments()
   const [plugin] = comments.extension({}).prosemirrorPlugins
   const view = {
     editable: true, composing: false, focus() {},
-    state: EditorState.create({ doc, selection: TextSelection.create(doc, Math.min(8, 3 + doc.firstChild.firstChild.firstChild.content.size), 3), plugins: [history(), plugin] }),
+    state: EditorState.create({ doc, selection: TextSelection.create(doc, Math.min(8, 3 + doc.firstChild.firstChild.firstChild.content.size), 3), plugins: [history(), plugin, ...plugins] }),
     dispatch(tr) {
       const old = this.state
       this.state = old.apply(tr)
@@ -727,6 +727,50 @@ test("only history can recover local edits, including collaboration and sync und
   }
 })
 
+test("turning commented paragraphs into headings keeps every comment and its whole highlight", async () => {
+  const { localHeadingPlan, noteFormatSources, createNoteFormatTransaction, createScopedNoteFormatTransaction } = await import("../dist/core.js")
+  const source = note("One:", "Two:", "Body text is longer.").doc
+  const sources = noteFormatSources(source), plan = localHeadingPlan(sources)
+  assert.deepEqual(plan.blocks.map(block => block.id), ["0", "1"])
+  const whole = { blocks: sources.map(({ id, text, kind }) => plan.blocks.find(block => block.id === id) ?? { id, segments: [{ text, kind }] }) }
+  const heading = (content, id = "0") => openNote([{ id, type: "heading", props: { level: 2 }, content }]).doc.firstChild.firstChild
+  const at = []
+  source.descendants((node, pos) => { if (node.isText) at.push(pos) })
+  const ranges = [[at[0], at[0] + 3], [at[0], at[0] + 4], [at[0], at[1] + 4], [at[1], at[2] + 4], [at[0] + 1, at[2] + 4]]
+  for (const build of [
+    state => createScopedNoteFormatTransaction(state, source, ["0", "1"], plan).transaction,
+    state => createNoteFormatTransaction(state, source, whole),
+    state => applyNoteOperations(state, [{ type: "replace", id: "0", blocks: [{ id: "0", type: "heading", props: { level: 2 }, content: "One:" }] }]).transaction,
+  ]) for (const [from, to] of ranges) {
+    const { view, comments, mounted } = await mount(source)
+    comments.connect([{ id: "a", range: commentRange(source, from, to), resolved: false, comments: [] }], true)
+    const check = () => {
+      const { anchors, decorations } = comments.getSnapshot(), { status, from: a, to: b } = anchors.get("a")
+      assert.deepEqual([status, a, b, decorations.find().map(d => [d.from, d.to])], ["attached", from, to, [[from, to]]])
+    }
+    check()
+    view.dispatch(build(view.state))
+    assert.equal(view.state.doc.firstChild.firstChild.firstChild.type.name, "heading")
+    check()
+    assert.equal(undoDepth(view.state), 1)
+    assert.ok(undo(view.state, tr => view.dispatch(tr)))
+    assert.ok(view.state.doc.eq(source))
+    check()
+    assert.ok(redo(view.state, tr => view.dispatch(tr)))
+    check()
+    mounted.destroy()
+  }
+  // The words, their marks and the id must be the same, and an earlier deletion is not forgotten.
+  const state = EditorState.create({ doc: source }), size = source.firstChild.firstChild.nodeSize
+  const located = locateComment(source, commentRange(source, at[0], at[0] + 3))
+  const replaced = node => mapComment(located, state.tr.replaceWith(1, 1 + size, node)).status
+  assert.equal(replaced(heading("One!")), "changed")
+  assert.equal(replaced(heading([{ type: "text", text: "One:", styles: { bold: true } }])), "changed")
+  assert.equal(replaced(heading("One:", "new")), "detached")
+  const remove = state.tr.delete(1, 1 + size), gone = mapComment(located, remove)
+  assert.equal(mapComment(gone, state.apply(remove).tr.insert(1, heading("One:"))).status, "detached")
+})
+
 test("saved ranges follow a split, join, move, list conversion and both ends of a quote", async () => {
   const { doc, comments, view, mounted } = await mount(note("one cat", "two tail", "last").doc)
   const threads = [10, 17].map((to, i) => ({ id: String(i), range: commentRange(doc, 7, to), resolved: false, comments: [] }))
@@ -829,4 +873,170 @@ test("undo of unrelated typing cannot restore a manually retyped quote", () => {
   apply(closeHistory(state.tr).insertText("!", 11))
   assert.ok(undo(state, apply))
   assert.equal(anchor.status, "changed")
+})
+
+// One reader of one comment. `apply` maps the range the way the editor does.
+function follow(doc, from, to, plugins = [history()]) {
+  const reader = {
+    range: commentRange(doc, from, to), state: EditorState.create({ doc, plugins }), version: 0,
+    apply(tr) { reader.anchor = mapComment(reader.anchor, tr); reader.state = reader.state.apply(tr) },
+    saved: () => commentRange(reader.state.doc, reader.anchor.from, reader.anchor.to),
+  }
+  reader.anchor = locateComment(doc, reader.range)
+  return reader
+}
+const reopen = doc => openNote(JSON.parse(JSON.stringify(noteBlocks(doc)))).doc
+function find(doc, match, nth = 0) {
+  const at = []
+  doc.descendants((node, pos) => {
+    if (typeof match === "function") { if (match(node)) at.push(pos) }
+    else if (node.isText) for (let i = -1; (i = node.text.indexOf(match, i + 1)) >= 0;) at.push(pos + i)
+  })
+  return at[nth]
+}
+const cut = (state, pos) => closeHistory(state.tr).delete(pos, pos + state.doc.nodeAt(pos).nodeSize)
+const blockAt = id => node => node.attrs.id === id
+
+test("comments in table cells and nested blocks move, reopen and recover like any other", () => {
+  const cat = id => ({ id, type: "paragraph", content: "cat / cat" })
+  const { doc } = openNote([
+    { ...cat("a"), children: [{ ...cat("b"), children: [cat("c")] }] },
+    { id: "t", type: "table", content: { type: "tableContent", rows: [{ cells: ["cat", "cat"] }, { cells: ["dog", "cat"] }] } },
+    cat("z"),
+  ])
+  for (const [nth, blockId, part] of [[3, "b", "blockContainer"], [7, "t", "tableRow"]]) {
+    const at = find(doc, "cat", nth), reader = follow(doc, at, at + 3), { apply } = reader
+    assert.equal(reader.range.start.blockId, blockId)
+    assert.equal(reader.anchor.from, at)
+    apply(reader.state.tr.insertText("Added first ", at))
+    assert.equal(reader.saved().start.offset, reader.range.start.offset + 12)
+    apply(reader.state.tr.insertText("up ", find(reader.state.doc, "cat")))
+    const saved = reader.saved(), { from } = reader.anchor
+    assert.deepEqual(locateComment(reopen(reader.state.doc), saved), { status: "attached", range: saved, from, to: from + 3 })
+    const $at = reader.state.doc.resolve(from)
+    let depth = $at.depth
+    while ($at.node(depth).type.name !== part) depth--
+    const node = $at.node(depth), pos = $at.before(depth)
+    apply(cut(reader.state, pos))
+    const lost = part === "tableRow" ? "changed" : "detached"
+    assert.equal(reader.anchor.status, lost)
+    apply(closeHistory(reader.state.tr).insert(pos, node))
+    assert.equal(reader.anchor.status, lost, "the same content again is another copy")
+    assert.ok(undo(reader.state, apply))
+    assert.equal(reader.anchor.status, lost)
+    assert.ok(undo(reader.state, apply))
+    assert.deepEqual(reader.saved(), saved)
+  }
+  const across = follow(doc, find(doc, "cat", 7), find(doc, "cat", 8) + 2)
+  assert.equal(across.range.quote, "cat\ndog\nca")
+  assert.equal(across.anchor.status, "attached")
+})
+
+test("a comment across paragraphs needs its own undo after either end or the middle goes", () => {
+  const { doc } = note("one cat", "middle", "cat two", "tail")
+  for (const id of ["0", "1", "2"]) {
+    const reader = follow(doc, find(doc, "cat"), find(doc, "cat", 1) + 3), { apply } = reader
+    assert.equal(reader.range.quote, "cat\nmiddle\ncat")
+    const pos = find(doc, blockAt(id)), block = doc.nodeAt(pos)
+    apply(cut(reader.state, pos))
+    apply(closeHistory(reader.state.tr).insert(pos, block))
+    apply(closeHistory(reader.state.tr).insertText("!", find(reader.state.doc, "tail")))
+    const status = id === "1" ? "changed" : "detached"
+    for (let i = 0; i < 2; i++) {
+      assert.equal(reader.anchor.status, status)
+      assert.ok(undo(reader.state, apply))
+    }
+    assert.equal(reader.anchor.status, status)
+    assert.ok(undo(reader.state, apply))
+    assert.deepEqual(reader.saved(), reader.range)
+  }
+})
+
+test("two peers keep one comment on emoji, combining marks and breaks, and never on a recreated block", async () => {
+  const pull = async (peer, authority) => {
+    const { batches, version } = await authority.pull(peer.version)
+    peer.apply(receiveNoteBatches(peer.state, batches).transaction)
+    peer.version = version
+  }
+  const sync = async (peer, authority) => {
+    await pull(peer, authority)
+    for (let batch; batch = nextNoteBatch(peer.state);) { await authority.push(batch); await pull(peer, authority) }
+  }
+  for (const quote of ["cat", "👩‍👩‍👧", "🏳️‍🌈", "e\u0301", "A\nB"]) {
+    const text = `${quote} / ${quote} end`, { doc } = note(text, text, "tail"), from = 3 + text.lastIndexOf(quote)
+    const authority = createNoteAuthority({ doc })
+    const peers = ["a", "b"].map(clientId => follow(doc, from, from + quote.length, [history(), noteSyncPlugin({ clientId, version: 0 })]))
+    const [a, b] = peers
+    b.apply(b.state.tr.insertText("0123456789, ", 3))
+    await sync(b, authority)
+    await sync(a, authority)
+    assert.equal(a.saved().start.offset, a.range.start.offset + 12)
+    assert.equal(undoDepth(a.state), 0)
+    for (let i = 0; i < 6; i++) {
+      // Both type before they sync, so the second one rebases an unsent edit in the same block.
+      const [first, second] = i % 2 ? [a, b] : [b, a]
+      first.apply(closeHistory(first.state.tr).insertText(quote + " ", 3))
+      second.apply(closeHistory(second.state.tr).insertText("+", second.anchor.to))
+      for (const peer of [first, second, first]) await sync(peer, authority)
+      assert.deepEqual(a.saved(), b.saved())
+      assert.equal(a.saved().quote, quote)
+      assert.equal(a.saved().start.offset, a.range.start.offset + 12 + (i + 1) * (quote.length + 1))
+    }
+    const fresh = reopen(a.state.doc), saved = JSON.parse(JSON.stringify(a.saved()))
+    assert.equal(locateComment(fresh, saved).from, a.anchor.from)
+    assert.equal(locateComment(fresh, a.range).status, "changed", "a stale range does not look for its words")
+    const other = { ...saved, start: { ...saved.start, blockId: "1" }, end: { ...saved.end, blockId: "1" } }
+    assert.equal(locateComment(fresh, other).status, "changed", "the same words in another block are not the quote")
+
+    const block = b.state.doc.nodeAt(1)
+    b.apply(cut(b.state, 1))
+    await sync(b, authority)
+    await sync(a, authority)
+    b.apply(closeHistory(b.state.tr).insert(1, block))
+    a.apply(closeHistory(a.state.tr).insertText("!", a.state.doc.content.size - 3))
+    for (const peer of [b, a, b]) await sync(peer, authority)
+    assert.ok(a.state.doc.eq(b.state.doc))
+    assert.ok(undo(a.state, a.apply))
+    await sync(a, authority)
+    await sync(b, authority)
+    assert.deepEqual(peers.map(peer => peer.anchor.status), ["detached", "detached"])
+    assert.ok(undo(b.state, b.apply))
+    assert.equal(b.anchor.status, "detached")
+    assert.ok(undo(b.state, b.apply))
+    assert.deepEqual(b.saved(), saved)
+  }
+})
+
+test("a deletion and the same block again in one pull look like a move, but other text or another id does not", async () => {
+  const { doc } = note("cat / cat", "tail"), range = commentRange(doc, 9, 12)
+  const thread = { id: "a", range, resolved: false, comments: [] }
+  const same = doc.nodeAt(1)
+  const kinds = [
+    [same, "attached"], [note("cat / dog").doc.nodeAt(1), "changed"],
+    [same.type.create({ ...same.attrs, id: "new" }, same.content), "detached"],
+  ]
+  for (const [block, together] of kinds) for (const separate of [false, true]) {
+    const authority = createNoteAuthority({ doc })
+    const writer = EditorState.create({ doc, plugins: [noteSyncPlugin({ clientId: "b", version: 0 })] })
+    let state = writer.apply(cut(writer, 1))
+    await authority.push(nextNoteBatch(state))
+    state = state.apply(receiveNoteBatches(state, (await authority.pull(0)).batches).transaction)
+    state = state.apply(state.tr.insert(1, block))
+    await authority.push(nextNoteBatch(state))
+    const { view, comments, mounted } = await mount(doc, [noteSyncPlugin({ clientId: "a", version: 0 })])
+    comments.connect([thread], true)
+    const { batches } = await authority.pull(0)
+    assert.equal(batches.length, 2)
+    for (const pulled of separate ? batches.map(batch => [batch]) : [batches]) {
+      view.dispatch(receiveNoteBatches(view.state, pulled).transaction)
+    }
+    const status = () => comments.getSnapshot().anchors.get("a").status
+    assert.equal(status(), separate ? "detached" : together)
+    // The writer saved the detachment. A reader that took the pull for a move saves the range again.
+    comments.connect([{ ...thread, range: { ...range, detached: true } }], true)
+    const move = !separate && together === "attached"
+    assert.equal(status(), move ? "attached" : "detached")
+    assert.deepEqual(comments.savedRanges(view.state.doc), move ? [{ id: "a", range }] : [])
+    mounted.destroy()
+  }
 })

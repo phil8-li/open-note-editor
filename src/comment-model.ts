@@ -275,7 +275,11 @@ export function mapComment(old: LocatedComment, tr: Transaction, change = commen
       ...missing(range, a === undefined || b === undefined),
       remembered: [a === undefined ? { ...start, removed: true } : start, b === undefined ? { ...end, removed: true } : end],
     }
-    if (recover && a.node.content.eq(start.content) && b.node.content.eq(end.content)) {
+    // Without a saved memory the block never left the note between two states. Its type may change, its words and marks may not.
+    const same = (now: Block, was: Endpoint) => now.node.content.eq(was.content) || !memory
+      && !!now.node.firstChild?.isTextblock && !!was.content.firstChild?.isTextblock
+      && now.node.firstChild.content.eq(was.content.firstChild.content)
+    if (recover && same(a, start) && same(b, end)) {
       const left = a.pos + start.offset, right = b.pos + end.offset
       if (left < right && quoteAt(tr.doc, left, right) === range.quote) return attached(range, left, right, start.blockId, end.blockId)
     }

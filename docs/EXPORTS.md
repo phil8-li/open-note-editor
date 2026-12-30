@@ -450,6 +450,12 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | `GeminiTransitionHandle` | type | `.` `./gemini` `./react` |  |
 | `GeminiTransitionOptions` | type | `.` `./gemini` `./react` |  |
 
+## src/local-headings
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `localHeadingPlan` | function | `./core` | A sparse preview. |
+
 ## src/local-voice-provider
 
 | Name | Kind | Entries | About |

@@ -262,8 +262,8 @@ final class NotesLabUITests: XCTestCase {
         // Locate both single-tap controls before emitting the held toast.
         let quickToast = app.buttons["lab.quick.toast"].firstMatch
         let quickSwitch = app.buttons["lab.account.quick-switch"].firstMatch
-        XCTAssertTrue(quickToast.waitForExistence(timeout: 6), "Expected quick toast button.")
-        XCTAssertTrue(quickSwitch.waitForExistence(timeout: 6), "Expected quick workspace switch button.")
+        XCTAssertTrue(quickToast.wait(for: \.isHittable, toEqual: true, timeout: 6), "Expected quick toast button.")
+        XCTAssertTrue(quickSwitch.wait(for: \.isHittable, toEqual: true, timeout: 6), "Expected quick workspace switch button.")
 
         quickToast.tap()
         let toast = element("mobile.toast", in: app)
@@ -299,7 +299,8 @@ final class NotesLabUITests: XCTestCase {
         // Detail view must not render the library utility strip as a second top bar row.
         XCTAssertFalse(element("lab.controls.open", in: app).exists)
 
-        let commentsButton = waitForElement("mobile.command.comments", in: app)
+        let commentsButton = element("mobile.command.comments", in: app)
+        XCTAssertTrue(commentsButton.wait(for: \.isHittable, toEqual: true, timeout: 10))
         commentsButton.tap()
         // The iPad can finish the tap before the sheet and its rows appear.
         // Capture the sheet only once the first comment is ready for interaction.

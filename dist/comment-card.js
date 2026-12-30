@@ -115,7 +115,16 @@ function Menu({ labels, remove, copy, copying, removing }) {
     trigger.current?.focus({ preventScroll: true });
   }
   useLayoutEffect(() => {
-    if (open) menu.current?.querySelector("button:enabled")?.focus({ preventScroll: true });
+    const el = menu.current;
+    if (!open || !el) return;
+    const card = el.offsetParent;
+    const button = trigger.current.getBoundingClientRect();
+    const above = button.top - card.getBoundingClientRect().top - card.clientTop + card.scrollTop;
+    const end = card.scrollTop + card.clientHeight;
+    const below = above + button.height + 4;
+    const fits = getComputedStyle(card).overflowY === "visible" || below + el.offsetHeight <= end;
+    el.style.top = (fits ? below : Math.max(card.scrollTop, above - el.offsetHeight - 4)) + "px";
+    el.querySelector("button:enabled")?.focus({ preventScroll: true });
   }, [open]);
   if (!copy && !remove) return null;
   return /* @__PURE__ */ jsxs("div", { className: "one-comment-actions", onBlur: (event) => {
@@ -252,6 +261,7 @@ function Composer({ labels, draft, change, send, mentions, pending, composing, o
     caret.current = start + person.name.length + 2;
     change(insertCommentMention(draft, start, end, person));
     setEnd(0);
+    ime.current = false;
     field.current?.focus({ preventScroll: true });
   }
   function keyDown(event) {
@@ -311,7 +321,10 @@ function Composer({ labels, draft, change, send, mentions, pending, composing, o
             const { selectionStart, selectionEnd } = event.currentTarget;
             setEnd(selectionStart === selectionEnd ? selectionStart : 0);
           },
-          onBlur: () => setEnd(0),
+          onBlur: () => {
+            ime.current = false;
+            setEnd(0);
+          },
           onKeyDown: keyDown,
           onCompositionStart: () => {
             ime.current = true;

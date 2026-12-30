@@ -4,7 +4,12 @@ There are no tags and no npm releases. A version is a commit on `main`, and the 
 
 ## Unreleased
 
+- Preview level 2 headings offline with `localHeadingPlan` in `./core` and `NoteFormatEngine.localHeadingCandidates` in Swift. Selecting a title still uses the following paragraph for context.
+- Align Swift `NoteFormatEngine.localHeadingCandidates` with TypeScript's ECMAScript trim set and UTF-16 code-unit checks via a shared fixture (`test/fixtures/local-headings.json`), ship the offline bilingual example (`examples/local-headings.mjs`) and optional Siri Wave helper (`examples/local-headings-transition.mjs`), add an optional TextKit 2 visible-heading-glyph sweep in `NotesUI`, and widen optional peer dependency ranges to `@phil8-li/open-design-system` `^0.1.0 || ^0.2.0` and `@phil8-li/open-icon-library` `^0.1.0 || ^0.2.0 || ^0.3.0` (while keeping `0.1.0` dev pins and CI).
+
 - Optional [selection comments](docs/COMMENTS.md) for both React editors. The new `./comments` and `./comments.css` entries provide mapped highlights, margin cards, a scrollable popover and a reusable thread view. Mod+Alt+M starts a comment or opens a highlighted thread at the caret. Version 1 ranges verify exact offsets, the full quote and a fingerprint of the endpoint text. Save `controller.savedRanges(doc)` with the note to preserve mapped positions and deletions through reload. A late save response or an undo elsewhere in the paragraph cannot restore a deleted highlight. Drafts survive closing and can use a per-note store. The page-level composer supports mentions. Stop remains available during a send, and a failed replacement shows an error.
+
+- Fixes in the new comments and selection toolbar. Choosing a person while an input method composes no longer blocks Enter and Send. The menu of an entry in a scrolled thread opens beside its button. Comments keep working when `editor.isEditable = false` interrupts a composition. The items of More are marked as disabled in a read-only note, and Clear formatting no longer moves the focus there.
 
 - `NoteFormattingToolbarController` accepts an optional `boundary` element. Its visible area determines which controls fit and how far the bar can move beyond a narrow text column.
 

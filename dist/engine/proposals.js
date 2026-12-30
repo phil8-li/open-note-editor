@@ -94,22 +94,27 @@ function sameNoteBlock(a, b) {
 function fingerprint(node, includeChildren, normalize = true) {
   return hash53(canonicalJson(blockCanonicalData(node, includeChildren, false), normalize));
 }
-function readFingerprint(op, block, later, normalize = true) {
+function readFingerprint(op, block, later, normalize = true, saved) {
   if (op.type !== "replaceText" || !op.cell) return fingerprint(block, includesChildren(op), normalize);
   const place = textPlace(block, op.cell);
   if (!place) return "";
   const [r, c] = op.cell, table = block.firstChild, row = table.child(r);
   const label = (y, x) => {
-    let value = table.child(y).maybeChild(x)?.textContent ?? "";
+    const text = table.child(y).maybeChild(x)?.textContent ?? "";
+    let texts = [text];
     for (const { operation: edit } of later ?? []) {
       if (edit.type !== "replaceText" || edit.id !== op.id || edit.cell?.[0] !== y || edit.cell[1] !== x) continue;
-      if (!value.startsWith(edit.text, edit.from)) return null;
-      value = value.slice(0, edit.from) + edit.expect + value.slice(edit.from + edit.text.length);
+      texts = [.../* @__PURE__ */ new Set([...texts.filter((s) => s.startsWith(edit.text, edit.from)).map((s) => s.slice(0, edit.from) + edit.expect + s.slice(edit.from + edit.text.length)), text])];
+      if (texts.length > 4) texts.splice(1, 1);
     }
-    return value;
+    return texts;
   };
-  const labels = [table.childCount, row.childCount, c ? label(r, 0) : "", r ? label(0, c) : ""];
-  return `${hash53(canonicalJson(place.body.toJSON(), normalize))}.${hash53(canonicalJson(labels))}`;
+  const rows = c ? label(r, 0) : [""], columns = r ? label(0, c) : [""];
+  for (const a of rows) for (const b of columns) {
+    const labels = hash53(canonicalJson([table.childCount, row.childCount, a, b]));
+    if (!saved || labels === saved.split(".")[1]) return `${hash53(canonicalJson(place.body.toJSON(), normalize))}.${labels}`;
+  }
+  return "";
 }
 var cellKey = (id, cell) => `${id}
 ${cell}`;
@@ -512,21 +517,19 @@ function evaluateHunk(doc, hunk, acceptedIds, later, approval, expected) {
   for (const blockId of ids) {
     const found = byId.get(blockId);
     if (!found) return { ready: false, conflict: { hunkId: hunk.id, blockId, reason: "block-missing" } };
-    const expectedFp = Object.hasOwn(hunk.base, blockId) && hunk.base[blockId].split(":")[0];
+    const expectedFp = Object.hasOwn(hunk.base, blockId) ? hunk.base[blockId].split(":")[0] : "";
     const anchor = anchorIds.includes(blockId);
     if (anchor && !approval && expectedFp) continue;
     const cell = hunk.operation.type === "replaceText" && hunk.operation.cell;
-    const live = cell && readFingerprint(hunk.operation, found);
-    const restored = live && expectedFp && live.split(".")[1] === expectedFp.split(".")[1];
-    const current = (normalize) => anchor ? fingerprint(found, false, normalize) : readFingerprint(hunk.operation, found, restored ? void 0 : later, normalize);
-    const now = restored ? live : current(true);
+    const current = (normalize) => anchor ? fingerprint(found, false, normalize) : readFingerprint(hunk.operation, found, later, normalize, expectedFp);
+    const now = current(true);
     const matches = expectedFp && (now === expectedFp || current(false) === expectedFp);
     if (approval && expectedFp && cell) {
       const reviewed = approval.was.get(blockId)?.node;
-      if (matches && restored && reviewed && readFingerprint(hunk.operation, reviewed) === live) continue;
+      if (matches && reviewed && readFingerprint(hunk.operation, reviewed) === now) continue;
       if (matches && expected?.some((state) => {
         const table = locateBlocks(state.doc, [blockId])[0]?.node;
-        return table && readFingerprint(hunk.operation, table, restored ? later : void 0) === live;
+        return table && readFingerprint(hunk.operation, table, later, true, now) === now;
       })) continue;
     } else if (matches) {
       if (!approval || hunk.needs.length) continue;
@@ -537,8 +540,7 @@ function evaluateHunk(doc, hunk, acceptedIds, later, approval, expected) {
     }
     if (expectedFp && !approval && hunk.operation.type === "replaceText" && blockId === hunk.operation.id) {
       const body = textPlace(found, hunk.operation.cell)?.body;
-      const isSameCell = !hunk.operation.cell || now.split(".")[1] === expectedFp.split(".")[1];
-      if (body && isSameCell && hunk.operation.expect.length > 0) {
+      if (body && now && hunk.operation.expect.length > 0) {
         const text = extractBlockBodyText(body);
         const first = text.indexOf(hunk.operation.expect);
         const end = first + hunk.operation.expect.length;

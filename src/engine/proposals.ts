@@ -161,23 +161,32 @@ function fingerprint(node: ProseMirrorNode, includeChildren: boolean, normalize 
 }
 
 /** The fingerprint of what an operation reads in a block. For a table cell: the cell, and the labels that say which cell it is. */
-function readFingerprint(op: NoteOperation, block: ProseMirrorNode, later?: NoteHunk[], normalize = true): string {
+function readFingerprint(op: NoteOperation, block: ProseMirrorNode, later?: NoteHunk[], normalize = true, saved?: string): string {
   if (op.type !== "replaceText" || !op.cell) return fingerprint(block, includesChildren(op), normalize)
   const place = textPlace(block, op.cell)
   if (!place) return ""
   const [r, c] = op.cell, table = block.firstChild!, row = table.child(r)
   // The saved fingerprint predates any later edits to the identifying labels.
   const label = (y: number, x: number) => {
-    let value = table.child(y).maybeChild(x)?.textContent ?? ""
+    const text = table.child(y).maybeChild(x)?.textContent ?? ""
+    let texts = [text]
     for (const { operation: edit } of later ?? []) {
       if (edit.type !== "replaceText" || edit.id !== op.id || edit.cell?.[0] !== y || edit.cell[1] !== x) continue
-      if (!value.startsWith(edit.text, edit.from)) return null
-      value = value.slice(0, edit.from) + edit.expect + value.slice(edit.from + edit.text.length)
+      // Undo removes a suffix, never an edit in the middle. Restart only from the live label.
+      texts = [...new Set([...texts.filter(s => s.startsWith(edit.text, edit.from))
+        .map(s => s.slice(0, edit.from) + edit.expect + s.slice(edit.from + edit.text.length)), text])]
+      // Bound ambiguous histories (e.g. repeated deletions) and keep the full reversal.
+      if (texts.length > 4) texts.splice(1, 1)
     }
-    return value
+    return texts
   }
-  const labels = [table.childCount, row.childCount, c ? label(r, 0) : "", r ? label(0, c) : ""]
-  return `${hash53(canonicalJson(place.body.toJSON(), normalize))}.${hash53(canonicalJson(labels))}`
+  // Undo can restore either label independently. Match only the saved pair of texts and dimensions.
+  const rows = c ? label(r, 0) : [""], columns = r ? label(0, c) : [""]
+  for (const a of rows) for (const b of columns) {
+    const labels = hash53(canonicalJson([table.childCount, row.childCount, a, b]))
+    if (!saved || labels === saved.split(".")[1]) return `${hash53(canonicalJson(place.body.toJSON(), normalize))}.${labels}`
+  }
+  return ""
 }
 
 const cellKey = (id: string, cell: readonly number[] | string) => `${id}\n${cell}`
@@ -666,29 +675,25 @@ function evaluateHunk(
   for (const blockId of ids) {
     const found = byId.get(blockId)
     if (!found) return { ready: false, conflict: { hunkId: hunk.id, blockId, reason: "block-missing" } }
-    const expectedFp = Object.hasOwn(hunk.base, blockId) && hunk.base[blockId].split(":")[0]
+    const expectedFp = Object.hasOwn(hunk.base, blockId) ? hunk.base[blockId].split(":")[0] : ""
     const anchor = anchorIds.includes(blockId)
     // Direct acceptance follows an existing anchor. Approval also checks its content.
     if (anchor && !approval && expectedFp) continue
-    // Undo restores the labels without removing the ledger entry. Only
-    // reverse later edits if the live labels differ from the saved ones.
     const cell = hunk.operation.type === "replaceText" && hunk.operation.cell
-    const live = cell && readFingerprint(hunk.operation, found)
-    const restored = live && expectedFp && live.split(".")[1] === expectedFp.split(".")[1]
     const current = (normalize: boolean) => anchor
       ? fingerprint(found, false, normalize)
-      : readFingerprint(hunk.operation, found, restored ? undefined : later, normalize)
-    const now = restored ? live : current(true)
+      : readFingerprint(hunk.operation, found, later, normalize, expectedFp)
+    const now = current(true)
     // Older bases hashed embedded JSON strings verbatim. Only retry the encoding, never the content checks.
     const matches = expectedFp && (now === expectedFp || current(false) === expectedFp)
     if (approval && expectedFp && cell) {
       // The reviewer may already see earlier edits. Replay is only needed
       // to explain a difference between the reviewed cell and the live one.
       const reviewed = approval.was.get(blockId)?.node
-      if (matches && restored && reviewed && readFingerprint(hunk.operation, reviewed) === live) continue
+      if (matches && reviewed && readFingerprint(hunk.operation, reviewed) === now) continue
       if (matches && expected?.some(state => {
         const table = locateBlocks(state.doc, [blockId])[0]?.node
-        return table && readFingerprint(hunk.operation, table, restored ? later : undefined) === live
+        return table && readFingerprint(hunk.operation, table, later, true, now) === now
       })) continue
     } else if (matches) {
       if (!approval || hunk.needs.length) continue
@@ -700,9 +705,8 @@ function evaluateHunk(
 
     if (expectedFp && !approval && hunk.operation.type === "replaceText" && blockId === hunk.operation.id) {
       const body = textPlace(found, hunk.operation.cell)?.body
-      // With other labels or another number of rows, the text can be in the wrong row.
-      const isSameCell = !hunk.operation.cell || now.split(".")[1] === expectedFp.split(".")[1]
-      if (body && isSameCell && hunk.operation.expect.length > 0) {
+      // A missing fingerprint means the cell or its identifying labels no longer match.
+      if (body && now && hunk.operation.expect.length > 0) {
         const text = extractBlockBodyText(body)
         const first = text.indexOf(hunk.operation.expect)
         const end = first + hunk.operation.expect.length

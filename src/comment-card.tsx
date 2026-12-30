@@ -122,7 +122,18 @@ function Menu({ labels, remove, copy, copying, removing }: {
     trigger.current?.focus({ preventScroll: true })
   }
   useLayoutEffect(() => {
-    if (open) menu.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true })
+    const el = menu.current
+    if (!open || !el) return
+    // Entries scroll below the card that holds this menu. Follow the trigger as
+    // shown, and open upward when a popover clips the space below it.
+    const card = el.offsetParent as HTMLElement
+    const button = trigger.current!.getBoundingClientRect()
+    const above = button.top - card.getBoundingClientRect().top - card.clientTop + card.scrollTop
+    const end = card.scrollTop + card.clientHeight
+    const below = above + button.height + 4
+    const fits = getComputedStyle(card).overflowY === "visible" || below + el.offsetHeight <= end
+    el.style.top = (fits ? below : Math.max(card.scrollTop, above - el.offsetHeight - 4)) + "px"
+    el.querySelector<HTMLButtonElement>("button:enabled")?.focus({ preventScroll: true })
   }, [open])
   if (!copy && !remove) return null
   return <div className="one-comment-actions" onBlur={event => {
@@ -239,6 +250,8 @@ function Composer({ labels, draft, change, send, mentions, pending, composing, o
     caret.current = start + person.name.length + 2
     change(insertCommentMention(draft, start, end, person))
     setEnd(0)
+    // Replacing the value cancels a composition without a compositionend event.
+    ime.current = false
     field.current?.focus({ preventScroll: true })
   }
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -278,7 +291,7 @@ function Composer({ labels, draft, change, send, mentions, pending, composing, o
         }} onSelect={event => {
           const { selectionStart, selectionEnd } = event.currentTarget
           setEnd(selectionStart === selectionEnd ? selectionStart : 0)
-        }} onBlur={() => setEnd(0)} onKeyDown={keyDown}
+        }} onBlur={() => { ime.current = false; setEnd(0) }} onKeyDown={keyDown}
         onCompositionStart={() => { ime.current = true }} onCompositionEnd={() => { ime.current = false }} />
       {composing && onClose && <Close label={labels.close} onClose={onClose} />}
       <button type="button" className="one-comment-send" data-corner-shape="round" aria-label={labels.send}
