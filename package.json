@@ -158,8 +158,8 @@
     "@tiptap/pm": "3.31.3"
   },
   "peerDependencies": {
-    "@phil8-li/open-design-system": "^0.1.0",
-    "@phil8-li/open-icon-library": "^0.1.0",
+    "@phil8-li/open-design-system": "^0.1.0 || ^0.2.0",
+    "@phil8-li/open-icon-library": "^0.1.0 || ^0.2.0 || ^0.3.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
