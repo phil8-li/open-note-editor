@@ -16,6 +16,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      - name: Check generated motion spec constants
+        run: node scripts/sync-motion-spec.mjs --check
       - run: npm ci
       - run: npm run build
       - name: Check the compiled files shipped in Git archives
