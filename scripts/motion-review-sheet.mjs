@@ -9,10 +9,10 @@
  *
  * Usage:
  *   node scripts/motion-review-sheet.mjs \
- *     --before scratch/recordings/baseline \
- *     --after scratch/recordings/after-legacy-fixes \
+ *     --before /tmp/motion/baseline \
+ *     --after /tmp/motion/after \
  *     --targets siri-wave-webgl2-dark,blueprint-dom-light,gemini-dom-dark \
- *     --out scratch/recordings/review-sheet.png \
+ *     --out /tmp/motion/review-sheet.png \
  *     [--max-width 1920] [--title "Existing Styles Review"]
  */
 

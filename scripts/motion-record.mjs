@@ -9,7 +9,7 @@
  * Examples:
  *   node scripts/motion-record.mjs --baseline --out /tmp/motion/baseline
  *   node scripts/motion-record.mjs --style siri-wave --renderer webgl2 --theme light --out /tmp/m
- *   node scripts/motion-record.mjs --repo ../one-wt-motion --style ink --renderer webgl2 --variant alpha --seed 1234 --mp4 --out /tmp/ink
+ *   node scripts/motion-record.mjs --repo /path/to/repo --style ink --renderer webgl2 --variant alpha --seed 1234 --mp4 --out /tmp/ink
  *   node scripts/motion-record.mjs --module /path/to/ink-transition.ts --variant beta --seed 1234 --out /tmp/ink
  */
 

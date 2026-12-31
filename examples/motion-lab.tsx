@@ -233,7 +233,7 @@ function makeScaledScheduler(speed: number, onInterval: (dt: number) => void, ro
 type PaneHandle = { play: (seed: number, showRawFirst?: boolean) => Promise<void>; stop: () => void; showRaw: () => void }
 
 function StylePane({
-  style, label, noteTag, note, theme, speed, reducedMotion, register,
+  style, label, noteTag, note, theme, speed, reducedMotion, nextSeed, register,
 }: {
   style: LabStyle
   label: string
@@ -242,6 +242,7 @@ function StylePane({
   theme: "light" | "dark"
   speed: 1 | 0.25
   reducedMotion: boolean
+  nextSeed: () => number
   register: (id: LabStyle, handle: PaneHandle | null) => void
 }) {
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -333,7 +334,7 @@ function StylePane({
           <span className="ml-card-name">{label}</span>
           <span className="ml-card-tag">{available ? `${noteTag} · ${reducedMotion ? 160 : nominalMs} ms` : "pending integration"}</span>
         </div>
-        <button type="button" className="ml-btn" disabled={!available} onClick={() => void play(1234)}>
+        <button type="button" className="ml-btn" disabled={!available} onClick={() => void play(nextSeed())}>
           Play
         </button>
       </div>
@@ -418,13 +419,19 @@ function MotionLab() {
     return seqAbortRef.current === token
   }
 
-  const playAllOnce = useCallback(async (runSeed?: number) => {
-    const useSeed = runSeed ?? (randomizeSeed ? Math.floor(Math.random() * 0xffffffff) >>> 0 : seed)
+  const nextSeed = useCallback(() => {
+    const useSeed = randomizeSeed ? Math.floor(Math.random() * 0xffffffff) >>> 0 : seed
     setSeed(useSeed)
+    return useSeed
+  }, [randomizeSeed, seed])
+
+  const playAllOnce = useCallback(async (runSeed?: number) => {
+    const useSeed = runSeed ?? nextSeed()
+    if (runSeed !== undefined) setSeed(useSeed)
     for (const h of panesRef.current.values()) h.showRaw()
     await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
     await Promise.all([...panesRef.current.values()].map(h => h.play(useSeed)))
-  }, [randomizeSeed, seed])
+  }, [nextSeed])
 
   const startRepeat20 = async () => {
     stopSequence()
@@ -576,6 +583,7 @@ function MotionLab() {
             theme={theme}
             speed={speed}
             reducedMotion={reducedMotion}
+            nextSeed={nextSeed}
             register={register}
           />
         ))}

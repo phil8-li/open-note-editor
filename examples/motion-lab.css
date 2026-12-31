@@ -385,19 +385,3 @@ html, body {
   color: var(--muted-foreground, #6b7280);
   text-align: center;
 }
-
-.ml-demo-nav-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--muted-foreground, #6b7280);
-  text-decoration: none;
-}
-.ml-demo-nav-link:hover {
-  color: var(--foreground, #111111);
-  background: var(--muted, #f3f4f6);
-}
