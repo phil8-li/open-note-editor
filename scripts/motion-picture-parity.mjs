@@ -101,8 +101,8 @@ function makeSyntheticGlyphs(logicalW, logicalH, scale, theme, formatted) {
 
   drawFakeWord(8, formatted ? 8 : 10, 9, formatted ? 14 : 10, formatted ? 1.15 : 0.72)
   drawFakeWord(8, 30, 12, 9.5, 0.72)
-  if (formatted) drawStroke(12, 51, 12.01, 51, 2.0)
-  drawFakeWord(formatted ? 20 : 8, 46, 10, 9.5, 0.72)
+  if (formatted) drawStroke(12, 53, 12.01, 53, 2.0)
+  drawFakeWord(formatted ? 20 : 8, 48, 10, 9.5, 0.72)
 
   return { width, height, data }
 }
@@ -115,14 +115,12 @@ function extractSiriWaveShaders(repo) {
   return { vert: vm[1], frag: fm[1] }
 }
 
-function extractInkShaders(repo) {
+async function extractInkShaders(repo) {
   const p = resolve(repo, "src/ink-shader.ts")
   if (!existsSync(p)) return null
-  const src = readFileSync(p, "utf8")
-  const vm = src.match(/export const inkVertex = `([\s\S]*?)`/)
-  const fm = src.match(/export const inkFragment = `([\s\S]*?)`/)
-  if (!vm || !fm) return null
-  return { vert: vm[1], frag: fm[1], isV3Atlas: vm[1].includes("uniform vec2 atlas") }
+  const mod = await import(new URL(`file://${p}`).href)
+  if (!mod.inkVertex || !mod.inkFragment) return null
+  return { vert: String(mod.inkVertex), frag: String(mod.inkFragment), isV3Atlas: String(mod.inkVertex).includes("uniform vec2 atlas") }
 }
 
 function makeWebglRunnerHtml({ swShaders, inkShaders }) {
@@ -274,7 +272,7 @@ async function runWebglBatch(repo, workDir, jobs) {
   const chromePath = CHROME_CANDIDATES.find(p => p && existsSync(p))
   if (!chromePath) throw new Error("Chrome/Chromium not found for --webgl2")
   const swShaders = extractSiriWaveShaders(repo)
-  const inkShaders = extractInkShaders(repo)
+  const inkShaders = await extractInkShaders(repo)
   const html = makeWebglRunnerHtml({ swShaders, inkShaders })
 
   const server = http.createServer((req, res) => {
@@ -436,10 +434,11 @@ async function main() {
   const logicalH = 68
 
   try {
+    // Center each band around destY + destH / 2 (matching V3 inkVertex: dest.y = center - dest.h / 2).
     const inkLines = [
-      { ...R.inkLineTiming(0.0, 80, true, false), bandX: 0, bandY: 0, bandW: logicalW, bandH: 26, destX: 8, destY: 8, destW: 80, destH: 14, amount: 1.0, bulletX: 0, bulletY: 0, hasBullet: false, holdMs: S.INK_HOLD_CHANGED_MS },
-      { ...R.inkLineTiming(0.45, 76, false, false), bandX: 0, bandY: 26, bandW: logicalW, bandH: 16, destX: 8, destY: 30, destW: 76, destH: 10, amount: S.INK_PARAGRAPH, bulletX: 0, bulletY: 0, hasBullet: false, holdMs: S.INK_HOLD_SAME_MS },
-      { ...R.inkLineTiming(0.9, 64, false, false), bandX: 0, bandY: 42, bandW: logicalW, bandH: 26, destX: 20, destY: 46, destW: 64, destH: 10, amount: S.INK_LIST, bulletX: 12, bulletY: 51, hasBullet: true, holdMs: S.INK_HOLD_CHANGED_MS },
+      { ...R.inkLineTiming(0.0, 80, true, false), bandX: 0, bandY: 4, bandW: logicalW, bandH: 22, destX: 8, destY: 8, destW: 80, destH: 14, amount: 1.0, bulletX: 0, bulletY: 0, hasBullet: false, holdMs: S.INK_HOLD_CHANGED_MS },
+      { ...R.inkLineTiming(0.45, 76, false, false), bandX: 0, bandY: 26, bandW: logicalW, bandH: 18, destX: 8, destY: 30, destW: 76, destH: 10, amount: S.INK_PARAGRAPH, bulletX: 0, bulletY: 0, hasBullet: false, holdMs: S.INK_HOLD_SAME_MS },
+      { ...R.inkLineTiming(0.9, 64, false, false), bandX: 0, bandY: 44, bandW: logicalW, bandH: 18, destX: 20, destY: 48, destW: 64, destH: 10, amount: S.INK_LIST, bulletX: 12, bulletY: 53, hasBullet: true, holdMs: S.INK_HOLD_CHANGED_MS },
     ]
     const bpLines = [
       { x: 8, y: 8, w: 80, h: 14, normY: 0.15, isPromotedHeading: true },
