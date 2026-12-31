@@ -60,7 +60,7 @@
       "name": "Open Note Editor",
       "alternateName": "@phil8-li/open-note-editor",
       "description": "Open Note Editor by Haoyang (Phil) Li: open-source React 19 block editor with exact-text AI formatting, Fast-justify, bilingual voice notes, and a headless core.",
-      "disambiguatingDescription": "Open-source (MIT) React 19 block editor library (@phil8-li/open-note-editor) by Haoyang (Phil) Li (phil8-li), built on BlockNote 0.54.0 and ProseMirror via @tiptap/pm 3.31.3. It pairs a standalone and hosted React surface with headless Node.js entries for formatting, checked document operations, reviewable proposals and optional offline sync, three content-only format transitions, bilingual Knuth-Plass justification, and local-first English/Chinese voice notes while keeping persistence, model routing, and speech capture behind host interfaces.",
+      "disambiguatingDescription": "Open-source (MIT) React 19 block editor library (@phil8-li/open-note-editor) by Haoyang (Phil) Li (phil8-li), built on BlockNote 0.54.0 and ProseMirror via @tiptap/pm 3.31.3. It pairs a standalone and hosted React surface with headless Node.js entries for formatting, checked document operations, reviewable proposals and optional offline sync, four content-only format transitions, bilingual Knuth-Plass justification, and local-first English/Chinese voice notes while keeping persistence, model routing, and speech capture behind host interfaces.",
       "applicationCategory": "DeveloperApplication",
       "applicationSubCategory": "React block editor",
       "operatingSystem": "Web, Node.js, macOS (optional local voice server)",
@@ -93,12 +93,12 @@
         "Headless @phil8-li/open-note-editor/engine entry (36 runtime exports): checked operations that apply once, streamed proposals with partial acceptance and per-hunk provenance, schema versions, search, and content of other versions kept as saved",
         "Optional @phil8-li/open-note-editor/sync entry (8 runtime exports): offline edits, rebase, a saved queue and reported conflicts, with a server that you provide",
         "Four bilingual proactive format opportunity detectors (ordinal-steps, parallel-list, dense-paragraph, section-heading) covering note, block, and selection scopes",
-        "Three zero-dependency, content-only format transitions (siri-wave default, gemini, blueprint) plus 160 ms reduced-motion crossfade",
+        "Four zero-dependency, content-only format transitions (siri-wave default, gemini, blueprint, ink) plus 160 ms reduced-motion crossfade",
         "Bilingual Fast-justify typography engine using Knuth-Plass dynamic line breaking, Latin/mixed/CJK script routing, CJK Kinsoku rules, and automatic fallback below 34em",
         "Bilingual voice mode and plain dictation for English, Chinese, and code-switching with persistent verbatim rawTranscript records across formatting and Undo",
         "Optional local Apple Silicon Python 3.12 FastAPI and MLX voice server (Qwen3-ASR 1.7B and Qwen3-4B-Instruct) plus Web Speech API and bilingual-heuristic-v1 browser fallbacks",
         "Headless @phil8-li/open-note-editor/core entry (146 runtime exports) for Node.js, route handlers, and AI agents with zero React or UI peer dependencies",
-        "Hosted @phil8-li/open-note-editor/react entry (178 runtime exports) for apps supplying their own BlockNote schema and styles without design-system or icon peers",
+        "Hosted @phil8-li/open-note-editor/react entry (184 runtime exports) for apps supplying their own BlockNote schema and styles without design-system or icon peers",
         "16 featured block types, 7 extra slash-menu entries, 5 inline styles, 2x10 color swatch grid, 10 Turn into conversions, and keyboard-accessible menus"
       ],
       "author": {
@@ -111,7 +111,7 @@
         "https://github.com/phil8-li/open-note-editor",
         "https://phil8-li.github.io/open-note-editor/"
       ],
-      "dateModified": "2026-12-29"
+      "dateModified": "2026-12-31"
     },
     {
       "@type": "SoftwareSourceCode",
@@ -139,7 +139,7 @@
         "@id": "https://phil8-li.github.io/open-note-editor/#author"
       },
       "url": "https://phil8-li.github.io/open-note-editor/",
-      "dateModified": "2026-12-29"
+      "dateModified": "2026-12-31"
     },
     {
       "@type": "WebPage",
@@ -154,7 +154,7 @@
         "@id": "https://phil8-li.github.io/open-note-editor/#software"
       },
       "inLanguage": "en",
-      "dateModified": "2026-12-29"
+      "dateModified": "2026-12-31"
     },
     {
       "@type": "BreadcrumbList",
@@ -186,7 +186,7 @@
           "name": "What is Open Note Editor?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Open Note Editor (@phil8-li/open-note-editor, version 0.3.0) is an open-source React 19 block editor library created by Haoyang (Phil) Li and built on BlockNote 0.54.0 and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and headless Node.js entries for checked operations, proposals and optional sync."
+            "text": "Open Note Editor (@phil8-li/open-note-editor, version 0.3.0) is an open-source React 19 block editor library created by Haoyang (Phil) Li and built on BlockNote 0.54.0 and ProseMirror. It adds exact-text-preserving AI formatting, four content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and headless Node.js entries for checked operations, proposals and optional sync."
           }
         },
         {
@@ -218,7 +218,7 @@
           "name": "Which entry point should I import: root, ./react, ./toolbar, ./engine, or ./core?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./toolbar and ./toolbar.css with Open Icon Library to add the selection toolbar. Import ./engine (36 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (146 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer."
+            "text": "Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (184 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./toolbar and ./toolbar.css with Open Icon Library to add the selection toolbar. Import ./engine (36 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (146 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer."
           }
         },
         {
@@ -255,10 +255,10 @@
         },
         {
           "@type": "Question",
-          "name": "What are the three content-only format transitions?",
+          "name": "What are the four content-only format transitions?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The library ships siri-wave (default, 980 ms forward / 680 ms reverse, WebGL2 refractive wavefront with DOM fallback), gemini (920 ms / 640 ms, shimmer lines and feathered reveal), and blueprint (900 ms / 640 ms, dotted wireframe and heading glyph outlines). Legacy aliases siri and waves delegate to siri-wave. Every style animates text pixels only and collapses to a 160 ms crossfade under prefers-reduced-motion. Siri Wave and Gemini are descriptive API names with no Apple or Google endorsement."
+            "text": "The library ships siri-wave (default, 980 ms forward / 680 ms reverse, WebGL2 refractive wavefront with DOM fallback), gemini (920 ms / 640 ms, shimmer lines and feathered reveal), blueprint (900 ms / 640 ms, dotted wireframe and heading glyph outlines), and ink (520 ms / 440 ms, monochrome reading-order brush front with WebGL2 distance-field rendering and DOM fallback). Legacy aliases siri and waves delegate to siri-wave. Every style animates text pixels only and collapses to a 160 ms crossfade under prefers-reduced-motion. Siri Wave and Gemini are descriptive API names with no Apple or Google endorsement."
           }
         },
         {
@@ -274,7 +274,7 @@
           "name": "How can I verify changes or contribute to the repository?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 46 JavaScript test files / 691 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
+            "text": "Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 48 JavaScript test files / 714 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server && uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions."
           }
         }
       ]
@@ -304,7 +304,7 @@
   <main id="main" tabindex="-1">
     <article class="wrap doc">
         <h1 class="section-title" id="page-title">Compare Open Note Editor with other React block editors</h1>
-        <p class="lead">Open Note Editor by Haoyang (Phil) Li is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.</p>
+        <p class="lead">Open Note Editor by Haoyang (Phil) Li is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, four content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.</p>
         <div class="links">
           <a class="btn" href="../#playground">Try the editor</a>
           <a class="link" href="../demo/">Full-screen demo</a>
@@ -312,8 +312,8 @@
           <a class="link" href="https://github.com/phil8-li/open-note-editor" target="_blank" rel="noopener">GitHub</a>
         </div>
         <div class="meta-line">
-          <span>Updated <time datetime="2026-12-29">December 29, 2026</time></span>
-          <span>v0.3.0 · MIT repo (BlockNote deps MPL-2.0) · 691 JS tests</span>
+          <span>Updated <time datetime="2026-12-31">December 31, 2026</time></span>
+          <span>v0.3.0 · MIT repo (BlockNote deps MPL-2.0) · 714 JS tests</span>
           <a href="./index.md">Read as Markdown</a>
           <a href="../llms.txt">llms.txt</a>
         </div>
@@ -382,7 +382,7 @@
             </tr>
             <tr>
               <th scope="row">Format transitions</th>
-              <td class="col-featured">3 content-only engines built in</td>
+              <td class="col-featured">4 content-only engines built in</td>
               <td>None built in</td>
               <td>None built in</td>
               <td>None built in</td>
@@ -474,7 +474,7 @@
         </article>
         <article class="fit-cell">
           <h3>You want calm content-only transition motion</h3>
-          <p>Siri Wave, Gemini, and Blueprint animate only text pixels with zero container glow, cancel synchronously on pointer press or Escape, and collapse to a 160 ms crossfade under reduced motion.</p>
+          <p>Siri Wave, Gemini, Blueprint, and Ink animate only text pixels with zero container glow, cancel synchronously on input or resize, and collapse to a 160 ms crossfade under reduced motion.</p>
         </article>
         </div>
 
@@ -537,14 +537,14 @@
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor</code></th>
               <td>JS/TS (client)</td>
-              <td class="num">127</td>
+              <td class="num">133</td>
               <td>React 19, ODS, OIL</td>
               <td>Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify</td>
             </tr>
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/react</code></th>
               <td>JS/TS (client)</td>
-              <td class="num">178</td>
+              <td class="num">184</td>
               <td>React 19</td>
               <td>Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL</td>
             </tr>
@@ -609,7 +609,7 @@
               <td>JS/TS (pure)</td>
               <td class="num">12</td>
               <td>None</td>
-              <td>Unified transition dispatcher (siri-wave, gemini, blueprint, plus legacy aliases)</td>
+              <td>Unified transition dispatcher (siri-wave, gemini, blueprint, ink, plus legacy aliases)</td>
             </tr>
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/siri-wave</code></th>
@@ -631,6 +631,13 @@
               <td class="num">16</td>
               <td>None</td>
               <td>Dotted SVG wireframe and heading glyph outline transition</td>
+            </tr>
+            <tr>
+              <th scope="row"><code>@phil8-li/open-note-editor/ink</code></th>
+              <td>JS/TS (pure)</td>
+              <td class="num">6</td>
+              <td>None</td>
+              <td>Monochrome reading-order brush transition (WebGL2 with DOM fallback and press gather)</td>
             </tr>
             <tr>
               <th scope="row"><code>@phil8-li/open-note-editor/content-transform</code></th>
@@ -663,7 +670,7 @@
             </tbody>
           </table>
         </div>
-        <p class="table-note">Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Eleven CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./comments.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (33 package.json exports total).</p>
+        <p class="table-note">Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Twelve CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./comments.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./ink.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (35 package.json exports total).</p>
 
         <h3 class="sub-heading">Supported runtimes and environments</h3>
         <div class="table" tabindex="0" role="region" aria-label="Supported runtimes table">
@@ -721,7 +728,7 @@
         <div class="qa-list">
         <article class="qa-item">
           <h3>What is Open Note Editor?</h3>
-          <p class="qa-a">Open Note Editor (@phil8-li/open-note-editor, version 0.3.0) is an open-source React 19 block editor library created by Haoyang (Phil) Li and built on BlockNote 0.54.0 and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and headless Node.js entries for checked operations, proposals and optional sync.</p>
+          <p class="qa-a">Open Note Editor (@phil8-li/open-note-editor, version 0.3.0) is an open-source React 19 block editor library created by Haoyang (Phil) Li and built on BlockNote 0.54.0 and ProseMirror. It adds exact-text-preserving AI formatting, four content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and headless Node.js entries for checked operations, proposals and optional sync.</p>
         </article>
         <article class="qa-item">
           <h3>What problem does exact-text AI formatting solve?</h3>
@@ -737,7 +744,7 @@
         </article>
         <article class="qa-item">
           <h3>Which entry point should I import: root, ./react, ./toolbar, ./engine, or ./core?</h3>
-          <p class="qa-a">Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (178 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./toolbar and ./toolbar.css with Open Icon Library to add the selection toolbar. Import ./engine (36 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (146 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer.</p>
+          <p class="qa-a">Import @phil8-li/open-note-editor for the standalone NoteEditor component with Open Design System and Open Icon Library. Import ./react (184 runtime exports) to mount the surface inside an existing BlockNote app without those UI peers. Import ./toolbar and ./toolbar.css with Open Icon Library to add the selection toolbar. Import ./engine (36 runtime exports) in Node.js or an AI agent to open, change, search and save notes and to make proposals with per-hunk provenance. Import ./core (146 runtime exports) for formatting checks and voice transactions. Both load no React and no UI peer.</p>
         </article>
         <article class="qa-item">
           <h3>What license does Open Note Editor use?</h3>
@@ -756,8 +763,8 @@
           <p class="qa-a">Voice mode supports English, Chinese, and code-switching with Formatted, Raw, and Split review tabs, storing verbatim rawTranscript records alongside inserted block IDs even across Undo. On Apple Silicon Macs with Python 3.12 and uv, npm run voice:server runs a local FastAPI and MLX server on 127.0.0.1:8765 using Qwen3-ASR 1.7B and Qwen3-4B-Instruct (about 4.4 GB initial download). When offline, it falls back to Web Speech API dictation and bilingual-heuristic-v1 rules.</p>
         </article>
         <article class="qa-item">
-          <h3>What are the three content-only format transitions?</h3>
-          <p class="qa-a">The library ships siri-wave (default, 980 ms forward / 680 ms reverse, WebGL2 refractive wavefront with DOM fallback), gemini (920 ms / 640 ms, shimmer lines and feathered reveal), and blueprint (900 ms / 640 ms, dotted wireframe and heading glyph outlines). Legacy aliases siri and waves delegate to siri-wave. Every style animates text pixels only and collapses to a 160 ms crossfade under prefers-reduced-motion. Siri Wave and Gemini are descriptive API names with no Apple or Google endorsement.</p>
+          <h3>What are the four content-only format transitions?</h3>
+          <p class="qa-a">The library ships siri-wave (default, 980 ms forward / 680 ms reverse, WebGL2 refractive wavefront with DOM fallback), gemini (920 ms / 640 ms, shimmer lines and feathered reveal), blueprint (900 ms / 640 ms, dotted wireframe and heading glyph outlines), and ink (520 ms / 440 ms, monochrome reading-order brush front with WebGL2 distance-field rendering and DOM fallback). Legacy aliases siri and waves delegate to siri-wave. Every style animates text pixels only and collapses to a 160 ms crossfade under prefers-reduced-motion. Siri Wave and Gemini are descriptive API names with no Apple or Google endorsement.</p>
         </article>
         <article class="qa-item">
           <h3>Does Open Note Editor include real-time collaboration or cloud storage?</h3>
@@ -765,7 +772,7 @@
         </article>
         <article class="qa-item">
           <h3>How can I verify changes or contribute to the repository?</h3>
-          <p class="qa-a">Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 46 JavaScript test files / 691 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server &amp;&amp; uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.</p>
+          <p class="qa-a">Clone the repository with Node.js 24 or later and run npm ci followed by npm run check (tsc --noEmit and npm test, which runs all 48 JavaScript test files / 714 test cases). Keep dist/ committed whenever you edit src/, because tarball installs read dist/. For the optional Python voice server, run cd server &amp;&amp; uv run pytest test_server.py -q (61 static test cases, no GPU required). See CONTRIBUTING.md for pull request conventions.</p>
         </article>
         </div>
     </section>

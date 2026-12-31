@@ -24,6 +24,7 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 - A page that does not answer for 3 minutes (5 for the large-table comparison) fails its test, and Chrome is closed. In CI, a job ends after 45 minutes.
 - The speech server has its own tests, without a model or a GPU: `cd server && uv run pytest test_server.py -q`. They need a Mac with Apple Silicon, because its packages do.
 - The site: `npm run build:site`, `npm run check:site`, `node scripts/aeo-gen.mjs --check`, `node scripts/aeo-audit.mjs`.
+- Format motion parity and recording: `node scripts/sync-motion-spec.mjs --check` checks `src/motion-spec.ts` against the generated Swift and Metal constants; `node scripts/motion-picture-parity.mjs --webgl2` compares rendered TS, WebGL2 GLSL, and Swift frames; `node scripts/motion-record.mjs`, `node scripts/motion-repeat.mjs`, and `node scripts/motion-review-sheet.mjs` record fixed-clock strips, handoff diffs, repeat runs, and review sheets in Chrome.
 
 **The Swift package:** `swift test` runs its core on Linux, and `node ios/Scripts/verify-e11-roundtrip.mjs` sends notes from the web engine to the native core and back. It needs a Swift 6 toolchain. The views need a Mac with Xcode 16 and an iOS 18 simulator: [commands](../ios/README.md#check-it).
 
@@ -42,7 +43,7 @@ Run them from the root, after `npm ci`. The times are from one busy development 
 | Library previews, geometry, drag, menu and keyboard moves | `library`, `browser/library` |
 | Comment anchors, layout, mentions and state | `comments` |
 | Interface parts | `menus`, `block-controls`, `editor-ui`, `floating-position`, `inert-editor-shell`, `mobile-posture`, `table-layout` |
-| Animations | `format-transition`, `content-transform`, `siri-transition`, `siri-wave-transition`, `gemini-transition`, `waves-transition`, `blueprint-transition` |
+| Animations | `format-transition`, `content-transform`, `siri-transition`, `siri-wave-transition`, `gemini-transition`, `waves-transition`, `blueprint-transition`, `ink-transition`, `motion-parity` |
 | Package | `package-entrypoints`, `package-size`, `css-package` |
 | Fixed defects | `hardening-regressions`, `polish2-regressions` |
 | Documents and site facts | `docs` |

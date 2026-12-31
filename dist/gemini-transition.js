@@ -880,6 +880,7 @@ function runGeminiTransform(options) {
   activeRuns.get(stage)?.cancel();
   activeRuns.set(stage, handle);
   const scheduler = options.scheduler ?? defaultScheduler(win);
+  const startTime = scheduler.now();
   let frameHandle = null;
   cleanups.push(() => {
     if (frameHandle !== null) scheduler.cancelFrame(frameHandle);
@@ -952,9 +953,6 @@ function runGeminiTransform(options) {
       direction,
       durationMs: reducedDuration,
       scheduler,
-      onPhaseChange: (phase) => {
-        if (phase === "reveal") emitPhase("reveal");
-      },
       onComplete: () => {
         innerCompleted = true;
         finish("completed");
@@ -963,6 +961,7 @@ function runGeminiTransform(options) {
     cleanups.push(() => {
       if (!innerCompleted) crossfade.cancel();
     });
+    emitPhase("reveal");
     return handle;
   }
   const painters = [];
@@ -985,16 +984,16 @@ function runGeminiTransform(options) {
   };
   for (const paint of painters) paint(0);
   advancePhasesTo(0);
-  let startTime = -1;
-  const tick = (time) => {
+  let firstFrame = true;
+  const tick = () => {
     frameHandle = null;
     if (stopped) return;
-    const now = Number.isFinite(time) ? time : scheduler.now();
-    if (startTime < 0) startTime = now;
-    if (stage.isConnected === false) {
+    const now = scheduler.now();
+    if (stage.isConnected === false || firstFrame && now - startTime >= 250) {
       finish("completed");
       return;
     }
+    firstFrame = false;
     const elapsedMs = Math.max(0, now - startTime);
     const progress = computeGeminiPhase(elapsedMs, duration);
     for (const paint of painters) paint(progress.t);
@@ -1004,9 +1003,10 @@ function runGeminiTransform(options) {
       finish("completed");
       return;
     }
-    frameHandle = scheduler.requestFrame(tick);
+    if (!stopped) frameHandle = scheduler.requestFrame(tick);
   };
-  frameHandle = scheduler.requestFrame(tick);
+  if (scheduler.now() - startTime >= 250) finish("completed");
+  else if (!stopped) frameHandle = scheduler.requestFrame(tick);
   return handle;
   function setupContentOnly() {
     const d = doc;
@@ -1079,19 +1079,20 @@ function runGeminiTransform(options) {
       const relH = box && box.height > 0 ? box.height : 28;
       const inlineColor = el.style?.getPropertyValue?.("color")?.trim();
       const compColor = cssValue(computed(w, el), "color");
-      const dstRgb = toRgbOrFallback(inlineColor || compColor, fallbackInk);
+      const nativeInk = inlineColor || compColor || "currentColor";
+      const opaque = parseCssColor(compColor)?.[3] === 1;
       const blockId = el.getAttribute?.("data-voice-block-id") || el.getAttribute?.("data-id") || "";
       const richDy = blockId ? richShiftByBlock.get(blockId) : void 0;
       const defaultSettle = forward ? VERTICAL_SETTLE_PX : -VERTICAL_SETTLE_PX;
-      const staggerFrac = targetBlockEls.length > 1 ? idx / (targetBlockEls.length - 1) * 0.06 : 0;
-      const coolStart = 0.74 + staggerFrac;
-      const coolEnd = Math.min(0.98, coolStart + 0.2);
+      const staggerFrac = targetBlockEls.length > 1 ? idx / (targetBlockEls.length - 1) * 0.025 : 0;
+      const coolStart = 0.61 + staggerFrac;
+      const coolEnd = coolStart + 0.11;
       return {
         el,
         y: relY,
         h: relH,
-        dstRgb,
-        dstCss: mixRgbCss(dstRgb, dstRgb, 1),
+        nativeInk,
+        dstCss: inlineColor || (opaque ? compColor : ""),
         verticalSettlePx: richDy !== void 0 ? richDy : defaultSettle,
         coolStart,
         coolEnd,
@@ -1125,7 +1126,7 @@ function runGeminiTransform(options) {
     if (!hasContent) {
       stage.appendChild(layer);
       painters.push((t) => {
-        const k = EASE_GLIDE(t);
+        const k = EASE_GLIDE(span(t, 0, 0.75));
         if (targetEl) ledger.setStyle(targetEl, "opacity", String(Math.round(k * 1e3) / 1e3));
         if (sourceEl && sourceRendered && !isSplitView) {
           ledger.setStyle(sourceEl, "opacity", String(Math.round((1 - k) * 1e3) / 1e3));
@@ -1149,7 +1150,8 @@ function runGeminiTransform(options) {
         const srcRgb = toRgbOrFallback(unit.typography.color, fallbackInk);
         const xFrac = clamp01((unit.rect.x - srcLeft) / srcSpanW);
         const yFrac = clamp01((unit.rect.y - srcTop) / srcSpanH);
-        sourceGlyphItems.push({ el, srcRgb, phaseOffset: xFrac * 0.22 + yFrac * 0.18 });
+        const shimmerInk = `rgba(${srcRgb.join(", ")}, 0.72)`;
+        sourceGlyphItems.push({ el, srcRgb, shimmerInk, phaseOffset: xFrac * 0.22 + yFrac * 0.18 });
       }
       for (const unit of srcExtraction.rich) {
         const wrapper = html(d, "div", "one-gem-source-rich", {
@@ -1185,7 +1187,7 @@ function runGeminiTransform(options) {
       el.setAttribute("data-gem-block-id", bar.blockId);
       linesGroup.appendChild(el);
       const delayNorm = clamp(bar.delayMs / Math.max(duration, 1), 0, 0.24);
-      const enterStart = 0.15 + delayNorm * 0.72;
+      const enterStart = 0.22 + delayNorm * 0.45;
       const enterEnd = Math.min(0.46, enterStart + 0.13);
       return {
         el,
@@ -1212,7 +1214,7 @@ function runGeminiTransform(options) {
       el.setAttribute("data-gem-rich-kind", unit.kind);
       linesGroup.appendChild(el);
       const delayNorm = clamp(delayMs / Math.max(duration, 1), 0, 0.22);
-      const enterStart = 0.15 + delayNorm * 0.72;
+      const enterStart = 0.22 + delayNorm * 0.45;
       const enterEnd = Math.min(0.46, enterStart + 0.14);
       return {
         el,
@@ -1257,26 +1259,26 @@ function runGeminiTransform(options) {
     painters.push((t) => {
       if (sourceGroup) {
         const dimK = EASE_GLIDE(span(t, 0, 0.08));
-        const srcFadeOut = 1 - EASE_GLIDE(span(t, 0.16, 0.28));
-        const groupOp = lerp(1, 0.78, dimK) * srcFadeOut;
+        const srcFadeOut = EASE_GLIDE(1 - span(t, 0.105, 0.22));
+        const groupOp = lerp(1, 0.94, dimK) * srcFadeOut;
         paint.opacity(sourceGroup, groupOp <= 1e-3 ? 0 : groupOp);
         const shimmerActive = t >= 0.04 && srcFadeOut > 5e-3;
-        const shimmerSweep = span(t, 0.04, 0.26);
+        const shimmerSweep = span(t, 0.04, 0.22);
         if (groupOp > 1e-3) for (const item of sourceGlyphItems) {
           paint.classFlag(item.el, "one-gem-source-glyph", "is-shimmer", shimmerActive);
           if (shimmerActive) {
             const localSweep = clamp01((shimmerSweep - item.phaseOffset * 0.45) / (1 - item.phaseOffset * 0.35));
             paint.css(item.el, "background-position", `${fmt(lerp(100, 0, localSweep))}% 0%`);
-            paint.css(item.el, "color", "");
+            paint.css(item.el, "color", item.shimmerInk);
           } else {
-            paint.css(item.el, "color", mixRgbCss(item.srcRgb, dimInkRgb, dimK));
+            paint.css(item.el, "color", mixRgbCss(item.srcRgb, dimInkRgb, dimK * 0.28));
           }
         }
       }
-      const revealActive = t >= 0.44;
-      const revealK = EASE_GLIDE(span(t, 0.44, 0.8));
+      const revealActive = t >= 0.36;
+      const revealK = EASE_GLIDE(span(t, 0.36, 0.54));
       const edgeY = forward ? lerp(contentTop - featherPx * 0.6, contentBottom + featherPx * 0.6, revealK) : lerp(contentBottom + featherPx * 0.6, contentTop - featherPx * 0.6, revealK);
-      const hardBarFade = 1 - span(t, 0.72, 0.8);
+      const hardBarFade = 1 - span(t, 0.46, 0.54);
       for (const item of shimmerBarItems) {
         const enterK = EASE_GLIDE(span(t, item.enterStart, item.enterEnd));
         const sweepFade = revealActive ? forward ? 1 - span(edgeY, item.cy - featherPx * 0.45, item.cy + featherPx * 0.35) : 1 - span(item.cy, edgeY - featherPx * 0.35, edgeY + featherPx * 0.45) : 1;
@@ -1299,7 +1301,7 @@ function runGeminiTransform(options) {
         const sweepFade = revealActive ? forward ? 1 - span(edgeY, item.cy - featherPx * 0.5, item.cy + featherPx * 0.35) : 1 - span(item.cy, edgeY - featherPx * 0.35, edgeY + featherPx * 0.5) : 1;
         paint.opacity(item.el, enterK * sweepFade * hardBarFade);
       }
-      if (t >= 0.8) {
+      if (t >= 0.54) {
         shimmerBarItems.length = 0;
         richShimmerItems.length = 0;
       }
@@ -1307,7 +1309,7 @@ function runGeminiTransform(options) {
         if (!revealActive) {
           ledger.setStyle(targetEl, "opacity", "0");
           revealMask(null);
-        } else if (t < 0.8) {
+        } else if (t < GEMINI_PHASE_WINDOWS.reveal[1]) {
           ledger.setStyle(targetEl, "opacity", "1");
           const localEdgePx = forward ? edgeY - targetTop : targetBottom - edgeY;
           revealMask(localEdgePx + featherPx * 0.5);
@@ -1320,7 +1322,7 @@ function runGeminiTransform(options) {
         if (!revealActive || block.settled) continue;
         const blockCy = block.y + block.h * 0.5;
         const localReveal = forward ? span(edgeY, block.y - featherPx * 0.4, blockCy + featherPx * 0.6) : span(block.y + block.h, edgeY - featherPx * 0.6, edgeY + featherPx * 0.4);
-        const settledK = t >= 0.84 ? 1 : EASE_GLIDE(localReveal);
+        const settledK = t >= GEMINI_PHASE_WINDOWS.reveal[1] ? 1 : EASE_GLIDE(localReveal);
         const dy = (1 - settledK) * block.verticalSettlePx;
         if (Math.abs(dy) < 0.02) {
           ledger.setStyle(block.el, "transform", "");
@@ -1331,18 +1333,16 @@ function runGeminiTransform(options) {
         if (coolK >= 1) {
           block.settled = Math.abs(dy) < 0.02;
           ledger.removeAttr(block.el, "data-gem-block-tint");
-          ledger.setStyle(block.el, "--one-gem-block-ink", "");
           ledger.setStyle(block.el, "color", block.dstCss);
         } else {
-          const inkCss = coolK <= 0 ? arriveCss : mixRgbCss(arriveRgb, block.dstRgb, coolK);
+          const inkCss = coolK <= 0 ? arriveCss : `color-mix(in srgb, ${arriveCss}, ${block.nativeInk} ${fmt(coolK * 100)}%)`;
           ledger.setAttr(block.el, "data-gem-block-tint", "active");
-          ledger.setStyle(block.el, "--one-gem-block-ink", inkCss);
           ledger.setStyle(block.el, "color", inkCss);
         }
       }
       if (sparkle) {
         const fadeIn = EASE_GLIDE(span(t, 0.34, 0.48));
-        const fadeOut = 1 - EASE_GLIDE(span(t, 0.6, 0.78));
+        const fadeOut = 1 - EASE_GLIDE(span(t, 0.6, 0.74));
         const sparkleOp = clamp01(fadeIn * fadeOut);
         const rotDeg = 90 * EASE_GLIDE(span(t, 0.34, 0.74));
         const scale = lerp(0.65, 1, fadeIn) * lerp(1, 0.75, 1 - fadeOut);
@@ -1352,12 +1352,13 @@ function runGeminiTransform(options) {
         paint.attr(sparkle.path, "d", geminiSparklePath(sharpness));
       }
       if (isSplitView && sourceEl) {
-        const dimWave = Math.sin(clamp01(t) * Math.PI);
+        const dimWave = Math.sin(clamp01(t / 0.75) * Math.PI) ** 2;
         const splitOp = 1 - 0.28 * dimWave;
         ledger.setStyle(sourceEl, "opacity", String(Math.round(splitOp * 1e3) / 1e3));
       }
-      const layerOp = 1 - span(t, 0.78, 0.86);
+      const layerOp = 1 - span(t, 0.68, 0.75);
       paint.opacity(layer, layerOp);
+      if (t >= 0.75) paint.css(layer, "display", "none");
     });
   }
 }

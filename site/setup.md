@@ -11,7 +11,7 @@ For AI coding agents and developers. Execute the steps in order and show each co
 - Repository (MIT): https://github.com/phil8-li/open-note-editor
 - Version: 0.3.0
 - Pinned `open-note-editor` commit: `5fa0f9c165daad214f34863acb88e1ef462ace26`
-- Last updated: 2026-12-29
+- Last updated: 2026-12-31
 
 ## 1. Check prerequisites
 
@@ -128,7 +128,7 @@ node --input-type=module -e 'import * as core from "@phil8-li/open-note-editor/c
 
 Expected output: `function function`.
 
-- **In a cloned repository (Option C):** run the build and all JavaScript tests (`46` files, `691` test cases):
+- **In a cloned repository (Option C):** run the build and all JavaScript tests (`48` files, `714` test cases):
 
 ```sh
 npm test
@@ -162,8 +162,8 @@ cd server && uv run pytest test_server.py -q
 
 | Entry point | Runtime exports | Purpose |
 | --- | --- | --- |
-| `@phil8-li/open-note-editor` | 127 | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
-| `@phil8-li/open-note-editor/react` | 178 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
+| `@phil8-li/open-note-editor` | 133 | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
+| `@phil8-li/open-note-editor/react` | 184 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
 | `@phil8-li/open-note-editor/comments` | 8 | Optional selection comments, mentions and reusable thread cards |
 | `@phil8-li/open-note-editor/toolbar` | 1 | Optional selection toolbar for a hosted BlockNote surface |
 | `@phil8-li/open-note-editor/core` | 146 | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
@@ -172,16 +172,17 @@ cd server && uv run pytest test_server.py -q
 | `@phil8-li/open-note-editor/browser-speech` | 1 | browserDictation adapter for the Web Speech API |
 | `@phil8-li/open-note-editor/local-voice` | 9 | Local MLX voice server client, health check, metering, and audio-blob transcription |
 | `@phil8-li/open-note-editor/format-detector` | 6 | Four bilingual structural opportunity detectors for note blocks and selections |
-| `@phil8-li/open-note-editor/transitions` | 12 | Unified transition dispatcher (siri-wave, gemini, blueprint, plus legacy aliases) |
+| `@phil8-li/open-note-editor/transitions` | 12 | Unified transition dispatcher (siri-wave, gemini, blueprint, ink, plus legacy aliases) |
 | `@phil8-li/open-note-editor/siri-wave` | 27 | Default WebGL2 wavefront transition with DOM fallback and press anticipation |
 | `@phil8-li/open-note-editor/gemini` | 16 | Shimmer and feathered vertical reveal transition |
 | `@phil8-li/open-note-editor/blueprint` | 16 | Dotted SVG wireframe and heading glyph outline transition |
+| `@phil8-li/open-note-editor/ink` | 6 | Monochrome reading-order brush transition (WebGL2 with DOM fallback and press gather) |
 | `@phil8-li/open-note-editor/content-transform` | 45 | Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade |
 | `@phil8-li/open-note-editor/fast-justify` | 19 | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
 | `@phil8-li/open-note-editor/library` | 10 | Paper folders, note cards and moves by drag, keyboard or menu |
 | `@phil8-li/open-note-editor/mobile-posture` | 18 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Eleven CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./comments.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (33 package.json exports total).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Twelve CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./comments.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./ink.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (35 package.json exports total).
 
 ## 6. If a step fails
 

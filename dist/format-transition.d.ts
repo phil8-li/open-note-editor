@@ -1,10 +1,11 @@
 /**
  * Unified Format Transition Dispatcher for `@phil8-li/open-note-editor`.
  *
- * One contract over the three quick, strictly content-only note transformation engines:
+ * One contract over the four quick, strictly content-only note transformation engines:
  * - `"siri-wave"` (default) — Apple Intelligence glyph-clipped iridescence riding one refractive
  *   wavefront across the words, list markers and rich elements that change.
  * - `"gemini"` — cool luminous spectrum clipped to moving glyphs, arriving in cobalt ink.
+ * - `"ink"` — a fine wet edge forms each line in reading order.
  * - `"blueprint"` — words glide into place with minimal drafting marks hugging the changed blocks.
  *
  * Every engine mounts strictly inside `stageEl` and moves only content (words, markers, rich
@@ -72,6 +73,8 @@ export type FormatTransitionOptions = {
     theme?: "light" | "dark";
 };
 export type FormatTransitionRunOptions = FormatTransitionOptions & {
+    /** Ink: optional seed for repeatable grain and edge variation. */
+    seed?: number;
     /** Siri Wave: handoff from `startSiriWaveAnticipation().release()` (pressure, origin, richer crest). */
     siriWaveHandoff?: SiriWaveHandoff | null;
     /** Siri Wave: word sprite budget (default 220; denser notes coalesce into short phrases). */

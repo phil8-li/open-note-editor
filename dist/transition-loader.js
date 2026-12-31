@@ -1,6 +1,7 @@
 // src/transition-loader.ts
 var engines = {};
 var pending = {};
+var ink;
 var siriWave;
 var buildInertEditorShell;
 async function loadEngine(style) {
@@ -13,6 +14,10 @@ async function loadEngine(style) {
     }
     case "gemini":
       engines[style] = (await import("./gemini-transition.js")).runGeminiTransform;
+      break;
+    case "ink":
+      ink = await import("./ink-transition.js");
+      engines[style] = ink.runInkTransform;
       break;
     case "blueprint":
       engines[style] = (await import("./blueprint-transition.js")).runBlueprintTransform;
@@ -36,6 +41,7 @@ function runLoadedTransition(style, options) {
 }
 export {
   buildInertEditorShell,
+  ink,
   loadTransition,
   runLoadedTransition,
   siriWave,

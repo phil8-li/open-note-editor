@@ -4,12 +4,12 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 
 ## Entries
 
-`package.json` has 33 entries: 21 with JavaScript, 11 stylesheets, and `./package.json`.
+`package.json` has 35 entries: 22 with JavaScript, 12 stylesheets, and `./package.json`.
 
 | Entry | Names | Use | Needs |
 | --- | ---: | --- | --- |
-| `.` | 127 | `NoteEditor` with its interface, voice panel, hooks | React 19, both UI packages |
-| `./react` | 178 | Your BlockNote interface: `NoteEditorSurface`, `NoteEditorBody`, `useCreateNoteEditor`, `useVoiceNote`, `useDictationDraft`, and all animations | React 19 |
+| `.` | 133 | `NoteEditor` with its interface, voice panel, hooks | React 19, both UI packages |
+| `./react` | 184 | Your BlockNote interface: `NoteEditorSurface`, `NoteEditorBody`, `useCreateNoteEditor`, `useVoiceNote`, `useDictationDraft`, and all animations | React 19 |
 | `./comments` | 8 | [Anchored comments](COMMENTS.md), mentions, margin layout and thread cards | React 19, icon library and design tokens |
 | `./toolbar` | 1 | `NoteFormattingToolbarController` for a custom surface | React 19, Open Icon Library |
 | `./engine` | 36 | Notes without a page: operations, proposals that are approved once, provenance, versions, search | |
@@ -23,11 +23,11 @@ What each entry is for, and the contract of the editor. The engine, sync and voi
 | `./library` | 10 | [Folders, cards and moves](#folders-and-note-cards) | React 19 |
 | `./mobile-posture` | 18 | Phone and foldable layouts, on-screen keyboard | React 19 |
 | `./transitions` | 12 | Runs one of the format animations | A browser |
-| `./siri-wave`, `./gemini`, `./blueprint` | 27, 16, 16 | One animation alone | A browser |
+| `./siri-wave`, `./gemini`, `./blueprint`, `./ink` | 27, 16, 16, 6 | One animation alone | A browser |
 | `./siri`, `./waves` | 11, 21 | Old names. Both run `siri-wave` | A browser |
 | `./content-transform` | 45 | The shared parts of the animations | A browser |
 
-Stylesheets: `./style.css` for the editor and `./comments.css` for optional comment cards and highlights. Alone, if you use only that part: `./toolbar.css`, `./fast-justify.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./siri.css`, `./waves.css`, `./mobile-glass.css`, `./library.css`.
+Stylesheets: `./style.css` for the editor and `./comments.css` for optional comment cards and highlights. Alone, if you use only that part: `./toolbar.css`, `./fast-justify.css`, `./siri-wave.css`, `./gemini.css`, `./blueprint.css`, `./ink.css`, `./siri.css`, `./waves.css`, `./mobile-glass.css`, `./library.css`.
 
 `.`, `./react`, `./toolbar` and `./comments` start with `"use client"`. Import `./mobile-posture` from a client component of yours. Every entry can be imported on a server; those that need a browser use it only when you call them.
 
@@ -74,7 +74,7 @@ Run `npm run demo` and open `/library.html` for the [working example](../example
 | `requestFormat` | `(sources, signal, context?) => Promise<unknown>` | Turns on formatting. [How it is checked](../INTEGRATION.md#ai-formatting). `context.scope` is `note`, `block` or `selection`. |
 | `onFormatOutcomes` | Optional callback | Receives each block’s `hunkId`, `blockId` and [outcome](ENGINE.md#approve-once) after a format commits or all edits are skipped. |
 | `formatReviewMode` | `"inline"` or `"dialog"`, `"inline"` | Apply at once with "Undo", or show a preview first |
-| `formatTransition` | `"siri-wave"`, `"gemini"`, `"blueprint"`; `"siri-wave"` | The animation of a format. With reduced motion, each is a cross-fade of 160 ms. |
+| `formatTransition` | `"siri-wave"`, `"gemini"`, `"blueprint"`, `"ink"`; `"siri-wave"` | The animation of a format (`ink` is 520 ms forward / 440 ms reverse, monochrome brush front; `"siri"` and `"waves"` alias `"siri-wave"`; unknown names fall back to `"siri-wave"`). Loaded lazily when used. With reduced motion, each is a cross-fade of 160 ms. |
 | `formatHandleRef`, `onCanReplayChange` | ref, callback | `format()`, `replayLastTransition()`, `undoFormat()`, `canReplay` |
 | `textJustify` | `"fast-justify"`, `"native-justify"`, `"left"`; `"fast-justify"` | Paragraph lines. Below 34 em of width the text is left aligned. |
 | `dictation`, `voice`, `voiceCapture`, `formatVoice`, `voiceServerUrl`, `voiceSamples`, `voiceLanding` | see [VOICE.md](VOICE.md) | Speech |

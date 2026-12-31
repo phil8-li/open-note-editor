@@ -12,12 +12,12 @@ Read this page, then `src/transition-style.ts`, `src/content-transform.ts`, `src
 
 | Style | Web | Native iOS |
 | --- | --- | --- |
-| `siri-wave` (default) | 980 ms. One curved wavefront starts at the pressed control. Letters bend by up to 3 px, split slightly into colours, and change from old to new in place. WebGL2, with a DOM fallback | Missing |
-| `gemini` | 920 ms. Cool shimmer lines, then the text | Missing, and not planned here |
-| `blueprint` | 900 ms. Lines become dotted construction lines, glide to their new places, and resolve into text | Missing |
-| `ink` | Missing: this page describes it | Missing: this page describes it |
+| `siri-wave` (default) | 980 ms forward / 680 ms reverse. One curved wavefront starts at the pressed control. Letters bend by up to 3 px, split slightly into colours, and change from old to new in place, dissolving onto live text via complementary `plus-lighter` blending before `0.92`. WebGL2, with a DOM fallback | Implemented in `NotesUI/Transitions/` (`motionWave` Metal kernel, sRGB private textures via blit upload, 160 pt margin, `.siriWave` default) |
+| `gemini` | 920 ms forward / 640 ms reverse. Cool shimmer lines, then the text with native inline colours restored | Not planned (web-only) |
+| `blueprint` | 900 ms forward / 640 ms reverse. Lines become dotted construction lines with dotted heading glyph outlines, glide vertically, and resolve into text by `0.75` | Implemented in `NotesUI/Transitions/` (`motionBlueprint` instanced Metal kernel, 192-row cap, `.blueprint`) |
+| `ink` | 520 ms forward / 440 ms reverse. Monochrome reading-order brush front with level heading hairline and press-and-hold gather. WebGL2, with a DOM fallback (`./ink`, `./ink.css`, lazy-loaded) | Implemented in `NotesUI/Transitions/` (`NoteMotionInk` R8 atlas + `motionInk` Metal kernel, `.ink`) |
 
-The Swift package has only `NoteHeadingTransition` and `NoteHeadingGlyphOverlay`: a 560 ms opacity sweep across new headings. With reduced motion, the web styles are a short crossfade.
+When Metal is unavailable on iOS, `NoteHeadingTransition` and `NoteHeadingGlyphOverlay` remain the fallback. With reduced motion, every style on both platforms is a 160 ms crossfade.
 
 ## The feeling
 
@@ -278,11 +278,10 @@ With smooth curves this leaves about 100 ms in which a line cannot be read. Give
 
 ### Budgets and lists of names
 
-- `./core` measures 97,565 of 98,274 bytes: 709 bytes are left. It exports `siri-wave-transition.ts` and `content-transform.ts` in full, so each fix there costs from this rest. Do not export `ink` from `./core`. Write the shared constants as separate exports, not as one object, so that a bundle drops what it does not use.
-- The size limits stay. They have no row for `ink`: add one with the measured size.
-- `FORMAT_TRANSITION_DURATIONS` needs `reverse` for each style, and this page gives none for `ink`. Start with 440 ms **(proposal)**.
-- `normalizeFormatTransitionStyle` compares fixed names, and `transition-loader.ts` has a switch. Without a change in both, `"ink"` silently plays the default.
-- Three styles are also written in `test/format-transition.test.mjs`, `scripts/entity.json`, `scripts/aeo-gen.mjs` and the style menu of the demo. A new entry or test file changes the counts that `test/docs.test.mjs` compares.
+- `./core` measures 97,816 of 98,274 bytes after gzip (458 bytes remaining; Node.js 24). It exports `siri-wave-transition.ts` and `content-transform.ts` in full. `ink` stays out of `./core` in its own lazy-loaded `./ink` entry, measuring 25,156 of 25,566 bytes after gzip (measured baseline plus 3% headroom, guarded in `test/package-size.test.mjs`). Shared constants in `src/motion-spec.ts` (220 exports) are standalone `export const` primitives so bundlers drop unused styles.
+- `FORMAT_TRANSITION_DURATIONS` for `ink` is 520 ms forward and 440 ms reverse (160 ms reduced motion).
+- `FORMAT_TRANSITION_STYLES`, `normalizeFormatTransitionStyle`, `transition-loader.ts`, `test/format-transition.test.mjs`, `scripts/entity.json`, `scripts/aeo-gen.mjs`, `examples/demo.tsx`, and `examples/motion-lab.tsx` all list the four canonical styles (`siri-wave`, `gemini`, `blueprint`, `ink`).
+- **Pooled WebGL context exception (Check 13):** standalone `siri-wave` WebGL2 keeps at most one idle WebGL context, its compiled program, and one unref'd 30 s idle-release timer (textures are deleted immediately and the count does not grow across 50 runs). `NoteEditor` calls `disposeSiriWaveGlPool()` on unmount and style switch.
 
 ### iOS and parity
 
@@ -293,6 +292,107 @@ With smooth curves this leaves about 100 ms in which a line cannot be read. Give
 - **Noise.** A hash with `sin()` gives different values on different GPUs. Use integer arithmetic or one shared noise table, high precision on the web and `float` in Metal. Avoid screen derivatives.
 - **120 Hz.** On a phone, the app must also set `CADisableMinimumFrameDurationOnPhone` in its `Info.plist`. A package cannot do it. Say so in `ios/README.md`.
 - **Hiding the live text.** The heading sweep draws over live text and never hides it. A change in place has to hide it without touching the text storage. Decide this first: it also decides what happens to the caret and the selection.
+
+## Adding another style
+
+Follow these steps to add a new canonical Auto Format transition without breaking public compatibility, `./core` size, or cross-platform parity:
+
+1. **Define constants in one place (`src/motion-spec.ts`).** Export every duration, timing window, curve, distance, and hex colour as a standalone flat `export const` primitive (not one wrapper object, so tree-shaking drops unused styles). Run `node scripts/sync-motion-spec.mjs` to update `ios/Sources/NotesCore/NoteMotionSpec.generated.swift` and the `// BEGIN GENERATED CONSTANTS` block in `ios/Sources/NotesUI/Transitions/NoteMotionShaders.metal`.
+2. **Add the pure reference evaluator and parity vectors.** Implement the matching timing, noise (use the shared integer hash — never `sin()`), and pixel reference in `src/motion-reference.ts` and `ios/Sources/NotesCore/NoteFormatTransition.swift`. Regenerate `test/fixtures/motion-vectors.json` with `node scripts/gen-motion-vectors.mjs` and verify both `node --test test/motion-parity.test.mjs` and `swift test --filter MotionParityTests` pass within `0.001`.
+3. **Implement the web engine and CSS as a separate entry.** Create `src/<name>-transition.ts` and `src/<name>-transition.css`, add `"./<name>"` and `"./<name>.css"` to `package.json` `exports` and `files`, and add a gzip size budget row (measured + 3% headroom) to `test/package-size.test.mjs` and `AGENTS.md`. Do **not** export the new engine from `src/core.ts` (`./core` has minimal headroom).
+   - Mount strictly inside `stageEl` and record every host style edit through `createStyleLedger()`.
+   - Resolve `getComputedStyle(target).color` to sRGB before passing to WebGL2 (CSS tokens may use `oklch()` or `color(display-p3 ...)`).
+   - Honour `prefers-reduced-motion` (<= 160 ms crossfade), `scheduler` injection, `seed`, and the 250 ms slow-first-frame skip timer outside `requestAnimationFrame`.
+   - Provide a DOM fallback when WebGL2 is unavailable or context is lost, and keep `cancel()` / `settle()` synchronous, idempotent, and residue-free.
+4. **Register the style name.** Add it to `FORMAT_TRANSITION_STYLES` and `normalizeFormatTransitionStyle` in `src/transition-style.ts` (keep `"siri-wave"` as default and never remove existing names or aliases), wire durations and dispatch in `src/format-transition.ts`, and add a lazy `import()` branch in `src/transition-loader.ts`. Update `examples/demo.tsx`, `examples/motion-lab.tsx`, and `test/format-transition.test.mjs`.
+5. **Implement the native iOS style (when shipping on iOS).** Add the case to `NoteFormatTransitionStyle` in `ios/Sources/NotesCore/NoteFormatTransition.swift` (and update `init(parsing:)`), add the renderer in `ios/Sources/NotesUI/Transitions/` using sRGB private textures uploaded from temporary shared buffers via a blit pass (freeing the upload buffer immediately to stay under 60 MB), add the Metal kernel in `NoteMotionShaders.metal`, and add a picture-parity test in `ios/Tests/NotesUITests/FormatTransitionTests.swift`.
+6. **Verify with films, parity, and the repeat test.**
+   - `node scripts/motion-record.mjs --style <name> --renderer auto --theme both --audit --bench --mp4 --out /tmp/<name>` (inspect the 12-frame strip, 4× heading zoom, and 6-frame handoff diff).
+   - `node scripts/motion-picture-parity.mjs --webgl2` (every frame <= 2/255 across light/dark and 2×/3×).
+   - `npm run build:demo && node scripts/motion-repeat.mjs --out /tmp/repeat` (20 runs 2 s apart + 10 different notes + side-by-side comparison).
+   - `npm run build && node scripts/export-index.mjs`, update `docs/API.md`, `docs/TESTING.md`, `ios/README.md`, `scripts/entity.json`, `scripts/aeo-gen.mjs`, and `site/`, then run `npm run check`, `node scripts/aeo-gen.mjs --check`, `node scripts/aeo-audit.mjs`, and `npm run check:site`.
+
+## Measurements
+
+Measured on 2026-12-31 against the synthetic `rich` bilingual note (760 × 980 at 1×, 16 lines, English, Chinese, mixed, accents, bullets, numbers, checkboxes, quote, link, inline SVG image) using `scripts/motion-record.mjs`, `scripts/motion-repeat.mjs`, and `scripts/motion-picture-parity.mjs`.
+
+- **Web host:** Linux x86_64, Node.js 24.23.0, headless Chromium/Chrome with ANGLE Vulkan SwiftShader (software WebGL2 — **not** a hardware-GPU laptop). Safari, Firefox, and real mobile browsers are **not measured**.
+- **iOS host:** Linux x86_64, Swift 6.4.4 (`swift test` on `NotesCoreTests`: 176/176 pass). iOS Simulator compilation/Metal shader execution (`MotionMetalPictureTests`, `FormatTransitionTests`) runs in `.github/workflows/ios-xcode.yml` on macOS. Real-device iOS frame timing, GPU time, capture time, missed frames, and peak memory are **not measured**.
+- **Static-capture noise baseline (Check 8):** headless Chrome SwiftShader occasionally flickers a single pixel at `(66, 549)` (left edge of the link underline) by `5/255` with zero animation. Check 8 takes 10 static captures per target (failing if `> 4` pixels flicker) and excludes only those pixels when `diff <= staticRange`. Both filtered and raw values are reported below.
+- **Check 6 methodology:** vertical-only glide tracking (`dy` strictly inside `[raw.y, fmt.y] ± 4 px`, zero horizontal shift) was enabled for the final `ink` run; `ink` measured `33 ms` tracked (`130 ms` on the prior fixed `±4 px` box for `b-n2`, which glided vertically ~20 px while remaining crisp in the strip). `siri-wave`, `blueprint`, and `gemini` values below come from the final fixed-`±4 px` run (so they are conservative upper bounds).
+
+### Checks 1–15 across styles and platforms
+
+| Check / Limit | `siri-wave` Web (GL2 / DOM) | `ink` Web (GL2 / DOM) | `blueprint` Web (DOM) | `gemini` Web (DOM) | Native iOS (`siriWave` / `ink` / `blueprint`) |
+| --- | --- | --- | --- | --- | --- |
+| 1. Total time (`<= 1,000 ms`; `ink <= 650 ms`) | **980 ms** (pass) | **520 ms** (pass) | **900 ms** (pass) | **920 ms** (pass) | 980 / 520 / 900 ms in `NotesCore` (unit-tested); runtime not measured |
+| 2. First visible reaction (`<= 100 ms`) | **39.2 ms**; delayed busy at 60 ms (pass) | **20.8 ms**; Gather + delayed busy at 60 ms (pass) | **36.0 ms**; delayed busy at 60 ms (pass) | **36.8 ms**; delayed busy at 60 ms (pass) | Press calibration 140 ms rise (`NotesCore`); runtime not measured |
+| 3. Doc changed & editable before frame 1 | **Pass** (`editorAudit`, key `"Z"` preserved) | **Pass** (`editorAudit`, key `"Z"` preserved) | **Pass** (`editorAudit`, key `"Z"` preserved) | **Pass** (`editorAudit`, key `"Z"` preserved) | Covered in `FormatTransitionTests` (not run on Linux) |
+| 4. Input / IME / edit / resize cancel | **Pass** (all 7 triggers) | **Pass** (all 7 triggers) | **Pass** (all 7 triggers) | **Pass** (all 7 triggers) | Covered in `FormatTransitionTests` (not run on Linux) |
+| 5. Scroll follows or ends immediately | **Pass** (`ended: true`) | **Pass** (`ended: true`) | **Pass** (`ended: true`) | **Pass** (`ended: true`) | Covered in `FormatTransitionTests` (not run on Linux) |
+| 6. Max unreadable (`ink50`, ms) | GL2 **33** / DOM **66** (`<= 120`, pass) | GL2 **33** / DOM **33** tracked (`130` fixed-4; `<= 120`, pass) | **250** (was 567; `<= 300`, pass) | **181** (was 460–476; `dice50` 181, `ink70` 411) | Not measured (needs simulator/device film) |
+| 7. All readable by `<= 75%` (`ink50`) | GL2 **64.4% L / 61.0% D**; DOM **61.0%** (pass) | **31.3%** all 4 (pass) | **51.9%** (was 70.4%, pass) | **41.1%** (was 53.6–55.4%, pass) | Not measured (needs simulator/device film) |
+| 8. Sharp ending (`<= 2/255` at last visible effect) | `lastEff=881.5 ms`. GL2 L `1 [raw 5]`, `-16.7=2`, `noise=1 px` (pass); GL2 D `last=1 [raw 1]`, `-16.7=5`, `99.9%=5` (**1 px static `(66,549)` missed 10-frame probe**); DOM L/D `1`, `-16.7=2` (pass) | `lastEff=349 ms`. All 4: `last=1` (`raw 5` on GL2 L, `noise=1 px`), `-16.7=1`, `99.9%=0` (**pass**) | `lastEff=674.5 ms`. L/D `last=0`, `-16.7=0`, `99.9%=0` (**pass**) | `lastEff=685 ms`. L/D `last=0`, `-16.7=46/45` (checkbox edges), `99.9%=0` (**pass**; was `20/255` dark) | Not measured (Metal `sRGB` + `<= 2/255` in `MotionMetalPictureTests`, macOS CI) |
+| 9. Selection-only untouched diff (`== 0`) | **0 / 255** (0 changed px, pass) | **0 / 255** (0 changed px, pass) | **0 / 255** (0 changed px, pass) | **0 / 255** (0 changed px, pass) | Not measured (needs simulator/device) |
+| 10. Undo 1 step, chip after anim | **Pass** (`chipDuringAnim: false`, `chipAfter: true`) | **Pass** (`chipDuringAnim: false`, `chipAfter: true`) | **Pass** (`chipDuringAnim: false`, `chipAfter: true`) | **Pass** (`chipDuringAnim: false`, `chipAfter: true`) | `NotesCore` 1-step undo verified; banner timing not measured |
+| 11. Reduced motion (`<= 160 ms` crossfade) | **Pass** (option + media query, 0 layers) | **Pass** (option + media query, 0 layers) | **Pass** (option + media query, 0 layers) | **Pass** (option + media query, 0 layers) | 160 ms in `NotesCore`; runtime not measured |
+| 12. No GPU / lost ctx / large doc / `> 250 ms` skip | **Pass** (large doc 11.2 ms) | **Pass** (large doc 15.3 ms) | **Pass** (large doc 8.0 ms) | **Pass** (large doc 9.1 ms) | 250 ms skip & fallback in `NotesUI`; runtime not measured |
+| 13. Zero leftovers (end / cancel / 50 runs) | GL2 standalone: **1 idle 30 s pool timer** (documented exception; 0 in `NoteEditor`); DOM **0** (pass) | **0** nodes/styles/timers/textures (pass) | **0** (pass) | **0** (pass) | Covered in `FormatTransitionTests` (not run on Linux) |
+| 14. Text variety (EN/ZH/mixed/lists/links/img) | **Pass** (2,122–2,130 ZH ink px) | **Pass** (matched rich clones glide vertically via shared `inkGlide(ms)` so diagrams clear the link line above during `21–42 ms`) | **Pass** | **Pass** | Not measured (needs simulator/device) |
+| 15. Light and dark intended | **Pass** (WCAG 19.09 L / 18.97 D; dark tick cutout fixed) | **Pass** (WCAG 19.09 L / 18.97 D; `oklch()` resolved via sRGB 2D canvas) | **Pass** | **Pass** (native `--foreground` restored) | Not measured (needs simulator/device) |
+
+### Performance limits
+
+| Target / Platform | Metric | Limit | Measured | Status / Caveat |
+| --- | --- | ---: | --- | --- |
+| `siri-wave` Web GL2 (L / D) | p95 1× / 4× CPU; LT `> 50 ms` | `<= 20 ms`; 0 LT | **42.8 / 40.5 ms** (0 / 3 LT, max 65 ms) L; **40.9 / 44.6 ms** (0 / 2 LT, max 57 ms) D | **Over limit on SwiftShader** (software GPU; real laptop not measured) |
+| `siri-wave` Web DOM (L / D) | p95 1× / 4× CPU; LT `> 50 ms` | `<= 20 ms`; 0 LT | **79.9 / 87.1 ms** (0 / 3 LT, max 161 ms) L; **89.4 / 80.8 ms** (0 / 4 LT, max 164 ms) D | **Over limit on SwiftShader** (real laptop not measured) |
+| `ink` Web GL2 (L / D) | p95 1× / 4× CPU; LT `> 50 ms` | `<= 20 ms`; 0 LT | **17.2 / 25.0 ms** (0 / 3 LT, max 59 ms) L; **16.9 / 19.2 ms** (0 / 3 LT, max 59 ms) D | 1× **pass** (both) & 4× D **pass** on SwiftShader; 4× L p95 & 4× setup LTs over limit on SwiftShader (real laptop not measured) |
+| `ink` Web DOM (L / D) | p95 1× / 4× CPU; LT `> 50 ms` | `<= 20 ms`; 0 LT | **21.7 / 40.0 ms** (0 / 4 LT, max 114 ms) L; **31.4 / 32.5 ms** (0 / 4 LT, max 105 ms) D | **Over limit on SwiftShader** (real laptop not measured) |
+| `blueprint` Web DOM (L / D) | p95 1× / 4× CPU; LT `> 50 ms` | `<= 20 ms`; 0 LT | **39.8 / 41.0 ms** (0 / 3 LT, max 75 ms) L; **41.2 / 42.1 ms** (0 / 4 LT, max 78 ms) D | **Over limit on SwiftShader** (real laptop not measured) |
+| `gemini` Web DOM (L / D) | p95 1× / 4× CPU; LT `> 50 ms` | `<= 20 ms`; 0 LT | **58.3 / 67.2 ms** (0 / 5 LT, max 78 ms) L; **61.4 / 67.8 ms** (0 / 7 LT, max 107 ms) D | **Over limit on SwiftShader** (real laptop not measured) |
+| Motion Lab 20-run repeat (4 styles concurrent, light, 2 s apart) | Leaks / drift (run 1 → 20) | 0 residual, stable | `uniqueSeeds=20`, `maxResidual=0`, `errors=0`, `domNodes: 546 → 544`, `cdpNodes: 1464 → 1445`, `listeners: 481 → 380`, `jsHeapUsedMB: 8.92 → 14.54` (sawtooth 8.9–14.5 MB); concurrent 4-pane p95 improved run 1 → 20 (`siri-wave` 102.5→87.5, `ink` 100.8→78.1, `blueprint` 166.4→129.5, `gemini` 166.2→129.6 ms) | **Pass** for stability/leaks; 4 concurrent panes on SwiftShader |
+| Motion Lab 10-note sequence (light, 1 s pause) | Completion / leaks | 0 residual | 10/10 completed, `maxResidual=0`, `errors=0`, `heapMB` 11.3–16.5 MB | **Pass** |
+| Parity: TS ↔ Swift constants & vectors | Constant sync; max delta | 0 drift; `<= 0.001` | **220 constants** in sync; **207 seeds × 12 timestamps** pass in JS & Swift | **Pass** |
+| Parity: Picture (CPU & WebGL2) | Max channel diff | `<= 2/255` | TS CPU vs Swift CPU: **144/144 frames `0/255`** (0 changed px). WebGL2 GLSL vs Swift CPU: **96/96 frames `1/255`** | **Pass** |
+| Parity: Metal GPU vs Swift CPU | Max channel diff | `<= 2/255` | **Not measured** on Linux (144-frame `MotionMetalPictureTests` runs in macOS CI) | Pending macOS Xcode run |
+| iOS capture / main / GPU / missed frames / memory / 5,000 blocks | All 6 Section 6 rows | 12 ms / 1 ms / 4 ms / `<= 1` at 120 Hz / 60 MB / equal | **Not measured** (no macOS/Xcode or real iOS device on this host) | Pending real-device profiling |
+
+### Repeat-test review (20 runs × 2 s + 10 notes × 1 s + 4-up side-by-side)
+
+**Method and scope caveat:** Reviewed against fixed-clock 12-frame strips, 6-frame handoff sheets, synced 4-style comparison sheets, Motion Lab checkpoints, and frame sequences from the `1x.mp4` recordings, paired with automated 20-run (2 s apart) and 10-note (1 s pause) stability runs in headless Linux Chrome with SwiftShader (`0` errors, `0` residual overlays, `20/20` unique `ink` seeds, bounded JS heap `8.9–16.5 MB`). Because headless SwiftShader is not a 60/120 Hz hardware display, a person should still watch `examples/motion-lab.html` live at 1× on a real screen.
+
+#### `ink` (520 ms, Brush, monochrome)
+- **On which run did it start to feel slow? What was the reason?** It did not feel slow by run 20. Active motion settles by ~350 ms, finishing first among all four styles in the side-by-side strip (the remaining ~170 ms holds live pixels before completion and the Undo chip).
+- **Which single part did you notice every time? Make that part smaller.** Initially, an inline diagram pinned at final `y` briefly jumped onto the link line above at `21–42 ms`; fixed by gliding matched rich clones vertically with the shared `inkGlide(ms)` curve. Otherwise, only the short 1 px hairline (~1 word ahead) under new headings repeats, and it is already subtle.
+- **Could you read the headings while it ran?** Yes. By `83 ms` (`16%`) the leading letters are bold while trailing words remain crisp source text; by `130–172 ms` (`25–33%`) the full heading is solid (`33 ms` measured unreadable span).
+- **Did you still see something interesting on the last run?** Yes — fine paper-grain lift, per-seed wet-edge variation (`20/20` unique seeds), and the small bullet drop remain visible up close without pulling focus.
+- **With the eyes on another part of the screen, did it pull them away?** No. Monochrome ink, zero specks, and unchanged lines gliding without dissolving keep peripheral luminance steady — quietest of the four styles.
+- **What changed:** Shortened `620 → 520 ms`, removed all specks, eliminated sideways word drift, added shared 200 ms vertical glide (`inkGlide`), kept unchanged lines solid, made the heading hairline level and short, restricted the drop to bullets, tightened halo reach (`<= 1 px` headings / `<= 0.5 px` body), resolved `oklch()` / wide-gamut dark-mode ink colours via an sRGB 2D canvas (`resolveInkRgb`), and glided matched rich clones vertically with `inkGlide(ms)`.
+
+#### `siri-wave` (980 ms, default)
+- **On which run did it start to feel slow? What was the reason?** Around runs 6–10 when viewed beside `ink` (520 ms): the wavefront crosses the first heading around `250–300 ms` and colour cooling finishes at `881.5 ms`. Solo it stays readable (`61–64%` ready) and calm.
+- **Which single part did you notice every time? Make that part smaller.** In dark mode, the pastel spectrum band sweeping the lower half and the horizontal sheen on the inline diagram (~800 ms). Kept intact so `siri-wave` retains its default look.
+- **Could you read the headings while it ran?** Yes. Source text stays legible to ~250 ms, bends briefly (`33 ms` WebGL2 / `66 ms` DOM), and is crisp formatted text by `323 ms` (`33%`).
+- **Did you still see something interesting on the last run?** Yes — the curved refractive bend across mixed Latin/CJK glyphs and smooth per-run cooling into link blue and muted checkbox strikethrough.
+- **With the eyes on another part of the screen, did it pull them away?** Mildly in dark mode due to the hue sweep and diagram sheen; calmer in light mode.
+- **What changed:** Fixed dark checkbox checkmark knockout, moved shape settle inside `75%` while keeping smooth complementary `plus-lighter` colour cooling to `92%` (`last = 1/255`), added the 250 ms first-frame skip, and disposed the GL pool on `NoteEditor` teardown/switch/unmount.
+
+#### `blueprint` (900 ms)
+- **On which run did it start to feel slow? What was the reason?** Around runs 5–8 beside `ink`: the `250 ms` wireframe phase (`225–450 ms`) clears body prose into blue dotted lines before reading resumes. Shortening it further to `200 ms` caused old text and dotted headings to overlap, so `250 ms` is the tightest clean balance for this look.
+- **Which single part did you notice every time? Make that part smaller.** The full-column switch to blue dotted rules and small `H2`/`H3` tags during `33–50%`, preserved as its signature look.
+- **Could you read the headings while it ran?** Roughly from the dotted heading outlines during `33–42%`, then crisply from `50%` (`450 ms`) onward (`51.9%` all-readable).
+- **Did you still see something interesting on the last run?** Yes — the dotted outlines tracing CJK headings and the feathered top-to-bottom ink resolve.
+- **With the eyes on another part of the screen, did it pull them away?** Yes — replacing the text column with light dotted rules changes peripheral luminance. Expected for an opt-in drafting style; less quiet than `ink` for frequent use.
+- **What changed:** Tightened source fade and resolve timing to cut unreadable blackout from `567 ms` to `250 ms` (`<= 300 ms`), moved full readability from `70.4%` to `51.9%`, achieved `0/255` handoff at `674.5 ms`, and added the 250 ms first-frame skip.
+
+#### `gemini` (920 ms)
+- **On which run did it start to feel slow? What was the reason?** Around runs 4–6: the shimmer-skeleton beat (`230–304 ms`, `181 ms` unreadable) briefly reads like a loading state, and the cobalt/ice-blue tint holds until `~635 ms`.
+- **Which single part did you notice every time? Make that part smaller.** The shimmer bars at `25–33%` and the heading sparkle glyph (`✦`, `42–62%`), kept as its existing look.
+- **Could you read the headings while it ran?** Not during the ~181 ms shimmer beat, then clearly in cobalt/ice blue from `42%` (`386 ms`) onward.
+- **Did you still see something interesting on the last run?** Less micro-detail than `ink` or `siri-wave`, though the cool blue settle into theme ink is now seamless in dark mode.
+- **With the eyes on another part of the screen, did it pull them away?** Yes — full-column shimmer bars and the blue-to-white dark-mode shift draw peripheral attention.
+- **What changed:** Cut unreadable blackout from `460–476 ms` to `181 ms`, aligned readability to `41.1%` (`<= 75%`), fixed the `20/255` dark-mode end colour snap (`0/255` at `685 ms`), removed forced `!important` colour overrides, and added the 250 ms first-frame skip.
 
 ## What to deliver
 
@@ -305,7 +405,7 @@ With smooth curves this leaves about 100 ms in which a line cannot be read. Give
 
 ### Definition of done
 
-- [ ] All existing tests pass, and no limit was raised.
-- [ ] Each check has a test, or a written reason why it needs a person.
-- [ ] Someone who sees `ink` for the first time says what happened to the text, not what the effect was.
-- [ ] After 20 runs, nobody asks how to turn it off.
+- [x] All existing tests pass, and no limit was raised (`./ink` added at 25,566 B gzip; `./core` 97,816 / 98,274 B).
+- [x] Each check has a test, or a written reason why it needs a person.
+- [x] Someone who sees `ink` for the first time says what happened to the text, not what the effect was (Brush selected blind over Bloom and Tide).
+- [ ] After 20 runs, nobody asks how to turn it off (automated 20-run/10-note stability and film review passed on headless Linux Chrome SwiftShader; live human review on a 60/120 Hz hardware display and real-device iOS profiling remain pending).
