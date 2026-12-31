@@ -199,10 +199,17 @@ export function runInkTransform(options: InkOptions): InkHandle {
     } catch { gl?.dispose(); gl = undefined }
   }
   const renderer = gl ?? fallback(layer, rows)
-  for (const unit of next.rich) {
+  const oldRichByKey = new Map(old.rich.map(u => [u.matchKey, u.rect.y]))
+  const richClones: { clone: HTMLElement; dy: number }[] = []
+  for (let i = 0; i < next.rich.length; i++) {
+    const unit = next.rich[i]
     const { x, y, w, h } = unit.rect
+    const fromY = oldRichByKey.get(unit.matchKey) ?? (old.rich[i]?.kind === unit.kind ? old.rich[i].rect.y : y)
+    const dy = fromY - y
     Object.assign(unit.clone.style, { position: "absolute", top: `${y}px`, left: `${x}px`, width: `${w}px`, height: `${h}px` })
+    if (dy) unit.clone.style.transform = `translate3d(0,${dy.toFixed(2)}px,0)`
     layer.appendChild(unit.clone)
+    if (dy) richClones.push({ clone: unit.clone, dy })
   }
   const kind = gl ? "webgl2" : "dom"
   layer.setAttribute("data-ink-renderer", kind)
@@ -256,7 +263,15 @@ export function runInkTransform(options: InkOptions): InkHandle {
       const tail = 1 - smooth(spec.INK_HANDOFF_START, spec.INK_HANDOFF_END, ms)
       const leave = 1 - (.99 * tail ** spec.INK_HANDOFF_POWER + .01 * tail)
       if (handedOff) { frameId = clock.requestFrame(tick); return }
-      if (leave < 1) renderer.paint(ms)
+      if (leave < 1) {
+        renderer.paint(ms)
+        if (richClones.length) {
+          const rem = 1 - inkGlide(ms)
+          for (const item of richClones) {
+            item.clone.style.transform = rem > 0.0005 ? `translate3d(0,${(item.dy * rem).toFixed(2)}px,0)` : ""
+          }
+        }
+      }
       // Below two alpha steps keep the live typography on its own paint path.
       // In particular, a composited underline can round differently even at .999 opacity.
       const native = 1 - leave < 2 / 255
