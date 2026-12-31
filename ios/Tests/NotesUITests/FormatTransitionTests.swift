@@ -125,6 +125,21 @@ final class MotionMetalPictureTests: XCTestCase {
     }
 
     func testWaveAgainstReference() throws { try compare(.siriWave) }
+    func testInkAgainstReference() throws { try compare(.ink) }
+
+    private func inkFixture() -> [Reference.InkLineBand] {
+        let rows: [(Double, Double, Double, Double, Double, Double, Double, Double)] = [
+            (0,26,8,8,80,14,0,1), (26,16,8,30,76,10,0.45,NoteMotionSpec.inkParagraph),
+            (42,26,20,46,64,10,0.9,NoteMotionSpec.inkList)
+        ]
+        return rows.map { (top, height, x, y, w, h, distance, amount) in
+            let timing = NoteMotionInk.lineTiming(distance: distance, width: w, isHeading: amount == 1, isRTL: false)
+            return Reference.InkLineBand(bandX: 0, bandY: top, bandW: 128, bandH: height, destX: x, destY: y, destW: w, destH: h,
+                                         startMs: timing.startMs, spanMs: timing.spanMs, amount: amount, leadMs: timing.leadMs,
+                                         bulletX: x == 20 ? 12 : 0, bulletY: x == 20 ? 51 : 0, hasBullet: x == 20,
+                                         holdMs: x == 8 && y == 30 ? NoteMotionSpec.inkHoldSameMs : NoteMotionSpec.inkHoldChangedMs)
+        }
+    }
 
     private func compare(_ style: NoteFormatTransitionStyle) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("A Metal-capable simulator or device is required") }
@@ -134,9 +149,19 @@ final class MotionMetalPictureTests: XCTestCase {
                 let (target, after) = try fixture(scale: scale, dark: dark, formatted: true)
                 let theme: NoteMotionTheme = dark ? .dark : .light
                 let color = dark ? NoteMotionSpec.RGB(bytes: 250, 250, 250) : NoteMotionSpec.RGB(bytes: 12, 16, 20)
-                let scene = MotionScene(style: style, viewport: SIMD4(128,68,Float(scale),dark ? 1 : 0),
+                var scene = MotionScene(style: style, viewport: SIMD4(128,68,Float(scale),dark ? 1 : 0),
                                         field: SIMD4(64,-10,12,64), ink: SIMD4(Float(color.r), Float(color.g), Float(color.b), 0.1),
                                         gain: 1, seed: 1234)
+                let ink = inkFixture()
+                if style == .ink {
+                    scene.lines = ink.map { row in
+                        let center = Float(row.bandY + row.bandH / 2)
+                        return MotionStrip(band: SIMD4(center,center,center,Float(row.bandH / 2)),
+                                           bounds: SIMD4(Float(row.destX),Float(row.destY)-center,Float(row.destW),Float(row.destH)),
+                                           timing: SIMD4(Float(row.startMs),Float(row.spanMs),Float(row.amount),Float(row.leadMs)),
+                                           marker: SIMD4(Float(row.bulletX),Float(row.bulletY)-center,row.hasBullet ? 1 : 0,Float(row.holdMs)))
+                    }
+                }
                 let program = try XCTUnwrap(MotionMetalProgram(device: device, scene: scene, source: source, target: target, format: .rgba8Unorm))
                 let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: after.width,
                                                                   height: after.height, mipmapped: false)
@@ -147,8 +172,15 @@ final class MotionMetalPictureTests: XCTestCase {
                     let t = Double(percent)/100
                     let command = try XCTUnwrap(program.draw(progress: t, into: result))
                     command.commit()
-                    let expected = Reference.renderSiriWave(before: before, after: after, scale: Double(scale), t: t, theme: theme,
+                    let expected: Reference.ImageBuffer
+                    if style == .ink {
+                        expected = Reference.renderInk(before: before, after: after, frameX: 0, frameY: 0, scale: Double(scale),
+                                                       timeMs: t * NoteMotionSpec.inkDurationMs, seed: 1234, theme: theme,
+                                                       inkRGB: color, gain: 1, lines: ink)
+                    } else {
+                        expected = Reference.renderSiriWave(before: before, after: after, scale: Double(scale), t: t, theme: theme,
                                                             originX: 64, originY: -10, eMin: 12, eRange: 64, crestWidth: 0.1, gain: 1, speed: 1)
+                    }
                     command.waitUntilCompleted() // Offscreen test only. Playback never waits for a GPU fence.
                     XCTAssertEqual(command.status, .completed)
                     var bytes = [UInt8](repeating: 0, count: after.data.count)

@@ -12,7 +12,22 @@ struct MotionStrip: Sendable {
     var marker = SIMD4<Float>.zero
 }
 
+struct MotionPlane: Sendable {
+    let bytes: Data
+    let width: Int
+    let height: Int
+    let stride: Int
+    let format: MTLPixelFormat
+}
+
 struct MotionScene: Sendable {
+    var atlas: MotionAtlas?
+
+    func plane(_ capture: MotionCapture, incoming: Bool) -> MotionPlane {
+        if let atlas { return atlas.plane(capture, incoming: incoming) }
+        return MotionPlane(bytes: capture.bytes, width: capture.geometry.pixelWidth, height: capture.geometry.pixelHeight,
+                           stride: capture.stride, format: .rgba8Unorm)
+    }
     let style: NoteFormatTransitionStyle
     var frame: [SIMD4<Float>]
     var lines: [MotionStrip] = []
@@ -62,9 +77,9 @@ final class MotionMetalProgram {
     }
 
     /// Never use buffer.makeTexture here: simulator drawables require a real private texture.
-    private static func upload(_ image: MotionCapture, device: any MTLDevice, command: any MTLCommandBuffer) -> (any MTLTexture)? {
-        let width = image.geometry.pixelWidth, height = image.geometry.pixelHeight
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
+    private static func upload(_ image: MotionPlane, device: any MTLDevice, command: any MTLCommandBuffer) -> (any MTLTexture)? {
+        let width = image.width, height = image.height
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: image.format, width: width, height: height, mipmapped: false)
         desc.storageMode = .private
         desc.usage = .shaderRead
         guard let texture = device.makeTexture(descriptor: desc),
@@ -83,12 +98,23 @@ final class MotionMetalProgram {
           format: MTLPixelFormat = .bgra8Unorm) {
         guard let library = Self.library(device), let queue = device.makeCommandQueue(),
               let command = queue.makeCommandBuffer(),
-              let old = Self.upload(source, device: device, command: command),
-              let new = Self.upload(target, device: device, command: command) else { return nil }
+              let old = Self.upload(scene.plane(source, incoming: false), device: device, command: command),
+              let new = Self.upload(scene.plane(target, incoming: true), device: device, command: command) else { return nil }
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.colorAttachments[0].pixelFormat = format
-        descriptor.vertexFunction = library.makeFunction(name: "motionVertex")
-        descriptor.fragmentFunction = library.makeFunction(name: "motionWave")
+        if scene.style == .ink {
+            guard !scene.lines.isEmpty else { return nil }
+            descriptor.vertexFunction = library.makeFunction(name: "motionInkVertex")
+            descriptor.fragmentFunction = library.makeFunction(name: "motionInk")
+            descriptor.colorAttachments[0].isBlendingEnabled = true
+            descriptor.colorAttachments[0].sourceRGBBlendFactor = .one
+            descriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
+            descriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+            descriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        } else {
+            descriptor.vertexFunction = library.makeFunction(name: "motionVertex")
+            descriptor.fragmentFunction = library.makeFunction(name: "motionWave")
+        }
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: descriptor) else { return nil }
         self.pipeline = pipeline
         self.scene = scene
@@ -123,7 +149,11 @@ final class MotionMetalProgram {
             encoder.setVertexBuffer(strips, offset: 0, index: 1)
             encoder.setFragmentBuffer(strips, offset: 0, index: 1)
         }
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        if scene.style == .ink {
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: scene.lines.count)
+        } else {
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
         encoder.endEncoding()
         return command
     }

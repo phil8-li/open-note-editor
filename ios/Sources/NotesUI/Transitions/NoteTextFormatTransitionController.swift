@@ -75,6 +75,13 @@ extension View {
         clip.path = UIBezierPath(ovalIn: CGRect(x: point.x - capture.origin.x - radius, y: point.y - capture.origin.y - radius,
                                                 width: 2 * radius, height: 2 * radius)).cgPath
         copy.mask = clip
+        if style == .ink {
+            // Symmetric dilation never moves the glyphs. The mask keeps it local to the touch.
+            copy.shadowOffset = .zero
+            copy.shadowColor = (view.textColor ?? .label).resolvedColor(with: view.traitCollection).cgColor
+            copy.shadowRadius = NoteMotionSpec.inkStroke
+            copy.shadowOpacity = 1
+        }
         copy.opacity = 0.28
         let rise = CABasicAnimation(keyPath: "opacity")
         rise.fromValue = 0
@@ -202,6 +209,7 @@ extension View {
                 ink: SIMD4(Float(r), Float(green), Float(b), Float(field.crest)),
                 gain: Float(NoteMotionSiriWave.crestGain(pressure: strength)), seed: seed)
             scene.speed = NoteMotionSiriWave.frontSpeed(pressure: strength)
+            if style == .ink { scene.prepareInk(source, target, field: field, pressure: strength) }
             worker = MotionMetalWorker(layer: metal, scene: scene, source: source, target: target)
         }
         started = reduced
@@ -239,8 +247,15 @@ extension View {
         let ms = (CACurrentMediaTime() - start) * 1000
         let t = min(1, ms / durationMs)
         guard t < 1, started || ms < style.firstFrameSkipMs else { finish(); return }
-        let transfer = reduced ? NoteMotionMath.smoothstep(0, 1, t)
-            : NoteMotionMath.smoothstep(NoteMotionSpec.siriWaveHandoffStart, max(NoteMotionSpec.siriWaveCoolEnd, 0.92), t)
+        let transfer: Double
+        if reduced {
+            transfer = NoteMotionMath.smoothstep(0, 1, t)
+        } else if style == .ink {
+            let tail = 1 - NoteMotionMath.smoothstep(NoteMotionSpec.inkHandoffStart, NoteMotionSpec.inkHandoffEnd, ms)
+            transfer = 1 - (0.99 * pow(tail, NoteMotionSpec.inkHandoffPower) + 0.01 * tail)
+        } else {
+            transfer = NoteMotionMath.smoothstep(NoteMotionSpec.siriWaveHandoffStart, max(NoteMotionSpec.siriWaveCoolEnd, 0.92), t)
+        }
         if transfer > 0 {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -248,6 +263,7 @@ extension View {
             live?.opacity = Float(transfer)
             CATransaction.commit()
         }
+        guard transfer < 1 else { return }
         let token = generation
         worker?.submit(progress: t) { [weak self] success in
             guard let self, self.generation == token else { return }

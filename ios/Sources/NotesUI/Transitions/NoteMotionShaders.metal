@@ -337,3 +337,72 @@ fragment float4 motionWave(MotionVertex in [[stage_in]], constant MotionFrame& u
     float3 rgb = mix(color.rgb/color.a,pigment,tint);
     return float4(mix(rgb,float3(1),.4f*crest*u.viewport.w)*color.a,color.a);
 }
+
+// Each instance reads a single isolated line. x never moves or scales.
+vertex MotionVertex motionInkVertex(uint id [[vertex_id]], uint instance [[instance_id]],
+                                    constant MotionFrame& u [[buffer(0)]], device const MotionLine* lines [[buffer(1)]]) {
+    float4 band = lines[instance].band;
+    float center = rint(mix(band.x, band.y, u.clock.z)*u.viewport.z)/u.viewport.z;
+    float y = center + ((id & 2u) ? band.w : -band.w);
+    return {float4((id & 1u) ? 1.0f : -1.0f, 1.0f-2.0f*y/u.viewport.y,0,1), instance};
+}
+inline float inkCoverage(texture2d<float> tex, float2 p, constant MotionFrame& u) {
+    float2 uv = p * u.viewport.z / float2(tex.get_width(),tex.get_height());
+    float4 color = tex.sample(linearInk,uv);
+    return u.options.w > 0 ? color.r : color.a;
+}
+fragment float4 motionInk(MotionVertex in [[stage_in]], constant MotionFrame& u [[buffer(0)]],
+                          device const MotionLine* lines [[buffer(1)]], texture2d<float> source [[texture(0)]],
+                          texture2d<float> target [[texture(1)]]) {
+    MotionLine row = lines[in.line];
+    float center = rint(mix(row.band.x,row.band.y,u.clock.z)*u.viewport.z)/u.viewport.z;
+    float2 page = in.position.xy/u.viewport.z, offset = u.options.xy;
+    float2 uv = page + float2(0, row.band.z-center);
+    float2 local = page - float2(row.bounds.x,center+row.bounds.y);
+    float x = saturate((row.timing.w < 0 ? row.bounds.z-local.x : local.x)/row.bounds.z);
+    float sweep = u.clock.x*INK_DURATION_MS - row.timing.x - x*row.timing.y;
+    float a;
+    if (sweep < INK_SWEEP_BEFORE_MS) a = inkCoverage(source,uv,u);
+    else if (sweep > INK_SWEEP_AFTER_MS) a = inkCoverage(target,uv,u);
+    else {
+        bool heading = row.timing.z == 1.0f;
+        bool drop = row.marker.z > 0 && (local.x < -1 || local.x > row.bounds.z+1);
+        float amount = drop ? INK_DROP_AMOUNT : row.timing.z;
+        float f = motionGrain(page*float2(INK_GRAIN_SCALE_X, INK_GRAIN_SCALE_Y),offset);
+        float pool = motionNoise(page*float2(INK_POOL_SCALE_X, INK_POOL_SCALE_Y),offset);
+        float ripple = motionNoise(page*INK_RIPPLE_SCALE,offset)-.5f;
+        float age = sweep - (INK_RIPPLE_AMP*ripple + INK_POOL_AMP*(pool-.5f));
+        float lift = smoothstep(INK_LIFT_IN_START,INK_LIFT_IN_END,age)*(1-smoothstep(INK_LIFT_OUT_START,INK_LIFT_OUT_END,age));
+        float wet = smoothstep(INK_WET_IN_START,INK_WET_IN_END,age)*(1-smoothstep(INK_WET_OUT_START,INK_WET_OUT_END,age));
+        float2 p = uv + float2(0,INK_BEND*amount*u.clock.w*(wet-INK_LIFT_BEND_RATIO*lift));
+        float dry = smoothstep(INK_DRY_EDGE_0,INK_DRY_EDGE_1,INK_DRY_GRAIN_WEIGHT*
+            motionGrain(page*float2(INK_DRY_GRAIN_SCALE_X,INK_DRY_GRAIN_SCALE_Y),offset) + INK_DRY_FINE_WEIGHT*f);
+        float old = inkCoverage(source,p,u)*(1-lift*amount*(INK_DRY_BASE+INK_DRY_GAIN*dry));
+        float c = inkCoverage(target,p,u), pinch = 1-smoothstep(INK_PINCH_START,INK_PINCH_END,age);
+        float reach = (heading ? INK_HEADING_REACH : INK_BODY_REACH)*mix(INK_REACH_MIN,INK_REACH_MAX,
+            INK_REACH_FINE_WEIGHT*f+INK_REACH_POOL_WEIGHT*pool)*mix(1.0f,INK_REACH_DARK_SCALE,u.viewport.w);
+        float2 r = float2(mix(reach,heading ? INK_PINCH_HEADING_RADIUS : INK_PINCH_BODY_RADIUS,pinch),0);
+        float4 taps = float4(inkCoverage(target,p+r,u),inkCoverage(target,p-r,u),
+                             inkCoverage(target,p+r.yx,u),inkCoverage(target,p-r.yx,u));
+        float core = mix(c,min(min(taps.x,taps.y),min(taps.z,taps.w)),pinch*amount*INK_PINCH_STRENGTH);
+        float outer = max(max(taps.x,taps.y),max(taps.z,taps.w));
+        float ring = (outer-c)*mix(INK_RING_MIN,INK_RING_MAX,pool)*wet*amount*u.clock.w;
+        float fresh = core*(1-wet*amount*(INK_INTERIOR_LIGHTEN_BASE+INK_INTERIOR_LIGHTEN_DRY*dry))+ring;
+        float crossing = age+INK_CROSS_GRAIN_AMP*(f-.5f), hold = row.marker.w;
+        a = old*(1-smoothstep(-INK_CROSS_EDGE_MS,hold,crossing))+fresh*smoothstep(-hold,INK_CROSS_EDGE_MS,crossing);
+        if (hold == INK_HOLD_SAME_MS) a = c + ring;
+        if (drop) {
+            float d = length(page - row.marker.xy - float2(0,center));
+            float ball = (1-smoothstep(INK_DROP_RADIUS_INNER,INK_DROP_RADIUS_OUTER,d))*smoothstep(INK_DROP_IN_START,INK_DROP_IN_END,age)
+                *(1-smoothstep(INK_DROP_OUT_START,INK_DROP_OUT_END,age));
+            a = max(a,ball);
+        }
+        if (heading && local.x>=0 && local.x<row.bounds.z) {
+            float lead = abs(row.timing.w);
+            float hair = smoothstep(-lead,1-lead,sweep)*(1-smoothstep(INK_HAIR_OUT_START,INK_HAIR_OUT_END,sweep));
+            float edge = 1-smoothstep(INK_HAIR_EDGE_INNER,INK_HAIR_EDGE_OUTER,abs(row.bounds.w-.5f-local.y));
+            a = max(a,hair*edge*(INK_HAIR_ALPHA_BASE+INK_HAIR_ALPHA_GRAIN*f));
+        }
+    }
+    return float4(u.ink.rgb,1)*saturate(a);
+}
