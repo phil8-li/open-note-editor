@@ -126,6 +126,15 @@ final class MotionMetalPictureTests: XCTestCase {
 
     func testWaveAgainstReference() throws { try compare(.siriWave) }
     func testInkAgainstReference() throws { try compare(.ink) }
+    func testBlueprintAgainstReference() throws { try compare(.blueprint) }
+
+    private func blueprintFixture() -> [Reference.BlueprintLineBand] {
+        [
+            Reference.BlueprintLineBand(x: 8, y: 8, w: 80, h: 14, normY: 0.15, isPromotedHeading: true),
+            Reference.BlueprintLineBand(x: 8, y: 30, w: 76, h: 10, normY: 0.5, isPromotedHeading: false),
+            Reference.BlueprintLineBand(x: 20, y: 46, w: 64, h: 10, normY: 0.85, isPromotedHeading: false),
+        ]
+    }
 
     private func inkFixture() -> [Reference.InkLineBand] {
         let rows: [(Double, Double, Double, Double, Double, Double, Double, Double)] = [
@@ -153,6 +162,7 @@ final class MotionMetalPictureTests: XCTestCase {
                                         field: SIMD4(64,-10,12,64), ink: SIMD4(Float(color.r), Float(color.g), Float(color.b), 0.1),
                                         gain: 1, seed: 1234)
                 let ink = inkFixture()
+                let blueprint = blueprintFixture()
                 if style == .ink {
                     scene.lines = ink.map { row in
                         let center = Float(row.bandY + row.bandH / 2)
@@ -160,6 +170,12 @@ final class MotionMetalPictureTests: XCTestCase {
                                            bounds: SIMD4(Float(row.destX),Float(row.destY)-center,Float(row.destW),Float(row.destH)),
                                            timing: SIMD4(Float(row.startMs),Float(row.spanMs),Float(row.amount),Float(row.leadMs)),
                                            marker: SIMD4(Float(row.bulletX),Float(row.bulletY)-center,row.hasBullet ? 1 : 0,Float(row.holdMs)))
+                    }
+                } else if style == .blueprint {
+                    scene.lines = blueprint.map { row in
+                        let box = SIMD4(Float(row.x), Float(row.y), Float(row.w), Float(row.h))
+                        return MotionStrip(band: box, bounds: box,
+                                           timing: SIMD4(Float(row.normY), row.isPromotedHeading ? 1 : 0, 0, 0))
                     }
                 }
                 let program = try XCTUnwrap(MotionMetalProgram(device: device, scene: scene, source: source, target: target, format: .rgba8Unorm))
@@ -173,11 +189,15 @@ final class MotionMetalPictureTests: XCTestCase {
                     let command = try XCTUnwrap(program.draw(progress: t, into: result))
                     command.commit()
                     let expected: Reference.ImageBuffer
-                    if style == .ink {
+                    switch style {
+                    case .ink:
                         expected = Reference.renderInk(before: before, after: after, frameX: 0, frameY: 0, scale: Double(scale),
                                                        timeMs: t * NoteMotionSpec.inkDurationMs, seed: 1234, theme: theme,
                                                        inkRGB: color, gain: 1, lines: ink)
-                    } else {
+                    case .blueprint:
+                        expected = Reference.renderBlueprint(before: before, after: after, scale: Double(scale),
+                                                             t: t, theme: theme, lines: blueprint)
+                    case .siriWave:
                         expected = Reference.renderSiriWave(before: before, after: after, scale: Double(scale), t: t, theme: theme,
                                                             originX: 64, originY: -10, eMin: 12, eRange: 64, crestWidth: 0.1, gain: 1, speed: 1)
                     }

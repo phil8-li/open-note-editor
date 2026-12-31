@@ -210,6 +210,7 @@ extension View {
                 gain: Float(NoteMotionSiriWave.crestGain(pressure: strength)), seed: seed)
             scene.speed = NoteMotionSiriWave.frontSpeed(pressure: strength)
             if style == .ink { scene.prepareInk(source, target, field: field, pressure: strength) }
+            if style == .blueprint { scene.prepareBlueprint(source, target) }
             worker = MotionMetalWorker(layer: metal, scene: scene, source: source, target: target)
         }
         started = reduced
@@ -253,6 +254,8 @@ extension View {
         } else if style == .ink {
             let tail = 1 - NoteMotionMath.smoothstep(NoteMotionSpec.inkHandoffStart, NoteMotionSpec.inkHandoffEnd, ms)
             transfer = 1 - (0.99 * pow(tail, NoteMotionSpec.inkHandoffPower) + 0.01 * tail)
+        } else if style == .blueprint {
+            transfer = NoteMotionMath.smoothstep(NoteMotionSpec.blueprintSettled, 0.90, t)
         } else {
             transfer = NoteMotionMath.smoothstep(NoteMotionSpec.siriWaveHandoffStart, max(NoteMotionSpec.siriWaveCoolEnd, 0.92), t)
         }

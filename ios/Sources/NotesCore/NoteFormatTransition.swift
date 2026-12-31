@@ -992,17 +992,28 @@ public enum NoteMotionShaderReference {
                 var wireA = 0.0
                 for line in lines {
                     if px < line.x || px > line.x + line.w { continue }
-                    let midY = line.y + line.h * 0.5
-                    let dy = abs(py - midY)
-                    if dy > NoteMotionSpec.blueprintWireStrokePx * 0.75 + 0.5 { continue }
                     let st = NoteMotionBlueprint.lineState(at: t, normY: line.normY, isPromotedHeading: line.isPromotedHeading)
-                    if st.wireOpacity <= 0.001 { continue }
-                    let phase = NoteMotionMath.fract((px - line.x - dashOffset) / NoteMotionSpec.blueprintWireDashGapPx) * NoteMotionSpec.blueprintWireDashGapPx
-                    let dx = min(phase, NoteMotionSpec.blueprintWireDashGapPx - phase)
-                    let dist = Foundation.hypot(dx, dy)
-                    let dot = 1.0 - NoteMotionMath.smoothstep(NoteMotionSpec.blueprintWireStrokePx * 0.5 - 0.35,
-                                                              NoteMotionSpec.blueprintWireStrokePx * 0.5 + 0.35, dist)
-                    wireA = max(wireA, dot * st.wireOpacity * 0.84)
+                    if st.wireOpacity > 0.001 {
+                        let midY = line.y + line.h * 0.5
+                        let dy = abs(py - midY)
+                        if dy <= NoteMotionSpec.blueprintWireStrokePx * 0.75 + 0.5 {
+                            let phase = NoteMotionMath.fract((px - line.x - dashOffset) / NoteMotionSpec.blueprintWireDashGapPx) * NoteMotionSpec.blueprintWireDashGapPx
+                            let dx = min(phase, NoteMotionSpec.blueprintWireDashGapPx - phase)
+                            let dist = Foundation.hypot(dx, dy)
+                            let dot = 1.0 - NoteMotionMath.smoothstep(NoteMotionSpec.blueprintWireStrokePx * 0.5 - 0.35,
+                                                                      NoteMotionSpec.blueprintWireStrokePx * 0.5 + 0.35, dist)
+                            wireA = max(wireA, dot * st.wireOpacity * 0.84)
+                        }
+                    }
+                    if st.outlineOpacity > 0.001 && py >= line.y && py <= line.y + line.h {
+                        let t0 = after.sampleAlpha(u: (px + 0.5) / sizeX, v: py / sizeY)
+                        let t1 = after.sampleAlpha(u: (px - 0.5) / sizeX, v: py / sizeY)
+                        let t2 = after.sampleAlpha(u: px / sizeX, v: (py + 0.5) / sizeY)
+                        let t3 = after.sampleAlpha(u: px / sizeX, v: (py - 0.5) / sizeY)
+                        let edge = max(max(t0, t1), max(t2, t3)) - min(min(t0, t1), min(t2, t3))
+                        let dash = 1.0 - NoteMotionMath.smoothstep(0.17, 0.36, abs(NoteMotionMath.fract((px + py) / 3.0) - 0.5))
+                        wireA = max(wireA, edge * dash * st.outlineOpacity)
+                    }
                 }
                 if wireA > 0 {
                     r = bpInk.r * wireA + r * (1.0 - wireA)

@@ -51,6 +51,10 @@ struct MotionScene: Sendable {
         copy[1].y = Float(NoteMotionSiriWave.front(at: progress, speed: speed))
         copy[1].z = Float(NoteMotionInk.glideProgress(elapsedMs: progress * NoteMotionSpec.inkDurationMs))
         copy[4].z = Float(lines.count)
+        if style == .blueprint {
+            let state = NoteMotionBlueprint.lineState(at: progress, normY: 0.5, isPromotedHeading: false)
+            copy[5] = SIMD4(Float(state.sourceOpacity), Float(state.reveal), Float(state.revealOpacity), Float(state.tint))
+        }
         return copy
     }
 }
@@ -102,10 +106,11 @@ final class MotionMetalProgram {
               let new = Self.upload(scene.plane(target, incoming: true), device: device, command: command) else { return nil }
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.colorAttachments[0].pixelFormat = format
-        if scene.style == .ink {
+        if scene.style == .ink || scene.style == .blueprint {
             guard !scene.lines.isEmpty else { return nil }
-            descriptor.vertexFunction = library.makeFunction(name: "motionInkVertex")
-            descriptor.fragmentFunction = library.makeFunction(name: "motionInk")
+            let prefix = scene.style == .ink ? "motionInk" : "motionBlueprint"
+            descriptor.vertexFunction = library.makeFunction(name: prefix + "Vertex")
+            descriptor.fragmentFunction = library.makeFunction(name: prefix)
             descriptor.colorAttachments[0].isBlendingEnabled = true
             descriptor.colorAttachments[0].sourceRGBBlendFactor = .one
             descriptor.colorAttachments[0].sourceAlphaBlendFactor = .one
@@ -149,7 +154,12 @@ final class MotionMetalProgram {
             encoder.setVertexBuffer(strips, offset: 0, index: 1)
             encoder.setFragmentBuffer(strips, offset: 0, index: 1)
         }
-        if scene.style == .ink {
+        if scene.style == .blueprint {
+            scene.blueprintClocks(progress: progress).withUnsafeBytes { bytes in
+                if let base = bytes.baseAddress { encoder.setVertexBytes(base, length: bytes.count, index: 2) }
+            }
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: scene.lines.count + 1)
+        } else if scene.style == .ink {
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: scene.lines.count)
         } else {
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
