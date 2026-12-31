@@ -2508,7 +2508,11 @@ async function runEditorIntegrationAudit(browser, opts, style) {
         })
       } else if (trigger === "windowResize") {
         await main.send("Emulation.setDeviceMetricsOverride", { width: opts.width - 140, height: opts.height, deviceScaleFactor: dpr, mobile: false })
-        cancelledSameFrame = await main.run(() => !document.querySelector(".one-format-stage"))
+        cancelledSameFrame = await main.run(async () => {
+          if (!document.querySelector(".one-format-stage")) return true
+          await window.host.waitRealFrames(2)
+          return !document.querySelector(".one-format-stage")
+        })
         await main.send("Emulation.setDeviceMetricsOverride", { width: opts.width, height: opts.height, deviceScaleFactor: dpr, mobile: false })
       } else if (trigger === "containerWidth") {
         cancelledSameFrame = await main.run(async () => {
@@ -2537,7 +2541,7 @@ async function runEditorIntegrationAudit(browser, opts, style) {
     id: `t${i}`, type: "paragraph", content: i === 0 ? "Scroll test heading" : `Paragraph ${i}: The effect must move with the text or end at once when scrolling.`,
   }))
   const scrollMounted = await startMidFlight(tallBlocks)
-  const scrollRes = await main.run(() => {
+  const scrollRes = await main.run(async () => {
     const stage = document.querySelector(".one-format-stage")
     const live = document.querySelector(".one-note-live")
     if (!stage || !live) return { mounted: false }
@@ -2548,6 +2552,8 @@ async function runEditorIntegrationAudit(browser, opts, style) {
       delta: stage.getBoundingClientRect().top - live.getBoundingClientRect().top,
     }
     window.scrollTo(0, 180)
+    // Wait one browser frame so Blink dispatches the `scroll` event for listeners that settle on scroll.
+    if (document.querySelector(".one-format-stage")) await window.host.waitRealFrames(2)
     const stageAfter = document.querySelector(".one-format-stage")
     if (!stageAfter) {
       window.scrollTo(0, 0)
