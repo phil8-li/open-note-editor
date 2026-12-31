@@ -889,6 +889,7 @@ function Demo() {
       <div className="demo-header-row">
         <span className="demo-brand">Open Note Editor</span>
         <div className="demo-header-actions">
+          <a href="/motion-lab.html" className="demo-nav-link">Motion lab</a>
           <Button type="button" variant="ghost" className="demo-settings-toggle"
             aria-expanded={settingsOpen} aria-controls="demo-settings-panel"
             onClick={() => setSettingsOpen(open => !open)}>
