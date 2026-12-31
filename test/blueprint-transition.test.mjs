@@ -1285,3 +1285,54 @@ test("F2: rich corner ticks and dotted outline hug the visible media, never the 
   scheduler.run(BLUEPRINT_DURATION_MS + 32)
   assert.equal(await handle.finished, "completed")
 })
+
+test("Blueprint keeps even the bottom line readable within 300 ms and hands off by 75%", async t => {
+  for (const flags of [{}, { rawHidden: true }, { splitView: true }]) {
+    const f = createStage(flags)
+    const scheduler = createScheduler()
+    const handle = runBlueprintTransform({
+      stageEl: f.stage, rawEl: f.raw, formattedEl: f.formatted,
+      rawTranscript: TRANSCRIPT, formattedBlocks: f.formattedBlocks, scheduler,
+    })
+    const layer = layerOf(f.stage)
+    const source = flags.rawHidden ? findByClass(layer, "one-bp-ghost")[0] : f.raw
+    const style = name => f.formatted.style.getPropertyValue(name)
+    let unreadableMs = 0
+    scheduler.advance(0)
+    for (let ms = 5; ms <= 675; ms += 5) {
+      scheduler.advance(5)
+      // A downward feather makes the last pixel of the last line the worst case.
+      const size = Number.parseFloat(style("mask-size").split(" ")[1])
+      const offset = Number.parseFloat(style("mask-position").split(" ")[1])
+      const coverage = style("mask-image") ? (offset + size - f.formatted.rect.h) / (size / 8) : 1
+      if (!flags.splitView && opacityOf(source) > 0) {
+        for (const glyph of findByClass(layer, "one-bp-glyph-text")) assert.equal(opacityOf(glyph), 0)
+      }
+      if (opacityOf(source) < 0.5 && opacityOf(f.formatted) * Math.min(1, coverage) < 0.5) unreadableMs += 5
+    }
+    t.diagnostic(`bottom line ${JSON.stringify(flags)}: ${unreadableMs} ms below 50%`)
+    assert.ok(unreadableMs <= 300, `neither version readable for ${unreadableMs} ms`)
+    assert.equal(style("mask-image"), "")
+    assert.equal(style("-webkit-mask-image"), "")
+    assert.equal(style("opacity"), "1")
+    assert.equal(style("color"), "")
+    if (flags.splitView) assert.equal(opacityOf(source), 1)
+    for (const cls of ["wire", "glyph-text", "marker", "stamp", "indent-guide", "heading-rule"]) {
+      for (const el of findByClass(layer, `one-bp-${cls}`)) assert.equal(opacityOf(el), 0, cls)
+    }
+    scheduler.run(250)
+    assert.equal(await handle.finished, "completed")
+  }
+})
+
+test("Blueprint skips a late first frame rather than hiding text for another 900 ms", async () => {
+  const f = createStage()
+  const before = snapshotStyles(f)
+  const scheduler = createScheduler()
+  const handle = runBlueprintTransform({ stageEl: f.stage, rawEl: f.raw, formattedEl: f.formatted, scheduler })
+  scheduler.advance(251)
+  assert.equal(scheduler.pending, 0)
+  assert.equal(layerOf(f.stage), null)
+  assert.deepEqual(snapshotStyles(f), before)
+  assert.equal(await handle.finished, "completed")
+})

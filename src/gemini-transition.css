@@ -7,10 +7,10 @@
    - Phase 2 (15–52%): Clean content-fitted cool periwinkle shimmer lines sized tightly to actual
      text line bounds (18px headings, 12px body lines, 6px bullets, 12px checkboxes, 2.5px quote
      rails) and element-fitted rounded shimmer frames strictly matching rich media bounds.
-   - Phase 3 (44–80%): Top-to-bottom feathered vertical alpha reveal strictly over formatted
+   - Phase 3 (36–74%): Top-to-bottom feathered vertical alpha reveal strictly over formatted
      blocks in Cobalt Blue (#2865B9 light) / Ice-Blue (#8AB4F8 dark) with a calm 3px vertical
      settle (zero horizontal word flying) plus an optional bare 14px 4-point Gemini sparkle.
-   - Phase 4 (74–100%): Crisp ink cool-down to host var(--foreground) with zero residual masks.
+   - Phase 4 (61–75%): Crisp ink cool-down to host var(--foreground) with zero residual masks.
    - Strictly COOL luminous palette only (azure, blue, cyan, periwinkle, lavender — zero warm coral). */
 
 :where(.one-editor, .one-gem-stage, .one-gem-layer) {
@@ -188,7 +188,7 @@
 }
 
 .one-gem-source-glyph.is-shimmer {
-  background-image: var(--one-gem-glyph-shimmer);
+  background-image: linear-gradient(currentColor, currentColor), var(--one-gem-glyph-shimmer);
   background-size: 280% 100%;
   background-repeat: no-repeat;
   -webkit-background-clip: text;
@@ -264,13 +264,6 @@
   background-size: 280% 100%;
   background-repeat: no-repeat;
   animation: one-gem-shimmer 1400ms linear infinite;
-}
-
-/* ---- Phase 3–4 (44–100%): Scoped Cobalt / Ice-Blue Chromatic Ink Settle --------------------- */
-
-[data-gem-block-tint="active"],
-[data-gem-block-tint="active"] :where(h1, h2, h3, h4, p, li, span, blockquote, .bn-block-content, .bn-inline-content) {
-  color: var(--one-gem-block-ink) !important;
 }
 
 /* ---- Bare 14px Leading-Edge 4-Point Gemini Sparkle (zero pill box) -------------------------- */

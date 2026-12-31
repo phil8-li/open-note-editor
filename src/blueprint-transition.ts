@@ -273,7 +273,7 @@ const MARKER_MATCHED_FADE_IN = 0.04
 /** Progress at which a newly entered marker starts to fade in (lower rows start later). */
 const enteredMarkerStart = (moveS: number) => 0.26 + moveS * 0.10
 /** Progress at which a promoted heading's dotted outline starts to draw (lower rows start later). */
-const headingOutlineStart = (normY: number) => 0.22 + normY * 0.10
+const headingOutlineStart = (normY: number) => 0.26 + normY * 0.075
 /** A wire guard reaches full strength over this much progress, ending as its mark starts to draw. */
 const GUARD_LEAD = 0.10
 /** Symmetric ease (smoothstep) for the wire guards: no steep start, so a wire never snaps. */
@@ -1340,6 +1340,7 @@ export function runBlueprintTransform(
   activeRuns.set(stage, handle)
 
   const scheduler = input.scheduler ?? defaultScheduler(win)
+  const startTime = scheduler.now()
   let frameHandle: unknown = null
   cleanups.push(() => {
     if (frameHandle !== null) scheduler.cancelFrame(frameHandle)
@@ -1414,9 +1415,7 @@ export function runBlueprintTransform(
       scheduler,
       onPhaseChange: phase => {
         if (stopped) return
-        if (phase === "reveal") {
-          emit("scan")
-        } else if (phase === "done") {
+        if (phase === "done") {
           emit("morph")
           emit("resolve")
         }
@@ -1426,6 +1425,7 @@ export function runBlueprintTransform(
       },
     })
     cleanups.push(() => crossfade.cancel())
+    emit("scan")
     return handle
   }
 
@@ -1447,16 +1447,16 @@ export function runBlueprintTransform(
     while (reached < index && !stopped) emit(order[++reached])
   }
 
-  let startTime = -1
-  const tick = (time: number) => {
+  let firstFrame = true
+  const tick = () => {
     frameHandle = null
     if (stopped) return
-    const now = Number.isFinite(time) ? time : scheduler.now()
-    if (startTime < 0) startTime = now
-    if (stage.isConnected === false) {
+    const now = scheduler.now()
+    if (stage.isConnected === false || (firstFrame && now - startTime >= 250)) {
       finish("completed")
       return
     }
+    firstFrame = false
     const f = clamp01((now - startTime) / duration)
     for (const paint of painters) paint(f)
     const phase = computePhaseProgress(f * duration, duration).phase
@@ -1465,10 +1465,11 @@ export function runBlueprintTransform(
       finish("completed")
       return
     }
-    frameHandle = scheduler.requestFrame(tick)
+    if (!stopped) frameHandle = scheduler.requestFrame(tick)
   }
 
-  frameHandle = scheduler.requestFrame(tick)
+  if (scheduler.now() - startTime >= 250) finish("completed")
+  else frameHandle = scheduler.requestFrame(tick)
   return handle
 
   // -------------------------------------------------------------------------------------------
@@ -1547,9 +1548,9 @@ export function runBlueprintTransform(
     const lockValue = Math.max(0, lockH - boxExtras)
     const naturalValue = Math.max(0, naturalH - boxExtras)
     if (lockValue > 0) ledger.setStyle(stage, "min-block-size", px(lockValue))
-    if (lockValue > naturalValue + 0.5 && stage.nextSibling) {
+    if (lockValue > naturalValue + 0.5) {
       painters.push(f => {
-        const k = EASE_REVEAL(span(f, 0.78, 1))
+        const k = EASE_REVEAL(span(f, 0.6, 0.75))
         ledger.setStyle(stage, "min-block-size", px(lerp(lockValue, naturalValue, k)))
       })
     }
@@ -1582,17 +1583,22 @@ export function runBlueprintTransform(
       ledger.setStyle(targetEl, "opacity", "0")
     }
 
+    // Keep the public phase callbacks stable. Let the letters linger into Draft and
+    // bring the live feather in behind the gliding wires, not after the entire glide.
+    const sourceFade = (f: number) => span(f, 0.10, 0.26) ** 4
+    const revealStart = 0.42
+    const settled = 0.75
     if (sourceVisible && sourceEl) {
       if (persistentSource) {
         // Split view: preserve the side-by-side raw/source pane cleanly (gentle dip, never hidden or clipped).
         painters.push(f => {
-          const dip = Math.sin(Math.PI * clamp01(f))
+          const dip = Math.sin(Math.PI * clamp01(f / settled)) ** 2
           ledger.setStyle(sourceEl, "opacity", String(Math.round((1 - 0.12 * dip) * 1000) / 1000))
         })
       } else {
-        // Stacked view: raw text calmly crossfades out into blueprint ink during Phase 1 (0-26%).
+        // Stacked view: raw text crossfades into blueprint ink as the wires take shape.
         painters.push(f => {
-          const out = EASE_REVEAL(span(f, 0.03, 0.26))
+          const out = sourceFade(f)
           const opacity = Math.round((1 - out) * 1000) / 1000
           ledger.setStyle(sourceEl, "opacity", String(opacity))
           const tintPct = opacity > 0.01 ? Math.round(out * 45) : 0
@@ -1619,7 +1625,7 @@ export function runBlueprintTransform(
         ghostGroup.appendChild(el)
       }
       painters.push(f => {
-        const out = EASE_REVEAL(span(f, 0.02, 0.25))
+        const out = sourceFade(f)
         paint.opacity(ghostGroup, (1 - out) * 0.9)
       })
     }
@@ -1630,24 +1636,26 @@ export function runBlueprintTransform(
     painters.push(f => {
       const phase = computePhaseProgress(f * duration, duration).phase
       ledger.setAttr(stage, "data-bp-phase", phase)
+      if (f >= settled) paint.css(layer, "display", "none")
 
       if (targetEl) {
-        if (f < 0.60) {
+        if (f < revealStart) {
           ledger.setStyle(targetEl, "opacity", "0")
           revealMask(null)
           ledger.setStyle(targetEl, "color", "")
           ledger.setStyle(targetEl, "--bn-colors-editor-text", "")
         } else {
-          const reveal = EASE_REVEAL(span(f, 0.60, 0.94))
-          const op = EASE_REVEAL(span(f, 0.60, 0.65))
+          const reveal = EASE_REVEAL(span(f, revealStart, settled))
+          const op = EASE_REVEAL(span(f, revealStart, revealStart + 0.05))
           ledger.setStyle(targetEl, "opacity", String(Math.round(op * 1000) / 1000))
 
-          revealMask(reveal < 0.995 ? revealHeight * 1.18 * reveal : null)
+          // Retire the mask once it covers the page, before the last ink settles.
+          revealMask(f < 0.73 ? revealHeight * 1.18 * reveal : null)
 
           // Brief --one-bp-ink tint on resolving typography settling cleanly to var(--foreground).
-          const tint = (1 - EASE_REVEAL(span(f, 0.62, 0.90))) * 0.44
-          const pct = Math.round(tint * 100)
-          if (pct >= 2) {
+          const tint = (1 - span(f, revealStart, settled)) ** 2 * 0.44
+          const pct = fmt(tint * 100)
+          if (tint > 0) {
             const mix = `color-mix(in srgb, var(--one-bp-ink) ${pct}%, var(--foreground, currentColor))`
             ledger.setStyle(targetEl, "color", mix)
             ledger.setStyle(targetEl, "--bn-colors-editor-text", mix)
@@ -1659,7 +1667,7 @@ export function runBlueprintTransform(
       }
 
       // Rich clones stay solid over masked targetEl until targetEl is fully revealed underneath.
-      const richHandoff = EASE_REVEAL(span(f, 0.88, 0.97))
+      const richHandoff = EASE_REVEAL(span(f, 0.6, 0.72))
       paint.opacity(richGroup, 1 - richHandoff)
     })
 
@@ -1718,7 +1726,7 @@ export function runBlueprintTransform(
         spec,
         el,
         glideStart: 0.20 + spec.normY * 0.12,
-        resolveStart: 0.58 + spec.normY * 0.16,
+        resolveStart: revealStart + spec.normY * 0.14,
       }
     })
 
@@ -1730,7 +1738,7 @@ export function runBlueprintTransform(
         const s = item.spec
         let op: number
         if (s.kind === "matched") {
-          const fadeIn = EASE_REVEAL(span(f, 0.0, 0.22))
+          const fadeIn = span(f, 0.06, 0.25)
           const fadeOut = s.isPromotedHeading
             ? 1 - EASE_REVEAL(span(f, item.glideStart + 0.02, item.glideStart + 0.18))
             : 1 - EASE_REVEAL(span(f, item.resolveStart, item.resolveStart + 0.16))
@@ -1743,7 +1751,7 @@ export function runBlueprintTransform(
           op = fadeIn * fadeOut * 0.86
         } else {
           // Gone source line: appears in Phase 1, dissolves gently in early Phase 2.
-          const fadeIn = EASE_REVEAL(span(f, 0.0, 0.20))
+          const fadeIn = span(f, 0.06, 0.25)
           const fadeOut = 1 - EASE_REVEAL(span(f, 0.22, 0.44))
           op = fadeIn * fadeOut * 0.78
         }
@@ -1808,7 +1816,7 @@ export function runBlueprintTransform(
           outline,
           el,
           start: headingOutlineStart(outline.normY),
-          resolveStart: 0.58 + outline.normY * 0.14,
+          resolveStart: 0.47 + outline.normY * 0.11,
         }
       })
 
@@ -1863,19 +1871,19 @@ export function runBlueprintTransform(
         }
         for (const item of ruleNodes) {
           const draw = EASE_DRAW(span(f, item.start, item.start + 0.24))
-          const fadeOut = 1 - EASE_REVEAL(span(f, 0.60, 0.86))
+          const fadeOut = 1 - EASE_REVEAL(span(f, 0.54, settled))
           paint.attr(item.el, "x2", lerp(item.rule.x1, item.rule.x2, draw))
           paint.attr(item.el, "opacity", (draw > 0 ? 1 : 0) * fadeOut)
         }
         for (const item of guideNodes) {
           const draw = EASE_DRAW(span(f, item.start, item.start + 0.24))
-          const fadeOut = 1 - EASE_REVEAL(span(f, 0.60, 0.86))
+          const fadeOut = 1 - EASE_REVEAL(span(f, 0.54, settled))
           paint.attr(item.el, "y2", lerp(item.guide.y1, item.guide.y2, draw))
           paint.attr(item.el, "opacity", (draw > 0 ? 1 : 0) * fadeOut)
         }
         for (const item of stampNodes) {
           const fadeIn = EASE_REVEAL(span(f, item.start, item.start + 0.14))
-          const fadeOut = 1 - EASE_REVEAL(span(f, 0.60, 0.85))
+          const fadeOut = 1 - EASE_REVEAL(span(f, 0.54, settled))
           paint.opacity(item.el, fadeIn * fadeOut * 0.68)
         }
       })
@@ -1904,7 +1912,7 @@ export function runBlueprintTransform(
         })
 
     painters.push(f => {
-      const markerResolveOut = 1 - EASE_REVEAL(span(f, 0.64, 0.90))
+      const markerResolveOut = 1 - EASE_REVEAL(span(f, 0.53, settled))
       for (const item of matchedMarkerSprites) {
         const fadeIn = EASE_REVEAL(span(f, MARKER_MATCHED_FADE_IN, 0.22))
         const glide = EASE_MORPH(span(f, item.start, item.start + 0.36))
@@ -1919,7 +1927,7 @@ export function runBlueprintTransform(
         paint.css(item.el, "transform", `scale(${fmt(0.86 + 0.14 * p)})`)
       }
       for (const item of exitedMarkerSprites) {
-        const p = EASE_REVEAL(span(f, 0.03, 0.26))
+        const p = sourceFade(f)
         paint.opacity(item.el, (1 - p) * 0.85)
       }
     })
@@ -2002,7 +2010,7 @@ export function runBlueprintTransform(
         })
 
     painters.push(f => {
-      const markOut = 1 - EASE_REVEAL(span(f, 0.60, 0.86))
+      const markOut = 1 - EASE_REVEAL(span(f, 0.54, settled))
 
       for (const item of matchedRichSprites) {
         const glide = EASE_MORPH(span(f, item.start, item.start + 0.38))

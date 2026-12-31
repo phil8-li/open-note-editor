@@ -1476,3 +1476,63 @@ test("first-jitter regression: Gemini source glyphs match Range rect height and 
   handle.cancel()
   assert.equal(await handle.finished, "cancelled")
 })
+
+test("Gemini overlaps readable glyphs and bars and restores native ink by 75%", async t => {
+  for (const splitView of [false, true]) {
+    const f = createStage({ dark: true, splitView })
+    f.blocks[0].el.computedStyle.color = "oklch(98% 0 0)"
+    f.blocks[5].el.computedStyle.color = "rgba(220, 220, 220, 0.7)"
+    const before = snapshotHostState(f)
+    const scheduler = createScheduler()
+    const handle = runGeminiTransform({
+      stageEl: f.stage, rawEl: f.raw, formattedEl: f.formatted, rawTranscript: BILINGUAL_TRANSCRIPT,
+      formattedBlocks: f.formattedBlocks, scheduler,
+    })
+    const layer = layerOf(f.stage)
+    const source = splitView ? f.raw : layer.querySelector(".one-gem-source-group")
+    const style = key => f.formatted.style.getPropertyValue(key)
+    let gap = 0
+    scheduler.advance(0)
+    for (let ms = 5; ms <= 690; ms += 5) {
+      scheduler.advance(5)
+      const height = Number.parseFloat(style("mask-size").split(" ")[1])
+      const offset = Number.parseFloat(style("mask-position").split(" ")[1])
+      const feather = Math.round(280 * 0.22)
+      const coverage = style("mask-image") ? (offset + height - 280) / feather : 1
+      if (!splitView && Number(source.style.getPropertyValue("opacity")) > 0) {
+        for (const bar of layer.querySelectorAll(".one-gem-content-bar")) assert.equal(Number(bar.style.getPropertyValue("opacity")), 0)
+      }
+      if (Number(source.style.getPropertyValue("opacity")) < 0.5 && Number(style("opacity")) * Math.min(1, coverage) < 0.5) gap += 5
+    }
+    t.diagnostic(`last quote, split=${splitView}: ${gap} ms below 50%`)
+    assert.ok(gap <= 250, `unreadable for ${gap} ms`)
+    assert.equal(style("mask-image"), "")
+    assert.equal(style("-webkit-mask-image"), "")
+    assert.equal(style("opacity"), "1")
+    if (splitView) assert.equal(Number(source.style.getPropertyValue("opacity")), 1)
+    for (const { el } of f.blocks) {
+      assert.equal(el.style.getPropertyValue("transform"), "")
+      assert.equal(el.getAttribute("data-gem-block-tint"), null)
+    }
+    assert.equal(f.blocks[0].el.style.getPropertyValue("color"), "")
+    assert.equal(f.blocks[1].el.style.getPropertyValue("color"), "rgb(18, 52, 86)")
+    assert.equal(f.blocks[5].el.style.getPropertyValue("color"), "")
+    scheduler.run(250)
+    assert.equal(await handle.finished, "completed")
+    assert.deepEqual(snapshotHostState(f), before)
+  }
+  assert.doesNotMatch(css, /data-gem-block-tint[^{}]*\{[^}]*!important/)
+})
+
+test("Gemini skips a delayed first frame without starting a second timeline", async () => {
+  const f = createStage()
+  const before = snapshotHostState(f)
+  const scheduler = createScheduler()
+  const handle = runGeminiTransform({ stageEl: f.stage, rawEl: f.raw, formattedEl: f.formatted, formattedBlocks: f.formattedBlocks, scheduler })
+  assert.ok(layerOf(f.stage))
+  scheduler.advance(251)
+  assert.equal(scheduler.pending, 0)
+  assert.equal(layerOf(f.stage), null)
+  assert.deepEqual(snapshotHostState(f), before)
+  assert.equal(await handle.finished, "completed")
+})

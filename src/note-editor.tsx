@@ -254,7 +254,11 @@ type PremountedFormatShield =
   | { kind: "whole"; stage: HTMLElement; rawWrap: HTMLElement; hide: HTMLStyleElement; teardown: () => void }
   | { kind: "scoped"; stage: HTMLElement; rawLayer: { wrap: HTMLElement; doc: HTMLElement }; hide: HTMLStyleElement; teardown: () => void }
 
+const FIRST_FRAME_LIMIT_MS = 250
+
 type PendingFormatRun = {
+  /** Includes the raw capture, dispatch and time waiting for the layout effect. */
+  startedAt: number
   style: FormatTransitionStyle
   origin?: FormatTransitionOrigin
   pressure?: number
@@ -766,6 +770,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   const pendingLanding = useRef<Landing | null>(null)
   const landingRun = useRef<ActiveTransitionRun | null>(null)
   const pendingFormatRun = useRef<PendingFormatRun | null>(null)
+  const pendingReplay = useRef<{ style: FormatTransitionStyle } | null>(null)
   const formatRun = useRef<ActiveTransitionRun | null>(null)
   const pendingUndoAnchorRef = useRef<{ scope: "note" | "block" | "selection"; blockIds: readonly string[] } | null>(null)
   const anticipationRef = useRef<SiriWaveAnticipationHandle | null>(null)
@@ -824,6 +829,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     return undefined
   }
   const clearPendingShield = () => {
+    pendingReplay.current = null
     const queued = pendingFormatRun.current
     if (!queued) return
     pendingFormatRun.current = null
@@ -870,6 +876,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     clearAnticipation()
     clearReleasedHandoff()
     settleActiveRuns()
+    siriWave?.disposeSiriWaveGlPool()
     pendingLanding.current = pendingUndoAnchorRef.current = dialogContextRef.current = null
     lastEditorBookmarkRef.current = voiceAnchorBookmarkRef.current = null
     lastEditorAnchorRef.current = voiceAnchorRef.current = null
@@ -933,7 +940,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     return () => { onCanReplayChange?.(false) }
   }, [noteId]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     clearTimeout(noticeTimer.current)
     clearTimeout(announceTimer.current)
     clearTimeout(formatChipExitTimer.current)
@@ -946,6 +953,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     landingRun.current = null
     formatRun.current?.handle.cancel()
     formatRun.current = null
+    pendingUndoAnchorRef.current = null
+    siriWave?.disposeSiriWaveGlPool()
   }, [])
   useEffect(() => () => {
     pending.current?.abort()
@@ -1054,6 +1063,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     const tiptap = editor._tiptapEditor
     // Plugins append transactions, for example to give a new block its id.
     const onTransaction = ({ transaction, appendedTransactions = [] }: { transaction: Transaction; appendedTransactions?: Transaction[] }) => {
+      if (transaction.docChanged || appendedTransactions.some(tr => tr.docChanged)) settleActiveRuns()
       for (const tr of [transaction, ...appendedTransactions]) {
         voiceAnchorRef.current = mapVoiceInsertionAnchor(voiceAnchorRef.current, tr)
         lastEditorAnchorRef.current = mapVoiceInsertionAnchor(lastEditorAnchorRef.current, tr)
@@ -1283,7 +1293,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     pendingFormatRun.current = null
     if (!run) return
     const body = bodyRef.current
-    if (!body) {
+    if (!body || performance.now() - run.startedAt >= FIRST_FRAME_LIMIT_MS) {
       run.premounted?.teardown()
       if (run.undoAnchor) revealFormatChip(run.undoAnchor)
       return
@@ -1376,15 +1386,20 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
         announce("Formatting cancelled.")
         event.preventDefault()
       }
-      if (!formatRun.current && !landingRun.current && !anticipationRef.current) return
+      if (!formatRun.current && !landingRun.current && !anticipationRef.current
+        && !pendingReplay.current && !pendingFormatRun.current) return
       clearAnticipation()
       clearReleasedHandoff()
       settleActiveRuns()
     }
+    root.addEventListener("compositionstart", settleActiveRuns, true)
+    root.addEventListener("beforeinput", settleActiveRuns, true)
     root.addEventListener("pointerdown", onPointerDown, true)
     root.addEventListener("keydown", onKeyDown, true)
     doc.addEventListener("keydown", onDocumentKeyDown, true)
     return () => {
+      root.removeEventListener("compositionstart", settleActiveRuns, true)
+      root.removeEventListener("beforeinput", settleActiveRuns, true)
       root.removeEventListener("pointerdown", onPointerDown, true)
       root.removeEventListener("keydown", onKeyDown, true)
       doc.removeEventListener("keydown", onDocumentKeyDown, true)
@@ -1547,6 +1562,8 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   }
 
   const onFormatPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    // Do not let the pointer move focus out of the live editable surface.
+    if (event.button === 0) event.preventDefault()
     const button = formatButton.current
     if (button) beginAnticipation(button, event)
   }
@@ -1560,6 +1577,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     handoff?: NoteEditorFormatHandoff,
   ) => {
     const view = editor.prosemirrorView
+    const startedAt = performance.now()
     const body = bodyRef.current
     clearPendingShield()
     landingRun.current?.handle.cancel()
@@ -1614,6 +1632,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     lastFormatSnapshotRef.current = nextSnapshot
     reportCanReplay(true)
     pendingFormatRun.current = {
+      startedAt,
       style,
       origin: origin ?? handoff?.origin ?? originFromElement(formatButton.current),
       pressure: pressure ?? handoff?.pressure,
@@ -1636,6 +1655,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     origin?: FormatTransitionOrigin,
     handoff?: NoteEditorFormatHandoff,
   ) => {
+    const startedAt = performance.now()
     const body = bodyRef.current
     clearPendingShield()
     landingRun.current?.handle.cancel()
@@ -1685,6 +1705,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     lastFormatSnapshotRef.current = nextSnapshot
     reportCanReplay(formattedBlocks.length > 0)
     pendingFormatRun.current = {
+      startedAt,
       style,
       origin: origin ?? handoff?.origin,
       pressure: handoff?.pressure,
@@ -2005,17 +2026,23 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     origin?: FormatTransitionOrigin
     pressure?: number
     handoff?: NoteEditorFormatHandoff
-  }): boolean => {
+  }, startedAt = performance.now()): boolean => {
     const snap = lastFormatSnapshotRef.current
     const doc = editor.prosemirrorState.doc
     if (!snap || !canReplay(snap, editor.prosemirrorState)) return false
+    const style = normalizeFormatTransitionStyle(options?.style ?? transitionStyle)
+    if (pendingReplay.current?.style === style) return true
     setNoteView("formatted")
     settleActiveRuns()
-    const style = normalizeFormatTransitionStyle(options?.style ?? transitionStyle)
     if (!transitionReady(style)) {
+      const replay = { style }
+      pendingReplay.current = replay
       void loadTransition(style).then(() => {
-        if (transitionReady(style) && lastFormatSnapshotRef.current === snap && editor.prosemirrorState.doc === doc) {
-          replayLastTransition(options)
+        if (pendingReplay.current !== replay) return
+        pendingReplay.current = null
+        if (performance.now() - startedAt < FIRST_FRAME_LIMIT_MS && transitionReady(style)
+          && lastFormatSnapshotRef.current === snap && getEditorView(editor)?.state.doc === doc) {
+          replayLastTransition(options, startedAt)
         }
       })
       return true
@@ -2031,6 +2058,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       ? { ...options.handoff, preCapturedRawCanvas: null }
       : undefined
     pendingFormatRun.current = {
+      startedAt,
       style,
       origin: options?.origin ?? replayHandoff?.origin ?? originFromElement(formatButton.current),
       pressure: options?.pressure ?? replayHandoff?.pressure,
@@ -2265,7 +2293,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   }, [formatChip, showRaw, voiceNote?.isOpen, voiceClosing])
 
   const renderFormatChip = (mode: "note" | "block" | "toast") => {
-    if (!formatChip || chipPlacement.mode !== mode) return null
+    if (runActive || !formatChip || chipPlacement.mode !== mode) return null
     return <FormatUndoChip
       key={formatChip.key}
       closing={formatChip.closing}
@@ -2298,7 +2326,14 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
         <FormatButtonTooltip label={formatTooltip} style={transitionStyle} button={formatButton}>
             <Button type="button" ref={formatButton} variant="ghost" className="one-format-btn"
               onPointerDown={onFormatPointerDown}
-              onClick={() => { if (!formatBusy) void request() }}
+              onClick={() => {
+                if (formatBusy) return
+                // Keyboard activation (or a toolbar click before the first edit) starts
+                // outside the view. ProseMirror focuses synchronously without scrolling.
+                const view = getEditorView(editor)
+                if (view && !view.hasFocus() && !view.composing) view.focus()
+                void request()
+              }}
               aria-label={phase.kind === "requesting" ? AI_LABELS.noteBusy : AI_LABELS.note}
               aria-description={formatTooltip}
               aria-keyshortcuts={ariaKeyshortcuts(NOTE_SHORTCUTS.formatNote)}
@@ -2366,7 +2401,7 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
       {toast?.kind === "delete" && <VoiceUndoToast key={toast.key} open={toast.open} message="Voice transcript deleted."
         onAction={() => { closeVoiceToast("delete"); voiceNote?.restoreRecord(toast.id) }}
         onDismiss={() => setToast(current => current?.key === toast.key ? null : current)} />}
-      <output className="one-status" role="status" aria-live="polite" aria-atomic="true">{notice?.message}</output>
+      <output className="one-status" hidden={runActive && notice?.source === "format"} role="status" aria-live="polite" aria-atomic="true">{notice?.message}</output>
     </div>
     <output className="one-sr-only" role="status" aria-live="polite" aria-atomic="true">{voiceStatus}</output>
     <div className="one-sr-only" role="alert" aria-live="assertive" aria-atomic="true">{voiceAlert}</div>
@@ -2405,8 +2440,11 @@ const WHOLE_TRANSITION_HIDE_CSS =
   + ".one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}"
 
 function scopedTransitionHideCss(ids: readonly string[]): string {
-  const hideRule = ids.length
-    ? `${ids.map(id => `.one-body[data-format-scope] > .one-note-live [data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`).join(",")}{visibility:hidden;opacity:0}`
+  // The transparent parent still hides the glyphs. Keep only its text boxes hit-testable
+  // so the pointer can settle the overlay before the browser places the caret.
+  const selector = ids.map(id => `.one-body[data-format-scope] > .one-note-live [data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`).join(",")
+  const hideRule = selector
+    ? `${selector}{visibility:hidden;opacity:0}:is(${selector}) .bn-inline-content{visibility:visible}`
     : ""
   return `${hideRule}.one-body[data-format-scope] .bn-block-outer,.one-body[data-format-scope] .bn-block-content,.one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}`
 }
@@ -2601,7 +2639,7 @@ function startOnCanvasFormatTransition(
     throw error
   }
 
-  return wrapRun(innerHandle, teardown)
+  return wrapRun(innerHandle, teardown, body, style, run.startedAt)
 }
 
 /**
@@ -2741,10 +2779,38 @@ function startScopedFormatTransition(body: HTMLElement, run: PendingFormatRun, t
     teardown()
     throw error
   }
-  return wrapRun(innerHandle, teardown)
+  return wrapRun(innerHandle, teardown, body, style, run.startedAt)
 }
 
-function wrapRun(innerHandle: FormatTransitionHandle, teardown: () => void): ActiveTransitionRun {
+function wrapRun(
+  innerHandle: FormatTransitionHandle,
+  removeStage: () => void,
+  body: HTMLElement,
+  style: FormatTransitionStyle,
+  startedAt: number,
+): ActiveTransitionRun {
+  // Captures cover the visible lines only. Stop before a scroll or reflow can
+  // expose uncaptured text, including inside a nested scroll container.
+  const doc = body.ownerDocument
+  const width = body.clientWidth
+  const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+    if (body.clientWidth !== width) handle.settle()
+  })
+  const onScroll = (event: Event) => {
+    const node = event.target as Node | null
+    if (node && (node.contains(body) || body.contains(node))) handle.settle()
+  }
+  let removed = false
+  let frame: number | undefined
+  const teardown = () => {
+    if (removed) return
+    removed = true
+    if (frame !== undefined) cancelAnimationFrame(frame)
+    resize?.disconnect()
+    doc.removeEventListener("scroll", onScroll, true)
+    removeStage()
+    if (isSiriWaveStyle(style)) siriWave?.disposeSiriWaveGlPool()
+  }
   const handle: FormatTransitionHandle = {
     cancel: () => {
       innerHandle.cancel()
@@ -2757,6 +2823,16 @@ function wrapRun(innerHandle: FormatTransitionHandle, teardown: () => void): Act
     finished: innerHandle.finished,
   }
   void innerHandle.finished.then(teardown, teardown)
+  if (performance.now() - startedAt >= FIRST_FRAME_LIMIT_MS) {
+    handle.settle()
+  } else {
+    resize?.observe(body)
+    doc.addEventListener("scroll", onScroll, true)
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      if (performance.now() - startedAt >= FIRST_FRAME_LIMIT_MS) handle.settle()
+    })
+  }
   return { handle, teardown }
 }
 
@@ -2773,6 +2849,7 @@ function startLanding(
   formatTransition: FormatTransitionStyle,
   theme: "light" | "dark",
 ): ActiveTransitionRun {
+  const startedAt = performance.now()
   const container = editorEl.closest<HTMLElement>(".bn-container")
   const bodyBox = body.getBoundingClientRect()
   const boxes = elements.map(element => element.getBoundingClientRect())
@@ -2840,7 +2917,7 @@ function startLanding(
     teardown()
     throw error
   }
-  return wrapRun(innerHandle, teardown)
+  return wrapRun(innerHandle, teardown, body, formatTransition, startedAt)
 }
 
 const UNDO_CHIP_DURATION_MS = 8000
