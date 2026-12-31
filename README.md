@@ -203,6 +203,7 @@ struct NotesTab: View {
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | What was tested; what was measured |
 | [docs/MIGRATION.md](docs/MIGRATION.md), [CHANGELOG.md](CHANGELOG.md) | Upgrade, downgrade, rollback; changes |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/HANDOFF.md](docs/HANDOFF.md), [docs/TESTING.md](docs/TESTING.md) | For people who change the package |
+| [docs/AUTO-FORMAT-MOTION.md](docs/AUTO-FORMAT-MOTION.md) | What the Auto Format animations must do, on the web and on iOS |
 | [ios/README.md](ios/README.md) | NotesUI, the Swift package for iOS 18 |
 | [AGENTS.md](AGENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md) | Rules for coding agents; how to contribute |
 
