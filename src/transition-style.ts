@@ -1,5 +1,5 @@
-/** The three canonical, content-only transition styles, in display order. */
-export const FORMAT_TRANSITION_STYLES = ["siri-wave", "gemini", "blueprint"] as const
+/** The canonical, content-only transition styles, in display order. */
+export const FORMAT_TRANSITION_STYLES = ["siri-wave", "gemini", "blueprint", "ink"] as const
 
 export type FormatTransitionStyle = (typeof FORMAT_TRANSITION_STYLES)[number]
 
@@ -23,7 +23,7 @@ export const DEFAULT_FORMAT_TRANSITION_STYLE: FormatTransitionStyle = "siri-wave
  * and an unknown or missing value falls back to the `"siri-wave"` default.
  */
 export function normalizeFormatTransitionStyle(style: unknown): FormatTransitionStyle {
-  if (style === "gemini" || style === "blueprint" || style === "siri-wave") return style
+  if (style === "ink" || style === "gemini" || style === "blueprint" || style === "siri-wave") return style
   return DEFAULT_FORMAT_TRANSITION_STYLE
 }
 

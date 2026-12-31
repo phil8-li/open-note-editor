@@ -68,6 +68,7 @@ test("the packed stylesheet survives Tailwind before the host resolves BlockNote
       ".bn-mantine", ".bn-editor", ".one-editor", ".one-note .bn-editor",
       ".one-sw-layer", ".one-sw-gl", ".one-sw-line", ".one-sw-word",
       ".one-gem-layer", ".one-gem-source-glyph", ".one-gem-content-bar",
+      ".one-ink-layer",
       ".one-bp-layer", ".one-bp-wire", ".one-bp-glyph-text",
       ".one-block-format-pill", ".one-format-pills", ".one-toolbar-sep", ".one-selection-format-btn",
     ]) {

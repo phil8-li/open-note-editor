@@ -1,0 +1,12 @@
+/* Critical placement is inline so a missing stylesheet never hides the note. */
+.one-ink-layer,
+.one-ink-layer * {
+  pointer-events: none;
+  user-select: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+.one-ink-layer { isolation: isolate; contain: style; }
+.one-ink-layer canvas { max-width: none; display: block; }

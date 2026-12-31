@@ -1,6 +1,7 @@
 @import url("@blocknote/mantine/style.css");
 @import url("./siri-wave-transition.css");
 @import url("./blueprint-transition.css");
+@import url("./ink-transition.css");
 @import url("./siri-transition.css");
 @import url("./gemini-transition.css");
 @import url("./waves-transition.css");
