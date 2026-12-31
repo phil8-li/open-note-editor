@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Automated Goal 9 repeat-test runner and side-by-side strip recorder for Motion Lab.
+ * Automated Motion Lab repeat-test runner and side-by-side strip recorder.
  *
  * Serves `.demo/` (run `npm run build:demo` first), opens `/motion-lab.html` in headless Chrome
  * with WebGL2 SwiftShader, and runs:
@@ -325,7 +325,7 @@ async function main() {
     }
     rmSync(sbsFramesDir, { recursive: true, force: true })
 
-    // Switch back to 1x + Vary on for real-speed Goal 9 sequences
+    // Switch back to 1x + Vary on for real-speed repeat-test sequences
     await evalJs(clickButtonJs("1×"))
     await evalJs(clickButtonJs("Vary"))
     await sleep(150)
@@ -374,7 +374,7 @@ async function main() {
       }
       if (repeatTiles.length) {
         const p = join(opts.out, `repeat20-checkpoints-${opts.theme}.png`)
-        await composeGrid(send, repeatTiles, `Goal 9 Repeat Test — 20 runs (2 s apart, ${opts.theme})`, p, 1920, 2)
+        await composeGrid(send, repeatTiles, `Motion Lab Repeat Test — 20 runs (2 s apart, ${opts.theme})`, p, 1920, 2)
       }
     }
 
@@ -413,7 +413,7 @@ async function main() {
       }
       if (tenTiles.length) {
         const p = join(opts.out, `ten-notes-checkpoints-${opts.theme}.png`)
-        await composeGrid(send, tenTiles, `Goal 9 — 10 Different Notes (1 s pause, ${opts.theme})`, p, 1920, 2)
+        await composeGrid(send, tenTiles, `Motion Lab Repeat Test — 10 Different Notes (1 s pause, ${opts.theme})`, p, 1920, 2)
       }
     }
 

@@ -27,7 +27,7 @@ function fallback(layer, rows) {
       el.textContent = word.text;
       Object.assign(el.style, { position: "absolute", left: `${r.x - line.box.x}px`, top: `${r.y - line.box.y}px`, fontFamily: t.fontFamily, fontWeight: t.fontWeight, fontStyle: t.fontStyle, fontSize: `${t.fontSize}px`, lineHeight: `${r.h}px`, letterSpacing: t.letterSpacing, textDecoration: t.textDecoration });
       group.appendChild(el);
-      const u = clamp((r.x + 0.5 * r.w - b.x) / b.w);
+      const u = clamp((r.x + 0.5 * r.w - b.x) / Math.max(1, b.w));
       const start = row.start + row.span * (row.rtl ? 1 - u : u);
       spans.push({ el, start });
     }
@@ -76,14 +76,21 @@ function startInkAnticipation(options) {
   const clock = options.scheduler ?? { now: () => view.performance.now(), requestFrame: (fn) => view.requestAnimationFrame(fn), cancelFrame: (id) => view.cancelAnimationFrame(Number(id)) };
   const start = clock.now();
   let frame;
+  let stopped = false;
   function tick() {
+    if (stopped) return;
+    frame = void 0;
     const t = clamp((clock.now() - start) / spec.INK_PRESS_MS);
     for (const { el, gain } of affected) ledger.setStyle(el, "-webkit-text-stroke-width", `${spec.INK_STROKE * gain * (1 - (1 - t) ** 3)}px`);
-    if (t < 1) frame = clock.requestFrame(tick);
+    if (t < 1 && !stopped) frame = clock.requestFrame(tick);
   }
   tick();
   function stop() {
-    clock.cancelFrame(frame);
+    stopped = true;
+    if (frame != null) {
+      clock.cancelFrame(frame);
+      frame = void 0;
+    }
     ledger.restoreAll();
   }
   return { update: signal.update, release() {
@@ -114,7 +121,7 @@ function watch(options, settle) {
   listen(view, "resize");
   const motion = view.matchMedia?.("(prefers-reduced-motion: reduce)");
   if (motion) listen(motion, "change");
-  if (view.MutationObserver) {
+  if (view.MutationObserver && target) {
     const observer = new view.MutationObserver(settle);
     observer.observe(target, { childList: true, characterData: true, subtree: true });
     cleanups.push(() => observer.disconnect());
@@ -201,7 +208,7 @@ function runInkTransform(options) {
   const dpr = Math.min(view.devicePixelRatio || 1, 3, 4096 / Math.max(atlasHeight, bounds.h + 24, bounds.w + 48));
   if (dpr < 0.7) return skip();
   const frame = { x: Math.floor(bounds.x) - 36, y: Math.floor(bounds.y) - 12, w: Math.ceil(bounds.w) + 48, h: Math.ceil(bounds.h) + 24 };
-  const dark = options.theme ? options.theme === "dark" : stage.closest?.('[data-theme="dark"],.dark') != null;
+  const dark = options.theme ? options.theme === "dark" : stage.closest?.('[data-theme="dark"],[data-color-scheme="dark"],.dark') != null || stage.closest?.('[data-theme="light"],[data-color-scheme="light"]') == null && Boolean(view.matchMedia?.("(prefers-color-scheme: dark)").matches);
   const color = style.color || (dark ? "rgb(240,240,240)" : "rgb(25,25,25)");
   const rgb = resolveInkRgb(doc, color, dark);
   const gain = spec.INK_PRESSURE_MIN + spec.INK_PRESSURE_GAIN * clamp(options.pressure ?? 0.5);
@@ -238,7 +245,7 @@ function runInkTransform(options) {
   }
   const kind = gl ? "webgl2" : "dom";
   layer.setAttribute("data-ink-renderer", kind);
-  if (clock.now() - start > spec.INK_FIRST_FRAME_MS) {
+  if (clock.now() - start >= spec.INK_FIRST_FRAME_MS) {
     renderer.dispose();
     return skip();
   }
@@ -281,7 +288,7 @@ function runInkTransform(options) {
     if (done) return;
     if (frameId != null && first) {
       first = false;
-      if (clock.now() - start > spec.INK_FIRST_FRAME_MS) return handle.settle();
+      if (clock.now() - start >= spec.INK_FIRST_FRAME_MS) return handle.settle();
     }
     const t = clamp((clock.now() - start) / durationMs);
     if (t >= 1 || !stage.isConnected) return handle.settle();

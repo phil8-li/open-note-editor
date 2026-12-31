@@ -32,6 +32,7 @@ export const TRANSITION_OPTIONS: readonly { value: FormatTransitionStyle; label:
   { value: "siri-wave", label: "Siri Wave" },
   { value: "gemini", label: "Gemini" },
   { value: "blueprint", label: "Blueprint" },
+  { value: "ink", label: "Ink" },
 ]
 
 export const ALIGNMENT_OPTIONS: readonly { value: TextJustifyMode; label: string }[] = [
