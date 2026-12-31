@@ -21,6 +21,7 @@ import { dirname, extname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { build } from "esbuild"
 import {
+  computeStaticNoiseMask,
   contrastMap,
   contrastRatio,
   countInkPixels,
@@ -935,6 +936,124 @@ const host = window.host = {
     }
   },
 
+  isEffectActive() {
+    if (!activeStage) return false
+    const { stage, rawWrap, formattedWrap } = activeStage
+    const isVisibleNode = el => {
+      if (!el || !el.isConnected) return false
+      const cs = getComputedStyle(el)
+      return cs.display !== "none" && cs.visibility !== "hidden" && parseFloat(cs.opacity || "1") > 0.002
+    }
+    const hasVisiblePaint = root => {
+      if (!isVisibleNode(root)) return false
+      if (root.tagName === "CANVAS" || root.tagName === "IMG") return true
+      // Walk descendants: a wrapper layer whose children/SVG shapes all faded to opacity 0 paints nothing.
+      const stack = [root]
+      while (stack.length) {
+        const el = stack.pop()
+        if (!isVisibleNode(el)) continue
+        const tag = el.tagName.toUpperCase()
+        if (tag === "CANVAS" || tag === "IMG" || tag === "LINE" || tag === "PATH" || tag === "RECT" || tag === "CIRCLE" || tag === "TEXT" || tag === "POLYLINE") {
+          const opAttr = el.getAttribute?.("opacity")
+          if (opAttr !== null && parseFloat(opAttr) <= 0.002) continue
+          return true
+        }
+        if (el.children.length === 0) {
+          const cs = getComputedStyle(el)
+          const hasBg = cs.backgroundColor && cs.backgroundColor !== "rgba(0, 0, 0, 0)" && cs.backgroundColor !== "transparent"
+          const hasBgImg = cs.backgroundImage && cs.backgroundImage !== "none"
+          const hasBorder = parseFloat(cs.borderTopWidth || "0") > 0 || parseFloat(cs.borderLeftWidth || "0") > 0
+          const hasText = Boolean(el.textContent && el.textContent.trim().length > 0)
+          if (hasBg || hasBgImg || hasBorder || hasText) return true
+        } else {
+          for (const c of el.children) stack.push(c)
+        }
+      }
+      return false
+    }
+    for (const child of stage.children) {
+      if (child === rawWrap || child === formattedWrap || child.tagName === "STYLE") continue
+      if (hasVisiblePaint(child)) return true
+    }
+    if (isVisibleNode(rawWrap) && parseFloat(getComputedStyle(rawWrap).opacity || "1") > 0.002) {
+      // Raw wrapper still visible while transitioning (only count if raw != hidden)
+      return true
+    }
+    const fmtCs = getComputedStyle(formattedWrap)
+    if (parseFloat(fmtCs.opacity || "1") < 0.998) return true
+    const mask = fmtCs.maskImage || fmtCs.webkitMaskImage || "none"
+    if (mask !== "none" && mask !== "") return true
+    if (formattedWrap.style.color || formattedWrap.style.getPropertyValue("--bn-colors-editor-text")) return true
+    if (formattedWrap.querySelector("[data-gem-block-tint]")) return true
+    if (formattedWrap.querySelector('[data-node-type="blockOuter"][style*="transform"]')) return true
+    return false
+  },
+
+  async probeLastEffectMs({ style, renderer, variant, seed, durationMs, origin }) {
+    this.mountStage(style)
+    const { stage, rawWrap, formattedWrap } = activeStage
+    const runner = resolveRunner(style, { renderer, variant, seed })
+    const clock = makeScheduler(8000)
+    const handle = runner.run({
+      stageEl: stage,
+      rawEl: rawWrap,
+      formattedEl: formattedWrap,
+      rawTranscript: cachedMeta.rawTranscript,
+      formattedBlocks: cachedMeta.transitionBlocks,
+      detectedLanguages: cachedMeta.languages,
+      theme: cachedMeta.theme,
+      durationMs,
+      origin: origin ?? { x: cachedMeta.clip.width * 0.5, y: 12, coordinateSpace: "stage" },
+      scheduler: clock.scheduler,
+    })
+    const dur = typeof handle.durationMs === "number" ? handle.durationMs : (durationMs ?? runner.defaultDurationMs)
+    let done = false
+    handle.finished.then(() => { done = true }, () => {})
+    clock.stepTo(0)
+    let lastActive = this.isEffectActive() ? 0 : null
+    // Scan at 2ms resolution; stop early if completed.
+    const step = 2
+    for (let ms = step; ms < dur && !done; ms += step) {
+      clock.stepTo(ms)
+      if (!done && this.isEffectActive()) lastActive = ms
+    }
+    if (!done) {
+      const endMs = Math.max(0, dur - 0.1)
+      clock.stepTo(endMs)
+      if (!done && this.isEffectActive()) lastActive = Number(endMs.toFixed(1))
+    }
+    handle.cancel()
+    this.teardownStage()
+    // Refine to 0.5ms around [lastActive, lastActive + step] with a second fast pass.
+    if (lastActive !== null && lastActive + step < dur) {
+      this.mountStage(style)
+      const clock2 = makeScheduler(9000)
+      const h2 = runner.run({
+        stageEl: activeStage.stage,
+        rawEl: activeStage.rawWrap,
+        formattedEl: activeStage.formattedWrap,
+        rawTranscript: cachedMeta.rawTranscript,
+        formattedBlocks: cachedMeta.transitionBlocks,
+        detectedLanguages: cachedMeta.languages,
+        theme: cachedMeta.theme,
+        durationMs,
+        origin: origin ?? { x: cachedMeta.clip.width * 0.5, y: 12, coordinateSpace: "stage" },
+        scheduler: clock2.scheduler,
+      })
+      let done2 = false
+      h2.finished.then(() => { done2 = true }, () => {})
+      clock2.stepTo(0)
+      if (lastActive > 0) clock2.stepTo(lastActive)
+      for (let ms = lastActive + 0.5; ms <= Math.min(dur - 0.1, lastActive + step) && !done2; ms += 0.5) {
+        clock2.stepTo(ms)
+        if (!done2 && this.isEffectActive()) lastActive = Number(ms.toFixed(1))
+      }
+      h2.cancel()
+      this.teardownStage()
+    }
+    return { durationMs: dur, lastVisibleEffectMs: lastActive }
+  },
+
   async stepDeterministic(elapsedMs) {
     if (!activeRun) throw new Error("No active run")
     const { clock } = activeRun
@@ -1460,8 +1579,14 @@ async function loadImg(url) {
 }
 async function postCanvas(canvas, outKey) {
   const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"))
-  const res = await fetch("/mem-out/" + encodeURIComponent(outKey), { method: "POST", body: blob })
-  if (!res.ok) throw new Error("Failed to post " + outKey)
+  if (!blob) throw new Error("canvas.toBlob returned null for " + outKey + " (" + canvas.width + "x" + canvas.height + ")")
+  const buf = await blob.arrayBuffer()
+  const res = await fetch("/mem-out/" + encodeURIComponent(outKey), {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream" },
+    body: buf,
+  })
+  if (!res.ok) throw new Error("Failed to post " + outKey + " status=" + res.status)
   return { width: canvas.width, height: canvas.height }
 }
 function drawHeader(ctx, width, title, subtitle, isDark) {
@@ -1579,7 +1704,7 @@ window.composeFinalCompare = async ({ title, subtitle, finalKey, liveKey, diffKe
   ctx.fillRect(0, 0, totalW, totalH)
   drawHeader(ctx, totalW, title, subtitle, true)
   const items = [
-    ["Final effect frame (99.9% pre-teardown)", fImg],
+    ["Last visible effect frame", fImg],
     ["Live settled formatted DOM", lImg],
     ["Amplified diff (cyan<=2, magenta<=16, red>16)", dImg],
   ]
@@ -2044,16 +2169,47 @@ async function runTarget(browser, opts, target) {
   })
   const clip = meta.clip
 
-  // Reference clean frames
+  // Reference clean frames + static-capture noise baseline (#73): 4 live + 4 static formatted captures
+  // with zero animation. Any pixel fluctuating > 0 is recorded; fail Check 8 if > 4 pixels flicker.
   await main.run(() => window.host.setStagePreview("live"))
   const liveCap = await captureClip(clip)
+  const staticLiveFrames = [liveCap.img]
+  for (let i = 0; i < 3; i++) {
+    await main.run(() => window.host.waitRealFrames(1))
+    staticLiveFrames.push((await captureClip(clip)).img)
+  }
   await main.run(() => window.host.setStagePreview("raw"))
   const rawCap = await captureClip(clip)
   await main.run(() => window.host.setStagePreview("formatted"))
   const stageCleanCap = await captureClip(clip)
+  const staticStageFrames = [stageCleanCap.img]
+  for (let i = 0; i < 5; i++) {
+    await main.run(() => window.host.waitRealFrames(1))
+    staticStageFrames.push((await captureClip(clip)).img)
+  }
+  const liveNoise = computeStaticNoiseMask(staticLiveFrames)
+  const stageNoise = computeStaticNoiseMask(staticStageFrames)
+  // Merge live and static-stage per-pixel flicker ranges (also check live vs stageClean for identical baseline).
+  const noiseRangeMap = new Uint8Array(liveCap.img.width * liveCap.img.height)
+  const noisyPixels = []
+  for (let p = 0; p < noiseRangeMap.length; p++) {
+    const r = Math.max(liveNoise.rangeMap[p] || 0, stageNoise.rangeMap[p] || 0)
+    if (r > 0) {
+      noiseRangeMap[p] = r
+      noisyPixels.push({ x: p % liveCap.img.width, y: Math.floor(p / liveCap.img.width), range: r })
+    }
+  }
+  const staticNoiseOk = noisyPixels.length <= 4
+  const activeNoiseMask = staticNoiseOk && noisyPixels.length > 0 ? noiseRangeMap : null
   await main.run(() => window.host.setStagePreview("live"))
 
-  // 1. Deterministic 12-frame strip + 99.5% & 99.9% pre-teardown capture
+  // 0. Probe exact lastVisibleEffectMs (to 0.5ms) so Check 8 never blindly samples after handoff!
+  const probe = await main.run(args => window.host.probeLastEffectMs(args), {
+    style, renderer, variant, seed, durationMs: opts.duration, origin: opts.origin,
+  })
+  const lastEffectMs = probe.lastVisibleEffectMs
+
+  // 1. Deterministic 12-frame strip + 88..99.9% + 6 frames around the TRUE handoff (monotonic order)
   const startInfo = await main.run(args => window.host.startDeterministic(args), {
     style, renderer, variant, seed, durationMs: opts.duration, origin: opts.origin,
   })
@@ -2064,38 +2220,90 @@ async function runTarget(browser, opts, target) {
   let pre999 = null
   let stateAt75 = null
 
-  // Include 88%..99.9% handoff stops right before 100% teardown in monotonic order (catches
-  // mid-handoff double-exposure weight shifts as well as the final frame before teardown).
-  const allPcts = [...new Set([...STRIP_PERCENTS.filter(p => p < 100), ...HANDOFF_PERCENTS])].sort((a, b) => a - b)
-  const stripSet = new Set(STRIP_PERCENTS)
-  const handoffSet = new Set(HANDOFF_PERCENTS)
-  const handoffCurve = []
+  const clampStop = ms => Number(Math.max(0, Math.min(durationMs - 0.1, ms)).toFixed(2))
+  const handoffOffsets = [-50, -33.3, -16.7, 0, 2, 16.7]
+  const anchorMs = lastEffectMs !== null ? lastEffectMs : Math.max(0, durationMs - 0.1)
+  const handoff6Specs = handoffOffsets.map(off => ({
+    offsetMs: off,
+    ms: clampStop(anchorMs + off),
+    tag: off === 0 ? "last" : (off > 0 ? `+${off}` : `${off}`),
+  }))
 
-  for (const pct of allPcts) {
-    const ms = pct === 99.9 ? Math.min(durationMs - 0.1, 0.999 * durationMs) : (pct / 100) * durationMs
+  // Collect all unique monotonic timestamps (ms) across strip, 88..99.9%, and true handoff window.
+  const allMsSet = new Set()
+  const stripMsMap = new Map()
+  for (const pct of STRIP_PERCENTS.filter(p => p < 100)) {
+    const ms = clampStop((pct / 100) * durationMs)
+    stripMsMap.set(pct, ms)
+    allMsSet.add(ms)
+  }
+  const curveMsMap = new Map()
+  for (const pct of HANDOFF_PERCENTS) {
+    const ms = pct === 99.9 ? clampStop(0.999 * durationMs) : clampStop((pct / 100) * durationMs)
+    curveMsMap.set(pct, ms)
+    allMsSet.add(ms)
+  }
+  for (const h of handoff6Specs) allMsSet.add(h.ms)
+  const sortedMs = [...allMsSet].sort((a, b) => a - b)
+
+  const capturedByMs = new Map()
+  for (const ms of sortedMs) {
     const st = await main.run(t => window.host.stepDeterministic(t), ms)
+    const active = await main.run(() => window.host.isEffectActive())
     const cap = await captureClip(clip)
+    capturedByMs.set(ms, { ms, ...cap, state: { ...st, effectActive: active } })
     if (firstChangeMs === null && ms > 0) {
       const dRaw = diffImages(cap.img, rawCap.img)
       if (dRaw.changedPixels > 0) firstChangeMs = Number(ms.toFixed(1))
     }
-    if (pct === 75) stateAt75 = st
-    if (stripSet.has(pct)) stripFrames.push({ pct, ms, ...cap, state: st })
-    if (handoffSet.has(pct)) {
-      const dLive = diffImages(cap.img, liveCap.img)
-      const dStage = diffImages(cap.img, stageCleanCap.img)
-      handoffCurve.push({
-        pct,
-        ms: Number(ms.toFixed(1)),
-        vsLiveMax: dLive.maxChannelDiff,
-        vsLivePx: dLive.changedPixels,
-        vsStageMax: dStage.maxChannelDiff,
-        vsStagePx: dStage.changedPixels,
-      })
-    }
-    if (pct === 99.5) pre995 = { ms, ...cap, state: st }
-    if (pct === 99.9) pre999 = { ms, ...cap, state: st }
   }
+
+  for (const pct of STRIP_PERCENTS.filter(p => p < 100)) {
+    const entry = capturedByMs.get(stripMsMap.get(pct))
+    if (pct === 75) stateAt75 = entry.state
+    stripFrames.push({ pct, ...entry })
+  }
+  const handoffCurve = []
+  for (const pct of HANDOFF_PERCENTS) {
+    const entry = capturedByMs.get(curveMsMap.get(pct))
+    const dLive = diffImages(entry.img, liveCap.img)
+    const dStage = diffImages(entry.img, stageCleanCap.img)
+    handoffCurve.push({
+      pct,
+      ms: Number(entry.ms.toFixed(1)),
+      effectActive: entry.state.effectActive,
+      vsLiveMax: dLive.maxChannelDiff,
+      vsLivePx: dLive.changedPixels,
+      vsStageMax: dStage.maxChannelDiff,
+      vsStagePx: dStage.changedPixels,
+    })
+    if (pct === 99.5) pre995 = entry
+    if (pct === 99.9) pre999 = entry
+  }
+
+  const handoffWindow6 = handoff6Specs.map(spec => {
+    const entry = capturedByMs.get(spec.ms)
+    const dLive = diffImages(entry.img, liveCap.img, { amplify: 14, makeHeatmap: true, noiseRangeMap: activeNoiseMask })
+    return {
+      offsetMs: spec.offsetMs,
+      tag: spec.tag,
+      ms: Number(spec.ms.toFixed(1)),
+      effectActive: entry.state.effectActive,
+      maxChannelDiff: dLive.maxChannelDiff,
+      rawMaxChannelDiff: dLive.rawMaxChannelDiff,
+      changedPixels: dLive.changedPixels,
+      rawChangedPixels: dLive.rawChangedPixels,
+      excludedHits: dLive.excludedHits,
+      maxDiffAt: dLive.maxDiffAt,
+      entry,
+      heatmap: dLive.heatmap,
+    }
+  })
+  const lastVisSample = handoffWindow6.find(h => h.offsetMs === 0)
+  const prev16Sample = handoffWindow6.find(h => h.offsetMs === -16.7)
+  // Per #66: over the last 4 frames (-50, -33.3, -16.7, 0), diffs must decay smoothly (no upward jump > 1/255).
+  const lead4 = handoffWindow6.filter(h => h.offsetMs <= 0).map(h => h.maxChannelDiff)
+  const smoothDecay = lead4.every((v, i) => i === 0 || v <= lead4[i - 1] + 1)
 
   await main.run(() => window.host.settleDeterministic())
   await main.run(() => window.host.teardownStage())
@@ -2119,12 +2327,12 @@ async function runTarget(browser, opts, target) {
     await main.run(() => window.host.teardownStage())
   }
 
-  // Exact Check 8 diffs
-  const diff995Live = diffImages(pre995.img, liveCap.img, { amplify: 14, makeHeatmap: false })
-  const diff999Live = diffImages(pre999.img, liveCap.img, { amplify: 14, makeHeatmap: true })
-  const diff999Stage = diffImages(pre999.img, stageCleanCap.img)
-  const diffStageLive = diffImages(stageCleanCap.img, liveCap.img)
-  const diffSettledLive = diffImages(settledCap.img, liveCap.img)
+  // Exact Check 8 diffs (excluding only statically flickering <= 4 pixels within their static range)
+  const diff995Live = diffImages(pre995.img, liveCap.img, { amplify: 14, makeHeatmap: false, noiseRangeMap: activeNoiseMask })
+  const diff999Live = diffImages(pre999.img, liveCap.img, { amplify: 14, makeHeatmap: true, noiseRangeMap: activeNoiseMask })
+  const diff999Stage = diffImages(pre999.img, stageCleanCap.img, { noiseRangeMap: activeNoiseMask })
+  const diffStageLive = diffImages(stageCleanCap.img, liveCap.img, { noiseRangeMap: activeNoiseMask })
+  const diffSettledLive = diffImages(settledCap.img, liveCap.img, { noiseRangeMap: activeNoiseMask })
   const handoffPeakVsLive = handoffCurve.reduce((best, cur) => (cur.vsLiveMax > best.vsLiveMax ? cur : best), { pct: 88, vsLiveMax: 0, vsLivePx: 0 })
   const handoffPeakVsStage = handoffCurve.reduce((best, cur) => (cur.vsStageMax > best.vsStageMax ? cur : best), { pct: 88, vsStageMax: 0, vsStagePx: 0 })
 
@@ -2161,7 +2369,7 @@ async function runTarget(browser, opts, target) {
     } : null
     await comp.run(spec => window.composeStrip(spec), {
       title: `${label}  —  style=${style} renderer=${startInfo.actualRenderer}${variant ? ` variant=${variant}` : ""} theme=${theme}`,
-      subtitle: `duration=${durationMs}ms | seed=${seed} | endDiff(99.9% vs live)=${diff999Live.maxChannelDiff}/255 (${diff999Live.changedPixels}px) | stageVsLive=${diffStageLive.maxChannelDiff}/255`,
+      subtitle: `dur=${durationMs}ms | lastEff=${anchorMs}ms (max=${lastVisSample.maxChannelDiff}, -16.7ms=${prev16Sample.maxChannelDiff}) | 99.9%=${diff999Live.maxChannelDiff}/255 | stageVsLive=${diffStageLive.maxChannelDiff}`,
       isDark: theme === "dark",
       frameKeys: keys,
       labels,
@@ -2207,24 +2415,57 @@ async function runTarget(browser, opts, target) {
     writeFileSync(diffsPath, memOut.get("diffs"))
     files.diffs = diffsPath
 
-    // Standalone final-vs-live comparison sheet
+    // Standalone final-vs-live comparison sheet anchored at the TRUE last visible effect frame!
     memIn.clear()
     memOut.clear()
-    memIn.set("final.png", pre999.png)
+    memIn.set("final.png", lastVisSample.entry.png)
     memIn.set("live.png", liveCap.png)
-    memIn.set("diff.png", encodePng(diff999Live.heatmap))
+    memIn.set("diff.png", encodePng(lastVisSample.heatmap))
     await comp.run(spec => window.composeFinalCompare(spec), {
-      title: `${label}  —  Check 8: Final Effect Frame vs Live DOM`,
-      subtitle: `99.9% vs live: max=${diff999Live.maxChannelDiff}/255 (${diff999Live.changedPixels}px) | 99.9% vs stage: max=${diff999Stage.maxChannelDiff}/255 | stage vs live: max=${diffStageLive.maxChannelDiff}/255`,
+      title: `${label}  —  Check 8: Last Visible Effect Frame (${lastVisSample.ms}ms) vs Live DOM`,
+      subtitle: `lastEff(${lastVisSample.ms}ms): max=${lastVisSample.maxChannelDiff}/255 (${lastVisSample.changedPixels}px) | -16.7ms(${prev16Sample.ms}ms): max=${prev16Sample.maxChannelDiff}/255 | 99.9%: ${diff999Live.maxChannelDiff}/255 | stageVsLive: ${diffStageLive.maxChannelDiff}/255`,
       finalKey: "final.png",
       liveKey: "live.png",
       diffKey: "diff.png",
-      maxDiffAt: diff999Live.maxChannelDiff > 0 ? diff999Live.maxDiffAt : null,
+      maxDiffAt: lastVisSample.maxChannelDiff > 0 ? lastVisSample.maxDiffAt : null,
       outKey: "final-cmp",
     })
     const finalCmpPath = join(opts.out, `${label}-final-diff.png`)
     writeFileSync(finalCmpPath, memOut.get("final-cmp"))
     files.finalDiff = finalCmpPath
+
+    // 6-frame handoff strip around lastVisibleEffectMs (6 raw frames + 6 amplified diffs vs live).
+    memIn.clear()
+    memOut.clear()
+    const hKeys = []
+    const hLabels = []
+    for (let i = 0; i < handoffWindow6.length; i++) {
+      const h = handoffWindow6[i]
+      const fk = `hf-${i}.png`
+      memIn.set(fk, h.entry.png)
+      hKeys.push(fk)
+      hLabels.push(`${h.tag}ms (${h.ms}ms) ${h.effectActive ? "ACTIVE" : "live"} max=${h.maxChannelDiff}`)
+    }
+    for (let i = 0; i < handoffWindow6.length; i++) {
+      const h = handoffWindow6[i]
+      const dk = `hd-${i}.png`
+      memIn.set(dk, encodePng(h.heatmap))
+      hKeys.push(dk)
+      hLabels.push(`diff ${h.tag}ms max=${h.maxChannelDiff} px=${h.changedPixels}`)
+    }
+    await comp.run(spec => window.composeStrip(spec), {
+      title: `${label}  —  Handoff 6-Frame Window around ${anchorMs}ms`,
+      subtitle: `lastVisibleEffectMs=${lastEffectMs}ms | last=${lastVisSample.maxChannelDiff}/255 | -16.7ms=${prev16Sample.maxChannelDiff}/255 | limit <= 2/255`,
+      isDark: theme === "dark",
+      frameKeys: hKeys,
+      labels: hLabels,
+      zoomRect: null,
+      liveKey: null,
+      outKey: "handoff6",
+    })
+    const handoff6Path = join(opts.out, `${label}-handoff-6.png`)
+    writeFileSync(handoff6Path, memOut.get("handoff6"))
+    files.handoff6 = handoff6Path
   }
 
   // 2. Dense 60fps capture for MP4 and/or Check 6 & 7 readability
@@ -2340,12 +2581,23 @@ async function runTarget(browser, opts, target) {
     firstChangeMs,
     stateAt75,
     endDiff: {
-      pass: diff999Live.maxChannelDiff <= 2,
-      pre995VsLive: { maxChannelDiff: diff995Live.maxChannelDiff, changedPixels: diff995Live.changedPixels },
-      pre999VsLive: { maxChannelDiff: diff999Live.maxChannelDiff, changedPixels: diff999Live.changedPixels, maxDiffAt: diff999Live.maxDiffAt },
-      pre999VsStageClean: { maxChannelDiff: diff999Stage.maxChannelDiff, changedPixels: diff999Stage.changedPixels },
-      stageCleanVsLive: { maxChannelDiff: diffStageLive.maxChannelDiff, changedPixels: diffStageLive.changedPixels },
-      settledVsLive: { maxChannelDiff: diffSettledLive.maxChannelDiff, changedPixels: diffSettledLive.changedPixels },
+      pass: staticNoiseOk
+        && lastEffectMs !== null
+        && lastVisSample.maxChannelDiff <= 2
+        && diff999Live.maxChannelDiff <= 2
+        && smoothDecay
+        && (style !== "ink" || prev16Sample.maxChannelDiff <= 2),
+      smoothDecay,
+      lastVisibleEffectMs: lastEffectMs,
+      lastVisibleVsLive: { ms: lastVisSample.ms, maxChannelDiff: lastVisSample.maxChannelDiff, rawMaxChannelDiff: lastVisSample.rawMaxChannelDiff, changedPixels: lastVisSample.changedPixels, rawChangedPixels: lastVisSample.rawChangedPixels, excludedHits: lastVisSample.excludedHits, maxDiffAt: lastVisSample.maxDiffAt, effectActive: lastVisSample.effectActive },
+      prev16msVsLive: { ms: prev16Sample.ms, maxChannelDiff: prev16Sample.maxChannelDiff, rawMaxChannelDiff: prev16Sample.rawMaxChannelDiff, changedPixels: prev16Sample.changedPixels, rawChangedPixels: prev16Sample.rawChangedPixels, excludedHits: prev16Sample.excludedHits, maxDiffAt: prev16Sample.maxDiffAt, effectActive: prev16Sample.effectActive },
+      handoffWindow6: handoffWindow6.map(({ offsetMs, tag, ms, effectActive, maxChannelDiff, rawMaxChannelDiff, changedPixels, excludedHits, maxDiffAt }) => ({ offsetMs, tag, ms, effectActive, maxChannelDiff, rawMaxChannelDiff, changedPixels, excludedHits, maxDiffAt })),
+      pre995VsLive: { maxChannelDiff: diff995Live.maxChannelDiff, rawMaxChannelDiff: diff995Live.rawMaxChannelDiff, changedPixels: diff995Live.changedPixels },
+      pre999VsLive: { maxChannelDiff: diff999Live.maxChannelDiff, rawMaxChannelDiff: diff999Live.rawMaxChannelDiff, changedPixels: diff999Live.changedPixels, maxDiffAt: diff999Live.maxDiffAt },
+      pre999VsStageClean: { maxChannelDiff: diff999Stage.maxChannelDiff, rawMaxChannelDiff: diff999Stage.rawMaxChannelDiff, changedPixels: diff999Stage.changedPixels },
+      stageCleanVsLive: { maxChannelDiff: diffStageLive.maxChannelDiff, rawMaxChannelDiff: diffStageLive.rawMaxChannelDiff, changedPixels: diffStageLive.changedPixels },
+      settledVsLive: { maxChannelDiff: diffSettledLive.maxChannelDiff, rawMaxChannelDiff: diffSettledLive.rawMaxChannelDiff, changedPixels: diffSettledLive.changedPixels },
+      excludedStaticNoisePixels: { count: noisyPixels.length, limit: 4, pass: staticNoiseOk, pixels: noisyPixels.slice(0, 32) },
       handoffPeak88To999VsLive: { pct: handoffPeakVsLive.pct, maxChannelDiff: handoffPeakVsLive.vsLiveMax, changedPixels: handoffPeakVsLive.vsLivePx },
       handoffPeak88To999VsStage: { pct: handoffPeakVsStage.pct, maxChannelDiff: handoffPeakVsStage.vsStageMax, changedPixels: handoffPeakVsStage.vsStagePx },
       handoffCurve88To999: handoffCurve,
@@ -2761,7 +3013,8 @@ async function main() {
       const res = await runTarget(browser, opts, target)
       results.push(res)
       const r6 = res.readability ? `unread=${res.readability.maxUnreadableMs}ms r75=${res.readability.allReadableAtPct}%` : ""
-      console.error(`[motion-record]   done ${target.label}: renderer=${res.actualRenderer} dur=${res.durationMs}ms first=${res.firstChangeMs}ms endDiff=${res.endDiff.pre999VsLive.maxChannelDiff}/255 (stageVsLive=${res.endDiff.stageCleanVsLive.maxChannelDiff}) ${r6} errors=${res.errors.length}`)
+      const nz = res.endDiff.excludedStaticNoisePixels
+      console.error(`[motion-record]   done ${target.label}: renderer=${res.actualRenderer} dur=${res.durationMs}ms first=${res.firstChangeMs}ms lastEff=${res.endDiff.lastVisibleEffectMs}ms (last=${res.endDiff.lastVisibleVsLive.maxChannelDiff}[raw=${res.endDiff.lastVisibleVsLive.rawMaxChannelDiff}], -16.7=${res.endDiff.prev16msVsLive.maxChannelDiff}, 99.9%=${res.endDiff.pre999VsLive.maxChannelDiff}, noise=${nz.count}px, pass=${res.endDiff.pass}) ${r6} errors=${res.errors.length}`)
     }
 
     let editorAudit = null

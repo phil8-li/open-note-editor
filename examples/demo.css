@@ -41,6 +41,20 @@ body { min-block-size: 100vh; margin: 0; background: var(--background); color: v
   flex-wrap: wrap;
   gap: calc(var(--spacing) * 1);
 }
+.demo-nav-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: var(--radius-md, 8px);
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  text-decoration: none;
+}
+.demo-nav-link:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
 .demo-chevron {
   transition: transform 150ms cubic-bezier(.22, 1, .36, 1);
 }

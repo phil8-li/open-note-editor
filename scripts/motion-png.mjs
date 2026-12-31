@@ -139,8 +139,34 @@ export function encodePng(img, level = 3) {
   return Buffer.concat([PNG_SIG, makeChunk("IHDR", ihdr), makeChunk("IDAT", compressed), makeChunk("IEND", Buffer.alloc(0))])
 }
 
+/** Computes per-pixel max RGB channel range across a stack of static identical-state captures. */
+export function computeStaticNoiseMask(frames) {
+  if (!frames.length) return { rangeMap: new Uint8Array(0), pixels: [] }
+  const { width, height } = frames[0]
+  const n = width * height
+  const rangeMap = new Uint8Array(n)
+  const pixels = []
+  for (let p = 0; p < n; p++) {
+    const i = p * 4
+    let rMin = 255, rMax = 0, gMin = 255, gMax = 0, bMin = 255, bMax = 0
+    for (let f = 0; f < frames.length; f++) {
+      const d = frames[f].data
+      const r = d[i], g = d[i + 1], b = d[i + 2]
+      if (r < rMin) rMin = r; if (r > rMax) rMax = r
+      if (g < gMin) gMin = g; if (g > gMax) gMax = g
+      if (b < bMin) bMin = b; if (b > bMax) bMax = b
+    }
+    const range = Math.max(rMax - rMin, gMax - gMin, bMax - bMin)
+    if (range > 0) {
+      rangeMap[p] = range
+      pixels.push({ x: p % width, y: Math.floor(p / width), range })
+    }
+  }
+  return { rangeMap, pixels }
+}
+
 /** Computes exact per-channel RGB diff metrics between two same-sized RGBA images (and optional amplified heatmap). */
-export function diffImages(a, b, { amplify = 12, makeHeatmap = false, rect = null } = {}) {
+export function diffImages(a, b, { amplify = 12, makeHeatmap = false, rect = null, noiseRangeMap = null } = {}) {
   const w = Math.min(a.width, b.width)
   const h = Math.min(a.height, b.height)
   const x0 = rect ? Math.max(0, Math.floor(rect.x)) : 0
@@ -152,19 +178,32 @@ export function diffImages(a, b, { amplify = 12, makeHeatmap = false, rect = nul
   const out = makeHeatmap ? new Uint8Array(rw * rh * 4) : null
 
   let maxChannelDiff = 0
+  let rawMaxChannelDiff = 0
   let maxX = x0, maxY = y0
   let changedPixels = 0
+  let rawChangedPixels = 0
+  let excludedHits = 0
   let sumAbs = 0
   const totalPixels = rw * rh
 
   for (let y = y0; y < y1; y++) {
     for (let x = x0; x < x1; x++) {
-      const ia = (y * a.width + x) * 4
+      const p = y * a.width + x
+      const ia = p * 4
       const ib = (y * b.width + x) * 4
       const dr = Math.abs(a.data[ia] - b.data[ib])
       const dg = Math.abs(a.data[ia + 1] - b.data[ib + 1])
       const db = Math.abs(a.data[ia + 2] - b.data[ib + 2])
-      const m = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db)
+      const rawM = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db)
+      if (rawM > 0) {
+        rawChangedPixels++
+        if (rawM > rawMaxChannelDiff) rawMaxChannelDiff = rawM
+      }
+      // Exclude a pixel ONLY if it already flickered in static control AND its diff stays within its static range.
+      const noiseRange = noiseRangeMap ? noiseRangeMap[p] : 0
+      const excluded = noiseRange > 0 && rawM > 0 && rawM <= noiseRange
+      if (excluded) excludedHits++
+      const m = excluded ? 0 : rawM
       if (m > 0) {
         changedPixels++
         sumAbs += (dr + dg + db) / 3
@@ -208,7 +247,10 @@ export function diffImages(a, b, { amplify = 12, makeHeatmap = false, rect = nul
 
   return {
     maxChannelDiff,
+    rawMaxChannelDiff,
     changedPixels,
+    rawChangedPixels,
+    excludedHits,
     totalPixels,
     changedRatio: totalPixels > 0 ? Number((changedPixels / totalPixels).toFixed(6)) : 0,
     meanAbsDiff: totalPixels > 0 ? Number((sumAbs / totalPixels).toFixed(4)) : 0,

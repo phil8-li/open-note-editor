@@ -60,6 +60,7 @@ const VOICE_SERVER = "http://127.0.0.1:8765"
 
 const TRANSITION_OPTIONS: readonly { value: FormatTransitionStyle; label: string }[] = [
   { value: "siri-wave", label: "Siri Wave" },
+  { value: "ink", label: "Ink" },
   { value: "gemini", label: "Gemini" },
   { value: "blueprint", label: "Blueprint" },
 ]
@@ -889,6 +890,7 @@ function Demo() {
       <div className="demo-header-row">
         <span className="demo-brand">Open Note Editor</span>
         <div className="demo-header-actions">
+          <a href="/motion-lab.html" className="demo-nav-link">Motion lab</a>
           <Button type="button" variant="ghost" className="demo-settings-toggle"
             aria-expanded={settingsOpen} aria-controls="demo-settings-panel"
             onClick={() => setSettingsOpen(open => !open)}>
