@@ -254,6 +254,7 @@ async function exportedNames(entry) {
 
 test("v2 entry points ship the Siri Wave engine, the content-transform engine, and the format detector", async () => {
   for (const [name, target] of [
+    ["./ink", { types: "./dist/ink-transition.d.ts", default: "./dist/ink-transition.js" }],
     ["./siri-wave", { types: "./dist/siri-wave-transition.d.ts", default: "./dist/siri-wave-transition.js" }],
     ["./content-transform", { types: "./dist/content-transform.d.ts", default: "./dist/content-transform.js" }],
     ["./format-detector", { types: "./dist/format-detector.d.ts", default: "./dist/format-detector.js" }],
@@ -264,7 +265,7 @@ test("v2 entry points ship the Siri Wave engine, the content-transform engine, a
   assert.ok(manifest.files.includes("src/siri-wave-transition.css"), "the packed tarball includes the Siri Wave stylesheet")
 
   // The engines are pure TS: no React, BlockNote, design-system or icon imports at all.
-  for (const entry of ["./siri-wave", "./gemini", "./blueprint", "./content-transform", "./format-detector", "./transitions"]) {
+  for (const entry of ["./siri-wave", "./gemini", "./blueprint", "./ink", "./content-transform", "./format-detector", "./transitions"]) {
     assert.deepEqual(await externalImports(entry), [], `${entry} has zero runtime dependencies`)
   }
 
@@ -273,8 +274,8 @@ test("v2 entry points ship the Siri Wave engine, the content-transform engine, a
   const detector = ["detectFormatOpportunities", "detectSelectionFormatOpportunity"]
   const dispatcher = ["runFormatTransition", "FORMAT_TRANSITION_STYLES", "normalizeFormatTransitionStyle", "startSiriWaveAnticipation"]
   const surfaces = {
-    ".": [...engine, ...content, ...detector, ...dispatcher, "NoteEditor"],
-    "./react": [...engine, ...content, ...detector, ...dispatcher],
+    ".": ["runInkTransform", "startInkAnticipation", ...engine, ...content, ...detector, ...dispatcher, "NoteEditor"],
+    "./react": ["runInkTransform", "startInkAnticipation", ...engine, ...content, ...detector, ...dispatcher],
     "./core": [...engine, ...content, ...detector, "createScopedNoteFormatTransaction", "createSelectionNoteFormatTransaction"],
   }
   for (const [entry, names] of Object.entries(surfaces)) {
@@ -297,7 +298,7 @@ test("the demo keeps on-demand features off the initial import graph", async () 
   const paths = [...initial].flatMap(path => Object.keys(metafile.outputs[path].inputs))
   assert.ok(paths.includes("src/note-editor.tsx"))
   for (const path of ["voice-mode.tsx", "voice-format.ts", "voice-runtime.tsx", "local-voice-provider.ts",
-    "content-transform.ts", "siri-wave-transition.ts", "gemini-transition.ts", "blueprint-transition.ts",
+    "content-transform.ts", "siri-wave-transition.ts", "gemini-transition.ts", "blueprint-transition.ts", "ink-transition.ts",
     "inert-editor-shell.ts", "format-tooltip.tsx", "block-menu.tsx", "selection-toolbar.tsx", "insert-menu.tsx",
     "link-toolbar.tsx", "color-menu.tsx"]) {
     assert.ok(metafile.inputs[`src/${path}`], `${path} should be reachable`)

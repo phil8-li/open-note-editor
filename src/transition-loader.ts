@@ -6,6 +6,7 @@ type Options = Omit<FormatTransitionRunOptions, "onPhaseChange">
 type Runner = (options: Options) => FormatTransitionHandle
 const engines: Partial<Record<FormatTransitionStyle, Runner>> = {}
 const pending: Partial<Record<FormatTransitionStyle, Promise<void>>> = {}
+export let ink: typeof import("./ink-transition.ts") | undefined
 export let siriWave: typeof import("./siri-wave-transition.ts") | undefined
 export let buildInertEditorShell: typeof import("./inert-editor-shell.ts").buildInertEditorShell
 
@@ -19,6 +20,10 @@ async function loadEngine(style: FormatTransitionStyle) {
     }
     case "gemini":
       engines[style] = (await import("./gemini-transition.ts")).runGeminiTransform
+      break
+    case "ink":
+      ink = await import("./ink-transition.ts")
+      engines[style] = ink.runInkTransform
       break
     case "blueprint":
       engines[style] = (await import("./blueprint-transition.ts")).runBlueprintTransform
