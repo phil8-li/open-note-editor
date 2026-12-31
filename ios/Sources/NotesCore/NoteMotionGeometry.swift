@@ -1,16 +1,16 @@
 import Foundation
 
 /// A bounded capture in points. Coordinates are viewport-relative, not document offsets.
-package struct NoteMotionGeometry: Equatable, Sendable {
-    package let width: Double
-    package let height: Double
-    package let scale: Double
-    package let margin: Double
-    package let pixelWidth: Int
-    package let pixelHeight: Int
+public struct NoteMotionGeometry: Equatable, Sendable {
+    public let width: Double
+    public let height: Double
+    public let scale: Double
+    public let margin: Double
+    public let pixelWidth: Int
+    public let pixelHeight: Int
 
     /// Leave space for two drawables, uploads, textures and an initial still. Reduce scale, not coverage.
-    package init?(width: Double, height: Double, screenScale: Double, margin: Double = NoteMotionSpec.motionCaptureMarginPt) {
+    public init?(width: Double, height: Double, screenScale: Double, margin: Double = NoteMotionSpec.motionCaptureMarginPt) {
         guard width.isFinite, height.isFinite, screenScale.isFinite,
               width > 0, height > 0, screenScale > 0, margin.isFinite, margin >= 0 else { return nil }
         let padded = height + 2 * margin
@@ -27,13 +27,13 @@ package struct NoteMotionGeometry: Equatable, Sendable {
 }
 
 /// A wave crosses occupied word bounds, not the full width of the paragraph or the editor.
-package struct NoteMotionField: Equatable, Sendable {
-    package let origin: NoteMotionPoint
-    package let minimum: Double
-    package let span: Double
-    package let crest: Double
+public struct NoteMotionField: Equatable, Sendable {
+    public let origin: NoteMotionPoint
+    public let minimum: Double
+    public let span: Double
+    public let crest: Double
 
-    package init?(words: [NoteMotionRect], origin: NoteMotionPoint?, aspect: Double = NoteMotionSpec.siriWaveAspect) {
+    public init?(words: [NoteMotionRect], origin: NoteMotionPoint?, aspect: Double = NoteMotionSpec.siriWaveAspect) {
         guard !words.isEmpty, aspect > 0 else { return nil }
         var left = Double.infinity, top = Double.infinity, right = -Double.infinity
         for word in words {

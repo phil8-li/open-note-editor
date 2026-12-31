@@ -46,6 +46,7 @@ public struct NoteTextEditor: UIViewRepresentable {
                                                isEditable: isEditable, traits: UITraitCollection.current)
         let view = controller.makeView()
         controller.motion?.style = transitionStyle
+        controller.motion?.inkColor = UIColor(context.environment.notesTheme.primaryText)
         update(controller)
         controller.sync()
         controller.observe()
@@ -122,6 +123,8 @@ public struct NoteEditorSelection {
     }
 
     public func cancelFormatPress() { controller?.motion?.endPress(cancelled: true) }
+
+    func endFormatPress() { controller?.motion?.endPress(cancelled: false) }
 
     /// Call before committing the format. A failed or abandoned transaction must call `cancelFormatTransition()`.
     public func prepareFormatTransition() {
@@ -456,6 +459,7 @@ final class NoteTextView: UITextView {
     func updateLook(theme: NotesTheme, strings: NotesStrings, isEditable: Bool) {
         renderer.theme = theme
         renderer.strings = strings
+        motion?.inkColor = UIColor(theme.primaryText)
         guard let textView else { return }
         if renderer.isEditable != isEditable {
             renderer.isEditable = isEditable
@@ -508,7 +512,7 @@ final class NoteTextView: UITextView {
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        if motion?.isRunning == true { motion?.cancel() }
+        if motion?.isRunning == true, motion?.isSuppressingScrollCancel != true { motion?.cancel() }
         rememberTop()
         reportTitle()
     }
@@ -608,13 +612,26 @@ final class NoteTextView: UITextView {
         cancelHeadingHighlight()
         let old = projection, next = currentProjection
         let before = textView.selectedRange
+        let preservedOffset = motion?.hasPreparedCapture == true ? textView.contentOffset : nil
         let kept = wanted ?? old.selection(from: before.location, to: before.location + before.length)
         let promoted = lastRevision == .max ? [] : NoteHeadingTransition.promotedBlockIDs(from: old, to: next)
         projection = next
         lastRevision = session.revision
         lastSyncedPromotions = promoted.isEmpty ? nil : (revision: lastRevision, ids: promoted)
         if textView.textStorage.length != old.length { reset() } else if let change = next.textChange(from: old) { replace(change) }
-        if let kept, let a = next.offset(of: kept.anchor), let b = next.offset(of: kept.head) {
+        if let preservedOffset, let motion {
+            motion.withSelectionRestoreGuard {
+                textView.layoutIfNeeded()
+                if let kept, let a = next.offset(of: kept.anchor), let b = next.offset(of: kept.head) {
+                    select(min(a, b), max(a, b))
+                } else {
+                    select(min(before.location, next.length), min(before.location, next.length))
+                }
+                if textView.contentOffset != preservedOffset { textView.setContentOffset(preservedOffset, animated: false) }
+                textView.layoutIfNeeded()
+                if textView.contentOffset != preservedOffset { textView.setContentOffset(preservedOffset, animated: false) }
+            }
+        } else if let kept, let a = next.offset(of: kept.anchor), let b = next.offset(of: kept.head) {
             select(min(a, b), max(a, b))
         } else {
             select(min(before.location, next.length), min(before.location, next.length))

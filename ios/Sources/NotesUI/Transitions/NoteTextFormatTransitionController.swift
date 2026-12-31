@@ -23,41 +23,130 @@ extension View {
     }
 }
 
+/// Holds UIKit/CoreAnimation handles released during `finish()` or `deinit`.
+/// Only accessed on the main actor while alive, and uniquely owned in `deinit`.
+private final class MotionCleanupHandles: @unchecked Sendable {
+    weak var textView: UITextView?
+    var overlay: UIView?
+    var mask: CALayer?
+    var displayLink: CADisplayLink?
+    var touch: UIGestureRecognizer?
+    var anticipation: CALayer?
+    var boundsObservation: NSKeyValueObservation?
+}
+
 /// Plays a content-only format on an existing TextKit 2 view. Does not take over the delegate,
 /// move the keyboard, or write presentation attributes into the document's text storage.
 @MainActor public final class NoteTextFormatTransitionController: NSObject {
     public var style: NoteFormatTransitionStyle
-    public var isRunning: Bool { overlay != nil }
-    private weak var textView: UITextView?
+    public var isRunning: Bool { handles.overlay != nil }
+    var hasPreparedCapture: Bool { prepared != nil }
+    var isSuppressingScrollCancel: Bool { isRestoringSelection }
+    var inkColor: UIColor?
+
+    private let handles = MotionCleanupHandles()
     private weak var initialWindow: UIWindow?
     private var prepared: MotionCapture?
-    private var overlay: UIView?
-    private var mask: CALayer?
     private var still: CALayer?
     private var live: CALayer?
     private var worker: MotionMetalWorker?
-    private var displayLink: CADisplayLink?
-    private var touch: FormatTouch?
     private var initialBounds = CGRect.zero
     private var start: CFTimeInterval = 0
     private var durationMs = 0.0
     private var started = false
     private var reduced = false
+    private var isRestoringSelection = false
     private var completion: (@MainActor () -> Void)?
     private var unavailable: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
     private var origin: CGPoint?
     private var pressure = 0.5
     private var press = NoteMotionPressSession()
     private var calibration = NoteMotionPressCalibration()
-    private var anticipation: CALayer?
     private var generation = 0
     var reduceMotion = { @MainActor in UIAccessibility.isReduceMotionEnabled }
     var deviceProvider: () -> (any MTLDevice)? = { MTLCreateSystemDefaultDevice() }
     var fallback: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
 
     public init(textView: UITextView, style: NoteFormatTransitionStyle = .siriWave) {
-        self.textView = textView
         self.style = style
+        super.init()
+        handles.textView = textView
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        let handles = self.handles
+        handles.boundsObservation?.invalidate()
+        handles.boundsObservation = nil
+        if handles.displayLink != nil || handles.anticipation != nil || handles.overlay != nil
+            || handles.mask != nil || handles.touch != nil {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    handles.displayLink?.invalidate()
+                    handles.anticipation?.removeFromSuperlayer()
+                    if let touch = handles.touch { handles.textView?.removeGestureRecognizer(touch) }
+                    if let mask = handles.mask, handles.textView?.layer.mask === mask { handles.textView?.layer.mask = nil }
+                    handles.overlay?.removeFromSuperview()
+                }
+            } else {
+                Task { @MainActor in
+                    handles.displayLink?.invalidate()
+                    handles.anticipation?.removeFromSuperlayer()
+                    if let touch = handles.touch { handles.textView?.removeGestureRecognizer(touch) }
+                    if let mask = handles.mask, handles.textView?.layer.mask === mask { handles.textView?.layer.mask = nil }
+                    handles.overlay?.removeFromSuperview()
+                }
+            }
+        }
+    }
+
+    func withSelectionRestoreGuard(_ body: () -> Void) {
+        let wasRestoring = isRestoringSelection
+        isRestoringSelection = true
+        defer { isRestoringSelection = wasRestoring }
+        body()
+    }
+
+    private func resolvedInkColor(for view: UITextView) -> UIColor {
+        if let inkColor { return inkColor.resolvedColor(with: view.traitCollection) }
+        let storage = view.textStorage
+        if storage.length > 0 {
+            var found: UIColor?
+            storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, _, stop in
+                if attrs[.link] == nil, let color = attrs[.foregroundColor] as? UIColor {
+                    found = color
+                    stop.pointee = true
+                }
+            }
+            if let found { return found.resolvedColor(with: view.traitCollection) }
+        }
+        if let typing = view.typingAttributes[.foregroundColor] as? UIColor {
+            return typing.resolvedColor(with: view.traitCollection)
+        }
+        return (view.textColor ?? .label).resolvedColor(with: view.traitCollection)
+    }
+
+    private func srgbComponents(of color: UIColor, traits: UITraitCollection) -> SIMD3<Float> {
+        let resolved = color.resolvedColor(with: traits)
+        if let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+           let converted = resolved.cgColor.converted(to: srgb, intent: .defaultIntent, options: nil),
+           let comps = converted.components, comps.count >= 3 {
+            return SIMD3(
+                Float(NoteMotionMath.clamp01(Double(comps[0]))),
+                Float(NoteMotionMath.clamp01(Double(comps[1]))),
+                Float(NoteMotionMath.clamp01(Double(comps[2])))
+            )
+        }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        if resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            return SIMD3(
+                Float(NoteMotionMath.clamp01(Double(r))),
+                Float(NoteMotionMath.clamp01(Double(g))),
+                Float(NoteMotionMath.clamp01(Double(b)))
+            )
+        }
+        let fallback: Float = traits.userInterfaceStyle == .dark ? 1 : 0
+        return SIMD3(fallback, fallback, fallback)
     }
 
     /// Pass a point in the text view's coordinate system. A cancelled press is never learned.
@@ -65,20 +154,21 @@ extension View {
         cancel()
         origin = point
         press.begin(atMs: CACurrentMediaTime() * 1000, radiusPt: radius, force: force)
-        guard let view = textView, !reduceMotion(), let capture = MotionCapture.read(view, projection: nil),
+        guard let view = handles.textView, !reduceMotion(), let capture = MotionCapture.read(view, projection: nil),
               let image = capture.image() else { return }
         let copy = CALayer()
         copy.frame = CGRect(origin: capture.origin, size: CGSize(width: capture.geometry.width, height: capture.geometry.height))
         copy.contents = image
         let clip = CAShapeLayer()
-        let radius = NoteMotionSpec.inkPressRadius
-        clip.path = UIBezierPath(ovalIn: CGRect(x: point.x - capture.origin.x - radius, y: point.y - capture.origin.y - radius,
-                                                width: 2 * radius, height: 2 * radius)).cgPath
+        let clipRadius = NoteMotionSpec.inkPressRadius
+        clip.path = UIBezierPath(ovalIn: CGRect(x: point.x - capture.origin.x - clipRadius, y: point.y - capture.origin.y - clipRadius,
+                                                width: 2 * clipRadius, height: 2 * clipRadius)).cgPath
         copy.mask = clip
         if style == .ink {
             // Symmetric dilation never moves the glyphs. The mask keeps it local to the touch.
+            let rgb = srgbComponents(of: resolvedInkColor(for: view), traits: view.traitCollection)
             copy.shadowOffset = .zero
-            copy.shadowColor = (view.textColor ?? .label).resolvedColor(with: view.traitCollection).cgColor
+            copy.shadowColor = UIColor(red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1).cgColor
             copy.shadowRadius = NoteMotionSpec.inkStroke
             copy.shadowOpacity = 1
         }
@@ -89,39 +179,46 @@ extension View {
         rise.duration = NoteMotionSpec.motionPressRiseMs / 1000
         copy.add(rise, forKey: "gather")
         view.layer.addSublayer(copy)
-        anticipation = copy
+        handles.anticipation = copy
     }
 
     public func endPress(cancelled: Bool = false) {
-        anticipation?.removeFromSuperlayer()
-        anticipation = nil
-        if cancelled, press.startedAtMs != nil {
+        handles.anticipation?.removeFromSuperlayer()
+        handles.anticipation = nil
+        if cancelled {
             origin = nil
             pressure = 0.5
-            press.cancel()
+            if press.startedAtMs != nil { press.cancel() }
         } else if press.startedAtMs != nil {
             pressure = press.release(atMs: CACurrentMediaTime() * 1000, calibration: &calibration)
         }
     }
 
     /// Applies one host-owned transaction synchronously. An unavailable renderer never prevents the edit.
-    /// Preserves the original selection when it still fits in the updated document.
+    /// Preserves the original selection and scroll position when they still fit in the updated document.
     public func perform(in range: NSRange? = nil, origin: CGPoint? = nil, seed: UInt32 = .random(in: .min ... .max),
                         changes: () throws -> Void, completion: @escaping @MainActor () -> Void = {}) rethrows {
-        guard let view = textView, view.markedTextRange == nil else { try changes(); completion(); return }
+        guard let view = handles.textView, view.markedTextRange == nil else { try changes(); completion(); return }
         let offset = view.contentOffset, selection = view.selectedRange
         prepare(projection: nil, range: range)
         if let origin { self.origin = origin }
         do { try changes() } catch { cancel(); throw error }
-        if NSMaxRange(selection) <= view.textStorage.length, view.selectedRange != selection { view.selectedRange = selection }
-        view.setContentOffset(offset, animated: false)
+        withSelectionRestoreGuard {
+            view.layoutIfNeeded()
+            if NSMaxRange(selection) <= view.textStorage.length, view.selectedRange != selection {
+                view.selectedRange = selection
+            }
+            if view.contentOffset != offset { view.setContentOffset(offset, animated: false) }
+            view.layoutIfNeeded()
+            if view.contentOffset != offset { view.setContentOffset(offset, animated: false) }
+        }
         play(projection: nil, range: range, seed: seed, completion: completion)
     }
 
     func prepare(projection: NoteEditorProjection?, range: NSRange? = nil) {
         finish()
         endPress()
-        guard let view = textView, view.markedTextRange == nil, view.window != nil else { return }
+        guard let view = handles.textView, view.markedTextRange == nil, view.window != nil else { return }
         prepared = MotionCapture.read(view, projection: projection, range: range)
     }
 
@@ -133,8 +230,14 @@ extension View {
         origin = nil
         pressure = 0.5
         start = CACurrentMediaTime()
-        guard let view = textView, let parent = view.superview, let window = view.window,
+        guard let view = handles.textView, let parent = view.superview, let window = view.window,
               view.markedTextRange == nil, view.layer.mask == nil, let source else { completion(); return }
+        reduced = reduceMotion()
+        let device = reduced ? nil : deviceProvider()
+        if !reduced && device == nil {
+            if let onFailure { onFailure(completion) } else { completion() }
+            return
+        }
         view.layoutIfNeeded()
         guard let target = MotionCapture.read(view, projection: projection, range: range),
               target.geometry == source.geometry, target.origin == source.origin, let image = source.image() else { completion(); return }
@@ -142,12 +245,6 @@ extension View {
         let words = (source.lines + target.lines).flatMap(\.words)
         guard let field = NoteMotionField(words: words, origin: point),
               !NoteMotionMath.shouldSkipFirstFrame(elapsedMs: (CACurrentMediaTime() - start) * 1000) else { completion(); return }
-        reduced = reduceMotion()
-        let device = reduced ? nil : deviceProvider()
-        if !reduced && device == nil {
-            if let onFailure { onFailure(completion) } else { completion() }
-            return
-        }
         let bounds = view.bounds
         initialBounds = bounds
         initialWindow = window
@@ -183,11 +280,11 @@ extension View {
         hidden.fillRule = .evenOdd
         mask.addSublayer(hidden)
         mask.addSublayer(reveal)
-        self.mask = mask
+        handles.mask = mask
         live = reveal
         view.layer.mask = mask
         parent.insertSubview(canvas, aboveSubview: view)
-        overlay = canvas
+        handles.overlay = canvas
         if let device {
             let metal = CAMetalLayer()
             metal.device = device
@@ -200,26 +297,29 @@ extension View {
             metal.drawableSize = CGSize(width: CGFloat(g.pixelWidth), height: CGFloat(g.pixelHeight))
             canvas.layer.addSublayer(metal)
             let dark = view.traitCollection.userInterfaceStyle == .dark
-            let color = (view.textColor ?? UIColor.label).resolvedColor(with: view.traitCollection)
-            var r: CGFloat = 0, green: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-            color.getRed(&r, green: &green, blue: &b, alpha: &a)
+            let rgb = srgbComponents(of: resolvedInkColor(for: view), traits: view.traitCollection)
             var scene = MotionScene(style: style,
                 viewport: SIMD4(Float(g.width), Float(g.height), Float(g.scale), dark ? 1 : 0),
                 field: SIMD4(Float(field.origin.x), Float(field.origin.y), Float(field.minimum), Float(field.span)),
-                ink: SIMD4(Float(r), Float(green), Float(b), Float(field.crest)),
+                ink: SIMD4(rgb.x, rgb.y, rgb.z, Float(field.crest)),
                 gain: Float(NoteMotionSiriWave.crestGain(pressure: strength)), seed: seed)
             scene.speed = NoteMotionSiriWave.frontSpeed(pressure: strength)
-            if style == .ink { scene.prepareInk(source, target, field: field, pressure: strength) }
+            if style == .ink {
+                let deviceMaxTex = (device.supportsFamily(.apple3) || device.supportsFamily(.mac2)) ? 16384
+                    : (device.supportsFamily(.apple2) ? 8192 : 4096)
+                scene.prepareInk(source, target, field: field, pressure: strength, maxTextureHeight: min(deviceMaxTex, 8192))
+            }
             if style == .blueprint { scene.prepareBlueprint(source, target) }
             worker = MotionMetalWorker(layer: metal, scene: scene, source: source, target: target)
         }
         started = reduced
         generation += 1
         observe(view)
-        let link = CADisplayLink(target: self, selector: #selector(displayTick(_:)))
+        let proxy = MotionDisplayLinkProxy(owner: self)
+        let link = CADisplayLink(target: proxy, selector: #selector(MotionDisplayLinkProxy.step(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
-        displayLink = link
+        handles.displayLink = link
         tick()
     }
 
@@ -229,10 +329,19 @@ extension View {
         touch.cancelsTouchesInView = false
         touch.delaysTouchesBegan = false
         view.addGestureRecognizer(touch)
-        self.touch = touch
+        handles.touch = touch
+        handles.boundsObservation = view.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isRunning, !self.isRestoringSelection,
+                      let current = self.handles.textView?.bounds, current != self.initialBounds else { return }
+                self.cancel()
+            }
+        }
         let center = NotificationCenter.default
         for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
-                     UIWindow.didBecomeKeyNotification, UIAccessibility.reduceMotionStatusDidChangeNotification] {
+                     UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification,
+                     UIScene.willConnectNotification, UIWindow.didBecomeKeyNotification,
+                     UIAccessibility.reduceMotionStatusDidChangeNotification] {
             center.addObserver(self, selector: #selector(interrupted(_:)), name: name, object: nil)
         }
         center.addObserver(self, selector: #selector(interrupted(_:)), name: UITextView.textDidChangeNotification, object: view)
@@ -240,11 +349,10 @@ extension View {
     }
 
     @objc private func interrupted(_ notification: Notification) { cancel() }
-    @objc private func displayTick(_ link: CADisplayLink) { tick() }
 
-    private func tick() {
-        guard let view = textView, view.window === initialWindow, view.window != nil, view.markedTextRange == nil,
-              view.bounds == initialBounds, overlay?.superview === view.superview else { finish(); return }
+    fileprivate func tick() {
+        guard let view = handles.textView, view.window === initialWindow, view.window != nil, view.markedTextRange == nil,
+              view.bounds == initialBounds, handles.overlay?.superview === view.superview else { finish(); return }
         let ms = (CACurrentMediaTime() - start) * 1000
         let t = min(1, ms / durationMs)
         guard t < 1, started || ms < style.firstFrameSkipMs else { finish(); return }
@@ -262,30 +370,35 @@ extension View {
         if transfer > 0 {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            overlay?.layer.opacity = Float(1 - transfer)
+            handles.overlay?.layer.opacity = Float(1 - transfer)
             live?.opacity = Float(transfer)
             CATransaction.commit()
         }
         guard transfer < 1 else { return }
         let token = generation
-        worker?.submit(progress: t) { [weak self] success in
+        worker?.submit(progress: t) { [weak self] outcome in
             guard let self, self.generation == token else { return }
-            guard success else {
+            switch outcome {
+            case .dropped:
+                return
+            case .failed:
                 if !self.started, let fallback = self.unavailable, let done = self.completion {
                     self.completion = nil
                     self.finish()
                     fallback(done)
-                } else { self.finish() }
-                return
-            }
-            if !self.started {
-                guard (CACurrentMediaTime() - self.start) * 1000 < self.style.firstFrameSkipMs else {
+                } else {
                     self.finish()
-                    return
                 }
-                self.started = true
-                self.still?.removeFromSuperlayer()
-                self.still = nil
+            case .rendered:
+                if !self.started {
+                    guard (CACurrentMediaTime() - self.start) * 1000 < self.style.firstFrameSkipMs else {
+                        self.finish()
+                        return
+                    }
+                    self.started = true
+                    self.still?.removeFromSuperlayer()
+                    self.still = nil
+                }
             }
         }
     }
@@ -302,22 +415,40 @@ extension View {
 
     private func finish() {
         generation += 1
-        displayLink?.invalidate()
-        displayLink = nil
+        handles.boundsObservation?.invalidate()
+        handles.boundsObservation = nil
+        handles.displayLink?.invalidate()
+        handles.displayLink = nil
         NotificationCenter.default.removeObserver(self)
-        if let touch { textView?.removeGestureRecognizer(touch) }
-        touch = nil
-        if let mask, textView?.layer.mask === mask { textView?.layer.mask = nil }
-        overlay?.removeFromSuperview()
-        overlay = nil
+        if let touch = handles.touch { handles.textView?.removeGestureRecognizer(touch) }
+        handles.touch = nil
+        if let mask = handles.mask, handles.textView?.layer.mask === mask { handles.textView?.layer.mask = nil }
+        handles.overlay?.removeFromSuperview()
+        handles.overlay = nil
         worker = nil
-        mask = nil
+        handles.mask = nil
         still = nil
         live = nil
         let callback = completion
         completion = nil
         unavailable = nil
         callback?()
+    }
+}
+
+@MainActor private final class MotionDisplayLinkProxy: NSObject {
+    weak var owner: NoteTextFormatTransitionController?
+
+    init(owner: NoteTextFormatTransitionController) {
+        self.owner = owner
+    }
+
+    @objc func step(_ link: CADisplayLink) {
+        guard let owner else {
+            link.invalidate()
+            return
+        }
+        owner.tick()
     }
 }
 

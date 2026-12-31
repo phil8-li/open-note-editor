@@ -265,7 +265,7 @@ import Observation
     }
 
     /// Let a presentation defer only the success message. The edit and the undo mark are immediate.
-    package func confirmFormat(onApplied: @MainActor (NotesFeedback) -> Void) async -> Bool {
+    public func confirmFormat(onApplied: @MainActor (NotesFeedback) -> Void) async -> Bool {
         do { try await format.confirm() } catch {
             // A second tap or a cancel is no failure.
             if let error = error as? NoteFormatError { send(.error, strings.text(for: error, service: format.serviceFailure)) }

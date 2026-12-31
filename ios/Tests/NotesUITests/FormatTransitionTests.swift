@@ -71,6 +71,78 @@ import XCTest
         XCTAssertFalse(control.isRunning)
         XCTAssertNil(view.layer.mask)
     }
+
+    func testActiveTransitionCancelsOnScroll() {
+        let (window, view, control) = editor()
+        defer { window.isHidden = true }
+        view.text = (0..<60).map { "Line \($0): Garden notes with mint and thyme." }.joined(separator: "\n")
+        view.layoutIfNeeded()
+        control.reduceMotion = { true }
+        control.perform(changes: { view.font = .boldSystemFont(ofSize: 18) })
+        XCTAssertTrue(control.isRunning)
+        view.setContentOffset(CGPoint(x: 0, y: 48), animated: false)
+        XCTAssertFalse(control.isRunning)
+        XCTAssertNil(view.layer.mask)
+    }
+
+    func testSceneDeactivationCancelsImmediately() {
+        let (window, view, control) = editor()
+        defer { window.isHidden = true }
+        control.reduceMotion = { true }
+        for name in [UIScene.willDeactivateNotification, UIScene.didEnterBackgroundNotification, UIScene.willConnectNotification] {
+            control.perform(changes: { view.font = .boldSystemFont(ofSize: 18) })
+            XCTAssertTrue(control.isRunning)
+            NotificationCenter.default.post(name: name, object: nil)
+            XCTAssertFalse(control.isRunning)
+            XCTAssertNil(view.layer.mask)
+        }
+    }
+
+    func testScrolledDocumentRestoresSelectionAndOffsetWithoutCancelling() {
+        let (window, view, control) = editor()
+        defer { window.isHidden = true }
+        let longText = (0..<80).map { "Paragraph \($0): Fresh basil, rosemary, and parsley." }.joined(separator: "\n")
+        view.text = longText
+        view.layoutIfNeeded()
+        let savedOffset = CGPoint(x: 0, y: 180)
+        let savedSelection = NSRange(location: 4, length: 5)
+        view.setContentOffset(savedOffset, animated: false)
+        view.selectedRange = savedSelection
+        view.setContentOffset(savedOffset, animated: false)
+        view.layoutIfNeeded()
+        control.reduceMotion = { true }
+        control.perform(changes: {
+            view.text = longText.replacingOccurrences(of: "Paragraph 0", with: "Heading 0")
+        })
+        XCTAssertTrue(control.isRunning)
+        XCTAssertEqual(view.selectedRange, savedSelection)
+        XCTAssertEqual(view.contentOffset.y, savedOffset.y, accuracy: 1)
+        control.cancel()
+        XCTAssertFalse(control.isRunning)
+        XCTAssertNil(view.layer.mask)
+    }
+
+    func testFiftyRapidRunsLeaveNoResidualState() {
+        let (window, view, control) = editor()
+        defer { window.isHidden = true }
+        control.reduceMotion = { true }
+        let baseSubviews = view.superview?.subviews.count ?? 0
+        let baseSublayers = view.layer.sublayers?.count ?? 0
+        let styles = NoteFormatTransitionStyle.allCases
+        var completions = 0
+        for run in 0..<50 {
+            control.style = styles[run % styles.count]
+            let size: CGFloat = run.isMultiple(of: 2) ? 18 : 16
+            control.perform(changes: { view.font = .systemFont(ofSize: size) }, completion: { completions += 1 })
+            if run.isMultiple(of: 3) { control.cancel() }
+        }
+        control.cancel()
+        XCTAssertEqual(completions, 50)
+        XCTAssertFalse(control.isRunning)
+        XCTAssertNil(view.layer.mask)
+        XCTAssertEqual(view.superview?.subviews.count ?? 0, baseSubviews)
+        XCTAssertEqual(view.layer.sublayers?.count ?? 0, baseSublayers)
+    }
 }
 
 /// Mirrors the synthetic stroke fixture from the web parity command. No system fonts or snapshots.
