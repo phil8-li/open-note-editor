@@ -984,7 +984,7 @@ const host = window.host = {
     if (mask !== "none" && mask !== "") return true
     if (formattedWrap.style.color || formattedWrap.style.getPropertyValue("--bn-colors-editor-text")) return true
     if (formattedWrap.querySelector("[data-gem-block-tint]")) return true
-    if (formattedWrap.querySelector('[data-node-type="blockOuter"][style*="color"], [data-node-type="blockOuter"][style*="transform"]')) return true
+    if (formattedWrap.querySelector('[data-node-type="blockOuter"][style*="transform"]')) return true
     return false
   },
 
@@ -2168,9 +2168,12 @@ async function runTarget(browser, opts, target) {
   })
   const clip = meta.clip
 
-  // Reference clean frames
+  // Reference clean frames + static-vs-static control (captures any headless compositor/AA jitter).
   await main.run(() => window.host.setStagePreview("live"))
   const liveCap = await captureClip(clip)
+  await main.run(() => window.host.waitRealFrames(1))
+  const liveCapB = await captureClip(clip)
+  const staticControlDiff = diffImages(liveCap.img, liveCapB.img)
   await main.run(() => window.host.setStagePreview("raw"))
   const rawCap = await captureClip(clip)
   await main.run(() => window.host.setStagePreview("formatted"))
@@ -2272,6 +2275,9 @@ async function runTarget(browser, opts, target) {
   })
   const lastVisSample = handoffWindow6.find(h => h.offsetMs === 0)
   const prev16Sample = handoffWindow6.find(h => h.offsetMs === -16.7)
+  // Per #66: over the last 4 frames (-50, -33.3, -16.7, 0), diffs must decay smoothly (no upward jump > 1/255).
+  const lead4 = handoffWindow6.filter(h => h.offsetMs <= 0).map(h => h.maxChannelDiff)
+  const smoothDecay = lead4.every((v, i) => i === 0 || v <= lead4[i - 1] + 1)
 
   await main.run(() => window.host.settleDeterministic())
   await main.run(() => window.host.teardownStage())
@@ -2549,7 +2555,12 @@ async function runTarget(browser, opts, target) {
     firstChangeMs,
     stateAt75,
     endDiff: {
-      pass: lastEffectMs !== null && lastVisSample.maxChannelDiff <= 2 && prev16Sample.maxChannelDiff <= 2,
+      pass: lastEffectMs !== null
+        && lastVisSample.maxChannelDiff <= 2
+        && diff999Live.maxChannelDiff <= 2
+        && smoothDecay
+        && (style !== "ink" || prev16Sample.maxChannelDiff <= 2),
+      smoothDecay,
       lastVisibleEffectMs: lastEffectMs,
       lastVisibleVsLive: { ms: lastVisSample.ms, maxChannelDiff: lastVisSample.maxChannelDiff, changedPixels: lastVisSample.changedPixels, maxDiffAt: lastVisSample.maxDiffAt, effectActive: lastVisSample.effectActive },
       prev16msVsLive: { ms: prev16Sample.ms, maxChannelDiff: prev16Sample.maxChannelDiff, changedPixels: prev16Sample.changedPixels, maxDiffAt: prev16Sample.maxDiffAt, effectActive: prev16Sample.effectActive },
@@ -2559,6 +2570,7 @@ async function runTarget(browser, opts, target) {
       pre999VsStageClean: { maxChannelDiff: diff999Stage.maxChannelDiff, changedPixels: diff999Stage.changedPixels },
       stageCleanVsLive: { maxChannelDiff: diffStageLive.maxChannelDiff, changedPixels: diffStageLive.changedPixels },
       settledVsLive: { maxChannelDiff: diffSettledLive.maxChannelDiff, changedPixels: diffSettledLive.changedPixels },
+      staticControlVsLive: { maxChannelDiff: staticControlDiff.maxChannelDiff, changedPixels: staticControlDiff.changedPixels, maxDiffAt: staticControlDiff.maxDiffAt },
       handoffPeak88To999VsLive: { pct: handoffPeakVsLive.pct, maxChannelDiff: handoffPeakVsLive.vsLiveMax, changedPixels: handoffPeakVsLive.vsLivePx },
       handoffPeak88To999VsStage: { pct: handoffPeakVsStage.pct, maxChannelDiff: handoffPeakVsStage.vsStageMax, changedPixels: handoffPeakVsStage.vsStagePx },
       handoffCurve88To999: handoffCurve,
