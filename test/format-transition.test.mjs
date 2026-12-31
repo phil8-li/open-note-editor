@@ -631,9 +631,9 @@ test("NoteEditor, VoiceMode and the demo default to Siri Wave + Fast-justify and
   assert.match(voiceModeSrc, /startSiriWaveAnticipation\(\{/)
   assert.match(demoSrc, /startSiriWaveAnticipation\(\{/)
 
-  // Three transition options, in order.
+  // Four canonical transition options, in FORMAT_TRANSITION_STYLES order.
   const options = [...demoSrc.matchAll(/\{ value: "([\w-]+)", label: "([^"]+)" \}/g)].map(m => [m[1], m[2]])
-  assert.deepEqual(options.slice(0, 3), [["siri-wave", "Siri Wave"], ["gemini", "Gemini"], ["blueprint", "Blueprint"]])
+  assert.deepEqual(options.slice(0, 4), [["siri-wave", "Siri Wave"], ["gemini", "Gemini"], ["blueprint", "Blueprint"], ["ink", "Ink"]])
   assert.doesNotMatch(demoSrc, /value: "(?:siri|waves)"/)
 })
 

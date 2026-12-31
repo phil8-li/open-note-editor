@@ -4,7 +4,7 @@ import { inkGl } from "./ink-gl.ts"
 import type { FormatTransitionOptions, FormatTransitionHandle } from "./format-transition.ts"
 import { startSiriWaveAnticipation, type SiriWaveAnticipationOptions } from "./siri-wave-transition.ts"
 
-import { inkGlide, inkLineTiming } from "./ink-motion.ts"
+import { inkGlide, inkLineTiming, resolveInkRgb } from "./ink-motion.ts"
 import * as spec from "./motion-spec.ts"
 export { INK_DURATION_MS, INK_REDUCED_MOTION_MS, INK_REVERSE_DURATION_MS, INK_PARTICLE_LIMIT } from "./motion-spec.ts"
 
@@ -182,7 +182,7 @@ export function runInkTransform(options: InkOptions): InkHandle {
   const frame: ContentRect = { x: Math.floor(bounds.x) - 36, y: Math.floor(bounds.y) - 12, w: Math.ceil(bounds.w) + 48, h: Math.ceil(bounds.h) + 24 }
   const dark = options.theme ? options.theme === "dark" : stage.closest?.('[data-theme="dark"],.dark') != null
   const color = style.color || (dark ? "rgb(240,240,240)" : "rgb(25,25,25)")
-  const rgb = (color.match(/[\d.]+/g) ?? ["25", "25", "25"]).slice(0, 3).map(s => Number(s) / 255)
+  const rgb = resolveInkRgb(doc, color, dark)
   const gain = spec.INK_PRESSURE_MIN + spec.INK_PRESSURE_GAIN * clamp(options.pressure ?? .5)
   const seed = options.seed ?? Math.floor(Math.random() * 4294967296)
   const layer = doc.createElement("div")

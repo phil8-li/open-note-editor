@@ -2041,7 +2041,13 @@ function analyzeReadability(samples, rawImg, fmtImg, rawLines, fmtLines, duratio
   }))
 
   const shift = Math.round(4 * dpr)
-  const evaluate = (metricFn, thresh) => {
+  const maxGlide = Math.round(64 * dpr)
+  const yBounds = (rect, other, trackGlide) => {
+    if (!trackGlide || !other) return [-shift, shift]
+    const delta = Math.max(-maxGlide, Math.min(maxGlide, Math.round(other.y - rect.y)))
+    return [Math.min(0, delta) - shift, Math.max(0, delta) + shift]
+  }
+  const evaluate = (metricFn, thresh, trackGlide = true) => {
     const lineReports = []
     let maxUnreadableMs = 0
     let worstLine = null
@@ -2049,6 +2055,8 @@ function analyzeReadability(samples, rawImg, fmtImg, rawLines, fmtLines, duratio
     let allReadableAtPct = 0
 
     for (const line of scaledFmt) {
+      const [fmtMinDy, fmtMaxDy] = yBounds(line.sRect, line.pairedRawRect, trackGlide)
+      const [rawMinDy, rawMaxDy] = line.pairedRawRect ? yBounds(line.pairedRawRect, line.sRect, trackGlide) : [-shift, shift]
       const scoresFmt = []
       const scoresMax = []
       let curStart = null
@@ -2060,8 +2068,8 @@ function analyzeReadability(samples, rawImg, fmtImg, rawLines, fmtLines, duratio
 
       for (let i = 0; i < frameMaps.length; i++) {
         const fm = frameMaps[i]
-        const sf = metricFn(fm.map, fmtMap, line.sRect, shift)
-        const sr = line.pairedRawRect ? metricFn(fm.map, rawMap, line.pairedRawRect, shift) : 0
+        const sf = metricFn(fm.map, fmtMap, line.sRect, fmtMaxDy, fmtMinDy)
+        const sr = line.pairedRawRect ? metricFn(fm.map, rawMap, line.pairedRawRect, rawMaxDy, rawMinDy) : 0
         const sm = Math.max(sf, sr)
         scoresFmt.push(sf)
         scoresMax.push(sm)
@@ -2119,11 +2127,12 @@ function analyzeReadability(samples, rawImg, fmtImg, rawLines, fmtLines, duratio
     }
   }
 
-  const dice50 = evaluate(lineReadabilityScore, 0.50)
-  const dice70 = evaluate(lineReadabilityScore, 0.70)
-  const ink50 = evaluate(lineInkRetention, 0.50)
-  const ink70 = evaluate(lineInkRetention, 0.70)
-  const primary = threshold === 0.7 ? ink70 : (threshold === 0.5 ? ink50 : evaluate(lineReadabilityScore, threshold))
+  const dice50 = evaluate(lineReadabilityScore, 0.50, true)
+  const dice70 = evaluate(lineReadabilityScore, 0.70, true)
+  const ink50 = evaluate(lineInkRetention, 0.50, true)
+  const ink50Fixed4 = evaluate(lineInkRetention, 0.50, false)
+  const ink70 = evaluate(lineInkRetention, 0.70, true)
+  const primary = threshold === 0.7 ? ink70 : (threshold === 0.5 ? ink50 : evaluate(lineReadabilityScore, threshold, true))
 
   return {
     threshold,
@@ -2134,6 +2143,7 @@ function analyzeReadability(samples, rawImg, fmtImg, rawLines, fmtLines, duratio
     minSimFmtAt75: primary.minSimFmtAt75,
     allReadableAtPct: primary.allReadableAtPct,
     ink50: { maxUnreadableMs: ink50.maxUnreadableMs, allReadableAtPct: ink50.allReadableAtPct, minAt75: ink50.minSimFmtAt75, worstLine: ink50.worstLine?.blockId },
+    ink50Fixed4: { maxUnreadableMs: ink50Fixed4.maxUnreadableMs, allReadableAtPct: ink50Fixed4.allReadableAtPct, minAt75: ink50Fixed4.minSimFmtAt75, worstLine: ink50Fixed4.worstLine?.blockId },
     ink70: { maxUnreadableMs: ink70.maxUnreadableMs, allReadableAtPct: ink70.allReadableAtPct, minAt75: ink70.minSimFmtAt75, worstLine: ink70.worstLine?.blockId },
     dice50: { maxUnreadableMs: dice50.maxUnreadableMs, allReadableAtPct: dice50.allReadableAtPct, minAt75: dice50.minSimFmtAt75, worstLine: dice50.worstLine?.blockId },
     dice70: { maxUnreadableMs: dice70.maxUnreadableMs, allReadableAtPct: dice70.allReadableAtPct, minAt75: dice70.minSimFmtAt75, worstLine: dice70.worstLine?.blockId },
@@ -2611,6 +2621,7 @@ async function runTarget(browser, opts, target) {
       minSimFmtAt75: readability.minSimFmtAt75,
       allReadableAtPct: readability.allReadableAtPct,
       ink50: readability.ink50,
+      ink50Fixed4: readability.ink50Fixed4,
       ink70: readability.ink70,
       dice50: readability.dice50,
       dice70: readability.dice70,

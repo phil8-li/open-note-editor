@@ -425,8 +425,9 @@ export function blueprintLineState(t: number, normY: number, isPromotedHeading: 
   const wireFadeIn = easeReveal(span(f, 0, 0.22))
   const wireFadeOut = 1 - easeReveal(span(f, wireResolveStart, wireResolveStart + S.BLUEPRINT_WIRE_RESOLVE_SPAN))
   const outlineResolveStart = S.BLUEPRINT_OUTLINE_RESOLVE_BASE + normY * S.BLUEPRINT_OUTLINE_RESOLVE_STAGGER
+  const outlineStart = S.BLUEPRINT_OUTLINE_START_BASE + normY * S.BLUEPRINT_OUTLINE_START_STAGGER
   const outlineOpacity = isPromotedHeading
-    ? easeReveal(span(f, 0.14 + normY * 0.08, 0.30 + normY * 0.08)) * (1 - easeReveal(span(f, outlineResolveStart, outlineResolveStart + S.BLUEPRINT_OUTLINE_RESOLVE_SPAN))) * 0.92
+    ? easeReveal(span(f, outlineStart, outlineStart + S.BLUEPRINT_OUTLINE_FADE_IN_SPAN)) * (1 - easeReveal(span(f, outlineResolveStart, outlineResolveStart + S.BLUEPRINT_OUTLINE_RESOLVE_SPAN))) * 0.92
     : 0
   const tint = f < S.BLUEPRINT_REVEAL_START ? 0 : (1 - easeReveal(span(f, S.BLUEPRINT_REVEAL_START + 0.02, S.BLUEPRINT_SETTLED))) * S.BLUEPRINT_TINT_PEAK
   return { sourceOpacity, reveal, revealOpacity, wireOpacity: wireFadeIn * wireFadeOut * 0.86, outlineOpacity, tint }

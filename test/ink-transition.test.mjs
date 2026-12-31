@@ -4,7 +4,7 @@ import {
   INK_DURATION_MS, INK_PARTICLE_LIMIT, INK_REDUCED_MOTION_MS, INK_REVERSE_DURATION_MS,
   runInkTransform, startInkAnticipation,
 } from "../dist/ink-transition.js"
-import { inkLineTiming, inkMaterial } from "../dist/ink-motion.js"
+import { inkLineTiming, inkMaterial, resolveInkRgb } from "../dist/ink-motion.js"
 import { createClock, createMockHarness } from "./transition-harness.mjs"
 
 function setup(theme = "light") {
@@ -168,4 +168,38 @@ test("Ink: 50 rapid replays leave no style, layer, listener or callback; only th
   assert.equal(count, 1)
   assert.deepEqual(await Promise.all(handles.map(run => run.finished)), [...Array(49).fill("cancelled"), "completed"])
   h.assertClean()
+})
+
+test("Ink: resolveInkRgb converts oklch/wide-gamut CSS colors via sRGB 2D canvas and preserves theme fallback", () => {
+  // Mock browser 2D canvas resolving oklch(0.985 0 0) -> sRGB [250, 250, 250, 255]
+  const mockDoc = {
+    createElement: () => ({
+      width: 0,
+      height: 0,
+      getContext() {
+        let last = ""
+        return {
+          clearRect() {},
+          set fillStyle(v) { last = v },
+          get fillStyle() { return last },
+          fillRect() {},
+          getImageData() {
+            if (last === "oklch(0.985 0 0)") return { data: new Uint8ClampedArray([250, 250, 250, 255]) }
+            if (last === "color(display-p3 0.2 0.4 0.8)") return { data: new Uint8ClampedArray([51, 102, 204, 255]) }
+            return { data: new Uint8ClampedArray([0, 0, 0, 0]) }
+          },
+        }
+      },
+    }),
+  }
+  const darkOk = resolveInkRgb(mockDoc, "oklch(0.985 0 0)", true)
+  assert.ok(darkOk[0] > 0.97 && darkOk[1] > 0.97 && darkOk[2] > 0.97, `expected light ink, got ${darkOk}`)
+  const p3 = resolveInkRgb(mockDoc, "color(display-p3 0.2 0.4 0.8)", false)
+  assert.ok(Math.abs(p3[2] - 0.8) < 0.01)
+  // Without 2D canvas (headless DOM), oklch must NOT divide 0.985 by 255 into black ink.
+  const noCanvasDark = resolveInkRgb(null, "oklch(0.985 0 0)", true)
+  assert.ok(noCanvasDark[0] > 0.9 && noCanvasDark[1] > 0.9 && noCanvasDark[2] > 0.9)
+  const noCanvasLight = resolveInkRgb(null, "oklch(0.145 0 0)", false)
+  assert.ok(noCanvasLight[0] < 0.15)
+  assert.deepEqual(resolveInkRgb(null, "rgb(255, 0, 128)", true), [1, 0, 128 / 255])
 })

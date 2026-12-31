@@ -60,9 +60,9 @@ const VOICE_SERVER = "http://127.0.0.1:8765"
 
 const TRANSITION_OPTIONS: readonly { value: FormatTransitionStyle; label: string }[] = [
   { value: "siri-wave", label: "Siri Wave" },
-  { value: "ink", label: "Ink" },
   { value: "gemini", label: "Gemini" },
   { value: "blueprint", label: "Blueprint" },
+  { value: "ink", label: "Ink" },
 ]
 
 const ALIGNMENT_OPTIONS: readonly { value: TextJustifyMode; label: string }[] = [

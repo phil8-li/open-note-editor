@@ -325,7 +325,7 @@ export function contrastMap(img, bgRgb) {
  * `rect`, allowing small vertical shift `dy in [-maxShiftY, maxShiftY]` so a 3px vertical settle
  * does not falsely count as unreadable while shimmer bars, dotted lines, and fades drop sharply.
  */
-export function lineReadabilityScore(frameMap, refMap, rect, maxShiftY = 4) {
+export function lineReadabilityScore(frameMap, refMap, rect, maxShiftY = 4, minShiftY = -maxShiftY) {
   const x0 = Math.max(0, Math.floor(rect.x) - 1)
   const x1 = Math.min(refMap.width, Math.ceil(rect.x + rect.w) + 1)
   const y0 = Math.max(0, Math.floor(rect.y) - 1)
@@ -337,7 +337,7 @@ export function lineReadabilityScore(frameMap, refMap, rect, maxShiftY = 4) {
   const fv = frameMap.values
 
   let best = 0
-  for (let dy = -maxShiftY; dy <= maxShiftY; dy++) {
+  for (let dy = minShiftY; dy <= maxShiftY; dy++) {
     let dot = 0
     let normF = 0
     let normR = 0
@@ -369,7 +369,7 @@ export function lineReadabilityScore(frameMap, refMap, rect, maxShiftY = 4) {
  * at each glyph pixel, capped at 1 per pixel and penalized if excess non-glyph blur/bar dominates).
  * Allowing small vertical shift `dy in [-maxShiftY, maxShiftY]` keeps a 3px settle readable.
  */
-export function lineInkRetention(frameMap, refMap, rect, maxShiftY = 4) {
+export function lineInkRetention(frameMap, refMap, rect, maxShiftY = 4, minShiftY = -maxShiftY) {
   const x0 = Math.max(0, Math.floor(rect.x) - 1)
   const x1 = Math.min(refMap.width, Math.ceil(rect.x + rect.w) + 1)
   const y0 = Math.max(0, Math.floor(rect.y) - 1)
@@ -380,7 +380,7 @@ export function lineInkRetention(frameMap, refMap, rect, maxShiftY = 4) {
   const rv = refMap.values
   const fv = frameMap.values
   let best = 0
-  for (let dy = -maxShiftY; dy <= maxShiftY; dy++) {
+  for (let dy = minShiftY; dy <= maxShiftY; dy++) {
     let retained = 0
     let refSum = 0
     let bgNoise = 0
