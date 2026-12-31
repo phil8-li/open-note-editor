@@ -261,6 +261,11 @@ import Observation
 
     /// Applies the accepted parts, and offers one undo while this note is open.
     @discardableResult public func confirmFormat() async -> Bool {
+        await confirmFormat(onApplied: onFeedback)
+    }
+
+    /// Let a presentation defer only the success message. The edit and the undo mark are immediate.
+    package func confirmFormat(onApplied: @MainActor (NotesFeedback) -> Void) async -> Bool {
         do { try await format.confirm() } catch {
             // A second tap or a cancel is no failure.
             if let error = error as? NoteFormatError { send(.error, strings.text(for: error, service: format.serviceFailure)) }
@@ -270,7 +275,7 @@ import Observation
         let mark = session.mark
         let context = NoteOperationContext(scope: session.key.scope, documentID: session.key.documentID, baseVersion: version, operationID: .make())
         let undo = NotesUndoOperation(context: context, lifetime: .document, label: strings.undo) { [weak self] in await self?.undoFormat(mark) }
-        onFeedback(NotesFeedback(id: UUID(), kind: .success, message: strings.formatApplied, undoOperation: undo))
+        onApplied(NotesFeedback(id: UUID(), kind: .success, message: strings.formatApplied, undoOperation: undo))
         return true
     }
 

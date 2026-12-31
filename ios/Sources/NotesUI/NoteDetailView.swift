@@ -27,6 +27,7 @@ struct NoteDetailView: View {
     @State private var metrics: NotesTitleMetrics?
     @State private var panel: Panel?
     @State private var sheet: Sheet?
+    @State private var acceptedFormat: (revision: UInt64, headings: [String], feedback: NotesFeedback?)?
     @State private var isKeyboardUp = false
     @State private var isLinking = false
     @State private var linkText = ""
@@ -51,7 +52,7 @@ struct NoteDetailView: View {
             .task { await flow.open(id) }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { keyboardChanged($0) }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in isKeyboardUp = false }
-            .sheet(item: $sheet, onDismiss: { if detail.format.phase != .idle { detail.format.cancel() } }, content: sheetContent)
+            .sheet(item: $sheet, onDismiss: sheetDismissed, content: sheetContent)
             .alert(strings.link, isPresented: $isLinking) {
                 TextField(strings.linkAddress, text: $linkText).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .accessibilityIdentifier("notes.link.address")
@@ -273,6 +274,16 @@ struct NoteDetailView: View {
         }
     }
 
+    private func sheetDismissed() {
+        if detail.format.phase != .idle { detail.format.cancel() }
+        guard let accepted = acceptedFormat else { return }
+        acceptedFormat = nil
+        commands.playFormatTransition(revision: accepted.revision, promotedIDs: accepted.headings) {
+            guard let feedback = accepted.feedback, !session.isClosed, session.revision == accepted.revision else { return }
+            detail.onFeedback(feedback)
+        }
+    }
+
     @ViewBuilder private func sheetContent(_ sheet: Sheet) -> some View {
         switch sheet {
         case .comments(let anchor):
@@ -287,15 +298,21 @@ struct NoteDetailView: View {
                     } else {
                         promoted = []
                     }
+                    commands.prepareFormatTransition()
                     Task {
-                        if await detail.confirmFormat() {
-                            if !promoted.isEmpty {
-                                commands.highlightPromotedHeadings(promoted, revision: detail.session.revision)
-                            }
+                        var message: NotesFeedback?
+                        if await detail.confirmFormat(onApplied: { message = $0 }) {
+                            acceptedFormat = (session.revision, promoted, message)
                             self.sheet = nil
+                        } else {
+                            commands.cancelFormatTransition()
                         }
                     }
-                }, onClose: { self.sheet = nil })
+                }, onClose: { commands.cancelFormatTransition(); self.sheet = nil }, onPress: { location in
+                    guard let view = commands.responder, let window = view.window else { return }
+                    if let location { commands.beginFormatPress(at: view.convert(location, from: window)) }
+                    else { commands.cancelFormatPress() }
+                })
                     .navigationTitle(strings.formatReview)
                     .navigationBarTitleDisplayMode(.inline)
             }

@@ -5,6 +5,7 @@ import UIKit
 
 /// The body of a note: one scrolling TextKit 2 text view, with the header inside its scroll content.
 public struct NoteTextEditor: UIViewRepresentable {
+    @Environment(\.noteFormatTransitionStyle) private var transitionStyle
     let session: NoteDocumentSession
     let isEditable: Bool
     let contentInsets: UIEdgeInsets
@@ -44,6 +45,7 @@ public struct NoteTextEditor: UIViewRepresentable {
         controller.renderer = NoteTextRenderer(theme: context.environment.notesTheme, strings: context.environment.notesStrings,
                                                isEditable: isEditable, traits: UITraitCollection.current)
         let view = controller.makeView()
+        controller.motion?.style = transitionStyle
         update(controller)
         controller.sync()
         controller.observe()
@@ -52,6 +54,7 @@ public struct NoteTextEditor: UIViewRepresentable {
 
     public func updateUIView(_ view: UITextView, context: Context) {
         let controller = context.coordinator
+        controller.motion?.style = transitionStyle
         controller.updateLook(theme: context.environment.notesTheme, strings: context.environment.notesStrings, isEditable: isEditable)
         if controller.session !== session { controller.rebind(session) }
         update(controller)
@@ -113,6 +116,33 @@ public struct NoteEditorSelection {
         controller?.restoreSelection(saved, target: target, revision: revision) ?? false
     }
 
+    /// Forward the format control's touch origin in the text view's coordinate space.
+    public func beginFormatPress(at point: CGPoint, radius: Double? = nil, force: Double? = nil) {
+        controller?.motion?.beginPress(at: point, radius: radius, force: force)
+    }
+
+    public func cancelFormatPress() { controller?.motion?.endPress(cancelled: true) }
+
+    /// Call before committing the format. A failed or abandoned transaction must call `cancelFormatTransition()`.
+    public func prepareFormatTransition() {
+        guard let controller else { return }
+        controller.motion?.prepare(projection: controller.projection)
+    }
+
+    public func cancelFormatTransition() { controller?.motion?.cancel() }
+
+    /// Play after acceptance, with an immediate fallback if this editor has been replaced or edited.
+    public func playFormatTransition(revision: UInt64, promotedIDs: [String] = [], completion: @escaping @MainActor () -> Void = {}) {
+        guard let controller, let motion = controller.motion, controller.session.revision == revision,
+              !controller.session.composition.isComposing else { cancelFormatTransition(); completion(); return }
+        controller.sync()
+        motion.fallback = { [weak controller] done in
+            guard let controller else { done(); return }
+            controller.playHeadingHighlight(for: promotedIDs, completion: done)
+        }
+        motion.play(projection: controller.projection, completion: completion)
+    }
+
     func highlightPromotedHeadings(_ blockIDs: [String], revision: UInt64) {
         controller?.scheduleHeadingHighlight(for: blockIDs, revision: revision)
     }
@@ -130,6 +160,7 @@ final class NoteTextView: UITextView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        controller?.motion?.cancel()
         controller?.onResponderChange?(window == nil ? nil : self)
     }
 
@@ -230,6 +261,7 @@ final class NoteTextView: UITextView {
     private(set) var projection: NoteEditorProjection
     private(set) var lastRevision: UInt64 = .max
     private(set) var activeHeadingOverlay: NoteHeadingGlyphOverlay?
+    private(set) var motion: NoteTextFormatTransitionController?
     private var pendingHeadingHighlight: (ids: [String], revision: UInt64)?
     private var lastSyncedPromotions: (revision: UInt64, ids: [String])?
     private var lastContainerInset: UIEdgeInsets = .zero
@@ -264,6 +296,7 @@ final class NoteTextView: UITextView {
     func makeView() -> NoteTextView {
         let view = NoteTextView(usingTextLayoutManager: true)
         textView = view
+        motion = NoteTextFormatTransitionController(textView: view)
         view.controller = self
         view.delegate = self
         view.textStorage.delegate = self
@@ -475,6 +508,7 @@ final class NoteTextView: UITextView {
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if motion?.isRunning == true { motion?.cancel() }
         rememberTop()
         reportTitle()
     }
@@ -612,6 +646,7 @@ final class NoteTextView: UITextView {
     }
 
     func cancelHeadingHighlight(clearPending: Bool = false) {
+        if clearPending || motion?.isRunning == true { motion?.cancel() }
         if clearPending {
             pendingHeadingHighlight = nil
             lastSyncedPromotions = nil
@@ -621,10 +656,10 @@ final class NoteTextView: UITextView {
         overlay.stop()
     }
 
-    private func playHeadingHighlight(for blockIDs: [String]) {
+    fileprivate func playHeadingHighlight(for blockIDs: [String], completion: @escaping @MainActor () -> Void = {}) {
         guard !blockIDs.isEmpty, !isEnded, !isReduceMotionEnabled(),
               let textView, textView.markedTextRange == nil,
-              !session.composition.isComposing else { return }
+              !session.composition.isComposing else { completion(); return }
         textView.layoutIfNeeded()
         // `NotesFlow.send` already posts the accessibility announcement and keeps the Undo banner
         // open under VoiceOver, so this purely visual glyph sweep emits no duplicate announcement.
@@ -635,8 +670,10 @@ final class NoteTextView: UITextView {
             accent: UIColor(renderer.theme.accent)
         ) { [weak self] in
             self?.activeHeadingOverlay = nil
+            completion()
         }
         activeHeadingOverlay = overlay
+        if overlay == nil { completion() }
     }
 
     private func replace(_ change: NoteEditorProjection.TextChange) {
@@ -748,6 +785,7 @@ final class NoteTextView: UITextView {
 
     public func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         guard !isApplying else { return true }
+        motion?.cancel()
         guard acceptsEdits else { return false }
         if view.markedTextRange != nil { return true }   // Read when the composition ends.
         guard allowsEdit(range) else { return false }

@@ -248,3 +248,92 @@ inline float motionNoise(float2 p, float2 offset) {
     float c = mix(motionGrain(b + float2(0.0f, 1.0f), offset), motionGrain(b + float2(1.0f, 1.0f), offset), f.x);
     return mix(a, c, f.y);
 }
+
+// All positions are in logical points, with top-left origin. Textures use
+// premultiplied sRGB bytes. No implicit transfer function on the render target.
+struct MotionFrame {
+    float4 viewport; // width, height, scale, dark
+    float4 clock;    // normalized time, front, glide, gain
+    float4 field;    // origin x/y, nearest and range
+    float4 ink;      // sRGB, crest width
+    float4 options;  // grain x/y, line count, mask-only flag
+    float4 palette[6]; // OKLab
+};
+struct MotionLine { float4 band, bounds, timing, marker; };
+struct MotionVertex { float4 position [[position]]; uint line [[flat]]; };
+vertex MotionVertex motionVertex(uint id [[vertex_id]]) {
+    float2 p = float2((id << 1) & 2, id & 2);
+    return { float4(p * 2.0f - 1.0f, 0.0f, 1.0f), 0u };
+}
+constexpr sampler linearInk(coord::normalized, address::clamp_to_edge, filter::linear);
+inline float4 softInk(texture2d<float> tex, float2 p, float2 size, float r) {
+    float4 c = tex.sample(linearInk, p / size);
+    if (r < 0.3f) return c;
+    float2 d = float2(r, 0.0f), k = float2(r * 0.7071f), j = float2(k.x, -k.y);
+    return 0.36f * c + 0.12f * (tex.sample(linearInk, (p+d)/size) + tex.sample(linearInk, (p-d)/size)
+        + tex.sample(linearInk, (p+d.yx)/size) + tex.sample(linearInk, (p-d.yx)/size))
+        + 0.04f * (tex.sample(linearInk, (p+k)/size) + tex.sample(linearInk, (p-k)/size)
+        + tex.sample(linearInk, (p+j)/size) + tex.sample(linearInk, (p-j)/size));
+}
+inline float4 refractInk(texture2d<float> tex, float2 p, float2 size, float2 split, float r) {
+    if (dot(split,split) < 0.0625f) return softInk(tex,p,size,r);
+    const float3 weights[5] = {float3(.571f,0,0),float3(.343f,.206f,0),float3(.086f,.588f,.086f),
+                              float3(0,.206f,.343f),float3(0,0,.571f)};
+    float3 rgb = 0, coverage = 0;
+    for (int i=0; i<5; i++) {
+        float4 c = softInk(tex, p + split*(float(i)*0.5f-1), size, r);
+        rgb += c.rgb * weights[i];
+        coverage += c.a * weights[i];
+    }
+    return float4(rgb, max(coverage.r,max(coverage.g,coverage.b)));
+}
+inline float3 motionSpectrum(constant MotionFrame& u, float phase) {
+    float x = fract(phase)*6.0f;
+    uint i = uint(x)%6u;
+    float3 lab = mix(u.palette[i].xyz, u.palette[(i+1u)%6u].xyz, smoothstep(0.0f,1.0f,fract(x)));
+    float3 q = lab.x + lab.y*float3(.3963377774f,-.1055613458f,-.0894841775f)
+                     + lab.z*float3(.2158037573f,-.0638541728f,-1.291485548f);
+    q *= q*q;
+    float3 rgb = saturate(float3(dot(q,float3(4.0767416621f,-3.3077115913f,.2309699292f)),
+                                 dot(q,float3(-1.2684380046f,2.6097574011f,-.3413193965f)),
+                                 dot(q,float3(-.0041960863f,-.7034186147f,1.707614701f))));
+    return select(1.055f*pow(rgb,float3(1.0f/2.4f))-.055f,12.92f*rgb,rgb<=.0031308f);
+}
+fragment float4 motionWave(MotionVertex in [[stage_in]], constant MotionFrame& u [[buffer(0)]],
+                           texture2d<float> source [[texture(0)]], texture2d<float> target [[texture(1)]]) {
+    float2 size = u.viewport.xy, page = in.position.xy / u.viewport.z;
+    float t = u.clock.x, cw = u.ink.w;
+    float2 q = (page - u.field.xy)/float2(SIRI_WAVE_ASPECT,1);
+    float radius = length(q), s = (radius - u.field.z) / u.field.w;
+    float2 normal = radius > .5f ? normalize(q / float2(SIRI_WAVE_ASPECT,1)) : float2(0,1);
+    float d = s - u.clock.y, x = -d;
+    float gate = smoothstep(SIRI_WAVE_GATE_OPEN,SIRI_WAVE_GATE_FULL,t)*(1-smoothstep(SIRI_WAVE_GATE_FADE,SIRI_WAVE_GATE_CLOSED,t));
+    float done = smoothstep(SIRI_WAVE_DONE_START,SIRI_WAVE_HANDOFF_START,t);
+    float lensWidth = cw * (d>=0 ? SIRI_WAVE_LEAD_FACTOR : SIRI_WAVE_TRAIL_FACTOR);
+    float lens = exp(-d*d/(lensWidth*lensWidth))*gate;
+    float crest = exp(-d*d/(cw*cw))*gate;
+    float2 bend = normal*(SIRI_WAVE_REFRACT_PX*min(u.clock.w,1.25f)*lens);
+    float2 split = bend*SIRI_WAVE_ABERRATION;
+    float blur = SIRI_WAVE_BLUR_PX * exp(-d*d/(.81f*cw*cw))*gate;
+    float m = max(smoothstep(-cw,cw,x), done);
+    float rise = max(smoothstep(-SIRI_WAVE_GLIDE_MIN*cw,SIRI_WAVE_GLIDE_MAX*cw,x),done);
+    float dissolve = min(1-smoothstep(-cw,SIRI_WAVE_GLIDE_MIN*cw,x),1-done);
+    float emerge = max(smoothstep(-SIRI_WAVE_GLIDE_MIN*cw,cw,x),done);
+    float4 a = 0, b = 0;
+    if (m<.999f && dissolve>.0005f) a = refractInk(source,page-bend,size,split,blur);
+    if (m>.001f && emerge>.0005f) b = refractInk(target,page-bend-float2(0,SIRI_WAVE_PUSH_PX*(1-rise)),size,split,blur);
+    float4 color = a*dissolve + b*emerge;
+    if (max(a.a,b.a)<.0019f || color.a<.0019f) return float4(0);
+    float cool = 1-smoothstep(SIRI_WAVE_COOL_START,SIRI_WAVE_COOL_END,t);
+    float band = mix(SIRI_WAVE_GLOW_FROM,SIRI_WAVE_GLOW_TO,.5f-.5f*cos(M_PI_F*saturate(t/SIRI_WAVE_GLOW_SPAN)));
+    float gd = (s-band)/SIRI_WAVE_GLOW_WIDTH;
+    float glow = min(1.0f,SIRI_WAVE_GLOW_REST*smoothstep(-.1f,.25f,band-s)+exp(-gd*gd)*SIRI_WAVE_GLOW_PEAK)
+                 *smoothstep(0.0f,.03f,t)*cool;
+    float wake = emerge * (SIRI_WAVE_WAKE_LEAD + (1-SIRI_WAVE_WAKE_LEAD)*exp(-max(0.0f,x)/SIRI_WAVE_WAKE_LENGTH))*cool;
+    float share = b.a*emerge / color.a;
+    float tint = saturate(mix(glow*mix(SIRI_WAVE_TINT_SRC_LIGHT,SIRI_WAVE_TINT_SRC_DARK,u.viewport.w),
+                              wake*mix(SIRI_WAVE_TINT_DST_LIGHT,SIRI_WAVE_TINT_DST_DARK,u.viewport.w),share));
+    float3 pigment = motionSpectrum(u,page.x/SIRI_WAVE_FIELD_PX*.9f+s*.35f+t*SIRI_WAVE_DRIFT_SCALE);
+    float3 rgb = mix(color.rgb/color.a,pigment,tint);
+    return float4(mix(rgb,float3(1),.4f*crest*u.viewport.w)*color.a,color.a);
+}
