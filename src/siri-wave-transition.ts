@@ -372,7 +372,7 @@ export const SIRI_WAVE_PARAMS = {
   leadFactor: 0.85,
   trailFactor: 1.5,
   /** Crest widths ahead of `d = 0` at which a unit starts to change (`tLaunch`). */
-  launchLead: 1,
+  launchLead: 1.025,
   /**
    * Mist lag (v1 Siri): the source has faded by `+glideMin` crest widths behind `d = 0` and the
    * formatted unit starts at `-glideMin`, so the crest passes through a thin luminous mist instead
@@ -400,18 +400,18 @@ export const SIRI_WAVE_PARAMS = {
   wakeLength: 0.3,
   /** Global ink settle window. */
   coolStart: 0.74,
-  coolEnd: 0.95,
+  coolEnd: 0.92,
   /** WebGL2 entry handoff: layer fades in over live sourceEl before refraction opens (gateOpen 0.10). */
   entryEnd: 0.06,
-  /** The live formatted content returns at this time; the layer fades off over it. */
-  handoffStart: 0.88,
-  /** Completion gate: whatever the crest width or speed, every unit has swapped and settled by 0.88. */
-  doneStart: 0.76,
+  /** Geometry is final; dissolve onto each native glyph as the wake cools. */
+  handoffStart: 0.75,
+  /** Completion gate: whatever the crest width or speed, every unit has swapped and settled by 0.75. */
+  doneStart: 0.685,
   /** Crest gate (normalized time): opens before the front reaches content, closes after. */
   gateOpen: 0.1,
   gateFull: 0.18,
-  gateFade: 0.8,
-  gateClosed: 0.9,
+  gateFade: 0.66,
+  gateClosed: 0.75,
   /** Luminous sweep over the source: band travel, width, resting tint and band peak. */
   glowFrom: -0.25,
   glowTo: 1.25,
@@ -551,7 +551,7 @@ function crestOf(width: number | undefined): number {
   return clamp(finiteOr(width, SIRI_WAVE_PARAMS.crestWidth), 0.02, 0.3)
 }
 
-/** Per-unit timing: crest arrival, swap, and in-place settle (landed by 0.9 at the latest). */
+/** Per-unit timing: crest arrival, swap, and in-place settle (landed by 0.75 at the latest). */
 export function computeSiriWaveUnitTiming(waveS: number, speed = 1, crestWidth?: number): SiriWaveUnitTiming {
   const P = SIRI_WAVE_PARAMS
   const cw = crestOf(crestWidth)
@@ -1081,7 +1081,7 @@ function sameInk(a: string, b: Rgb | null): boolean {
 
 /** Base-ink text cools to `var(--foreground)`; tinted text (links, code) keeps its own ink. */
 function settledInk(color: string, baseInk: Rgb | null): string {
-  if (!color || !parseColor(color)) return "var(--foreground)"
+  if (!color) return "var(--foreground)"
   return sameInk(color, baseInk) ? `var(--foreground, ${color})` : color
 }
 
@@ -1360,7 +1360,11 @@ function buildMarkerPaint(ctx: RenderContext, plan: MarkerPlan, at: { x: number;
     paint.attr("data-sw-checked", marker.checked ? "true" : "false")
     paint.set("border", "1.5px solid currentColor")
     paint.set("border-radius", "4px")
-    if (marker.checked) paint.set("background-color", "currentColor")
+    if (marker.checked) {
+      paint.set("background-color", "currentColor")
+      // Knock out the tick so it reads against the paper, even when the box is light.
+      paint.set("clip-path", "polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,20% 52%,44% 78%,82% 32%,74% 24%,44% 60%,28% 44%,20% 52%)")
+    }
   } else {
     paint.set("white-space", "pre")
     paint.set("text-align", "end")
@@ -1639,7 +1643,8 @@ function drawWordUnit(ctx: Ctx2D, w: WordUnit, ink: string, last: { font: string
   if (!w.text.trim()) return
   const font = fontString(t.fontStyle, t.fontWeight, t.fontSize, t.fontFamily)
   if (font !== last.font) ctx.font = last.font = font
-  ctx.fillStyle = parseColor(t.color) ? t.color : ink
+  // Canvas accepts computed CSS colors including okLCH, wide-gamut links and muted ink.
+  ctx.fillStyle = t.color || ink
   try {
     const spacing = t.letterSpacing && t.letterSpacing !== "normal" ? t.letterSpacing : "0px"
     if (spacing !== last.spacing && "letterSpacing" in ctx) ctx.letterSpacing = last.spacing = spacing
@@ -1671,7 +1676,7 @@ function drawMarkerUnit(ctx: Ctx2D, m: MarkerUnit, font: { family: string; weigh
       ctx.moveTo(r.x + r.w * 0.26, r.y + r.h * 0.52)
       ctx.lineTo(r.x + r.w * 0.44, r.y + r.h * 0.7)
       ctx.lineTo(r.x + r.w * 0.76, r.y + r.h * 0.32)
-      ctx.strokeStyle = "#ffffff"
+      ctx.globalCompositeOperation = "destination-out"
       ctx.lineWidth = 1.6
       ctx.lineCap = "round"
       ctx.lineJoin = "round"
@@ -1847,7 +1852,7 @@ function drawTextNodeLines(ctx: Ctx2D, node: Text, parent: Element, env: RasterE
     env.readStyle(parent, "font-family"),
   )
   const color = env.readStyle(parent, "color")
-  ctx.fillStyle = parseColor(color) ? color : env.inkFallback
+  ctx.fillStyle = color || env.inkFallback
   const range = env.range
   const rel = (r: { left: number; top: number; width: number; height: number }): ContentRect => ({
     x: r.left - env.stageBox.x,
@@ -2689,6 +2694,7 @@ export function runSiriWaveTransform(options: SiriWaveTransitionOptions): SiriWa
 
   if (!scheduler) return settledHandle(onPhaseChange, onComplete, durationMs)
 
+  const startedAt = scheduler.now()
   // ---- Choose the tier (before measuring, so each tier extracts at its own granularity) ----
   const requestedRenderer = options.renderer ?? "auto"
   const forcedColors = mediaMatches(view, "(forced-colors: active)")
@@ -2829,6 +2835,7 @@ export function runSiriWaveTransform(options: SiriWaveTransitionOptions): SiriWa
   // Split view keeps both panes on screen and never hides the raw pane: only a formatted target
   // waits underneath.
   const targetOpacity = targetEl?.style?.getPropertyValue?.("opacity") ?? ""
+  const isolation = stageEl.style.getPropertyValue("isolation")
   const hideTarget = Boolean(targetEl) && !(split && targetEl === rawEl)
   if (hideTarget) ledger.setStyle(targetEl, "opacity", "0")
   const hasStackedSource = Boolean(sourceEl && sourceEl !== targetEl && !split && (forward ? rawVisible : fmtVisible))
@@ -2852,7 +2859,7 @@ export function runSiriWaveTransform(options: SiriWaveTransitionOptions): SiriWa
   let phaseIndex = -1
   let entryHandedOff = !entryHandoff
   let handedOff = false
-  const startedAt = scheduler.now()
+  let firstFrame = true
   let resolveFinished: (value: "completed" | "cancelled") => void = () => {}
   const finished = new Promise<"completed" | "cancelled">(resolve => {
     resolveFinished = resolve
@@ -2919,6 +2926,7 @@ export function runSiriWaveTransform(options: SiriWaveTransitionOptions): SiriWa
   const paint = (t: number): void => {
     const phase = computeSiriWavePhase(t * durationMs, durationMs).phase
     if (phase !== "done") emitThrough(phase)
+    if (handedOff || state !== "running") return
     try {
       activeRenderer.paint(t)
     } catch {
@@ -2936,24 +2944,36 @@ export function runSiriWaveTransform(options: SiriWaveTransitionOptions): SiriWa
       }
     }
     if (t >= SIRI_WAVE_PARAMS.handoffStart) {
-      if (!handedOff && targetEl && hideTarget) {
-        handedOff = true
-        // The real formatted content returns underneath; the layer fades off over it (no dip).
-        ledger.setStyle(targetEl, "opacity", targetOpacity || null)
+      // Add complementary coverage in an isolated group: two copies of a 50% edge
+      // must still cover 50%. The long tail blends into native runs, not a base ink.
+      const fade = clamp01((t - SIRI_WAVE_PARAMS.handoffStart) / (SIRI_WAVE_PARAMS.coolEnd - SIRI_WAVE_PARAMS.handoffStart))
+      const alpha = Math.exp(-8 * fade * fade) * (1 - smoothstep(0.94, 1, fade))
+      // Release the blend group while the trace is still fading. Rendering native
+      // controls in an offscreen group changes the AA of their rounded edges.
+      // At 3% residual opacity the maximum AA error is 0.03 × 0.25 × 255 < 2.
+      const native = alpha < 0.03
+      ledger.setStyle(stageEl, "isolation", native ? isolation : "isolate")
+      layerPaint.set("mix-blend-mode", native ? "normal" : "plus-lighter")
+      layerPaint.set("opacity", fmt(alpha, 5))
+      if (targetEl && hideTarget) {
+        ledger.setStyle(targetEl, "opacity", native ? targetOpacity || null : fmt(1 - alpha, 5))
       }
-      layerPaint.set("opacity", fmt(1 - smoothstep(SIRI_WAVE_PARAMS.handoffStart, 1, t)))
+      handedOff = fade === 1
     }
   }
 
   const tick = (): void => {
     frameHandle = null
     if (state !== "running") return
-    if (!isConnected(stageEl)) {
+    const elapsed = scheduler.now() - startedAt
+    if (!isConnected(stageEl) || (firstFrame && elapsed >= 250)) {
       finish("completed")
       return
     }
-    const t = clamp01((scheduler.now() - startedAt) / durationMs)
+    firstFrame = false
+    const t = clamp01(elapsed / durationMs)
     paint(t)
+    if (state !== "running") return
     if (t >= 1) {
       finish("completed")
       return
@@ -2991,7 +3011,8 @@ export function runSiriWaveTransform(options: SiriWaveTransitionOptions): SiriWa
     // ignore
   }
 
-  emitThrough("prepare")
+  if (scheduler.now() - startedAt >= 250) finish("completed")
+  else emitThrough("prepare")
   if (state === "running") frameHandle = scheduler.requestFrame(tick)
 
   return {
@@ -3159,7 +3180,7 @@ export function startSiriWaveAnticipation(options: SiriWaveAnticipationOptions):
     const rise = progress()
     const p = pressureNow()
     const cycle = (holdMs / SIRI_WAVE_BREATH_CYCLE_MS) * Math.PI * 2
-    const breath = mode === "ponder" ? 0.5 - 0.5 * Math.cos(cycle) : 0.85 + 0.15 * Math.sin(cycle)
+    const breath = mode === "ponder" ? 0.5 + 0.5 * Math.sin(cycle) : 0.85 + 0.15 * Math.sin(cycle)
     // A soft breath, not a recolor: the spectrum tints the ink at most ~55% (45% while pondering).
     const peak = mode === "ponder" ? 0.45 : (0.3 + 0.25 * p) * (theme === "light" ? 0.85 : 1)
     const intensity = (mode === "ponder" ? Math.min(1, rise * 3) : rise) * breath * peak

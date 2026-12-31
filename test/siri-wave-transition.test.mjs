@@ -381,7 +381,7 @@ function createMock2D(canvas, log) {
     clearRect: (x, y, w, h) => ops.push({ op: "clearRect", x, y, w, h }),
     fillRect: (x, y, w, h) => ops.push({ op: "fillRect", x, y, w, h, fill: ctx.fillStyle }),
     fill: () => ops.push({ op: "fill", fill: ctx.fillStyle }),
-    stroke: () => ops.push({ op: "stroke", stroke: ctx.strokeStyle }),
+    stroke: () => ops.push({ op: "stroke", stroke: ctx.strokeStyle, composite: ctx.globalCompositeOperation }),
     beginPath: () => ops.push({ op: "beginPath" }),
     closePath: () => {},
     moveTo: () => {},
@@ -1844,4 +1844,76 @@ test("first-jitter regression: WebGL2 hands off smoothly from live rawEl at t=0 
   assert.equal(glaze.style.getPropertyValue("letter-spacing"), "0.213px")
   assert.equal(glaze.style.getPropertyValue("font-variant-ligatures"), "none")
   ant.cancel()
+})
+
+test("the last crest resolves by 75%, including feather presses, with no doubled live ink", async () => {
+  for (const speed of [0.94, 1, 1.06]) {
+    for (const crestWidth of [0.06, 0.1, 0.14]) {
+      for (let i = 0; i <= 100; i++) {
+        const frame = computeSiriWaveUnitFrame(i / 100, 0.75, { speed, crestWidth })
+        assert.equal(frame.emerge, 1)
+        for (const key of ["dissolve", "blurPx", "fringe", "lens", "pushPx"]) assert.equal(frame[key], 0, key)
+        assert.ok(frame.wake > 0, "the ink is still cooling after the swap")
+        assert.equal(computeSiriWaveUnitFrame(i / 100, 0.92, { speed, crestWidth }).wake, 0)
+      }
+    }
+  }
+  for (const renderer of ["webgl2", "dom"]) {
+    const gpu = createGpu()
+    const f = createFixture({ contextProvider: gpu.provider, theme: "dark" })
+    const scheduler = createScheduler()
+    const handle = run(f, { scheduler, renderer })
+    const layer = layerOf(f)
+    if (renderer === "webgl2") {
+      assert.ok(gpu.log.canvases.some(({ ops }) => ops.some(op => op.op === "stroke" && op.composite === "destination-out")))
+    } else {
+      assert.match(layer.querySelector('[data-sw-checked="true"]').style.getPropertyValue("clip-path"), /evenodd/)
+    }
+    scheduler.run(735)
+    assert.equal(layer.style.getPropertyValue("mix-blend-mode"), "plus-lighter")
+    assert.equal(f.stage.style.getPropertyValue("isolation"), "isolate")
+    let prev = 1
+    for (let ms = 735; ms < 980; ms += 5) {
+      const weight = opacityOf(layer)
+      assert.ok(weight <= prev)
+      if (layer.style.getPropertyValue("mix-blend-mode") === "plus-lighter") {
+        assert.ok(Math.abs(weight + opacityOf(f.formatted) - 1) < 0.0005)
+      } else {
+        assert.equal(opacityOf(f.formatted), 1)
+        assert.ok(0.25 * weight * 255 <= 2, "at most two AA levels at half coverage")
+      }
+      if (ms === 785) assert.ok(weight > 0 && weight < 1, "smoothly cooling to live ink")
+      if (ms >= 885) assert.ok(weight * 255 <= 2)
+      if (ms >= 905) assert.equal(weight, 0)
+      prev = weight
+      scheduler.advance(5)
+    }
+    assert.equal(await handle.finished, "completed")
+    disposeSiriWaveGlPool()
+  }
+})
+
+test("slow setup or first frame skips the wave and restores live text", async () => {
+  for (const slowSetup of [true, false]) {
+    const f = createFixture()
+    const before = snapshotHost(f)
+    const scheduler = createScheduler()
+    let reads = 0
+    if (slowSetup) scheduler.now = () => reads++ ? 251 : 0
+    const h = run(f, { scheduler })
+    if (!slowSetup) scheduler.advance(251)
+    assert.deepEqual(snapshotHost(f), before)
+    assert.equal(scheduler.pendingCount(), 0)
+    assert.equal(await h.finished, "completed")
+  }
+})
+
+test("ponder tints the letters within 100 ms even before new words arrive", () => {
+  const f = createFixture()
+  const scheduler = createScheduler()
+  const h = startSiriWaveAnticipation({ stageEl: f.stage, targetEl: f.formatted, scheduler, mode: "ponder" })
+  scheduler.advance(80)
+  const ink = f.stage.querySelectorAll(".one-sw-irid")
+  assert.ok(ink.length > 0 && ink.every(el => opacityOf(el) >= 0.1))
+  h.cancel()
 })
