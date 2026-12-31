@@ -220,7 +220,8 @@ async function main() {
     console.log(`[motion-review-sheet] wrote ${opts.out} (${result.value.width}x${result.value.height}, ${rows.length} rows)`)
     sock.close()
   } finally {
-    server.close(); chrome.kill("SIGKILL"); rmSync(profile, { recursive: true, force: true })
+    server.close(); chrome.kill("SIGKILL"); await exited
+    try { rmSync(profile, { recursive: true, force: true, maxRetries: 5 }) } catch {}
   }
 }
 
