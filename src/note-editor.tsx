@@ -41,7 +41,7 @@ import {
   updateFormatOpportunities, type FormatOpportunity, type FormatOpportunityReason,
 } from "./format-detector.ts"
 import { isSiriWaveStyle, normalizeFormatTransitionStyle } from "./transition-style.ts"
-import { buildInertEditorShell, loadTransition, runLoadedTransition, siriWave, transitionReady } from "./transition-loader.ts"
+import { buildInertEditorShell, ink, loadTransition, runLoadedTransition, siriWave, transitionReady } from "./transition-loader.ts"
 import {
   type FormatTransitionBlock, type FormatTransitionHandle, type FormatTransitionOrigin, type FormatTransitionStyle,
   type FormatTransitionStyleInput, type SiriWaveAnticipationHandle, type SiriWaveHandoff, type WavesHandoff,
@@ -1508,11 +1508,12 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
   // --- direct commit with one Undo step, Replay ---
 
   /**
-   * Siri Wave press anticipation on a format control (toolbar button, block pill, selection button):
-   * the target words take a soft iridescent breath and lean toward the control. Content only.
+   * Press anticipation on a format control (toolbar button, block pill, selection button):
+   * Siri Wave adds a soft iridescent breath; Ink gathers subtle weight near the pressed control.
    */
   const beginAnticipation = (trigger: HTMLElement, event: ReactPointerEvent<HTMLElement>, blockIds?: readonly string[]) => {
-    if (!isSiriWaveStyle(transitionStyle) || phase.kind !== "idle" || pending.current || !editable || !editor.isEditable) return
+    const isInk = transitionStyle === "ink"
+    if ((!isSiriWaveStyle(transitionStyle) && !isInk) || phase.kind !== "idle" || pending.current || !editable || !editor.isEditable) return
     if (event.button !== 0) return
     const body = bodyRef.current
     const live = body?.querySelector<HTMLElement>(".one-note-live") ?? undefined
@@ -1521,15 +1522,24 @@ function EditorSession(props: NoteEditorProps & { editorRootRef: RefObject<HTMLE
     clearAnticipation()
     clearReleasedHandoff()
     settleActiveRuns()
-    if (!siriWave) return
-    const anticipation = siriWave.startSiriWaveAnticipation({
-      stageEl: body,
-      targetEl: live,
-      blockIds: blockIds?.length ? blockIds : undefined,
-      origin,
-      pointerEvent: event.nativeEvent,
-      theme,
-    })
+    const anticipation = isInk
+      ? ink?.startInkAnticipation({
+        stageEl: body,
+        targetEl: live,
+        blockIds: blockIds?.length ? blockIds : undefined,
+        origin,
+        pointerEvent: event.nativeEvent,
+        theme,
+      })
+      : siriWave?.startSiriWaveAnticipation({
+        stageEl: body,
+        targetEl: live,
+        blockIds: blockIds?.length ? blockIds : undefined,
+        origin,
+        pointerEvent: event.nativeEvent,
+        theme,
+      })
+    if (!anticipation) return
     anticipationRef.current = anticipation
     const win = trigger.ownerDocument.defaultView
     if (!win) return
