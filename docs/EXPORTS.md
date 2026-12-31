@@ -450,6 +450,15 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | `GeminiTransitionHandle` | type | `.` `./gemini` `./react` |  |
 | `GeminiTransitionOptions` | type | `.` `./gemini` `./react` |  |
 
+## src/ink-transition
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `runInkTransform` | function | `.` `./ink` `./react` | `(options: InkOptions): InkHandle` |
+| `startInkAnticipation` | function | `.` `./ink` `./react` | Anticipate a press without changing layout or painting on the paper. |
+| `InkHandle` | type | `.` `./ink` `./react` |  |
+| `InkOptions` | type | `.` `./ink` `./react` |  |
+
 ## src/local-headings
 
 | Name | Kind | Entries | About |
@@ -497,6 +506,15 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | `ScrollMinimize` | type | `./mobile-posture` |  |
 | `ScrollMinimizeState` | type | `./mobile-posture` |  |
 | `VisualKeyboard` | type | `./mobile-posture` |  |
+
+## src/motion-spec
+
+| Name | Kind | Entries | About |
+| --- | --- | --- | --- |
+| `INK_DURATION_MS` | value | `.` `./ink` `./react` | `520` |
+| `INK_PARTICLE_LIMIT` | value | `.` `./ink` `./react` | `0` |
+| `INK_REDUCED_MOTION_MS` | value | `.` `./ink` `./react` | `160` |
+| `INK_REVERSE_DURATION_MS` | value | `.` `./ink` `./react` | `440` |
 
 ## src/note-card
 

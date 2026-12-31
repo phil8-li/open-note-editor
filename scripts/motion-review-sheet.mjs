@@ -31,32 +31,43 @@ const CHROME_CANDIDATES = [
 ]
 
 function parseArgs(argv) {
-  const opts = { before: null, after: null, targets: [], out: null, maxWidth: 1920, title: "Auto Format Motion — Before | After | 6-Frame Handoff" }
+  const opts = { before: null, after: [], targets: [], out: null, maxWidth: 1920, title: "Auto Format Motion — Before | After | 6-Frame Handoff" }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === "--before") opts.before = resolve(argv[++i])
-    else if (a === "--after") opts.after = resolve(argv[++i])
+    else if (a === "--after") opts.after.push(...argv[++i].split(",").map(s => s.trim()).filter(Boolean).map(s => resolve(s)))
     else if (a === "--targets") opts.targets.push(...argv[++i].split(",").map(s => s.trim()).filter(Boolean))
     else if (a === "--out") opts.out = resolve(argv[++i])
     else if (a === "--max-width") opts.maxWidth = Number(argv[++i])
     else if (a === "--title") opts.title = argv[++i]
   }
-  if (!opts.after || !opts.out || !opts.targets.length) {
-    throw new Error("Required: --after <dir> --targets <a,b,...> --out <file.png>")
+  if (!opts.after.length || !opts.out || !opts.targets.length) {
+    throw new Error("Required: --after <dir[,dir2,...]> --targets <a,b,...> --out <file.png>")
   }
   return opts
 }
 
-function loadReportMap(dir) {
-  if (!dir) return new Map()
-  for (const name of ["baseline-report.json", "report.json"]) {
-    const p = join(dir, name)
-    if (existsSync(p)) {
-      const r = JSON.parse(readFileSync(p, "utf8"))
-      return new Map((r.results || []).map(x => [x.label, x]))
+function loadReportMap(dirs) {
+  const map = new Map()
+  const list = Array.isArray(dirs) ? dirs : dirs ? [dirs] : []
+  for (const dir of list) {
+    for (const name of ["baseline-report.json", "report.json"]) {
+      const p = join(dir, name)
+      if (existsSync(p)) {
+        const r = JSON.parse(readFileSync(p, "utf8"))
+        for (const x of r.results || []) map.set(x.label, x)
+      }
     }
   }
-  return new Map()
+  return map
+}
+
+function findInDirs(dirs, filename) {
+  for (const dir of dirs) {
+    const p = join(dir, filename)
+    if (existsSync(p)) return p
+  }
+  return null
 }
 
 const HTML = `<!doctype html><meta charset="utf-8"><script>
@@ -159,8 +170,8 @@ async function main() {
   const rows = opts.targets.map(label => {
     const b = bMap.get(label), a = aMap.get(label)
     const beforeStrip = addFile(`b-${label}`, opts.before ? join(opts.before, `${label}-strip.png`) : null)
-    const afterStrip = addFile(`a-${label}`, join(opts.after, `${label}-strip.png`))
-    const afterHandoff = addFile(`h-${label}`, join(opts.after, `${label}-handoff-6.png`))
+    const afterStrip = addFile(`a-${label}`, findInDirs(opts.after, `${label}-strip.png`))
+    const afterHandoff = addFile(`h-${label}`, findInDirs(opts.after, `${label}-handoff-6.png`))
     const bR6 = b?.readability ? `${b.readability.ink50?.maxUnreadableMs ?? b.readability.maxUnreadableMs}ms` : "?"
     const aR6 = a?.readability ? `${a.readability.ink50?.maxUnreadableMs ?? a.readability.maxUnreadableMs}ms` : "?"
     const aR7 = a?.readability ? `${a.readability.ink50?.allReadableAtPct ?? a.readability.allReadableAtPct}%` : "?"

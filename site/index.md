@@ -10,7 +10,7 @@ Open Note Editor (`@phil8-li/open-note-editor`, v0.3.0) by [Phil Li](https://www
 - **Coding-agent setup guide:** [https://phil8-li.github.io/open-note-editor/setup.md](https://phil8-li.github.io/open-note-editor/setup.md)
 - **LLM index:** [https://phil8-li.github.io/open-note-editor/llms.txt](https://phil8-li.github.io/open-note-editor/llms.txt)
 - **Source repository (MIT):** https://github.com/phil8-li/open-note-editor
-- **Last updated:** 2026-12-29
+- **Last updated:** 2026-12-31
 
 ## Live browser playground and demo
 
@@ -38,13 +38,14 @@ Extracts eligible prose (paragraphs, non-toggleable headings, bullet and numbere
 - Defaults to inline review mode with a snapshot-guarded Formatted Undo chip that clears after subsequent edits; supports opt-in dialog review via formatReviewMode="dialog".
 - Includes 4 bilingual opportunity detectors (ordinal-steps, parallel-list, dense-paragraph, section-heading) that surface one floating suggestion pill at a time.
 
-### Three content-only format transitions
+### Four content-only format transitions
 
-Pure DOM and TypeScript engines with zero runtime dependencies, SSR-safe at import time, tracking every DOM mutation in a StyleLedger for synchronous cancellation on pointer press or Escape.
+Pure DOM and TypeScript engines with zero runtime dependencies, SSR-safe at import time, tracking every DOM mutation in a StyleLedger for synchronous cancellation on pointer press, typing, composition, outside edits, or resize.
 
 - siri-wave (default): 980 ms forward, 680 ms reverse, WebGL2 refractive wavefront with DOM per-line fallback and press-and-hold anticipation.
 - gemini: 920 ms forward, 640 ms reverse, shimmer lines and feathered vertical reveal.
 - blueprint: 900 ms forward, 640 ms reverse, dotted SVG wireframe, glyph outlines for headings, and vertical glide.
+- ink: 520 ms forward, 440 ms reverse, monochrome brush front following reading order with WebGL2 distance-field rendering, DOM fallback, and press-and-hold gather.
 - Legacy aliases siri and waves delegate to siri-wave. All styles collapse to a 160 ms opacity crossfade under prefers-reduced-motion.
 - Preset names Siri Wave and Gemini are descriptive API identifiers only and do not imply endorsement by Apple Inc. or Google LLC.
 
@@ -73,20 +74,20 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | Package version | `0.3.0` (Node `>=24`, React `^19.0.0`, ESM) |
 | Runtime dependencies | 4 (`@blocknote/core`, `@blocknote/mantine`, `@blocknote/react` 0.54.0, `@tiptap/pm` 3.31.3; zero Yjs/CRDT deps) |
 | Block types | 16 featured (10 convertible via Turn into) + 7 extra slash-menu entries + 1 AI action |
-| Package exports | 33 total (21 JS/TS, 11 CSS, 1 `./package.json`) |
-| Runtime exports (main entries) | 127 in root `.`, 178 in `./react`, 146 in `./core` |
-| Format transitions | 3 canonical (`siri-wave`, `gemini`, `blueprint`) + 2 aliases (`siri`, `waves`); 160 ms reduced motion |
+| Package exports | 35 total (22 JS/TS, 12 CSS, 1 `./package.json`) |
+| Runtime exports (main entries) | 133 in root `.`, 184 in `./react`, 146 in `./core` |
+| Format transitions | 4 canonical (`siri-wave`, `gemini`, `blueprint`, `ink`) + 2 aliases (`siri`, `waves`); 160 ms reduced motion |
 | Format opportunity detectors | 4 (`ordinal-steps`, `parallel-list`, `dense-paragraph`, `section-heading`) |
 | Formatting request limits | 300 blocks, 60,000 chars, 600 output segments, 200,000-char response |
-| JavaScript tests | 46 files, 691 test cases (`npm test`) |
+| JavaScript tests | 48 files, 714 test cases (`npm test`) |
 | Python voice-server tests | 1 file, 51 functions, 61 static cases (`pytest`) |
 
 ## Package entry points
 
 | Entry point | Kind | Runtime exports | Optional/required peers | Role |
 | --- | --- | --- | --- | --- |
-| `@phil8-li/open-note-editor` | JS/TS (client) | 127 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
-| `@phil8-li/open-note-editor/react` | JS/TS (client) | 178 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
+| `@phil8-li/open-note-editor` | JS/TS (client) | 133 | React 19, ODS, OIL | Standalone NoteEditor component, voice UI, hooks, transitions, detector, and Fast-justify |
+| `@phil8-li/open-note-editor/react` | JS/TS (client) | 184 | React 19 | Hosted BlockNote surface and hooks (useDictationDraft, useVoiceNote) without ODS or OIL |
 | `@phil8-li/open-note-editor/comments` | JS/TS (client) | 8 | React 19, ODS, OIL | Optional selection comments, mentions and reusable thread cards |
 | `@phil8-li/open-note-editor/toolbar` | JS/TS (client) | 1 | React 19, OIL | Optional selection toolbar for a hosted BlockNote surface |
 | `@phil8-li/open-note-editor/core` | JS/TS (Node/SSR) | 146 | None | Headless formatting, validation, ProseMirror transactions, detector, voice formatter, and Fast-justify |
@@ -95,16 +96,17 @@ Supports plain dictation (dictation prop) and full Voice Mode (voice prop) for E
 | `@phil8-li/open-note-editor/browser-speech` | JS/TS (browser) | 1 | None | browserDictation adapter for the Web Speech API |
 | `@phil8-li/open-note-editor/local-voice` | JS/TS (browser/Node) | 9 | None | Local MLX voice server client, health check, metering, and audio-blob transcription |
 | `@phil8-li/open-note-editor/format-detector` | JS/TS (pure) | 6 | None | Four bilingual structural opportunity detectors for note blocks and selections |
-| `@phil8-li/open-note-editor/transitions` | JS/TS (pure) | 12 | None | Unified transition dispatcher (siri-wave, gemini, blueprint, plus legacy aliases) |
+| `@phil8-li/open-note-editor/transitions` | JS/TS (pure) | 12 | None | Unified transition dispatcher (siri-wave, gemini, blueprint, ink, plus legacy aliases) |
 | `@phil8-li/open-note-editor/siri-wave` | JS/TS (pure) | 27 | None | Default WebGL2 wavefront transition with DOM fallback and press anticipation |
 | `@phil8-li/open-note-editor/gemini` | JS/TS (pure) | 16 | None | Shimmer and feathered vertical reveal transition |
 | `@phil8-li/open-note-editor/blueprint` | JS/TS (pure) | 16 | None | Dotted SVG wireframe and heading glyph outline transition |
+| `@phil8-li/open-note-editor/ink` | JS/TS (pure) | 6 | None | Monochrome reading-order brush transition (WebGL2 with DOM fallback and press gather) |
 | `@phil8-li/open-note-editor/content-transform` | JS/TS (pure) | 45 | None | Shared content-unit extraction, matching, StyleLedger, and reduced-motion crossfade |
 | `@phil8-li/open-note-editor/fast-justify` | JS/TS (pure + PM) | 19 | None | Bilingual Knuth-Plass justification engine and ProseMirror plugin |
 | `@phil8-li/open-note-editor/library` | JS/TS (client) | 10 | React 19 | Paper folders, note cards and moves by drag, keyboard or menu |
 | `@phil8-li/open-note-editor/mobile-posture` | JS/TS (client) | 18 | React 19 | React-only phone and foldable posture hooks (useDevicePosture, useVisualKeyboard, useScrollMinimize) |
 
-Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Eleven CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./comments.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (33 package.json exports total).
+Legacy aliases ./siri (11 exports) and ./waves (21 exports) delegate to ./siri-wave; ./table-layout (8 exports) exposes table layout and measurement helpers. Every public name is in docs/EXPORTS.md. Twelve CSS exports ship alongside ./package.json: ./style.css, ./toolbar.css, ./comments.css, ./siri-wave.css, ./gemini.css, ./blueprint.css, ./ink.css, ./siri.css, ./waves.css, ./fast-justify.css, ./mobile-glass.css, and ./library.css (35 package.json exports total).
 
 ## Install in a React app or Node
 

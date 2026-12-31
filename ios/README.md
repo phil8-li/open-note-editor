@@ -48,6 +48,22 @@ struct NotesTab: View {
 - A `NotesChromeAdapter` draws navigation, bottom bar and context menus with your own components. Keep one adapter type for the life of a `NotesFlow`. The default is `NativeNotesChrome`.
 - With your own editor page, create one `NoteDocumentSession` for a note and call `close()` when it leaves the screen.
 
+## Format transitions
+
+Auto Format transitions run on Metal in `NotesUI/Transitions/` using timing, geometry, and seeded noise generated from `src/motion-spec.ts` into `NotesCore`. Three styles ship on iOS: `.siriWave` (default, 980 ms forward / 680 ms reverse), `.blueprint` (900 / 640 ms), and `.ink` (520 / 440 ms). `NoteFormatTransitionStyle(parsing:)` accepts web names and maps `"siri"`, `"waves"`, or unknown strings to `.siriWave`. `gemini` is web-only.
+
+```swift
+NotesFlow(host: host, drafts: drafts, scope: scope, navigation: $navigation)
+    .noteFormatTransitionStyle(.ink)
+```
+
+- Set `.noteFormatTransitionStyle(_:)` or `EnvironmentValues.noteFormatTransitionStyle` on a `NotesFlow` or `NoteTextEditor`. The default is `.siriWave`.
+- Standalone `NoteTextEditor` hosts can drive press anticipation and transitions through `NoteEditorCommands`: `beginFormatPress(at:radius:force:)`, `cancelFormatPress()`, `prepareFormatTransition()`, `cancelFormatTransition()`, and `playFormatTransition(revision:promotedIDs:completion:)`.
+- To attach the same transitions to your own TextKit 2 `UITextView`, keep a `@MainActor` `NoteTextFormatTransitionController(textView:style:)` and call `beginPress(at:radius:force:)`, `endPress(cancelled:)`, `perform(in:origin:seed:changes:completion:)`, or `cancel()`. Check `isRunning` to inspect active playback.
+- **Fallbacks and cancellation.** When Metal is unavailable or the capture cannot start, `NoteHeadingTransition` / `NoteHeadingGlyphOverlay` serves as the fallback and the formatted text stays live. If the first frame is not ready within 250 ms, the transition skips straight to the finished text. Typing, touch, IME composition, outside edits, width or orientation changes, scrolling past the captured 160 pt margin, and backgrounding settle the text immediately. With Reduce Motion enabled, every style collapses to a 160 ms opacity crossfade.
+- **120 Hz on iPhone.** The controller requests a high preferred frame rate range on `CADisplayLink`, and a Swift package cannot edit your app's `Info.plist`. Add `CADisableMinimumFrameDurationOnPhone = YES` to your app target's `Info.plist` to unlock 120 Hz on ProMotion iPhones.
+- **Single-source parity.** Run `node scripts/sync-motion-spec.mjs --check` to verify `ios/Sources/NotesCore/NoteMotionSpec.generated.swift` and the generated constant block inside `ios/Sources/NotesUI/Transitions/NoteMotionShaders.metal` match `src/motion-spec.ts`. `swift test` checks the 207-seed × 12-timestamp `test/fixtures/motion-vectors.json` vectors in `MotionParityTests` on Linux. Metal shader picture tests (`MotionMetalPictureTests`) run on macOS/iOS Simulator via Xcode. See [docs/AUTO-FORMAT-MOTION.md](../docs/AUTO-FORMAT-MOTION.md).
+
 ## Folders and cards
 
 `NotesFlow` already shows native folder and note previews. For a custom list, use the same views without a model:
@@ -153,4 +169,4 @@ Launch arguments: `offline`, `timeout`, `revoked`, `conflict`, `stale`, `partial
 
 ### What no test covers
 
-A real device, VoiceOver as a person uses it, a real input method, a hardware keyboard, memory over hours, scrolling, peak memory, and the time from a key to the screen on a device. The benchmarks in `swift test` measure only the JSON and the operations on the machine that runs them. One hosted test prints the time from a key to the layout in a simulator.
+A real device, VoiceOver as a person uses it, a real input method, a hardware keyboard, memory over hours, scrolling, peak memory, Metal GPU frame time / 120 Hz missed-frame counts on hardware, and the time from a key to the screen on a device. On Linux, `swift test` compiles and tests `NotesCore` (including `MotionParityTests`) without UIKit or Metal runtime execution; the `NotesUI` Metal shaders and `FormatTransitionTests` require macOS with Xcode 16 and an iOS 18 simulator (`.github/workflows/ios-xcode.yml`). The benchmarks in `swift test` measure only the JSON and the operations on the machine that runs them. One hosted test prints the time from a key to the layout in a simulator.

@@ -6,6 +6,7 @@ export * from "./content-transform.ts";
 export * from "./format-detector.ts";
 export * from "./siri-wave-transition.ts";
 export * from "./blueprint-transition.ts";
+export * from "./ink-transition.ts";
 export * from "./format-transition.ts";
 export * from "./siri-transition.ts";
 export * from "./gemini-transition.ts";

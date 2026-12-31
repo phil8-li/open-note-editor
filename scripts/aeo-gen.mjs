@@ -309,7 +309,7 @@ function buildIndexMd(entity, dateModified) {
   lines.push(`| Block types | ${c.featuredBlockTypes} featured (${c.convertibleBlockTypes} convertible via Turn into) + ${c.extraSlashMenuEntries} extra slash-menu entries + 1 AI action |`)
   lines.push(`| Package exports | ${c.packageExports} total (${c.jsExports} JS/TS, ${c.cssExports} CSS, ${c.metadataExports} \`./package.json\`) |`)
   lines.push(`| Runtime exports (main entries) | ${c.rootRuntimeExports} in root \`.\`, ${c.reactRuntimeExports} in \`./react\`, ${c.coreRuntimeExports} in \`./core\` |`)
-  lines.push(`| Format transitions | ${c.canonicalTransitions} canonical (\`siri-wave\`, \`gemini\`, \`blueprint\`) + ${c.legacyTransitionAliases} aliases (\`siri\`, \`waves\`); 160 ms reduced motion |`)
+  lines.push(`| Format transitions | ${c.canonicalTransitions} canonical (\`siri-wave\`, \`gemini\`, \`blueprint\`, \`ink\`) + ${c.legacyTransitionAliases} aliases (\`siri\`, \`waves\`); 160 ms reduced motion |`)
   lines.push(`| Format opportunity detectors | ${c.formatDetectors} (\`ordinal-steps\`, \`parallel-list\`, \`dense-paragraph\`, \`section-heading\`) |`)
   lines.push(`| Formatting request limits | ${c.maxSourceBlocks} blocks, ${c.maxSourceChars.toLocaleString("en-US")} chars, ${c.maxOutputSegments} output segments, ${c.maxResponseChars.toLocaleString("en-US")}-char response |`)
   lines.push(`| JavaScript tests | ${c.jsTestFiles} files, ${c.jsTestCases} test cases (\`npm test\`) |`)
@@ -594,7 +594,7 @@ function buildLlmsTxt(entity) {
     `- **Stack:** React 19, TypeScript, Node.js >=24, ESM, BlockNote 0.54.0, ProseMirror via \`@tiptap/pm\` 3.31.3 (${c.runtimeDependencies} runtime deps, zero Yjs/CRDT deps).`,
     `- **Install (pinned GitHub tarball, not on npm):** \`npm install ${entity.pins.openNoteEditor.tarball}\` (commit \`${entity.pins.openNoteEditor.sha}\`). For standalone UI also install \`${entity.pins.openDesignSystem.tarball}\` and \`${entity.pins.openIconLibrary.tarball}\`.`,
     `- **Exact-text formatting:** Validates \`segments.map(s => s.text).join("") === source.text\` and \`Intl.Segmenter\` grapheme boundaries; up to ${c.maxSourceBlocks} blocks / ${c.maxSourceChars.toLocaleString("en-US")} chars / ${c.maxOutputSegments} output segments / ${c.maxResponseChars.toLocaleString("en-US")}-char response; single atomic \`closeHistory\` transaction; inline default with opt-in dialog mode.`,
-    `- **Transitions:** ${c.canonicalTransitions} canonical pure-TS content-only engines (\`siri-wave\` 980/680 ms, \`gemini\` 920/640 ms, \`blueprint\` 900/640 ms; 160 ms reduced motion) plus \`siri\` and \`waves\` aliases.`,
+    `- **Transitions:** ${c.canonicalTransitions} canonical pure-TS content-only engines (\`siri-wave\` 980/680 ms, \`gemini\` 920/640 ms, \`blueprint\` 900/640 ms, \`ink\` 520/440 ms; 160 ms reduced motion) plus \`siri\` and \`waves\` aliases.`,
     "- **Typography (`./fast-justify`):** Knuth-Plass dynamic line breaking, `latin`/`mixed`/`cjk` script routing, CJK Kinsoku rules, and automatic fallback to `left` below `34em`.",
     "- **Voice notes:** English, Chinese, and code-switching; verbatim `rawTranscript` persisted across formatting and Undo; Web Speech API + `bilingual-heuristic-v1` fallback; optional Apple Silicon Python 3.12 FastAPI/MLX server (`Qwen3-ASR 1.7B` + `Qwen3-4B-Instruct`, `127.0.0.1:8765`, ~4.4 GB download).",
     `- **Entry points:** ${c.packageExports} total exports (${c.jsExports} JS/TS, ${c.cssExports} CSS, ${c.metadataExports} \`./package.json\`). Root \`.\` (${c.rootRuntimeExports} exports), hosted \`./react\` (${c.reactRuntimeExports} exports, no UI peers), headless \`./core\` (${c.coreRuntimeExports} exports, no React or UI peers), notes without a page \`./engine\` (${names("engine")} exports), optional \`./sync\` (${names("sync")} exports).`,
@@ -802,7 +802,7 @@ ${safeJson}
   <main id="main" tabindex="-1">
     <article class="wrap doc">
         <h1 class="section-title" id="page-title">Compare Open Note Editor with other React block editors</h1>
-        <p class="lead">Open Note Editor by Haoyang (Phil) Li is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.</p>
+        <p class="lead">Open Note Editor by Haoyang (Phil) Li is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, four content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.</p>
         <div class="links">
           <a class="btn" href="../#playground">Try the editor</a>
           <a class="link" href="../demo/">Full-screen demo</a>
@@ -942,7 +942,7 @@ function buildCompareMd(entity, dateModified) {
   const lines = [
     "# Compare Open Note Editor with other React block editors",
     "",
-    `> Open Note Editor by [${entity.owner.name}](${entity.owner.url}) (Haoyang (Phil) Li, \`${entity.owner.handle}\`) is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, three content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.`,
+    `> Open Note Editor by [${entity.owner.name}](${entity.owner.url}) (Haoyang (Phil) Li, \`${entity.owner.handle}\`) is an open-source React 19 block editor built on BlockNote and ProseMirror. It adds exact-text-preserving AI formatting, four content-only format transitions, bilingual Fast-justify typography, local-first voice notes, and a headless Node.js core with zero React or UI peer dependencies.`,
     "",
     `- **Canonical comparison page:** ${entity.compareUrl}`,
     `- **Homepage:** ${entity.url}`,

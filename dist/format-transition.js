@@ -14,6 +14,7 @@ import {
   GEMINI_REVERSE_DURATION_MS,
   runGeminiTransform
 } from "./gemini-transition.js";
+import { INK_DURATION_MS, INK_REDUCED_MOTION_MS, INK_REVERSE_DURATION_MS, runInkTransform } from "./ink-transition.js";
 import {
   runSiriWaveTransform,
   SIRI_WAVE_DURATION_MS,
@@ -40,6 +41,7 @@ var FORMAT_TRANSITION_DURATIONS = {
     reverse: GEMINI_REVERSE_DURATION_MS,
     reducedMotion: GEMINI_REDUCED_MOTION_MS
   },
+  ink: { forward: INK_DURATION_MS, reverse: INK_REVERSE_DURATION_MS, reducedMotion: INK_REDUCED_MOTION_MS },
   blueprint: {
     forward: BLUEPRINT_DURATION_MS,
     reverse: BLUEPRINT_REVERSE_DURATION_MS,
@@ -84,6 +86,8 @@ function runFormatTransition(style, options) {
     theme: options.theme
   };
   switch (normalizeFormatTransitionStyle(style)) {
+    case "ink":
+      return runInkTransform({ ...shared, onPhaseChange: options.onPhaseChange, seed: options.seed });
     case "gemini":
       return runGeminiTransform({
         ...shared,

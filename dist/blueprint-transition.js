@@ -76,7 +76,7 @@ var fmt = (n) => {
 var px = (n) => `${fmt(n)}px`;
 var MARKER_MATCHED_FADE_IN = 0.04;
 var enteredMarkerStart = (moveS) => 0.26 + moveS * 0.1;
-var headingOutlineStart = (normY) => 0.22 + normY * 0.1;
+var headingOutlineStart = (normY) => 0.26 + normY * 0.075;
 var GUARD_LEAD = 0.1;
 var guardOn = (f, start) => {
   const t = span(f, Math.max(0, start - GUARD_LEAD), start);
@@ -849,6 +849,7 @@ function runBlueprintTransform(options) {
   activeRuns.get(stage)?.cancel();
   activeRuns.set(stage, handle);
   const scheduler = input.scheduler ?? defaultScheduler(win);
+  const startTime = scheduler.now();
   let frameHandle = null;
   cleanups.push(() => {
     if (frameHandle !== null) scheduler.cancelFrame(frameHandle);
@@ -912,9 +913,7 @@ function runBlueprintTransform(options) {
       scheduler,
       onPhaseChange: (phase) => {
         if (stopped) return;
-        if (phase === "reveal") {
-          emit("scan");
-        } else if (phase === "done") {
+        if (phase === "done") {
           emit("morph");
           emit("resolve");
         }
@@ -924,6 +923,7 @@ function runBlueprintTransform(options) {
       }
     });
     cleanups.push(() => crossfade.cancel());
+    emit("scan");
     return handle;
   }
   const painters = [];
@@ -940,16 +940,16 @@ function runBlueprintTransform(options) {
   const advanceTo = (index) => {
     while (reached < index && !stopped) emit(order[++reached]);
   };
-  let startTime = -1;
-  const tick = (time) => {
+  let firstFrame = true;
+  const tick = () => {
     frameHandle = null;
     if (stopped) return;
-    const now = Number.isFinite(time) ? time : scheduler.now();
-    if (startTime < 0) startTime = now;
-    if (stage.isConnected === false) {
+    const now = scheduler.now();
+    if (stage.isConnected === false || firstFrame && now - startTime >= 250) {
       finish("completed");
       return;
     }
+    firstFrame = false;
     const f = clamp01((now - startTime) / duration);
     for (const paint of painters) paint(f);
     const phase = computePhaseProgress(f * duration, duration).phase;
@@ -958,9 +958,10 @@ function runBlueprintTransform(options) {
       finish("completed");
       return;
     }
-    frameHandle = scheduler.requestFrame(tick);
+    if (!stopped) frameHandle = scheduler.requestFrame(tick);
   };
-  frameHandle = scheduler.requestFrame(tick);
+  if (scheduler.now() - startTime >= 250) finish("completed");
+  else frameHandle = scheduler.requestFrame(tick);
   return handle;
   function setupContentBlueprint() {
     const d = doc;
@@ -1026,9 +1027,9 @@ function runBlueprintTransform(options) {
     const lockValue = Math.max(0, lockH - boxExtras);
     const naturalValue = Math.max(0, naturalH - boxExtras);
     if (lockValue > 0) ledger.setStyle(stage, "min-block-size", px(lockValue));
-    if (lockValue > naturalValue + 0.5 && stage.nextSibling) {
+    if (lockValue > naturalValue + 0.5) {
       painters.push((f) => {
-        const k = EASE_REVEAL(span(f, 0.78, 1));
+        const k = EASE_REVEAL(span(f, 0.6, 0.75));
         ledger.setStyle(stage, "min-block-size", px(lerp(lockValue, naturalValue, k)));
       });
     }
@@ -1054,15 +1055,18 @@ function runBlueprintTransform(options) {
     if (targetEl) {
       ledger.setStyle(targetEl, "opacity", "0");
     }
+    const sourceFade = (f) => span(f, 0.1, 0.26) ** 4;
+    const revealStart = 0.42;
+    const settled = 0.75;
     if (sourceVisible && sourceEl) {
       if (persistentSource) {
         painters.push((f) => {
-          const dip = Math.sin(Math.PI * clamp01(f));
+          const dip = Math.sin(Math.PI * clamp01(f / settled)) ** 2;
           ledger.setStyle(sourceEl, "opacity", String(Math.round((1 - 0.12 * dip) * 1e3) / 1e3));
         });
       } else {
         painters.push((f) => {
-          const out = EASE_REVEAL(span(f, 0.03, 0.26));
+          const out = sourceFade(f);
           const opacity = Math.round((1 - out) * 1e3) / 1e3;
           ledger.setStyle(sourceEl, "opacity", String(opacity));
           const tintPct = opacity > 0.01 ? Math.round(out * 45) : 0;
@@ -1088,7 +1092,7 @@ function runBlueprintTransform(options) {
         ghostGroup.appendChild(el);
       }
       painters.push((f) => {
-        const out = EASE_REVEAL(span(f, 0.02, 0.25));
+        const out = sourceFade(f);
         paint.opacity(ghostGroup, (1 - out) * 0.9);
       });
     }
@@ -1097,20 +1101,21 @@ function runBlueprintTransform(options) {
     painters.push((f) => {
       const phase = computePhaseProgress(f * duration, duration).phase;
       ledger.setAttr(stage, "data-bp-phase", phase);
+      if (f >= settled) paint.css(layer, "display", "none");
       if (targetEl) {
-        if (f < 0.6) {
+        if (f < revealStart) {
           ledger.setStyle(targetEl, "opacity", "0");
           revealMask(null);
           ledger.setStyle(targetEl, "color", "");
           ledger.setStyle(targetEl, "--bn-colors-editor-text", "");
         } else {
-          const reveal = EASE_REVEAL(span(f, 0.6, 0.94));
-          const op = EASE_REVEAL(span(f, 0.6, 0.65));
+          const reveal = EASE_REVEAL(span(f, revealStart, settled));
+          const op = EASE_REVEAL(span(f, revealStart, revealStart + 0.05));
           ledger.setStyle(targetEl, "opacity", String(Math.round(op * 1e3) / 1e3));
-          revealMask(reveal < 0.995 ? revealHeight * 1.18 * reveal : null);
-          const tint = (1 - EASE_REVEAL(span(f, 0.62, 0.9))) * 0.44;
-          const pct = Math.round(tint * 100);
-          if (pct >= 2) {
+          revealMask(f < 0.73 ? revealHeight * 1.18 * reveal : null);
+          const tint = (1 - span(f, revealStart, settled)) ** 2 * 0.44;
+          const pct = fmt(tint * 100);
+          if (tint > 0) {
             const mix = `color-mix(in srgb, var(--one-bp-ink) ${pct}%, var(--foreground, currentColor))`;
             ledger.setStyle(targetEl, "color", mix);
             ledger.setStyle(targetEl, "--bn-colors-editor-text", mix);
@@ -1120,7 +1125,7 @@ function runBlueprintTransform(options) {
           }
         }
       }
-      const richHandoff = EASE_REVEAL(span(f, 0.88, 0.97));
+      const richHandoff = EASE_REVEAL(span(f, 0.6, 0.72));
       paint.opacity(richGroup, 1 - richHandoff);
     });
     const marks = forward ? planStructuralMarks(destExtraction, dstLines, match, stageRect.w) : {
@@ -1166,7 +1171,7 @@ function runBlueprintTransform(options) {
         spec,
         el,
         glideStart: 0.2 + spec.normY * 0.12,
-        resolveStart: 0.58 + spec.normY * 0.16
+        resolveStart: revealStart + spec.normY * 0.14
       };
     });
     painters.push((f) => {
@@ -1177,7 +1182,7 @@ function runBlueprintTransform(options) {
         const s = item.spec;
         let op;
         if (s.kind === "matched") {
-          const fadeIn = EASE_REVEAL(span(f, 0, 0.22));
+          const fadeIn = span(f, 0.06, 0.25);
           const fadeOut = s.isPromotedHeading ? 1 - EASE_REVEAL(span(f, item.glideStart + 0.02, item.glideStart + 0.18)) : 1 - EASE_REVEAL(span(f, item.resolveStart, item.resolveStart + 0.16));
           op = fadeIn * fadeOut * 0.86;
         } else if (s.kind === "added") {
@@ -1185,7 +1190,7 @@ function runBlueprintTransform(options) {
           const fadeOut = s.isPromotedHeading ? 1 - EASE_REVEAL(span(f, item.glideStart + 0.02, item.glideStart + 0.18)) : 1 - EASE_REVEAL(span(f, item.resolveStart, item.resolveStart + 0.16));
           op = fadeIn * fadeOut * 0.86;
         } else {
-          const fadeIn = EASE_REVEAL(span(f, 0, 0.2));
+          const fadeIn = span(f, 0.06, 0.25);
           const fadeOut = 1 - EASE_REVEAL(span(f, 0.22, 0.44));
           op = fadeIn * fadeOut * 0.78;
         }
@@ -1238,7 +1243,7 @@ function runBlueprintTransform(options) {
           outline,
           el,
           start: headingOutlineStart(outline.normY),
-          resolveStart: 0.58 + outline.normY * 0.14
+          resolveStart: 0.47 + outline.normY * 0.11
         };
       });
       const ruleNodes = marks.headingRules.map((rule) => {
@@ -1289,19 +1294,19 @@ function runBlueprintTransform(options) {
         }
         for (const item of ruleNodes) {
           const draw = EASE_DRAW(span(f, item.start, item.start + 0.24));
-          const fadeOut = 1 - EASE_REVEAL(span(f, 0.6, 0.86));
+          const fadeOut = 1 - EASE_REVEAL(span(f, 0.54, settled));
           paint.attr(item.el, "x2", lerp(item.rule.x1, item.rule.x2, draw));
           paint.attr(item.el, "opacity", (draw > 0 ? 1 : 0) * fadeOut);
         }
         for (const item of guideNodes) {
           const draw = EASE_DRAW(span(f, item.start, item.start + 0.24));
-          const fadeOut = 1 - EASE_REVEAL(span(f, 0.6, 0.86));
+          const fadeOut = 1 - EASE_REVEAL(span(f, 0.54, settled));
           paint.attr(item.el, "y2", lerp(item.guide.y1, item.guide.y2, draw));
           paint.attr(item.el, "opacity", (draw > 0 ? 1 : 0) * fadeOut);
         }
         for (const item of stampNodes) {
           const fadeIn = EASE_REVEAL(span(f, item.start, item.start + 0.14));
-          const fadeOut = 1 - EASE_REVEAL(span(f, 0.6, 0.85));
+          const fadeOut = 1 - EASE_REVEAL(span(f, 0.54, settled));
           paint.opacity(item.el, fadeIn * fadeOut * 0.68);
         }
       });
@@ -1324,7 +1329,7 @@ function runBlueprintTransform(options) {
       return { x, el };
     });
     painters.push((f) => {
-      const markerResolveOut = 1 - EASE_REVEAL(span(f, 0.64, 0.9));
+      const markerResolveOut = 1 - EASE_REVEAL(span(f, 0.53, settled));
       for (const item of matchedMarkerSprites) {
         const fadeIn = EASE_REVEAL(span(f, MARKER_MATCHED_FADE_IN, 0.22));
         const glide = EASE_MORPH(span(f, item.start, item.start + 0.36));
@@ -1339,7 +1344,7 @@ function runBlueprintTransform(options) {
         paint.css(item.el, "transform", `scale(${fmt(0.86 + 0.14 * p)})`);
       }
       for (const item of exitedMarkerSprites) {
-        const p = EASE_REVEAL(span(f, 0.03, 0.26));
+        const p = sourceFade(f);
         paint.opacity(item.el, (1 - p) * 0.85);
       }
     });
@@ -1410,7 +1415,7 @@ function runBlueprintTransform(options) {
       return { x, wrap };
     });
     painters.push((f) => {
-      const markOut = 1 - EASE_REVEAL(span(f, 0.6, 0.86));
+      const markOut = 1 - EASE_REVEAL(span(f, 0.54, settled));
       for (const item of matchedRichSprites) {
         const glide = EASE_MORPH(span(f, item.start, item.start + 0.38));
         const { tx: rawTx, ty, sx, sy } = flipAt(item.m, glide);

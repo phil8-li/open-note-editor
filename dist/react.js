@@ -9,6 +9,7 @@ export * from "./content-transform.js";
 export * from "./format-detector.js";
 export * from "./siri-wave-transition.js";
 export * from "./blueprint-transition.js";
+export * from "./ink-transition.js";
 export * from "./format-transition.js";
 export * from "./siri-transition.js";
 export * from "./gemini-transition.js";

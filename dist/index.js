@@ -56,6 +56,7 @@ import {
   startSiriWaveAnticipation,
   startWavesAnticipation
 } from "./format-transition.js";
+export * from "./ink-transition.js";
 import {
   combineSiriWavePressSignal,
   computeSiriWaveFront,

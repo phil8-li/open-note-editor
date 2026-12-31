@@ -57,7 +57,7 @@ import {
   updateFormatOpportunities
 } from "./format-detector.js";
 import { isSiriWaveStyle, normalizeFormatTransitionStyle } from "./transition-style.js";
-import { buildInertEditorShell, loadTransition, runLoadedTransition, siriWave, transitionReady } from "./transition-loader.js";
+import { buildInertEditorShell, ink, loadTransition, runLoadedTransition, siriWave, transitionReady } from "./transition-loader.js";
 import { DEFAULT_LOCAL_VOICE_SERVER_URL } from "./voice-health.js";
 import {
   captureVoiceInsertionAnchor as captureVoiceAnchor,
@@ -85,6 +85,7 @@ function preloadVoice() {
   VoiceRuntimeHost.preload();
   VoiceMode.preload();
 }
+var FIRST_FRAME_LIMIT_MS = 250;
 var subscribe = () => () => {
 };
 var clientSnapshot = () => true;
@@ -570,6 +571,7 @@ function EditorSession(props) {
   const pendingLanding = useRef(null);
   const landingRun = useRef(null);
   const pendingFormatRun = useRef(null);
+  const pendingReplay = useRef(null);
   const formatRun = useRef(null);
   const pendingUndoAnchorRef = useRef(null);
   const anticipationRef = useRef(null);
@@ -621,6 +623,7 @@ function EditorSession(props) {
     return void 0;
   };
   const clearPendingShield = () => {
+    pendingReplay.current = null;
     const queued = pendingFormatRun.current;
     if (!queued) return;
     pendingFormatRun.current = null;
@@ -665,6 +668,7 @@ function EditorSession(props) {
     clearAnticipation();
     clearReleasedHandoff();
     settleActiveRuns();
+    siriWave?.disposeSiriWaveGlPool();
     pendingLanding.current = pendingUndoAnchorRef.current = dialogContextRef.current = null;
     lastEditorBookmarkRef.current = voiceAnchorBookmarkRef.current = null;
     lastEditorAnchorRef.current = voiceAnchorRef.current = null;
@@ -729,7 +733,7 @@ function EditorSession(props) {
       onCanReplayChange?.(false);
     };
   }, [noteId]);
-  useEffect(() => () => {
+  useLayoutEffect(() => () => {
     clearTimeout(noticeTimer.current);
     clearTimeout(announceTimer.current);
     clearTimeout(formatChipExitTimer.current);
@@ -742,6 +746,8 @@ function EditorSession(props) {
     landingRun.current = null;
     formatRun.current?.handle.cancel();
     formatRun.current = null;
+    pendingUndoAnchorRef.current = null;
+    siriWave?.disposeSiriWaveGlPool();
   }, []);
   useEffect(() => () => {
     pending.current?.abort();
@@ -838,6 +844,7 @@ function EditorSession(props) {
   useEffect(() => {
     const tiptap = editor._tiptapEditor;
     const onTransaction = ({ transaction, appendedTransactions = [] }) => {
+      if (transaction.docChanged || appendedTransactions.some((tr) => tr.docChanged)) settleActiveRuns();
       for (const tr of [transaction, ...appendedTransactions]) {
         voiceAnchorRef.current = mapVoiceInsertionAnchor(voiceAnchorRef.current, tr);
         lastEditorAnchorRef.current = mapVoiceInsertionAnchor(lastEditorAnchorRef.current, tr);
@@ -1054,7 +1061,7 @@ function EditorSession(props) {
     pendingFormatRun.current = null;
     if (!run) return;
     const body = bodyRef.current;
-    if (!body) {
+    if (!body || performance.now() - run.startedAt >= FIRST_FRAME_LIMIT_MS) {
       run.premounted?.teardown();
       if (run.undoAnchor) revealFormatChip(run.undoAnchor);
       return;
@@ -1142,15 +1149,19 @@ function EditorSession(props) {
         announce("Formatting cancelled.");
         event.preventDefault();
       }
-      if (!formatRun.current && !landingRun.current && !anticipationRef.current) return;
+      if (!formatRun.current && !landingRun.current && !anticipationRef.current && !pendingReplay.current && !pendingFormatRun.current) return;
       clearAnticipation();
       clearReleasedHandoff();
       settleActiveRuns();
     };
+    root.addEventListener("compositionstart", settleActiveRuns, true);
+    root.addEventListener("beforeinput", settleActiveRuns, true);
     root.addEventListener("pointerdown", onPointerDown, true);
     root.addEventListener("keydown", onKeyDown, true);
     doc.addEventListener("keydown", onDocumentKeyDown, true);
     return () => {
+      root.removeEventListener("compositionstart", settleActiveRuns, true);
+      root.removeEventListener("beforeinput", settleActiveRuns, true);
       root.removeEventListener("pointerdown", onPointerDown, true);
       root.removeEventListener("keydown", onKeyDown, true);
       doc.removeEventListener("keydown", onDocumentKeyDown, true);
@@ -1254,7 +1265,8 @@ function EditorSession(props) {
     showView: (view) => setNoteView(view === "raw" && records.length ? "raw" : "formatted")
   }));
   const beginAnticipation = (trigger, event, blockIds) => {
-    if (!isSiriWaveStyle(transitionStyle) || phase.kind !== "idle" || pending.current || !editable || !editor.isEditable) return;
+    const isInk = transitionStyle === "ink";
+    if (!isSiriWaveStyle(transitionStyle) && !isInk || phase.kind !== "idle" || pending.current || !editable || !editor.isEditable) return;
     if (event.button !== 0) return;
     const body = bodyRef.current;
     const live = body?.querySelector(".one-note-live") ?? void 0;
@@ -1263,8 +1275,14 @@ function EditorSession(props) {
     clearAnticipation();
     clearReleasedHandoff();
     settleActiveRuns();
-    if (!siriWave) return;
-    const anticipation = siriWave.startSiriWaveAnticipation({
+    const anticipation = isInk ? ink?.startInkAnticipation({
+      stageEl: body,
+      targetEl: live,
+      blockIds: blockIds?.length ? blockIds : void 0,
+      origin,
+      pointerEvent: event.nativeEvent,
+      theme
+    }) : siriWave?.startSiriWaveAnticipation({
       stageEl: body,
       targetEl: live,
       blockIds: blockIds?.length ? blockIds : void 0,
@@ -1272,6 +1290,7 @@ function EditorSession(props) {
       pointerEvent: event.nativeEvent,
       theme
     });
+    if (!anticipation) return;
     anticipationRef.current = anticipation;
     const win = trigger.ownerDocument.defaultView;
     if (!win) return;
@@ -1309,11 +1328,13 @@ function EditorSession(props) {
     };
   };
   const onFormatPointerDown = (event) => {
+    if (event.button === 0) event.preventDefault();
     const button = formatButton.current;
     if (button) beginAnticipation(button, event);
   };
   const commitFormatWithTransition = (transaction, rawTranscript, style, origin, pressure, handoff) => {
     const view = editor.prosemirrorView;
+    const startedAt = performance.now();
     const body = bodyRef.current;
     clearPendingShield();
     landingRun.current?.handle.cancel();
@@ -1356,6 +1377,7 @@ function EditorSession(props) {
     lastFormatSnapshotRef.current = nextSnapshot;
     reportCanReplay(true);
     pendingFormatRun.current = {
+      startedAt,
       style,
       origin: origin ?? handoff?.origin ?? originFromElement(formatButton.current),
       pressure: pressure ?? handoff?.pressure,
@@ -1368,6 +1390,7 @@ function EditorSession(props) {
     return true;
   };
   const commitScopedFormat = (view, scope, result, sources, style, origin, handoff) => {
+    const startedAt = performance.now();
     const body = bodyRef.current;
     clearPendingShield();
     landingRun.current?.handle.cancel();
@@ -1410,6 +1433,7 @@ function EditorSession(props) {
     lastFormatSnapshotRef.current = nextSnapshot;
     reportCanReplay(formattedBlocks.length > 0);
     pendingFormatRun.current = {
+      startedAt,
       style,
       origin: origin ?? handoff?.origin,
       pressure: handoff?.pressure,
@@ -1717,17 +1741,22 @@ function EditorSession(props) {
     announceVoice("Format undone.");
     return true;
   };
-  const replayLastTransition = (options) => {
+  const replayLastTransition = (options, startedAt = performance.now()) => {
     const snap = lastFormatSnapshotRef.current;
     const doc = editor.prosemirrorState.doc;
     if (!snap || !canReplay(snap, editor.prosemirrorState)) return false;
+    const style = normalizeFormatTransitionStyle(options?.style ?? transitionStyle);
+    if (pendingReplay.current?.style === style) return true;
     setNoteView("formatted");
     settleActiveRuns();
-    const style = normalizeFormatTransitionStyle(options?.style ?? transitionStyle);
     if (!transitionReady(style)) {
+      const replay = { style };
+      pendingReplay.current = replay;
       void loadTransition(style).then(() => {
-        if (transitionReady(style) && lastFormatSnapshotRef.current === snap && editor.prosemirrorState.doc === doc) {
-          replayLastTransition(options);
+        if (pendingReplay.current !== replay) return;
+        pendingReplay.current = null;
+        if (performance.now() - startedAt < FIRST_FRAME_LIMIT_MS && transitionReady(style) && lastFormatSnapshotRef.current === snap && getEditorView(editor)?.state.doc === doc) {
+          replayLastTransition(options, startedAt);
         }
       });
       return true;
@@ -1740,6 +1769,7 @@ function EditorSession(props) {
     };
     const replayHandoff = options?.handoff ? { ...options.handoff, preCapturedRawCanvas: null } : void 0;
     pendingFormatRun.current = {
+      startedAt,
       style,
       origin: options?.origin ?? replayHandoff?.origin ?? originFromElement(formatButton.current),
       pressure: options?.pressure ?? replayHandoff?.pressure,
@@ -1957,7 +1987,7 @@ function EditorSession(props) {
     };
   }, [formatChip, showRaw, voiceNote?.isOpen, voiceClosing]);
   const renderFormatChip = (mode) => {
-    if (!formatChip || chipPlacement.mode !== mode) return null;
+    if (runActive || !formatChip || chipPlacement.mode !== mode) return null;
     return /* @__PURE__ */ jsx(
       FormatUndoChip,
       {
@@ -2021,7 +2051,10 @@ function EditorSession(props) {
             className: "one-format-btn",
             onPointerDown: onFormatPointerDown,
             onClick: () => {
-              if (!formatBusy) void request();
+              if (formatBusy) return;
+              const view = getEditorView(editor);
+              if (view && !view.hasFocus() && !view.composing) view.focus();
+              void request();
             },
             "aria-label": phase.kind === "requesting" ? AI_LABELS.noteBusy : AI_LABELS.note,
             "aria-description": formatTooltip,
@@ -2165,7 +2198,7 @@ function EditorSession(props) {
             },
             toast.key
           ),
-          /* @__PURE__ */ jsx("output", { className: "one-status", role: "status", "aria-live": "polite", "aria-atomic": "true", children: notice?.message })
+          /* @__PURE__ */ jsx("output", { className: "one-status", hidden: runActive && notice?.source === "format", role: "status", "aria-live": "polite", "aria-atomic": "true", children: notice?.message })
         ]
       }
     ),
@@ -2200,7 +2233,8 @@ var NoteEditorSurfaceHost = memo(function NoteEditorSurfaceHost2({ noteId, edito
 });
 var WHOLE_TRANSITION_HIDE_CSS = ".one-body[data-format-transition] > .one-note-live{visibility:hidden;opacity:0}.one-body[data-format-transition] > .one-note-live .bn-editor{visibility:visible}.one-body[data-format-transition] .bn-block-outer,.one-body[data-format-transition] .bn-block-content,.one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}";
 function scopedTransitionHideCss(ids) {
-  const hideRule = ids.length ? `${ids.map((id) => `.one-body[data-format-scope] > .one-note-live [data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`).join(",")}{visibility:hidden;opacity:0}` : "";
+  const selector = ids.map((id) => `.one-body[data-format-scope] > .one-note-live [data-node-type="blockOuter"][data-id="${CSS.escape(id)}"]`).join(",");
+  const hideRule = selector ? `${selector}{visibility:hidden;opacity:0}:is(${selector}) .bn-inline-content{visibility:visible}` : "";
   return `${hideRule}.one-body[data-format-scope] .bn-block-outer,.one-body[data-format-scope] .bn-block-content,.one-format-stage .bn-block-outer,.one-format-stage .bn-block-content{transition:none!important}`;
 }
 function placeScopedClone(clone, box, stageTop) {
@@ -2341,7 +2375,7 @@ function startOnCanvasFormatTransition(body, run, theme) {
     teardown();
     throw error;
   }
-  return wrapRun(innerHandle, teardown);
+  return wrapRun(innerHandle, teardown, body, style, run.startedAt);
 }
 function makeScopeLayer(container, editorEl, kind) {
   const wrap = document.createElement("div");
@@ -2455,9 +2489,29 @@ function startScopedFormatTransition(body, run, theme) {
     teardown();
     throw error;
   }
-  return wrapRun(innerHandle, teardown);
+  return wrapRun(innerHandle, teardown, body, style, run.startedAt);
 }
-function wrapRun(innerHandle, teardown) {
+function wrapRun(innerHandle, removeStage, body, style, startedAt) {
+  const doc = body.ownerDocument;
+  const width = body.clientWidth;
+  const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+    if (body.clientWidth !== width) handle.settle();
+  });
+  const onScroll = (event) => {
+    const node = event.target;
+    if (node && (node.contains(body) || body.contains(node))) handle.settle();
+  };
+  let removed = false;
+  let frame;
+  const teardown = () => {
+    if (removed) return;
+    removed = true;
+    if (frame !== void 0) cancelAnimationFrame(frame);
+    resize?.disconnect();
+    doc.removeEventListener("scroll", onScroll, true);
+    removeStage();
+    if (isSiriWaveStyle(style)) siriWave?.disposeSiriWaveGlPool();
+  };
   const handle = {
     cancel: () => {
       innerHandle.cancel();
@@ -2470,9 +2524,20 @@ function wrapRun(innerHandle, teardown) {
     finished: innerHandle.finished
   };
   void innerHandle.finished.then(teardown, teardown);
+  if (performance.now() - startedAt >= FIRST_FRAME_LIMIT_MS) {
+    handle.settle();
+  } else {
+    resize?.observe(body);
+    doc.addEventListener("scroll", onScroll, true);
+    frame = requestAnimationFrame(() => {
+      frame = void 0;
+      if (performance.now() - startedAt >= FIRST_FRAME_LIMIT_MS) handle.settle();
+    });
+  }
   return { handle, teardown };
 }
 function startLanding(body, editorEl, elements, landing, formatTransition, theme) {
+  const startedAt = performance.now();
   const container = editorEl.closest(".bn-container");
   const bodyBox = body.getBoundingClientRect();
   const boxes = elements.map((element) => element.getBoundingClientRect());
@@ -2537,7 +2602,7 @@ function startLanding(body, editorEl, elements, landing, formatTransition, theme
     teardown();
     throw error;
   }
-  return wrapRun(innerHandle, teardown);
+  return wrapRun(innerHandle, teardown, body, formatTransition, startedAt);
 }
 var UNDO_CHIP_DURATION_MS = 8e3;
 function FormatUndoChip({ closing, anchor, style, onUndo, onRequestClose, onUnmount }) {

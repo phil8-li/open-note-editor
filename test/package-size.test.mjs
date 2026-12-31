@@ -26,6 +26,7 @@ const LIMITS = [
   ["./sync", "{ createNoteSync, loadNoteSync, noteSyncPlugin }", 18816],
   ["./core", "*", 98274],
   ["./core", "{ proposeNoteFormat, createNoteFormatTransaction }", 3500],
+  ["./ink", "*", 25566],
 ]
 
 for (const [entry, names, limit] of LIMITS) {

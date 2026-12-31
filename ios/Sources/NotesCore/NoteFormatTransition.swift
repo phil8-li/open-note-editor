@@ -588,8 +588,9 @@ public enum NoteMotionBlueprint {
         let wireFadeIn = easeReveal(NoteMotionMath.span(f, 0, 0.22))
         let wireFadeOut = 1.0 - easeReveal(NoteMotionMath.span(f, wireResolveStart, wireResolveStart + NoteMotionSpec.blueprintWireResolveSpan))
         let outlineResolveStart = NoteMotionSpec.blueprintOutlineResolveBase + normY * NoteMotionSpec.blueprintOutlineResolveStagger
+        let outlineStart = NoteMotionSpec.blueprintOutlineStartBase + normY * NoteMotionSpec.blueprintOutlineStartStagger
         let outlineOpacity: Double = isPromotedHeading
-            ? easeReveal(NoteMotionMath.span(f, 0.14 + normY * 0.08, 0.30 + normY * 0.08))
+            ? easeReveal(NoteMotionMath.span(f, outlineStart, outlineStart + NoteMotionSpec.blueprintOutlineFadeInSpan))
                 * (1.0 - easeReveal(NoteMotionMath.span(f, outlineResolveStart, outlineResolveStart + NoteMotionSpec.blueprintOutlineResolveSpan))) * 0.92
             : 0.0
         let tint = f < NoteMotionSpec.blueprintRevealStart ? 0.0
