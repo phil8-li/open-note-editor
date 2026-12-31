@@ -168,10 +168,10 @@ function isStyleRegistered(style: LabStyle): style is FormatTransitionStyle {
   return (FORMAT_TRANSITION_STYLES as readonly string[]).includes(style)
 }
 
-function renderBlocks(blocks: readonly LabBlock[], kind: "raw" | "fmt") {
+function renderBlocks(blocks: readonly LabBlock[], kind: "raw" | "fmt", theme: "light" | "dark") {
   let num = 0
   return (
-    <div className="bn-container bn-root one-note" data-ml-kind={kind}>
+    <div className="bn-container bn-root one-note" data-ml-kind={kind} data-color-scheme={theme}>
       <div className="bn-editor">
         <div className="bn-block-group" data-node-type="blockGroup">
           {blocks.map(b => {
@@ -295,7 +295,7 @@ function StylePane({
       reducedMotion,
       origin: { x: stageEl.clientWidth * 0.5, y: 8, coordinateSpace: "stage" },
       scheduler,
-      ...({ seed } as Record<string, unknown>),
+      seed,
     })
     activeRef.current = handle
     const outcome = await handle.finished
@@ -341,10 +341,10 @@ function StylePane({
         {available ? (
           <div className="ml-pane" ref={stageRef}>
             <div className="ml-pane-raw" ref={rawRef} style={{ visibility: pose === "formatted" ? "hidden" : "visible", opacity: pose === "formatted" ? 0 : 1 }}>
-              {renderBlocks(note.raw, "raw")}
+              {renderBlocks(note.raw, "raw", theme)}
             </div>
             <div className="ml-pane-fmt" ref={fmtRef} style={{ visibility: pose === "raw" ? "hidden" : "visible", opacity: pose === "raw" ? 0 : 1 }}>
-              {renderBlocks(note.formatted, "fmt")}
+              {renderBlocks(note.formatted, "fmt", theme)}
             </div>
           </div>
         ) : (

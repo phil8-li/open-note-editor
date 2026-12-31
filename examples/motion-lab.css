@@ -204,19 +204,23 @@ html, body {
 }
 
 .ml-card-title {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   min-inline-size: 0;
 }
 .ml-card-name {
   font-size: 13.5px;
   font-weight: 600;
   font-family: var(--font-mono, ui-monospace, monospace);
+  white-space: nowrap;
 }
 .ml-card-tag {
   font-size: 11px;
   color: var(--muted-foreground, #6b7280);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ml-card-metrics {
@@ -243,6 +247,13 @@ html, body {
   position: relative;
   font-size: 15px;
   line-height: 1.6;
+}
+
+.ml-pane .bn-container,
+.ml-pane .bn-editor {
+  background: transparent !important;
+  color: inherit !important;
+  padding-inline: 0 !important;
 }
 
 .ml-pane-raw {
@@ -287,19 +298,30 @@ html, body {
 .ml-pane [data-content-type="numberedListItem"],
 .ml-pane [data-content-type="checkListItem"] {
   position: relative;
-  padding-inline-start: 22px;
+  display: block !important;
+  padding-inline-start: 22px !important;
   margin-block: 0 4px;
 }
 
+.ml-pane [data-content-type="bulletListItem"]::before,
+.ml-pane [data-content-type="bulletListItem"]::after {
+  border: 0 !important;
+  transform: none !important;
+}
+
 .ml-pane [data-content-type="bulletListItem"]::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: 7px;
-  inset-block-start: 0.62em;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
+  content: "" !important;
+  position: absolute !important;
+  inset-inline-start: 7px !important;
+  inset-block-start: 0.62em !important;
+  width: 5px !important;
+  height: 5px !important;
+  min-width: 0 !important;
+  max-width: 5px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border-radius: 50% !important;
+  background: currentColor !important;
   opacity: 0.8;
 }
 
