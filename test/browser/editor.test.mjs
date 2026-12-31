@@ -439,3 +439,95 @@ test("mounted strict ledger agrees with Node SHA-256 on UTF-8 and rejects a chan
     return [String(i), createHash("sha256").update(json).digest("hex").slice(0, 32)]
   }))
 })
+
+test("toolbar format preserves typing and immediate keyboard Undo", async () => {
+  for (const key of ["x", "z"]) {
+    const point = await page.run(async initialBlocks => {
+      await host.mount({ initialBlocks, requestFormat: host.bullets, formatTransition: "blueprint" })
+      host.caret("a")
+      const rect = document.querySelector(".one-format-btn").getBoundingClientRect()
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+    }, [known])
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await page.send("Input.dispatchMouseEvent", { ...point, type, button: "left", clickCount: 1 })
+    }
+    const focused = await page.run(async () => {
+      for (let i = 0; i < 60 && !document.querySelector(".one-format-stage"); i++) await host.pause(10)
+      return [host.view().hasFocus(), host.blocks()[0].type, Boolean(document.querySelector(".one-format-stage"))]
+    })
+    assert.deepEqual(focused, [true, "bulletListItem", true])
+    const modifiers = key === "z" ? (process.platform === "darwin" ? 4 : 2) : 0
+    const props = { key, code: `Key${key.toUpperCase()}`, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0), modifiers }
+    await page.send("Input.dispatchKeyEvent", { ...props, type: "keyDown", text: key === "x" ? key : "" })
+    await page.send("Input.dispatchKeyEvent", { ...props, type: "keyUp" })
+    const after = await page.run(() => ({ block: host.blocks()[0], settled: !document.querySelector(".one-format-stage") }))
+    assert.ok(after.settled)
+    assert.equal(after.block.type, key === "z" ? "paragraph" : "bulletListItem")
+    assert.equal(after.block.text, key === "z" ? known.content : known.content + "x")
+  }
+})
+
+test("edits, IME, inner scroll and width changes settle a format; Replay hides the Undo chip", async () => {
+  const result = await page.run(async initialBlocks => {
+    const mounted = () => !!document.querySelector(".one-format-stage")
+    const chip = () => !!document.querySelector(".one-undo-chip-action")
+    const frame = () => new Promise(done => requestAnimationFrame(done))
+    await host.mount({ initialBlocks, requestFormat: host.bullets, formatTransition: "gemini" })
+    const view = host.view()
+    await host.format.format()
+    await frame(); await frame()
+    const states = [[mounted(), chip()]]
+    view.dom.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }))
+    states.push([mounted()])
+    view.dom.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }))
+    await host.pause(100)
+    states.push([chip()])
+    for (const trigger of ["scroll", "resize", "edit"]) {
+      host.format.replayLastTransition()
+      await frame(); await frame()
+      states.push([mounted(), chip()])
+      if (trigger === "scroll") view.dom.dispatchEvent(new Event("scroll"))
+      if (trigger === "resize") {
+        const root = document.getElementById("root")
+        root.style.width = "480px"
+        await frame(); await frame()
+        root.style.width = ""
+      }
+      if (trigger === "edit") view.dispatch(view.state.tr.insertText("!", host.at("a") + 2))
+      states.push([mounted()])
+      await frame(); await frame()
+    }
+    return states
+  }, [known])
+  assert.deepEqual(result, [[true, false], [false], [true], [true, false], [false], [true, false], [false], [true, false], [false]])
+})
+
+test("a skipped-block notice waits until the overlay is gone, including on Replay", async () => {
+  const result = await page.run(async () => {
+    let release
+    const response = new Promise(done => { release = done })
+    await host.mount({
+      initialBlocks: ["a", "b"].map(id => ({ id, type: "paragraph", content: id })),
+      requestFormat: async sources => { await response; return host.bullets(sources) },
+      formatTransition: "blueprint",
+    })
+    const view = host.view(), done = host.format.format()
+    view.dispatch(view.state.tr.insertText("!", host.at("b") + 2))
+    release()
+    await done
+    const read = async () => {
+      await host.pause(80)
+      const status = document.querySelector(".one-status")
+      return [!!document.querySelector(".one-format-stage"), Boolean(status.textContent && status.getClientRects().length)]
+    }
+    const states = [await read()]
+    view.dom.dispatchEvent(new Event("scroll"))
+    states.push(await read())
+    for (let i = 0; i < 50; i++) host.format.replayLastTransition({ style: "siri-wave" })
+    states.push(await read())
+    host.unmount()
+    await host.pause(10)
+    return states
+  })
+  assert.deepEqual(result, [[true, false], [false, true], [true, false]])
+})
