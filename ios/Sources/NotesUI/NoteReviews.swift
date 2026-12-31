@@ -7,6 +7,8 @@ public struct FormatReview: View {
     private let model: NoteFormatModel
     private var onConfirm: (@MainActor () -> Void)?
     private var onClose: (@MainActor () -> Void)?
+    private var onPress: (@MainActor (CGPoint?) -> Void)?
+    @GestureState private var pressLocation: CGPoint?
     @State private var error: NoteFormatError?
     @Environment(\.notesStrings) private var strings
     @Environment(\.notesTheme) private var theme
@@ -15,7 +17,9 @@ public struct FormatReview: View {
         self.model = model
     }
 
-    init(model: NoteFormatModel, onConfirm: @escaping @MainActor () -> Void, onClose: @escaping @MainActor () -> Void) {
+    init(model: NoteFormatModel, onConfirm: @escaping @MainActor () -> Void, onClose: @escaping @MainActor () -> Void,
+         onPress: (@MainActor (CGPoint?) -> Void)? = nil) {
+        self.onPress = onPress
         self.model = model
         self.onConfirm = onConfirm
         self.onClose = onClose
@@ -47,6 +51,9 @@ public struct FormatReview: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(model.isStale || !proposal.hunks.contains { $0.decision == .accepted })
                         .accessibilityIdentifier("notes.format.confirm")
+                        .simultaneousGesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .updating($pressLocation) { value, location, _ in location = value.startLocation })
+                        .onChange(of: pressLocation) { _, point in onPress?(point) }
                 } else if case .failed = model.phase {
                     Button(strings.retry) { model.request() }
                         .buttonStyle(.borderedProminent)

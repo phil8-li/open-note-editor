@@ -737,20 +737,31 @@ export function renderBlueprintReference(before: MotionImageBuffer, after: Motio
       let b = sb * sa + db * da * (1 - sa)
       let a = sa + da * (1 - sa)
 
-      // Dotted construction wire overlay along each line's vertical midpoint.
+      // Dotted construction wire + dotted heading glyph outline overlay.
       let wireA = 0
       for (const line of params.lines) {
         if (px < line.x || px > line.x + line.w) continue
-        const midY = line.y + line.h * 0.5
-        const dy = Math.abs(py - midY)
-        if (dy > S.BLUEPRINT_WIRE_STROKE_PX * 0.75 + 0.5) continue
         const st = blueprintLineState(params.t, line.normY, line.isPromotedHeading)
-        if (st.wireOpacity <= 0.001) continue
-        const phase = fract((px - line.x - dashOffset) / S.BLUEPRINT_WIRE_DASH_GAP_PX) * S.BLUEPRINT_WIRE_DASH_GAP_PX
-        const dx = Math.min(phase, S.BLUEPRINT_WIRE_DASH_GAP_PX - phase)
-        const dist = Math.hypot(dx, dy)
-        const dot = 1 - smoothstep(S.BLUEPRINT_WIRE_STROKE_PX * 0.5 - 0.35, S.BLUEPRINT_WIRE_STROKE_PX * 0.5 + 0.35, dist)
-        wireA = Math.max(wireA, dot * st.wireOpacity * 0.84)
+        if (st.wireOpacity > 0.001) {
+          const midY = line.y + line.h * 0.5
+          const dy = Math.abs(py - midY)
+          if (dy <= S.BLUEPRINT_WIRE_STROKE_PX * 0.75 + 0.5) {
+            const phase = fract((px - line.x - dashOffset) / S.BLUEPRINT_WIRE_DASH_GAP_PX) * S.BLUEPRINT_WIRE_DASH_GAP_PX
+            const dx = Math.min(phase, S.BLUEPRINT_WIRE_DASH_GAP_PX - phase)
+            const dist = Math.hypot(dx, dy)
+            const dot = 1 - smoothstep(S.BLUEPRINT_WIRE_STROKE_PX * 0.5 - 0.35, S.BLUEPRINT_WIRE_STROKE_PX * 0.5 + 0.35, dist)
+            wireA = Math.max(wireA, dot * st.wireOpacity * 0.84)
+          }
+        }
+        if (st.outlineOpacity > 0.001 && py >= line.y && py <= line.y + line.h) {
+          const t0 = sampleAlpha(after, (px + 0.5) / sizeX, py / sizeY)
+          const t1 = sampleAlpha(after, (px - 0.5) / sizeX, py / sizeY)
+          const t2 = sampleAlpha(after, px / sizeX, (py + 0.5) / sizeY)
+          const t3 = sampleAlpha(after, px / sizeX, (py - 0.5) / sizeY)
+          const edge = Math.max(t0, t1, t2, t3) - Math.min(t0, t1, t2, t3)
+          const dash = 1 - smoothstep(0.17, 0.36, Math.abs(fract((px + py) / 3) - 0.5))
+          wireA = Math.max(wireA, edge * dash * st.outlineOpacity)
+        }
       }
       if (wireA > 0) {
         r = bpInk[0] * wireA + r * (1 - wireA)

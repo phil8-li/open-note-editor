@@ -248,3 +248,256 @@ inline float motionNoise(float2 p, float2 offset) {
     float c = mix(motionGrain(b + float2(0.0f, 1.0f), offset), motionGrain(b + float2(1.0f, 1.0f), offset), f.x);
     return mix(a, c, f.y);
 }
+
+// All positions are in logical points, with top-left origin. Textures use
+// premultiplied sRGB bytes. No implicit transfer function on the render target.
+struct MotionFrame {
+    float4 viewport; // width, height, scale, dark
+    float4 clock;    // normalized time, front, glide, gain
+    float4 field;    // origin x/y, nearest and range
+    float4 ink;      // sRGB, crest width
+    float4 options;  // grain x/y, line count, mask-only flag
+    float4 palette[6]; // OKLab (or blueprint global state in palette[0])
+};
+struct MotionLine { float4 band, bounds, timing, marker; };
+struct MotionVertex { float4 position [[position]]; uint line [[flat]]; };
+
+constant float3 WAVE_WEIGHTS[5] = {
+    float3(0.571f, 0.0f, 0.0f),
+    float3(0.343f, 0.206f, 0.0f),
+    float3(0.086f, 0.588f, 0.086f),
+    float3(0.0f, 0.206f, 0.343f),
+    float3(0.0f, 0.0f, 0.571f),
+};
+
+vertex MotionVertex motionVertex(uint id [[vertex_id]]) {
+    float2 p = float2(float((id << 1u) & 2u), float(id & 2u));
+    return { float4(p * 2.0f - 1.0f, 0.0f, 1.0f), 0u };
+}
+
+constexpr sampler linearInk(coord::normalized, address::clamp_to_edge, filter::linear);
+
+inline float4 softInk(texture2d<float> tex, float2 p, float2 size, float r) {
+    float4 c = tex.sample(linearInk, p / size);
+    if (r < 0.3f) return c;
+    float2 d = float2(r, 0.0f), k = float2(r * 0.7071f), j = float2(k.x, -k.y);
+    return 0.36f * c + 0.12f * (tex.sample(linearInk, (p + d) / size) + tex.sample(linearInk, (p - d) / size)
+        + tex.sample(linearInk, (p + d.yx) / size) + tex.sample(linearInk, (p - d.yx) / size))
+        + 0.04f * (tex.sample(linearInk, (p + k) / size) + tex.sample(linearInk, (p - k) / size)
+        + tex.sample(linearInk, (p + j) / size) + tex.sample(linearInk, (p - j) / size));
+}
+
+inline float4 refractInk(texture2d<float> tex, float2 p, float2 size, float2 split, float r) {
+    if (dot(split, split) < 0.0625f) return softInk(tex, p, size, r);
+    float3 rgb = float3(0.0f), coverage = float3(0.0f);
+    for (int i = 0; i < 5; i++) {
+        float4 c = softInk(tex, p + split * (float(i) * 0.5f - 1.0f), size, r);
+        rgb += c.rgb * WAVE_WEIGHTS[i];
+        coverage += c.a * WAVE_WEIGHTS[i];
+    }
+    return float4(rgb, max(coverage.r, max(coverage.g, coverage.b)));
+}
+
+inline float3 motionSpectrum(constant MotionFrame& u, float phase) {
+    float x = fract(phase) * 6.0f;
+    uint i = uint(x) % 6u;
+    float3 lab = mix(u.palette[i].xyz, u.palette[(i + 1u) % 6u].xyz, smoothstep(0.0f, 1.0f, fract(x)));
+    float3 q = float3(lab.x)
+        + lab.y * float3(0.3963377774f, -0.1055613458f, -0.0894841775f)
+        + lab.z * float3(0.2158037573f, -0.0638541728f, -1.291485548f);
+    q *= q * q;
+    float3 rgb = saturate(float3(
+        dot(q, float3(4.0767416621f, -3.3077115913f, 0.2309699292f)),
+        dot(q, float3(-1.2684380046f, 2.6097574011f, -0.3413193965f)),
+        dot(q, float3(-0.0041960863f, -0.7034186147f, 1.707614701f))
+    ));
+    return select(1.055f * pow(rgb, float3(1.0f / 2.4f)) - 0.055f, 12.92f * rgb, rgb <= float3(0.0031308f));
+}
+
+fragment float4 motionWave(MotionVertex in [[stage_in]], constant MotionFrame& u [[buffer(0)]],
+                           texture2d<float> source [[texture(0)]], texture2d<float> target [[texture(1)]]) {
+    float2 size = u.viewport.xy, page = in.position.xy / u.viewport.z;
+    float t = u.clock.x, cw = u.ink.w;
+    float2 q = (page - u.field.xy) / float2(SIRI_WAVE_ASPECT, 1.0f);
+    float radius = length(q), s = (radius - u.field.z) / u.field.w;
+    float2 normal = radius > 0.5f ? normalize(q / float2(SIRI_WAVE_ASPECT, 1.0f)) : float2(0.0f, 1.0f);
+    float d = s - u.clock.y, x = -d;
+    float gate = smoothstep(SIRI_WAVE_GATE_OPEN, SIRI_WAVE_GATE_FULL, t)
+        * (1.0f - smoothstep(SIRI_WAVE_GATE_FADE, SIRI_WAVE_GATE_CLOSED, t));
+    float done = smoothstep(SIRI_WAVE_DONE_START, SIRI_WAVE_HANDOFF_START, t);
+    float lensWidth = cw * (d >= 0.0f ? SIRI_WAVE_LEAD_FACTOR : SIRI_WAVE_TRAIL_FACTOR);
+    float lens = exp(-d * d / (lensWidth * lensWidth)) * gate;
+    float crest = exp(-d * d / (cw * cw)) * gate;
+    float2 bend = normal * (SIRI_WAVE_REFRACT_PX * min(u.clock.w, 1.25f) * lens);
+    float2 split = bend * SIRI_WAVE_ABERRATION;
+    float blur = SIRI_WAVE_BLUR_PX * exp(-d * d / (0.81f * cw * cw)) * gate;
+    float m = max(smoothstep(-cw, cw, x), done);
+    float rise = max(smoothstep(-SIRI_WAVE_GLIDE_MIN * cw, SIRI_WAVE_GLIDE_MAX * cw, x), done);
+    float dissolve = min(1.0f - smoothstep(-cw, SIRI_WAVE_GLIDE_MIN * cw, x), 1.0f - done);
+    float emerge = max(smoothstep(-SIRI_WAVE_GLIDE_MIN * cw, cw, x), done);
+    float4 a = float4(0.0f), b = float4(0.0f);
+    if (m < 0.999f && dissolve > 0.0005f) a = refractInk(source, page - bend, size, split, blur);
+    if (m > 0.001f && emerge > 0.0005f) b = refractInk(target, page - bend - float2(0.0f, SIRI_WAVE_PUSH_PX * (1.0f - rise)), size, split, blur);
+    float4 color = a * dissolve + b * emerge;
+    if (max(a.a, b.a) < 0.0019f || color.a < 0.0019f) return float4(0.0f);
+    float cool = 1.0f - smoothstep(SIRI_WAVE_COOL_START, SIRI_WAVE_COOL_END, t);
+    float band = mix(SIRI_WAVE_GLOW_FROM, SIRI_WAVE_GLOW_TO, 0.5f - 0.5f * cos(M_PI_F * saturate(t / SIRI_WAVE_GLOW_SPAN)));
+    float gd = (s - band) / SIRI_WAVE_GLOW_WIDTH;
+    float glow = min(1.0f, SIRI_WAVE_GLOW_REST * smoothstep(-0.1f, 0.25f, band - s) + exp(-gd * gd) * SIRI_WAVE_GLOW_PEAK)
+        * smoothstep(0.0f, 0.03f, t) * cool;
+    float wake = emerge * (SIRI_WAVE_WAKE_LEAD + (1.0f - SIRI_WAVE_WAKE_LEAD) * exp(-max(0.0f, x) / SIRI_WAVE_WAKE_LENGTH)) * cool;
+    float share = b.a * emerge / color.a;
+    float tint = saturate(mix(
+        glow * mix(SIRI_WAVE_TINT_SRC_LIGHT, SIRI_WAVE_TINT_SRC_DARK, u.viewport.w),
+        wake * mix(SIRI_WAVE_TINT_DST_LIGHT, SIRI_WAVE_TINT_DST_DARK, u.viewport.w),
+        share
+    ));
+    float3 pigment = motionSpectrum(u, page.x / SIRI_WAVE_FIELD_PX * 0.9f + s * 0.35f + t * SIRI_WAVE_DRIFT_SCALE);
+    float3 rgb = mix(color.rgb / color.a, pigment, tint);
+    return float4(mix(rgb, float3(1.0f), 0.4f * crest * u.viewport.w) * color.a, color.a);
+}
+
+// Each instance reads a single isolated line. x never moves or scales.
+vertex MotionVertex motionInkVertex(uint id [[vertex_id]], uint instance [[instance_id]],
+                                    constant MotionFrame& u [[buffer(0)]], device const MotionLine* lines [[buffer(1)]]) {
+    float4 band = lines[instance].band;
+    float center = rint(mix(band.x, band.y, u.clock.z) * u.viewport.z) / u.viewport.z;
+    float y = center + ((id & 2u) ? band.w : -band.w);
+    return { float4((id & 1u) ? 1.0f : -1.0f, 1.0f - 2.0f * y / u.viewport.y, 0.0f, 1.0f), instance };
+}
+
+inline float inkCoverage(texture2d<float> tex, float2 p, constant MotionFrame& u) {
+    float2 uv = p * u.viewport.z / float2(float(tex.get_width()), float(tex.get_height()));
+    float4 color = tex.sample(linearInk, uv);
+    return u.options.w > 0.0f ? color.r : color.a;
+}
+
+fragment float4 motionInk(MotionVertex in [[stage_in]], constant MotionFrame& u [[buffer(0)]],
+                          device const MotionLine* lines [[buffer(1)]], texture2d<float> source [[texture(0)]],
+                          texture2d<float> target [[texture(1)]]) {
+    MotionLine row = lines[in.line];
+    float center = rint(mix(row.band.x, row.band.y, u.clock.z) * u.viewport.z) / u.viewport.z;
+    float2 page = in.position.xy / u.viewport.z, offset = u.options.xy;
+    float2 uv = page + float2(0.0f, row.band.z - center);
+    float2 local = page - float2(row.bounds.x, center + row.bounds.y);
+    float x = saturate((row.timing.w < 0.0f ? row.bounds.z - local.x : local.x) / max(1.0f, row.bounds.z));
+    float sweep = u.clock.x * INK_DURATION_MS - row.timing.x - x * row.timing.y;
+    float a;
+    if (sweep < INK_SWEEP_BEFORE_MS) a = inkCoverage(source, uv, u);
+    else if (sweep > INK_SWEEP_AFTER_MS) a = inkCoverage(target, uv, u);
+    else {
+        bool heading = row.timing.z == 1.0f;
+        bool drop = row.marker.z > 0.0f && (row.timing.w < 0.0f ? local.x > row.bounds.z + 1.0f : local.x < -1.0f);
+        float amount = drop ? INK_DROP_AMOUNT : row.timing.z;
+        float f = motionGrain(page * float2(INK_GRAIN_SCALE_X, INK_GRAIN_SCALE_Y), offset);
+        float pool = motionNoise(page * float2(INK_POOL_SCALE_X, INK_POOL_SCALE_Y), offset);
+        float ripple = motionNoise(page * INK_RIPPLE_SCALE, offset) - 0.5f;
+        float age = sweep - (INK_RIPPLE_AMP * ripple + INK_POOL_AMP * (pool - 0.5f));
+        float lift = smoothstep(INK_LIFT_IN_START, INK_LIFT_IN_END, age)
+            * (1.0f - smoothstep(INK_LIFT_OUT_START, INK_LIFT_OUT_END, age));
+        float wet = smoothstep(INK_WET_IN_START, INK_WET_IN_END, age)
+            * (1.0f - smoothstep(INK_WET_OUT_START, INK_WET_OUT_END, age));
+        float2 p = uv + float2(0.0f, INK_BEND * amount * u.clock.w * (wet - INK_LIFT_BEND_RATIO * lift));
+        float dry = smoothstep(INK_DRY_EDGE_0, INK_DRY_EDGE_1,
+            INK_DRY_GRAIN_WEIGHT * motionGrain(page * float2(INK_DRY_GRAIN_SCALE_X, INK_DRY_GRAIN_SCALE_Y), offset)
+            + INK_DRY_FINE_WEIGHT * f);
+        float old = inkCoverage(source, p, u) * (1.0f - lift * amount * (INK_DRY_BASE + INK_DRY_GAIN * dry));
+        float c = inkCoverage(target, p, u);
+        float pinch = 1.0f - smoothstep(INK_PINCH_START, INK_PINCH_END, age);
+        float reach = (heading ? INK_HEADING_REACH : INK_BODY_REACH)
+            * mix(INK_REACH_MIN, INK_REACH_MAX, INK_REACH_FINE_WEIGHT * f + INK_REACH_POOL_WEIGHT * pool)
+            * mix(1.0f, INK_REACH_DARK_SCALE, u.viewport.w);
+        float2 r = float2(mix(reach, heading ? INK_PINCH_HEADING_RADIUS : INK_PINCH_BODY_RADIUS, pinch), 0.0f);
+        float4 taps = float4(
+            inkCoverage(target, p + r, u), inkCoverage(target, p - r, u),
+            inkCoverage(target, p + r.yx, u), inkCoverage(target, p - r.yx, u)
+        );
+        float core = mix(c, min(min(taps.x, taps.y), min(taps.z, taps.w)), pinch * amount * INK_PINCH_STRENGTH);
+        float outer = max(max(taps.x, taps.y), max(taps.z, taps.w));
+        float ring = (outer - c) * mix(INK_RING_MIN, INK_RING_MAX, pool) * wet * amount * u.clock.w;
+        float fresh = core * (1.0f - wet * amount * (INK_INTERIOR_LIGHTEN_BASE + INK_INTERIOR_LIGHTEN_DRY * dry)) + ring;
+        float crossing = age + INK_CROSS_GRAIN_AMP * (f - 0.5f);
+        float hold = row.marker.w;
+        a = old * (1.0f - smoothstep(-INK_CROSS_EDGE_MS, hold, crossing))
+            + fresh * smoothstep(-hold, INK_CROSS_EDGE_MS, crossing);
+        if (hold == INK_HOLD_SAME_MS) a = c + ring;
+        if (drop) {
+            float d = length(page - row.marker.xy - float2(0.0f, center));
+            float ball = (1.0f - smoothstep(INK_DROP_RADIUS_INNER, INK_DROP_RADIUS_OUTER, d))
+                * smoothstep(INK_DROP_IN_START, INK_DROP_IN_END, age)
+                * (1.0f - smoothstep(INK_DROP_OUT_START, INK_DROP_OUT_END, age));
+            a = max(a, ball);
+        }
+        if (heading && local.x >= 0.0f && local.x < row.bounds.z) {
+            float lead = abs(row.timing.w);
+            float hair = smoothstep(-lead, 1.0f - lead, sweep)
+                * (1.0f - smoothstep(INK_HAIR_OUT_START, INK_HAIR_OUT_END, sweep));
+            float edge = 1.0f - smoothstep(INK_HAIR_EDGE_INNER, INK_HAIR_EDGE_OUTER, abs(row.bounds.w - 0.5f - local.y));
+            a = max(a, hair * edge * (INK_HAIR_ALPHA_BASE + INK_HAIR_ALPHA_GRAIN * f));
+        }
+    }
+    return float4(u.ink.rgb, 1.0f) * saturate(a);
+}
+
+// A single instanced draw: source and destination first, then one short strip per wire & heading outline.
+struct BlueprintVertex {
+    float4 position [[position]];
+    float4 wire [[flat]];
+    float4 heading [[flat]];
+    float4 state [[flat]];
+};
+
+vertex BlueprintVertex motionBlueprintVertex(uint id [[vertex_id]], uint instance [[instance_id]],
+                                             constant MotionFrame& u [[buffer(0)]], device const MotionLine* lines [[buffer(1)]],
+                                             constant float4* clocks [[buffer(2)]]) {
+    float2 corner = float2(float(id & 1u), float(id >> 1u));
+    if (instance == 0u) {
+        return { float4(corner * 2.0f - 1.0f, 0.0f, 1.0f), float4(0.0f), float4(0.0f), float4(0.0f, 0.0f, 0.0f, 1.0f) };
+    }
+    MotionLine row = lines[instance - 1u];
+    float4 state = clocks[instance - 1u];
+    float4 wire = mix(row.band, row.bounds, state.x);
+    float2 lo = min(wire.xy, row.bounds.xy) - 2.0f;
+    float2 hi = max(wire.xy + wire.zw, row.bounds.xy + row.bounds.zw) + 2.0f;
+    float2 pos = (mix(lo, hi, corner) / u.viewport.xy * 2.0f - 1.0f) * float2(1.0f, -1.0f);
+    return { float4(pos, 0.0f, 1.0f), wire, row.bounds, state };
+}
+
+fragment float4 motionBlueprint(BlueprintVertex in [[stage_in]], constant MotionFrame& u [[buffer(0)]],
+                                texture2d<float> source [[texture(0)]], texture2d<float> target [[texture(1)]]) {
+    float2 page = in.position.xy / u.viewport.z;
+    float2 size = u.viewport.xy;
+    float3 ink = mix(BLUEPRINT_INK_LIGHT, BLUEPRINT_INK_DARK, u.viewport.w);
+    if (in.state.w > 0.0f) {
+        float4 src = source.sample(linearInk, page / size), dst = target.sample(linearInk, page / size);
+        float4 state = u.palette[0];
+        float feather = size.y * BLUEPRINT_FEATHER_RATIO;
+        float edge = size.y * (1.0f + BLUEPRINT_FEATHER_RATIO) * state.y;
+        float mask = state.y >= 0.995f ? 1.0f : 1.0f - smoothstep(edge - feather, edge, page.y);
+        float sa = src.a * state.x, da = dst.a * state.z * mask;
+        float3 a = mix(src.rgb, ink * src.a, (1.0f - state.x) * 0.45f) * state.x;
+        float3 b = mix(dst.rgb, ink * dst.a, state.w) * state.z * mask;
+        return float4(a + b * (1.0f - sa), sa + da * (1.0f - sa));
+    }
+    float coverage = 0.0f;
+    float4 w = in.wire, h = in.heading;
+    if (in.state.y > 0.001f && page.x >= w.x && page.x <= w.x + w.z) {
+        float phase = fract((page.x - w.x + 14.0f * u.clock.x) / BLUEPRINT_WIRE_DASH_GAP_PX) * BLUEPRINT_WIRE_DASH_GAP_PX;
+        float d = length(float2(min(phase, BLUEPRINT_WIRE_DASH_GAP_PX - phase), page.y - w.y - w.w * 0.5f));
+        coverage = (1.0f - smoothstep(BLUEPRINT_WIRE_STROKE_PX * 0.5f - 0.35f, BLUEPRINT_WIRE_STROKE_PX * 0.5f + 0.35f, d))
+            * in.state.y * 0.84f;
+    }
+    if (in.state.z > 0.001f && all(page >= h.xy) && all(page <= h.xy + h.zw)) {
+        float2 dx = float2(0.5f, 0.0f);
+        float4 taps = float4(
+            target.sample(linearInk, (page + dx) / size).a,
+            target.sample(linearInk, (page - dx) / size).a,
+            target.sample(linearInk, (page + dx.yx) / size).a,
+            target.sample(linearInk, (page - dx.yx) / size).a
+        );
+        float edge = max(max(taps.x, taps.y), max(taps.z, taps.w)) - min(min(taps.x, taps.y), min(taps.z, taps.w));
+        float dash = 1.0f - smoothstep(0.17f, 0.36f, abs(fract((page.x + page.y) / 3.0f) - 0.5f));
+        coverage = max(coverage, edge * dash * in.state.z);
+    }
+    return float4(ink * coverage, coverage);
+}
