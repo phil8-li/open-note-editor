@@ -21,6 +21,7 @@ import { dirname, extname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { build } from "esbuild"
 import {
+  computeStaticNoiseMask,
   contrastMap,
   contrastRatio,
   countInkPixels,
@@ -2168,16 +2169,38 @@ async function runTarget(browser, opts, target) {
   })
   const clip = meta.clip
 
-  // Reference clean frames + static-vs-static control (captures any headless compositor/AA jitter).
+  // Reference clean frames + static-capture noise baseline (#73): 4 live + 4 static formatted captures
+  // with zero animation. Any pixel fluctuating > 0 is recorded; fail Check 8 if > 4 pixels flicker.
   await main.run(() => window.host.setStagePreview("live"))
   const liveCap = await captureClip(clip)
-  await main.run(() => window.host.waitRealFrames(1))
-  const liveCapB = await captureClip(clip)
-  const staticControlDiff = diffImages(liveCap.img, liveCapB.img)
+  const staticLiveFrames = [liveCap.img]
+  for (let i = 0; i < 3; i++) {
+    await main.run(() => window.host.waitRealFrames(1))
+    staticLiveFrames.push((await captureClip(clip)).img)
+  }
   await main.run(() => window.host.setStagePreview("raw"))
   const rawCap = await captureClip(clip)
   await main.run(() => window.host.setStagePreview("formatted"))
   const stageCleanCap = await captureClip(clip)
+  const staticStageFrames = [stageCleanCap.img]
+  for (let i = 0; i < 5; i++) {
+    await main.run(() => window.host.waitRealFrames(1))
+    staticStageFrames.push((await captureClip(clip)).img)
+  }
+  const liveNoise = computeStaticNoiseMask(staticLiveFrames)
+  const stageNoise = computeStaticNoiseMask(staticStageFrames)
+  // Merge live and static-stage per-pixel flicker ranges (also check live vs stageClean for identical baseline).
+  const noiseRangeMap = new Uint8Array(liveCap.img.width * liveCap.img.height)
+  const noisyPixels = []
+  for (let p = 0; p < noiseRangeMap.length; p++) {
+    const r = Math.max(liveNoise.rangeMap[p] || 0, stageNoise.rangeMap[p] || 0)
+    if (r > 0) {
+      noiseRangeMap[p] = r
+      noisyPixels.push({ x: p % liveCap.img.width, y: Math.floor(p / liveCap.img.width), range: r })
+    }
+  }
+  const staticNoiseOk = noisyPixels.length <= 4
+  const activeNoiseMask = staticNoiseOk && noisyPixels.length > 0 ? noiseRangeMap : null
   await main.run(() => window.host.setStagePreview("live"))
 
   // 0. Probe exact lastVisibleEffectMs (to 0.5ms) so Check 8 never blindly samples after handoff!
@@ -2260,14 +2283,17 @@ async function runTarget(browser, opts, target) {
 
   const handoffWindow6 = handoff6Specs.map(spec => {
     const entry = capturedByMs.get(spec.ms)
-    const dLive = diffImages(entry.img, liveCap.img, { amplify: 14, makeHeatmap: true })
+    const dLive = diffImages(entry.img, liveCap.img, { amplify: 14, makeHeatmap: true, noiseRangeMap: activeNoiseMask })
     return {
       offsetMs: spec.offsetMs,
       tag: spec.tag,
       ms: Number(spec.ms.toFixed(1)),
       effectActive: entry.state.effectActive,
       maxChannelDiff: dLive.maxChannelDiff,
+      rawMaxChannelDiff: dLive.rawMaxChannelDiff,
       changedPixels: dLive.changedPixels,
+      rawChangedPixels: dLive.rawChangedPixels,
+      excludedHits: dLive.excludedHits,
       maxDiffAt: dLive.maxDiffAt,
       entry,
       heatmap: dLive.heatmap,
@@ -2301,12 +2327,12 @@ async function runTarget(browser, opts, target) {
     await main.run(() => window.host.teardownStage())
   }
 
-  // Exact Check 8 diffs
-  const diff995Live = diffImages(pre995.img, liveCap.img, { amplify: 14, makeHeatmap: false })
-  const diff999Live = diffImages(pre999.img, liveCap.img, { amplify: 14, makeHeatmap: true })
-  const diff999Stage = diffImages(pre999.img, stageCleanCap.img)
-  const diffStageLive = diffImages(stageCleanCap.img, liveCap.img)
-  const diffSettledLive = diffImages(settledCap.img, liveCap.img)
+  // Exact Check 8 diffs (excluding only statically flickering <= 4 pixels within their static range)
+  const diff995Live = diffImages(pre995.img, liveCap.img, { amplify: 14, makeHeatmap: false, noiseRangeMap: activeNoiseMask })
+  const diff999Live = diffImages(pre999.img, liveCap.img, { amplify: 14, makeHeatmap: true, noiseRangeMap: activeNoiseMask })
+  const diff999Stage = diffImages(pre999.img, stageCleanCap.img, { noiseRangeMap: activeNoiseMask })
+  const diffStageLive = diffImages(stageCleanCap.img, liveCap.img, { noiseRangeMap: activeNoiseMask })
+  const diffSettledLive = diffImages(settledCap.img, liveCap.img, { noiseRangeMap: activeNoiseMask })
   const handoffPeakVsLive = handoffCurve.reduce((best, cur) => (cur.vsLiveMax > best.vsLiveMax ? cur : best), { pct: 88, vsLiveMax: 0, vsLivePx: 0 })
   const handoffPeakVsStage = handoffCurve.reduce((best, cur) => (cur.vsStageMax > best.vsStageMax ? cur : best), { pct: 88, vsStageMax: 0, vsStagePx: 0 })
 
@@ -2555,22 +2581,23 @@ async function runTarget(browser, opts, target) {
     firstChangeMs,
     stateAt75,
     endDiff: {
-      pass: lastEffectMs !== null
+      pass: staticNoiseOk
+        && lastEffectMs !== null
         && lastVisSample.maxChannelDiff <= 2
         && diff999Live.maxChannelDiff <= 2
         && smoothDecay
         && (style !== "ink" || prev16Sample.maxChannelDiff <= 2),
       smoothDecay,
       lastVisibleEffectMs: lastEffectMs,
-      lastVisibleVsLive: { ms: lastVisSample.ms, maxChannelDiff: lastVisSample.maxChannelDiff, changedPixels: lastVisSample.changedPixels, maxDiffAt: lastVisSample.maxDiffAt, effectActive: lastVisSample.effectActive },
-      prev16msVsLive: { ms: prev16Sample.ms, maxChannelDiff: prev16Sample.maxChannelDiff, changedPixels: prev16Sample.changedPixels, maxDiffAt: prev16Sample.maxDiffAt, effectActive: prev16Sample.effectActive },
-      handoffWindow6: handoffWindow6.map(({ offsetMs, tag, ms, effectActive, maxChannelDiff, changedPixels, maxDiffAt }) => ({ offsetMs, tag, ms, effectActive, maxChannelDiff, changedPixels, maxDiffAt })),
-      pre995VsLive: { maxChannelDiff: diff995Live.maxChannelDiff, changedPixels: diff995Live.changedPixels },
-      pre999VsLive: { maxChannelDiff: diff999Live.maxChannelDiff, changedPixels: diff999Live.changedPixels, maxDiffAt: diff999Live.maxDiffAt },
-      pre999VsStageClean: { maxChannelDiff: diff999Stage.maxChannelDiff, changedPixels: diff999Stage.changedPixels },
-      stageCleanVsLive: { maxChannelDiff: diffStageLive.maxChannelDiff, changedPixels: diffStageLive.changedPixels },
-      settledVsLive: { maxChannelDiff: diffSettledLive.maxChannelDiff, changedPixels: diffSettledLive.changedPixels },
-      staticControlVsLive: { maxChannelDiff: staticControlDiff.maxChannelDiff, changedPixels: staticControlDiff.changedPixels, maxDiffAt: staticControlDiff.maxDiffAt },
+      lastVisibleVsLive: { ms: lastVisSample.ms, maxChannelDiff: lastVisSample.maxChannelDiff, rawMaxChannelDiff: lastVisSample.rawMaxChannelDiff, changedPixels: lastVisSample.changedPixels, rawChangedPixels: lastVisSample.rawChangedPixels, excludedHits: lastVisSample.excludedHits, maxDiffAt: lastVisSample.maxDiffAt, effectActive: lastVisSample.effectActive },
+      prev16msVsLive: { ms: prev16Sample.ms, maxChannelDiff: prev16Sample.maxChannelDiff, rawMaxChannelDiff: prev16Sample.rawMaxChannelDiff, changedPixels: prev16Sample.changedPixels, rawChangedPixels: prev16Sample.rawChangedPixels, excludedHits: prev16Sample.excludedHits, maxDiffAt: prev16Sample.maxDiffAt, effectActive: prev16Sample.effectActive },
+      handoffWindow6: handoffWindow6.map(({ offsetMs, tag, ms, effectActive, maxChannelDiff, rawMaxChannelDiff, changedPixels, excludedHits, maxDiffAt }) => ({ offsetMs, tag, ms, effectActive, maxChannelDiff, rawMaxChannelDiff, changedPixels, excludedHits, maxDiffAt })),
+      pre995VsLive: { maxChannelDiff: diff995Live.maxChannelDiff, rawMaxChannelDiff: diff995Live.rawMaxChannelDiff, changedPixels: diff995Live.changedPixels },
+      pre999VsLive: { maxChannelDiff: diff999Live.maxChannelDiff, rawMaxChannelDiff: diff999Live.rawMaxChannelDiff, changedPixels: diff999Live.changedPixels, maxDiffAt: diff999Live.maxDiffAt },
+      pre999VsStageClean: { maxChannelDiff: diff999Stage.maxChannelDiff, rawMaxChannelDiff: diff999Stage.rawMaxChannelDiff, changedPixels: diff999Stage.changedPixels },
+      stageCleanVsLive: { maxChannelDiff: diffStageLive.maxChannelDiff, rawMaxChannelDiff: diffStageLive.rawMaxChannelDiff, changedPixels: diffStageLive.changedPixels },
+      settledVsLive: { maxChannelDiff: diffSettledLive.maxChannelDiff, rawMaxChannelDiff: diffSettledLive.rawMaxChannelDiff, changedPixels: diffSettledLive.changedPixels },
+      excludedStaticNoisePixels: { count: noisyPixels.length, limit: 4, pass: staticNoiseOk, pixels: noisyPixels.slice(0, 32) },
       handoffPeak88To999VsLive: { pct: handoffPeakVsLive.pct, maxChannelDiff: handoffPeakVsLive.vsLiveMax, changedPixels: handoffPeakVsLive.vsLivePx },
       handoffPeak88To999VsStage: { pct: handoffPeakVsStage.pct, maxChannelDiff: handoffPeakVsStage.vsStageMax, changedPixels: handoffPeakVsStage.vsStagePx },
       handoffCurve88To999: handoffCurve,
@@ -2986,7 +3013,8 @@ async function main() {
       const res = await runTarget(browser, opts, target)
       results.push(res)
       const r6 = res.readability ? `unread=${res.readability.maxUnreadableMs}ms r75=${res.readability.allReadableAtPct}%` : ""
-      console.error(`[motion-record]   done ${target.label}: renderer=${res.actualRenderer} dur=${res.durationMs}ms first=${res.firstChangeMs}ms lastEff=${res.endDiff.lastVisibleEffectMs}ms (last=${res.endDiff.lastVisibleVsLive.maxChannelDiff}, -16.7=${res.endDiff.prev16msVsLive.maxChannelDiff}, 99.9%=${res.endDiff.pre999VsLive.maxChannelDiff}) ${r6} errors=${res.errors.length}`)
+      const nz = res.endDiff.excludedStaticNoisePixels
+      console.error(`[motion-record]   done ${target.label}: renderer=${res.actualRenderer} dur=${res.durationMs}ms first=${res.firstChangeMs}ms lastEff=${res.endDiff.lastVisibleEffectMs}ms (last=${res.endDiff.lastVisibleVsLive.maxChannelDiff}[raw=${res.endDiff.lastVisibleVsLive.rawMaxChannelDiff}], -16.7=${res.endDiff.prev16msVsLive.maxChannelDiff}, 99.9%=${res.endDiff.pre999VsLive.maxChannelDiff}, noise=${nz.count}px, pass=${res.endDiff.pass}) ${r6} errors=${res.errors.length}`)
     }
 
     let editorAudit = null
