@@ -1,4 +1,5 @@
 #if canImport(UIKit) && canImport(Metal)
+import CoreGraphics
 import Foundation
 import NotesCore
 

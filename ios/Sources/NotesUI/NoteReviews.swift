@@ -2,13 +2,40 @@
 import SwiftUI
 import UIKit
 
+enum FormatPressEvent {
+    case began(CGPoint, UIWindow?)
+    case released
+    case cancelled
+}
+
+private final class FormatPressAnchorBox: @unchecked Sendable {
+    weak var view: UIView?
+}
+
+private struct FormatPressAnchorView: UIViewRepresentable {
+    let box: FormatPressAnchorBox
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        box.view = view
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        box.view = uiView
+    }
+}
+
 /// Shows what a format would change. Nothing changes before Apply.
 public struct FormatReview: View {
     private let model: NoteFormatModel
     private var onConfirm: (@MainActor () -> Void)?
     private var onClose: (@MainActor () -> Void)?
-    private var onPress: (@MainActor (CGPoint?) -> Void)?
-    @GestureState private var pressLocation: CGPoint?
+    private var onPress: (@MainActor (FormatPressEvent) -> Void)?
+    @State private var isPressing = false
+    @State private var pressAnchor = FormatPressAnchorBox()
     @State private var error: NoteFormatError?
     @Environment(\.notesStrings) private var strings
     @Environment(\.notesTheme) private var theme
@@ -18,7 +45,7 @@ public struct FormatReview: View {
     }
 
     init(model: NoteFormatModel, onConfirm: @escaping @MainActor () -> Void, onClose: @escaping @MainActor () -> Void,
-         onPress: (@MainActor (CGPoint?) -> Void)? = nil) {
+         onPress: (@MainActor (FormatPressEvent) -> Void)? = nil) {
         self.onPress = onPress
         self.model = model
         self.onConfirm = onConfirm
@@ -26,6 +53,10 @@ public struct FormatReview: View {
     }
 
     private func cancel() {
+        if isPressing {
+            isPressing = false
+            onPress?(.cancelled)
+        }
         model.cancel()
         onClose?()
     }
@@ -51,9 +82,31 @@ public struct FormatReview: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(model.isStale || !proposal.hunks.contains { $0.decision == .accepted })
                         .accessibilityIdentifier("notes.format.confirm")
-                        .simultaneousGesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                            .updating($pressLocation) { value, location, _ in location = value.startLocation })
-                        .onChange(of: pressLocation) { _, point in onPress?(point) }
+                        .background(FormatPressAnchorView(box: pressAnchor))
+                        .simultaneousGesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                            .onChanged { value in
+                                guard !isPressing else { return }
+                                isPressing = true
+                                if let view = pressAnchor.view {
+                                    onPress?(.began(view.convert(value.startLocation, to: nil), view.window))
+                                } else {
+                                    onPress?(.began(value.startLocation, nil))
+                                }
+                            }
+                            .onEnded { value in
+                                guard isPressing else { return }
+                                isPressing = false
+                                let dx = value.translation.width, dy = value.translation.height
+                                let inside = pressAnchor.view.map { $0.bounds.insetBy(dx: -24, dy: -24).contains(value.location) }
+                                    ?? (dx * dx + dy * dy <= 44 * 44)
+                                onPress?(inside ? .released : .cancelled)
+                            })
+                        .onDisappear {
+                            if isPressing {
+                                isPressing = false
+                                onPress?(.cancelled)
+                            }
+                        }
                 } else if case .failed = model.phase {
                     Button(strings.retry) { model.request() }
                         .buttonStyle(.borderedProminent)

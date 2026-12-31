@@ -308,10 +308,25 @@ struct NoteDetailView: View {
                             commands.cancelFormatTransition()
                         }
                     }
-                }, onClose: { commands.cancelFormatTransition(); self.sheet = nil }, onPress: { location in
-                    guard let view = commands.responder, let window = view.window else { return }
-                    if let location { commands.beginFormatPress(at: view.convert(location, from: window)) }
-                    else { commands.cancelFormatPress() }
+                }, onClose: { commands.cancelFormatTransition(); self.sheet = nil }, onPress: { event in
+                    switch event {
+                    case .began(let windowPoint, let sourceWindow):
+                        guard let view = commands.responder, let editorWindow = view.window else { return }
+                        let pointInEditorWindow: CGPoint
+                        if let sourceWindow, sourceWindow !== editorWindow,
+                           let sourceScreen = sourceWindow.windowScene?.screen,
+                           let editorScreen = editorWindow.windowScene?.screen {
+                            let screenPoint = sourceWindow.convert(windowPoint, to: sourceScreen.coordinateSpace)
+                            pointInEditorWindow = editorWindow.convert(screenPoint, from: editorScreen.coordinateSpace)
+                        } else {
+                            pointInEditorWindow = windowPoint
+                        }
+                        commands.beginFormatPress(at: view.convert(pointInEditorWindow, from: editorWindow))
+                    case .released:
+                        commands.endFormatPress()
+                    case .cancelled:
+                        commands.cancelFormatPress()
+                    }
                 })
                     .navigationTitle(strings.formatReview)
                     .navigationBarTitleDisplayMode(.inline)

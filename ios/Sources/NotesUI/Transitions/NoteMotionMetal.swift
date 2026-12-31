@@ -169,38 +169,69 @@ final class MotionMetalProgram {
     }
 }
 
+enum MotionFrameOutcome: Sendable {
+    case rendered
+    case dropped
+    case failed
+}
+
 /// Only the serial render queue accesses `program` and calls `nextDrawable`. The layer is
 /// configured once on the main actor before this object is published. No waits on the UI thread.
 final class MotionMetalWorker: @unchecked Sendable {
     private let queue = DispatchQueue(label: "NotesUI.Format", qos: .userInteractive)
-    private let available = DispatchSemaphore(value: 1)
+    private let lock = NSLock()
+    private var inFlight = false
     private let layer: CAMetalLayer
     private var program: MotionMetalProgram?
 
-    init(layer: CAMetalLayer, scene: MotionScene, source: MotionCapture, target: MotionCapture) {
+    @MainActor init(layer: CAMetalLayer, scene: MotionScene, source: MotionCapture, target: MotionCapture) {
         self.layer = layer
+        let device = layer.device
         queue.async { [weak self] in
-            guard let self, let device = self.layer.device else { return }
+            guard let self, let device else { return }
             self.program = MotionMetalProgram(device: device, scene: scene, source: source, target: target)
         }
     }
 
-    func submit(progress: Double, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+    private func beginFlight() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if inFlight { return false }
+        inFlight = true
+        return true
+    }
+
+    private func finishFlight() {
+        lock.lock()
+        inFlight = false
+        lock.unlock()
+    }
+
+    func submit(progress: Double, completion: @escaping @MainActor @Sendable (MotionFrameOutcome) -> Void) {
         // Drop work rather than enqueue old display ticks behind a blocked drawable.
-        guard available.wait(timeout: .now()) == .success else { return }
+        guard beginFlight() else { return }
         queue.async { [weak self] in
             guard let self else { return }
             autoreleasepool {
-                guard let program = self.program, let drawable = self.layer.nextDrawable(),
-                      let command = program.draw(progress: progress, into: drawable.texture) else {
-                    self.available.signal()
-                    DispatchQueue.main.async { completion(false) }
+                guard let program = self.program else {
+                    self.finishFlight()
+                    Task { @MainActor in completion(.failed) }
                     return
                 }
-                command.addCompletedHandler { [available = self.available] buffer in
-                    let ok = buffer.status == .completed
-                    available.signal()
-                    DispatchQueue.main.async { completion(ok) }
+                guard let drawable = self.layer.nextDrawable() else {
+                    self.finishFlight()
+                    Task { @MainActor in completion(.dropped) }
+                    return
+                }
+                guard let command = program.draw(progress: progress, into: drawable.texture) else {
+                    self.finishFlight()
+                    Task { @MainActor in completion(.failed) }
+                    return
+                }
+                command.addCompletedHandler { [weak self] buffer in
+                    let outcome: MotionFrameOutcome = buffer.status == .completed ? .rendered : .failed
+                    self?.finishFlight()
+                    Task { @MainActor in completion(outcome) }
                 }
                 command.present(drawable)
                 command.commit()

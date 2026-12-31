@@ -259,7 +259,7 @@ struct MotionFrame {
     float4 clock;    // normalized time, front, glide, gain
     float4 field;    // origin x/y, nearest and range
     float4 ink;      // sRGB, crest width
-    float4 options;  // grain x/y, line count, mask-only flag
+    float4 options;  // grain x/y, line count, atlas scale (>0 means R8 mask)
     float4 palette[6]; // OKLab (or blueprint global state in palette[0])
 };
 struct MotionLine { float4 band, bounds, timing, marker; };
@@ -314,7 +314,7 @@ inline float3 motionSpectrum(constant MotionFrame& u, float phase) {
         dot(q, float3(-1.2684380046f, 2.6097574011f, -0.3413193965f)),
         dot(q, float3(-0.0041960863f, -0.7034186147f, 1.707614701f))
     ));
-    return select(1.055f * pow(rgb, float3(1.0f / 2.4f)) - 0.055f, 12.92f * rgb, rgb <= float3(0.0031308f));
+    return select(1.055f * pow(max(rgb, float3(1e-6f)), float3(1.0f / 2.4f)) - 0.055f, 12.92f * rgb, rgb <= float3(0.0031308f));
 }
 
 fragment float4 motionWave(MotionVertex in [[stage_in]], constant MotionFrame& u [[buffer(0)]],
@@ -370,7 +370,8 @@ vertex MotionVertex motionInkVertex(uint id [[vertex_id]], uint instance [[insta
 }
 
 inline float inkCoverage(texture2d<float> tex, float2 p, constant MotionFrame& u) {
-    float2 uv = p * u.viewport.z / float2(float(tex.get_width()), float(tex.get_height()));
+    float texScale = u.options.w > 0.0f ? u.options.w : u.viewport.z;
+    float2 uv = p * texScale / float2(float(tex.get_width()), float(tex.get_height()));
     float4 color = tex.sample(linearInk, uv);
     return u.options.w > 0.0f ? color.r : color.a;
 }
