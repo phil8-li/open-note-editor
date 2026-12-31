@@ -927,7 +927,7 @@ const host = window.host = {
       clock.syncAnimations(0)
       resolve()
     }))
-    await waitFrames(1)
+    await waitFrames(2)
     return {
       durationMs: actualDuration,
       actualRenderer: handle.renderer ?? stage.querySelector("[data-sw-renderer]")?.getAttribute("data-sw-renderer") ?? (stage.querySelector("canvas") ? "webgl2" : "dom"),
@@ -943,7 +943,7 @@ const host = window.host = {
       clock.syncAnimations(elapsedMs)
       resolve()
     }))
-    await waitFrames(1)
+    await waitFrames(2)
     const stage = activeStage?.stage
     const layer = stage?.querySelector(".one-sw-layer, .one-bp-layer, .one-gem-layer, .one-ink-layer, [data-ink-layer], [data-transition-layer]")
     const canvas = stage?.querySelector("canvas")
