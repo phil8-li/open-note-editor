@@ -72,8 +72,9 @@ public enum NoteMotionSpec {
     public static let inkPressRadius: Double = 340.0
     public static let inkStroke: Double = 0.36
     public static let inkEntryMs: Double = 0.0
-    public static let inkHandoffStart: Double = 317.0
-    public static let inkHandoffEnd: Double = 389.0
+    public static let inkHandoffStart: Double = 297.0
+    public static let inkHandoffEnd: Double = 370.0
+    public static let inkHandoffPower: Double = 12.0
     public static let inkFirstLine: Double = 56.0
     public static let inkStagger: Double = 126.0
     public static let inkAcceleration: Double = 0.34

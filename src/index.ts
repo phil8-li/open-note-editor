@@ -40,6 +40,7 @@ export {
   type SiriWaveAnticipationHandle, type SiriWaveAnticipationOptions, type SiriWaveHandoff, type WavesAnticipationHandle,
   type WavesAnticipationOptions, type WavesHandoff, type WavesPaletteName, type WavesType,
 } from "./format-transition.ts"
+export * from "./ink-transition.ts"
 export {
   combineSiriWavePressSignal, computeSiriWaveFront, computeSiriWavePhase, computeSiriWaveUnitFrame, computeSiriWaveUnitTiming,
   disposeSiriWaveGlPool,

@@ -60,6 +60,10 @@ Test each one on both platforms, unless it says otherwise.
 
 For checks 6 and 7, count a line as readable when at least half of its final ink is there **(proposal)**. Confirm the number on the films: a person decides whether words can be read.
 
+For check 8, compare the last frame in which the effect is still visible. A frame after the live text took over compares the text with itself and always passes. Links, muted text and checked items have their own final colours: the effect must reach each of them, not only the text colour.
+
+For check 6, compare each line at the height it has in that frame. Do not align or scale words sideways first: that hides double images and drift.
+
 ### The repeat test
 
 A single viewing proves nothing. Build a page or script that plays:
@@ -144,6 +148,26 @@ Make three short films with the same note, clearly different in material, for ex
 
 Choose one with the [checks](#checks-for-every-style) and the [repeat test](#the-repeat-test), and say why. Mixing is allowed when the result is simpler, not when it is richer.
 
+### What the films decided
+
+The first direction, **Brush**, was chosen without knowing its name. It is the only one that explains itself: a thin word, then the same word written properly, in reading order. **Bloom** made whole lines go grey at once and smeared old and new letters together. **Tide** ran against the reading direction and felt like `siri-wave` without its colours.
+
+Two more rounds changed the plan above. Where they differ, this list is right:
+
+| Decision | Why |
+| --- | --- |
+| 520 ms, not 620 | The last 155 ms of the first version were identical pictures. The end was only later, not softer |
+| No specks | A speck above an "n" stood still long enough to read as an accent. The style is as good without them |
+| A word never moves or grows sideways. The old one lifts at its old place, the new one forms at its final place | In the first version the last words of a heading slid by 58 px |
+| Lines glide vertically with one shared value for the whole text, for old and new letters, over 200 ms | Without it, each line below a heading breaks into two levels. With one shared value, lines keep their order and cannot cross |
+| A line with the same words, the same size and the same start only glides, with a light wet pass | It did not change, so it must not dissolve |
+| A row that exists only after the change waits until the glide is 90% done | The line below has to clear its place first |
+| The drop is for bullets only | Beside "1." it reads as a colon, and in a checkbox as a selected button |
+| The edge reaches out at most 1 px in headings and 0.5 px in other text | More looks like dirt around the letters |
+| The hairline is level and at most about one word ahead | A long, slanted line looks like a spelling mark |
+
+The numbers are in `src/motion-spec.ts`. This page does not repeat them, so that there is one place to change.
+
 ## The existing styles
 
 - `siri-wave` stays the default and keeps its look: distortion, colour split and calm settling.
@@ -213,6 +237,8 @@ A simulator shows whether it looks right. Only a real device shows whether it is
 Found by reading the code and calculating from its timing curves, before any film. Replace a calculated value with a measured one when you have it.
 
 ### Working windows for `ink`
+
+This was the start for the films. The [later decisions](#what-the-films-decided) replace it.
 
 At 620 ms the last line of the [anatomy](#anatomy) is fully formed at 90% of the run, and [check 7](#checks-for-every-style) allows 75%. Its old words are gone after the lift, and the new ones come about 380 ms later; check 6 allows 120 ms. The checks are limits and the windows are proposals, so the windows give way **(proposal)**:
 

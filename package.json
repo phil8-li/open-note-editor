@@ -37,6 +37,7 @@
     "src/toolbar.css",
     "src/siri-wave-transition.css",
     "src/blueprint-transition.css",
+    "src/ink-transition.css",
     "src/siri-transition.css",
     "src/gemini-transition.css",
     "src/waves-transition.css",
@@ -94,6 +95,10 @@
       "types": "./dist/blueprint-transition.d.ts",
       "default": "./dist/blueprint-transition.js"
     },
+    "./ink": {
+      "types": "./dist/ink-transition.d.ts",
+      "default": "./dist/ink-transition.js"
+    },
     "./transitions": {
       "types": "./dist/format-transition.d.ts",
       "default": "./dist/format-transition.js"
@@ -131,6 +136,7 @@
     "./style.css": "./src/editor.css",
     "./toolbar.css": "./src/toolbar.css",
     "./siri-wave.css": "./src/siri-wave-transition.css",
+    "./ink.css": "./src/ink-transition.css",
     "./blueprint.css": "./src/blueprint-transition.css",
     "./siri.css": "./src/siri-transition.css",
     "./gemini.css": "./src/gemini-transition.css",
