@@ -1,8 +1,8 @@
-/** The three canonical, content-only transition styles, in display order. */
-export declare const FORMAT_TRANSITION_STYLES: readonly ["siri-wave", "gemini", "blueprint"];
+/** The canonical, content-only transition styles, in display order. */
+export declare const FORMAT_TRANSITION_STYLES: readonly ["siri-wave", "gemini", "blueprint", "ink"];
 export type FormatTransitionStyle = (typeof FORMAT_TRANSITION_STYLES)[number];
 /** Same list as `FORMAT_TRANSITION_STYLES` (architecture-contract name). */
-export declare const PRIMARY_FORMAT_TRANSITION_STYLES: readonly ["siri-wave", "gemini", "blueprint"];
+export declare const PRIMARY_FORMAT_TRANSITION_STYLES: readonly ["siri-wave", "gemini", "blueprint", "ink"];
 export type PrimaryFormatTransitionStyle = FormatTransitionStyle;
 /** Older style names. Both run the content-only `"siri-wave"` engine. */
 export declare const LEGACY_FORMAT_TRANSITION_STYLES: readonly ["siri", "waves"];

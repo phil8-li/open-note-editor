@@ -302,7 +302,7 @@ export declare const SIRI_WAVE_PARAMS: {
     readonly leadFactor: 0.85;
     readonly trailFactor: 1.5;
     /** Crest widths ahead of `d = 0` at which a unit starts to change (`tLaunch`). */
-    readonly launchLead: 1;
+    readonly launchLead: 1.025;
     /**
      * Mist lag (v1 Siri): the source has faded by `+glideMin` crest widths behind `d = 0` and the
      * formatted unit starts at `-glideMin`, so the crest passes through a thin luminous mist instead
@@ -330,18 +330,18 @@ export declare const SIRI_WAVE_PARAMS: {
     readonly wakeLength: 0.3;
     /** Global ink settle window. */
     readonly coolStart: 0.74;
-    readonly coolEnd: 0.95;
+    readonly coolEnd: 0.92;
     /** WebGL2 entry handoff: layer fades in over live sourceEl before refraction opens (gateOpen 0.10). */
     readonly entryEnd: 0.06;
-    /** The live formatted content returns at this time; the layer fades off over it. */
-    readonly handoffStart: 0.88;
-    /** Completion gate: whatever the crest width or speed, every unit has swapped and settled by 0.88. */
-    readonly doneStart: 0.76;
+    /** Geometry is final; dissolve onto each native glyph as the wake cools. */
+    readonly handoffStart: 0.75;
+    /** Completion gate: whatever the crest width or speed, every unit has swapped and settled by 0.75. */
+    readonly doneStart: 0.685;
     /** Crest gate (normalized time): opens before the front reaches content, closes after. */
     readonly gateOpen: 0.1;
     readonly gateFull: 0.18;
-    readonly gateFade: 0.8;
-    readonly gateClosed: 0.9;
+    readonly gateFade: 0.66;
+    readonly gateClosed: 0.75;
     /** Luminous sweep over the source: band travel, width, resting tint and band peak. */
     readonly glowFrom: -0.25;
     readonly glowTo: 1.25;
@@ -376,7 +376,7 @@ export declare function siriWaveCrestGain(pressure?: number, anticipationProgres
 export declare function computeSiriWaveFront(t: number, speed?: number): number;
 /** Inverse of `computeSiriWaveFront`: the earliest normalized time the front reaches `s`. */
 export declare function siriWaveTimeAtFront(s: number, speed?: number): number;
-/** Per-unit timing: crest arrival, swap, and in-place settle (landed by 0.9 at the latest). */
+/** Per-unit timing: crest arrival, swap, and in-place settle (landed by 0.75 at the latest). */
 export declare function computeSiriWaveUnitTiming(waveS: number, speed?: number, crestWidth?: number): SiriWaveUnitTiming;
 /**
  * Evaluates every per-unit envelope at normalized time `t` for a unit at wave coordinate `waveS`.

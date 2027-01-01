@@ -600,7 +600,7 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | `computeSiriWaveFront` | function | `.` `./core` `./siri-wave` `./react` | Wavefront position in wave space: parked at -0.14 until `t = 0.16`, then a calm sweep to 1.14 by `t = 0.16 + 0.62 / speed`. |
 | `computeSiriWavePhase` | function | `.` `./core` `./siri-wave` `./react` | Phase progress for the Siri Wave windows (prepare, active, reveal, settle). |
 | `computeSiriWaveUnitFrame` | function | `.` `./core` `./siri-wave` `./react` | Evaluates every per-unit envelope at normalized time `t` for a unit at wave coordinate `waveS`. |
-| `computeSiriWaveUnitTiming` | function | `.` `./core` `./siri-wave` `./react` | Per-unit timing: crest arrival, swap, and in-place settle (landed by 0.9 at the latest). |
+| `computeSiriWaveUnitTiming` | function | `.` `./core` `./siri-wave` `./react` | Per-unit timing: crest arrival, swap, and in-place settle (landed by 0.75 at the latest). |
 | `createSiriWavePressCalibration` | function | `.` `./core` `./siri-wave` `./react` | `(): SiriWavePressCalibration` |
 | `detectSiriWaveTheme` | function | `.` `./core` `./siri-wave` `./react` | Light or dark: explicit override → nearest ancestor `.dark` / `[data-theme]` / `[data-color-scheme]` → nearest opaque background luminance (Y <= 0.30 is dark) → `prefers-color-scheme: dark`. |
 | `disposeSiriWaveGlPool` | function | `.` `./core` `./siri-wave` `./react` | Release all idle contexts immediately. |
@@ -714,8 +714,8 @@ An entry `.` is `@phil8-li/open-note-editor`, and `./core` is `@phil8-li/open-no
 | --- | --- | --- | --- |
 | `isSiriWaveStyle` | function | `.` `./transitions` `./react` | True when the style runs the Siri Wave engine, which supports press anticipation. |
 | `normalizeFormatTransitionStyle` | function | `.` `./transitions` `./react` | Resolves any style input to a canonical style. |
-| `DEFAULT_FORMAT_TRANSITION_STYLE` | value | `.` `./transitions` `./react` | `"siri-wave" \| "gemini" \| "blueprint"` |
-| `FORMAT_TRANSITION_STYLES` | value | `.` `./transitions` `./react` | The three canonical, content-only transition styles, in display order. |
+| `DEFAULT_FORMAT_TRANSITION_STYLE` | value | `.` `./transitions` `./react` | `"siri-wave" \| "gemini" \| "blueprint" \| "ink"` |
+| `FORMAT_TRANSITION_STYLES` | value | `.` `./transitions` `./react` | The canonical, content-only transition styles, in display order. |
 | `LEGACY_FORMAT_TRANSITION_STYLES` | value | `.` `./transitions` `./react` | Older style names. |
 | `PRIMARY_FORMAT_TRANSITION_STYLES` | value | `.` `./transitions` `./react` | Same list as `FORMAT_TRANSITION_STYLES` (architecture-contract name). |
 | `FormatTransitionStyle` | type | `.` `./transitions` `./react` |  |

@@ -19,14 +19,14 @@
  *      bounds (18px headings, 12px body lines, 6px bullets, 12px checkbox outlines, 2.5px quote
  *      rails) plus element-fitted rounded shimmer frames strictly matching rich media bounds
  *      (`<img>`, `<figure>`, tables, code blocks). Staggered +32ms/block with a 1400ms 105deg wave.
- *   3. Phase 3 (44–80%, Reveal — Feathered Content Reveal in Gemini Ink):
+ *   3. Phase 3 (36–74%, Reveal — Feathered Content Reveal in Gemini Ink):
  *      Top-to-bottom feathered vertical alpha reveal strictly over formatted blocks (bottom-to-top
  *      in reverse), crossfading shimmer lines cleanly into live formatted typography tinted in
  *      Cobalt Blue (`#2865B9` light) / Ice-Blue (`#8AB4F8` dark) with a calm 3px vertical settle
  *      (zero horizontal movement). Optional single bare 14px 4-point Gemini sparkle glints beside
- *      the first heading's leading edge and fades cleanly by 78%.
- *   4. Phase 4 (74–100%, Settle — Crisp Ink Cool-Down):
- *      Feathered mask clears cleanly by 80% (`StyleLedger` clears both `mask-image` and
+ *      the first heading's leading edge and fades cleanly by 74%.
+ *   4. Phase 4 (61–75%, Settle — Crisp Ink Cool-Down):
+ *      Feathered mask clears cleanly by 74% (`StyleLedger` clears both `mask-image` and
  *      `-webkit-mask-image` alias-safely) and Cobalt / Ice-Blue ink settles smoothly into crisp
  *      host `var(--foreground)`.
  *
